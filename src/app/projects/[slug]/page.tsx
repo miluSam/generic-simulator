@@ -71,6 +71,20 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
 
   return (
     <main className="mx-auto flex min-h-screen max-w-7xl flex-col gap-8 px-6 py-10">
+      <section className="rounded-2xl border border-blue-200 bg-blue-50 p-4">
+        <div className="flex items-center justify-between">
+          <div className="text-sm text-blue-700">
+            🎮 新的聊天界面已上线！在聊天框中直接推进剧情，体验更流畅的酒馆风格交互。
+          </div>
+          <a
+            href={`/projects/${project.slug}/chat`}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors"
+          >
+            进入聊天模式
+          </a>
+        </div>
+      </section>
+
       <section className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="max-w-4xl">

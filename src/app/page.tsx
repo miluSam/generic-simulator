@@ -164,10 +164,16 @@ export default async function HomePage() {
               </div>
               <div className="mt-5 flex flex-wrap gap-3">
                 <Link
-                  href={`/projects/${project.slug}`}
-                  className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                  href={`/projects/${project.slug}/chat`}
+                  className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
                 >
-                  进入项目
+                  进入聊天
+                </Link>
+                <Link
+                  href={`/projects/${project.slug}`}
+                  className="rounded-md border border-slate-200 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  项目详情
                 </Link>
                 {project.status !== "ARCHIVED" ? (
                   <form action={archiveProjectAction}>

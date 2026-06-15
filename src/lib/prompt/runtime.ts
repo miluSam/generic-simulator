@@ -298,6 +298,56 @@ async function callOpenAiCompatibleModel({
   };
 }
 
+/**
+ * 流式调用 OpenAI 兼容模型
+ *
+ * 与 callOpenAiCompatibleModel 使用相同的端点和认证逻辑，
+ * 但请求体包含 stream: true，返回 ReadableStream 而非完整 JSON。
+ *
+ * 注意：流式模式下不支持 response_format: { type: "json_object" }，
+ * 因此调用方需自行处理输出格式。
+ */
+export async function callOpenAiCompatibleModelStreaming({
+  model,
+  messages,
+  params,
+}: {
+  model: ModelConfig;
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  params: Prisma.JsonValue | null;
+}): Promise<ReadableStream<Uint8Array>> {
+  const endpoint = buildChatCompletionsEndpoint(model.apiUrl || "");
+  const parameterObject = isRecord(params) ? params : {};
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${safeDecrypt(model.apiKey)}`,
+    },
+    body: JSON.stringify({
+      model: model.name,
+      messages,
+      temperature: typeof parameterObject.temperature === "number" ? parameterObject.temperature : 0.7,
+      top_p: typeof parameterObject.topP === "number" ? parameterObject.topP : undefined,
+      stream: true,
+      // 流式模式下不支持 response_format 和 structured output
+      stream_options: { include_usage: true },
+    }),
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => "");
+    throw new Error(`模型流式调用失败：${response.status} ${response.statusText}${errorBody ? ` — ${errorBody.slice(0, 200)}` : ""}`);
+  }
+
+  if (!response.body) {
+    throw new Error("模型返回了空的响应体");
+  }
+
+  return response.body;
+}
+
 function buildChatCompletionsEndpoint(apiUrl: string) {
   const normalized = apiUrl.trim().replace(/\/+$/, "");
   if (normalized.endsWith("/chat/completions")) {
