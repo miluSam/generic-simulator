@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
     ignoreDuringBuilds: true,
   },
   devIndicators: false,
+  output: "standalone",
   outputFileTracingRoot: process.cwd(),
 };
 

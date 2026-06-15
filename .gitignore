@@ -5,6 +5,8 @@ node_modules
 .env.local
 coverage
 dist
+out
 src/generated/prisma
 .codex-home
 .codex-tmp
+data/

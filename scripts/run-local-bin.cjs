@@ -34,6 +34,10 @@ function resolveBin(name) {
     return [process.execPath, [require.resolve("prisma/build/index.js", { paths: [projectRoot] })]];
   }
 
+  if (name === "electron") {
+    return [require.resolve("electron/dist/electron.exe", { paths: [projectRoot] }), []];
+  }
+
   return [name, []];
 }
 

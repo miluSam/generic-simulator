@@ -4,10 +4,8 @@ generator client {
 }
 
 datasource db {
-  provider     = "mysql"
-  url          = env("DATABASE_URL")
-  directUrl    = env("DIRECT_URL")
-  relationMode = "prisma"
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
 }
 
 enum ProjectStatus {
@@ -103,9 +101,9 @@ model ModelConfig {
   name            String          @unique
   provider        String?
   apiUrl          String?
-  apiKey          String?         @db.LongText
-  accessKeyId     String?         @db.LongText
-  secretAccessKey String?         @db.LongText
+  apiKey          String?
+  accessKeyId     String?
+  secretAccessKey String?
   authType        String?
   callMethod      String?
   modelVersion    String?
@@ -139,15 +137,15 @@ model PromptVersion {
   templateId     Int
   template       PromptTemplate @relation(fields: [templateId], references: [id])
   version        Int
-  systemPrompt   String?        @db.LongText
-  userPrompt     String         @db.LongText
+  systemPrompt   String?
+  userPrompt     String
   inputParams    Json?
   params         Json?
   outputSchema   Json?
   enableThinking Boolean        @default(false)
   enableSearch   Boolean        @default(false)
   streaming      Boolean        @default(false)
-  topP           Decimal?       @db.Decimal(5, 4)
+  topP           Float?
   isPublished    Boolean        @default(false)
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
@@ -161,7 +159,7 @@ model SimulationProject {
   name          String
   slug          String           @unique
   genre         String
-  description   String?          @db.LongText
+  description   String?
   status        ProjectStatus    @default(DRAFT)
   defaultMode   NarrativeMode    @default(MIXED)
   ownerId       Int?
@@ -184,7 +182,7 @@ model Worldbook {
   name             String
   sourceType       String
   sourceTemplateId String?
-  summary          String?           @db.LongText
+  summary          String?
   rules            Json?
   regions          Json?
   factions         Json?
@@ -207,7 +205,7 @@ model WorldbookVersion {
   name           String
   sourceType     String
   sourceTemplateId String?
-  summary        String?           @db.LongText
+  summary        String?
   rules          Json?
   regions        Json?
   factions       Json?
@@ -260,8 +258,8 @@ model WorldPromptModuleVersion {
   moduleId                    Int
   module                      WorldPromptModule   @relation(fields: [moduleId], references: [id])
   version                     Int
-  systemPrompt                String?             @db.LongText
-  userPrompt                  String              @db.LongText
+  systemPrompt                String?
+  userPrompt                  String
   inputParams                 Json?
   params                      Json?
   outputSchema                Json?
@@ -269,7 +267,7 @@ model WorldPromptModuleVersion {
   selectedModel               ModelConfig?        @relation(fields: [selectedModelId], references: [id])
   generatedFromMetaPromptKey  String?
   generatedFromMetaPromptVersion Int?
-  generationError             String?             @db.LongText
+  generationError             String?
   isPublished                 Boolean             @default(false)
   createdAt                   DateTime            @default(now())
   updatedAt                   DateTime            @updatedAt
@@ -287,7 +285,7 @@ model Actor {
   worldbook      Worldbook?        @relation(fields: [worldbookId], references: [id])
   name           String
   role           String?
-  biography      String?           @db.LongText
+  biography      String?
   profile        Json
   statusSnapshot Json?
   resources      Json?
@@ -331,7 +329,7 @@ model NarrativeNode {
   nodeType       NarrativeNodeType
   mode           NarrativeMode
   status         NarrativeNodeStatus @default(PENDING)
-  inputText      String?             @db.LongText
+  inputText      String?
   selectedChoice String?
   choiceSet      Json?
   planningData   Json?
@@ -350,7 +348,7 @@ model NarrativeSegment {
   id          Int           @id @default(autoincrement())
   nodeId       Int          @unique
   node         NarrativeNode @relation(fields: [nodeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  prose        String       @db.LongText
+  prose        String
   structured   Json?
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
@@ -391,14 +389,14 @@ model LlmCallLog {
   promptVersion   Int?
   modelName       String
   providerName    String?
-  prompt          String    @db.LongText
-  response        String?   @db.LongText
+  prompt          String
+  response        String?
   inputTokens     Int?
   outputTokens    Int?
-  cost            Decimal?  @db.Decimal(12, 6)
+  cost            Float?
   latencyMs       Int?
   errorType       String?
-  errorMessage    String?   @db.LongText
+  errorMessage    String?
   createdAt       DateTime  @default(now())
   project         SimulationProject? @relation(fields: [projectId], references: [id])
   worldbookVersion WorldbookVersion? @relation(fields: [worldbookVersionId], references: [id])

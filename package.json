@@ -2,6 +2,7 @@
   "name": "generic-simulator",
   "version": "0.1.0",
   "private": true,
+  "main": "electron/main.js",
   "scripts": {
     "dev": "node scripts/run-local-bin.cjs next dev --port 3017",
     "build": "node scripts/run-local-bin.cjs next build",
@@ -9,13 +10,38 @@
     "typecheck": "tsc --noEmit --incremental false",
     "test": "vitest run",
     "prisma:generate": "node scripts/run-local-bin.cjs prisma generate",
-    "prisma:push": "node scripts/run-local-bin.cjs prisma db push --skip-generate"
+    "prisma:push": "node scripts/run-local-bin.cjs prisma db push --skip-generate",
+    "desktop:dev": "node scripts/run-local-bin.cjs electron .",
+    "desktop:build": "node scripts/run-local-bin.cjs next build && electron-builder",
+    "desktop:pack": "electron-builder --dir"
+  },
+  "build": {
+    "appId": "com.generic-simulator.app",
+    "productName": "通用模拟器",
+    "files": [
+      ".next/**/*",
+      "electron/**/*",
+      "package.json",
+      ".env.example"
+    ],
+    "directories": {
+      "output": "out"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   },
   "dependencies": {
+    "@lancedb/lancedb": "^0.30.0",
     "@prisma/client": "6.6.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.513.0",
+    "mysql2": "^3.22.5",
     "next": "^15.3.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -23,7 +49,13 @@
     "zod": "^3.25.76"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["@prisma/client", "@prisma/engines", "prisma", "sharp", "unrs-resolver"]
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "prisma",
+      "sharp",
+      "unrs-resolver"
+    ]
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.1",
@@ -31,6 +63,8 @@
     "@types/react": "^18.3.23",
     "@types/react-dom": "^18",
     "@vitest/coverage-v8": "^4.1.8",
+    "electron": "^35.1.2",
+    "electron-builder": "^26.0.12",
     "eslint": "^9",
     "eslint-config-next": "15.3.1",
     "prisma": "6.6.0",

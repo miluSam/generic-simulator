@@ -4,29 +4,31 @@
 
 ## 项目概述
 
-通用模拟器（Generic Simulator）—— 从 MOB.AI 工程骨架重构出的**多题材、多模型、多玩法文本模拟平台**。目标不是做单一题材游戏，而是做一个可承载现代悬疑、宫廷权谋、科幻末世等任意题材的通用平台。
+通用模拟器（Generic Simulator）—— 从 MOB.AI 工程骨架重构出的**多题材、多模型、多玩法文本模拟平台**。同时支持 Web 端和桌面端（Electron），可单机本地运行，也可部署为多人服务。
 
-技术栈：**Next.js 15 App Router + TypeScript + Prisma + MySQL + Tailwind CSS v4**。
+技术栈：**Next.js 15 App Router + TypeScript + Prisma + SQLite + Tailwind CSS v4 + Electron + LanceDB**。
 
 ## 开发命令
 
 所有命令通过 `scripts/run-local-bin.cjs` 包装器执行，该脚本会将 HOME/TEMP 重定向到 `.codex-home`/`.codex-tmp` 目录：
 
 ```bash
-pnpm dev              # 启动开发服务器，端口 3017
-pnpm build            # 生产构建
+pnpm dev              # 启动 Web 开发服务器，端口 3017
+pnpm build            # 生产构建（standalone 模式）
 pnpm start            # 生产启动，端口 3017
+pnpm desktop:dev      # 启动 Electron 桌面开发模式
+pnpm desktop:build    # 打包 Electron 桌面应用
 pnpm typecheck        # TypeScript 类型检查（tsc --noEmit）
 pnpm test             # 运行 vitest 测试（tests/**/*.test.ts）
 pnpm prisma:generate  # 生成 Prisma client → src/generated/prisma/
-pnpm prisma:push      # 推送 schema 到 MySQL（--skip-generate）
+pnpm prisma:push      # 推送 schema 到 SQLite（--skip-generate）
 ```
 
 测试位于 `tests/` 目录，使用 vitest。Prisma client 输出到 `src/generated/prisma/`（非默认的 `node_modules/.prisma`），且已被 `.gitignore` 排除。
 
 ## 环境变量
 
-参考 `.env.example`。必需：`DATABASE_URL`（MySQL）、`DIRECT_URL`、`ENCRYPTION_KEY`；可选：`REDIS_URL`、`SESSION_SECRET`。
+参考 `.env.example`。必需：`DATABASE_URL`（SQLite 文件路径）、`ENCRYPTION_KEY`；可选：`SESSION_SECRET`、`EMBEDDING_DIR`（LanceDB 向量库路径）。
 
 `ENCRYPTION_KEY` 为 64 字符十六进制字符串（AES-256 密钥），生成方式：
 ```bash
