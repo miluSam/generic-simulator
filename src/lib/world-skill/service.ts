@@ -5,6 +5,7 @@ import type {
   WorldSkillModuleKey,
   WorldSkillPack,
 } from "@/generated/prisma";
+import { findConfigServiceLocalModelForSkill } from "@/lib/config-service-binding";
 import prisma from "@/lib/prisma";
 import {
   buildWorldSkillFallbackDraft,
@@ -339,6 +340,22 @@ async function findPublishedWorldRuntimeSkill(
     return null;
   }
 
+  let selectedModel = version.selectedModel;
+  if (!selectedModel && version.generatedFromMetaSkillKey) {
+    selectedModel = await findConfigServiceLocalModelForSkill(version.generatedFromMetaSkillKey);
+
+    if (selectedModel) {
+      await prisma.worldSkillModuleVersion
+        .update({
+          where: { id: version.id },
+          data: {
+            selectedModelId: selectedModel.id,
+          },
+        })
+        .catch(() => undefined);
+    }
+  }
+
   return {
     worldbookVersionId,
     worldSkillPackId: module.packId,
@@ -348,8 +365,8 @@ async function findPublishedWorldRuntimeSkill(
     systemPrompt: version.systemPrompt || "",
     userPrompt: version.userPrompt,
     params: version.params,
-    selectedModelId: version.selectedModelId ?? null,
-    selectedModel: version.selectedModel,
+    selectedModelId: selectedModel?.id ?? version.selectedModelId ?? null,
+    selectedModel,
     generatedFromMetaSkillKey: version.generatedFromMetaSkillKey,
     generatedFromMetaSkillVersion: version.generatedFromMetaSkillVersion,
   } satisfies WorldRuntimeSkillResolution;

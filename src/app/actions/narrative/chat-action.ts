@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import prisma from "@/lib/prisma";
 import { compressMemoryIfNeeded } from "@/lib/memory/service";
+import { embedMemoryEntryAsync, indexNarrativeSegmentAsync } from "@/lib/vector/memory-service";
 import type { Prisma } from "@/generated/prisma";
 
 export type ChatPersistParams = {
@@ -171,6 +172,15 @@ export async function persistChatTurnAction(
     projectName,
     playableActorName,
   );
+
+  // Fire-and-forget: embed the created memories and narrative segment
+  const createdMemories = await prisma.memoryEntry.findMany({
+    where: { projectId, nodeId: node.id },
+  });
+  for (const mem of createdMemories) {
+    embedMemoryEntryAsync(mem);
+  }
+  indexNarrativeSegmentAsync(projectId, node.id, assistantResponse);
 
   // 首次创建叙事节点时，更新项目状态
   if (isStart) {

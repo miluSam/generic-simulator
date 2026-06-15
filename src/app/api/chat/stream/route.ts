@@ -62,10 +62,20 @@ export async function POST(request: NextRequest) {
 
     const memoryContext =
       providedMemoryContext ??
-      (await loadMemoryContext(projectId).catch(() => ({
+      (await loadMemoryContext(projectId, null, {
+        query: context.currentScene && context.currentTask
+          ? `${context.currentScene} ${context.currentTask}`
+          : undefined,
+        includeRecent: true,
+        includeTask: true,
+        includeLocation: true,
+      }).catch(() => ({
         permanentMemories: [],
         summaryMemories: [],
         activeStoryState: null,
+        recentContext: [],
+        activeTask: null,
+        activeLocation: null,
       })));
 
     const systemPrompt = renderSkillTemplate(resolvedSkill.systemPrompt, {

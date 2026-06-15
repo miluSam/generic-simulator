@@ -25,8 +25,8 @@ const adminCards = [
   },
   {
     title: "记忆中心",
-    description: "查看结构化记忆、压缩摘要、永久记忆与循环检测信号。",
-    href: "#",
+    description: "查看结构化记忆、向量检索、语义搜索与索引管理。",
+    href: "/admin/memories",
   },
   {
     title: "运行观测",

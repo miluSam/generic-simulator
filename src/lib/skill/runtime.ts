@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import type { ModelConfig, Prisma } from "@/generated/prisma";
+import { syncLocalSkillModelBindingsFromConfigService } from "@/lib/config-service-binding";
 import prisma from "@/lib/prisma";
 import { findPlatformSkillDefault, platformSkillDefaults } from "@/lib/skill/defaults";
 import { safeDecrypt } from "@/lib/crypto";
@@ -216,6 +217,8 @@ export async function ensurePlatformSkillDefaults() {
 }
 
 export async function resolvePlatformSkill(skillKey: string): Promise<PlatformSkillResolution> {
+  await syncLocalSkillModelBindingsFromConfigService();
+
   const template = await prisma.skillTemplate.findUnique({
     where: { key: skillKey },
     include: {
@@ -275,28 +278,33 @@ async function callOpenAiCompatibleModel({
   params: Prisma.JsonValue | null;
 }) {
   const endpoint = buildChatCompletionsEndpoint(model.apiUrl || "");
-  const parameterObject = isRecord(params) ? params : {};
+  const requestBody = buildModelRequestBody({
+    modelName: model.name,
+    apiUrl: model.apiUrl || "",
+    messages: [
+      ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
+      { role: "user" as const, content: userPrompt },
+    ],
+    params,
+    stream: false,
+  });
+
   const response = await fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${safeDecrypt(model.apiKey)}`,
     },
-    body: JSON.stringify({
-      model: model.name,
-      messages: [
-        ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-        { role: "user", content: userPrompt },
-      ],
-      temperature:
-        typeof parameterObject.temperature === "number" ? parameterObject.temperature : 0.7,
-      top_p: typeof parameterObject.topP === "number" ? parameterObject.topP : undefined,
-      response_format: { type: "json_object" },
-    }),
+    body: JSON.stringify(requestBody),
   });
 
   if (!response.ok) {
-    throw new Error(`模型调用失败：${response.status} ${response.statusText}`);
+    const errorBody = await response.text().catch(() => "");
+    throw new Error(
+      `模型调用失败：${response.status} ${response.statusText}${
+        errorBody ? ` - ${errorBody.slice(0, 300)}` : ""
+      }`,
+    );
   }
 
   const parsed = openAiChatResponseSchema.parse(await response.json());
@@ -316,7 +324,13 @@ export async function callOpenAiCompatibleModelStreaming({
   params: Prisma.JsonValue | null;
 }): Promise<ReadableStream<Uint8Array>> {
   const endpoint = buildChatCompletionsEndpoint(model.apiUrl || "");
-  const parameterObject = isRecord(params) ? params : {};
+  const requestBody = buildModelRequestBody({
+    modelName: model.name,
+    apiUrl: model.apiUrl || "",
+    messages,
+    params,
+    stream: true,
+  });
 
   const response = await fetch(endpoint, {
     method: "POST",
@@ -324,15 +338,7 @@ export async function callOpenAiCompatibleModelStreaming({
       "Content-Type": "application/json",
       Authorization: `Bearer ${safeDecrypt(model.apiKey)}`,
     },
-    body: JSON.stringify({
-      model: model.name,
-      messages,
-      temperature:
-        typeof parameterObject.temperature === "number" ? parameterObject.temperature : 0.7,
-      top_p: typeof parameterObject.topP === "number" ? parameterObject.topP : undefined,
-      stream: true,
-      stream_options: { include_usage: true },
-    }),
+    body: JSON.stringify(requestBody),
   });
 
   if (!response.ok) {
@@ -357,6 +363,99 @@ function buildChatCompletionsEndpoint(apiUrl: string) {
     return normalized;
   }
   return `${normalized}/chat/completions`;
+}
+
+function buildEmbeddingsEndpoint(apiUrl: string) {
+  const normalized = apiUrl.trim().replace(/\/+$/, "");
+  if (normalized.endsWith("/embeddings")) {
+    return normalized;
+  }
+  const base = normalized.replace(/\/chat\/completions$/, "");
+  return `${base}/embeddings`;
+}
+
+export async function callOpenAiCompatibleEmbedding({
+  model,
+  input,
+}: {
+  model: ModelConfig;
+  input: string | string[];
+}): Promise<number[][]> {
+  const endpoint = buildEmbeddingsEndpoint(model.apiUrl || "");
+  const requestBody = {
+    model: model.name,
+    input,
+  };
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${safeDecrypt(model.apiKey)}`,
+    },
+    body: JSON.stringify(requestBody),
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => "");
+    throw new Error(
+      `Embedding 调用失败：${response.status} ${response.statusText}${
+        errorBody ? ` - ${errorBody.slice(0, 300)}` : ""
+      }`,
+    );
+  }
+
+  const parsed = await response.json();
+  if (!Array.isArray(parsed.data)) {
+    throw new Error("Embedding 响应格式无效：缺少 data 数组");
+  }
+
+  const sorted = [...parsed.data].sort(
+    (a: { index: number }, b: { index: number }) => a.index - b.index,
+  );
+  return sorted.map((item: { embedding: number[] }) => item.embedding);
+}
+
+function buildModelRequestBody({
+  modelName,
+  apiUrl,
+  messages,
+  params,
+  stream,
+}: {
+  modelName: string;
+  apiUrl: string;
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  params: Prisma.JsonValue | null;
+  stream: boolean;
+}) {
+  const parameterObject = isRecord(params) ? { ...params } : {};
+  const requestBody: Record<string, unknown> = {
+    model: modelName,
+    messages,
+    ...parameterObject,
+  };
+
+  if (typeof requestBody.temperature !== "number") {
+    requestBody.temperature = 0.7;
+  }
+
+  if (typeof parameterObject.topP === "number" && typeof requestBody.top_p !== "number") {
+    requestBody.top_p = parameterObject.topP;
+  }
+
+  delete requestBody.topP;
+
+  const isQwenCompatible = /qwen|dashscope|aliyun/i.test(`${modelName} ${apiUrl}`);
+  if (isQwenCompatible && typeof requestBody.enable_thinking !== "boolean" && !stream) {
+    requestBody.enable_thinking = false;
+  }
+
+  if (stream) {
+    requestBody.stream = true;
+  }
+
+  return requestBody;
 }
 
 function extractJsonPayload(content: string) {

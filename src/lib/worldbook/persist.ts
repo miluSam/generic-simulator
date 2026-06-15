@@ -1,5 +1,6 @@
 import prisma from "@/lib/prisma";
 import { createPermanentMemory } from "@/lib/memory/service";
+import { indexWorldFactsAsync } from "@/lib/vector/knowledge-service";
 import type { WorldbookCreationSeed } from "@/lib/worldbook/seed";
 
 export async function persistWorldbookSeed(projectId: number, seed: WorldbookCreationSeed) {
@@ -105,6 +106,9 @@ export async function persistWorldbookSeed(projectId: number, seed: WorldbookCre
     title: "主控角色身份",
     content: `${playableActor.name}${playableActor.role ? ` / ${playableActor.role}` : ""}：${playableActor.biography || "暂无背景"}`,
   });
+
+  // Fire-and-forget: 索引世界知识到向量数据库
+  indexWorldFactsAsync(projectId, seed);
 
   return {
     worldbook,

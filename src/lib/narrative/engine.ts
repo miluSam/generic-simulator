@@ -29,6 +29,8 @@ type AdvanceInput = {
   customInput?: string | null;
 };
 
+const BLOCKER_SUFFIX = "并确认下一步真正的阻力来自谁";
+
 export type NarrativeDraft = {
   prose: string;
   summary: string;
@@ -51,13 +53,14 @@ export type NarrativeDraft = {
 };
 
 export function buildOpeningNarrative(context: NarrativeContext): NarrativeDraft {
+  const normalizedTask = normalizeTaskText(context.currentTask);
   const prose = [
     `${context.playableActorName}${context.playableActorRole ? `以${context.playableActorRole}的身份` : ""}站在${context.currentScene}，`,
     `眼前展开的是${context.worldName}最真实的一角。`,
     `${context.worldSummary}`,
     context.playableActorBiography ? `对${context.playableActorName}来说，这一切并不抽象，${context.playableActorBiography}` : "",
     context.worldBackground ? `此刻的时代背景是${context.worldBackground}。` : "",
-    `当前最紧迫的事情，是${context.currentTask}。`,
+    `当前最紧迫的事情，是${normalizedTask}。`,
     context.worldTone ? `整个局面带着明显的${context.worldTone}气息，任何迟疑都可能让线索从指缝间滑走。` : "",
   ]
     .filter(Boolean)
@@ -65,11 +68,14 @@ export function buildOpeningNarrative(context: NarrativeContext): NarrativeDraft
 
   return {
     prose,
-    summary: `${context.playableActorName}在${context.currentScene}面对开场任务：${context.currentTask}`,
+    summary: `${context.playableActorName}在${context.currentScene}面对开场任务：${normalizedTask}`,
     currentScene: context.currentScene,
-    currentTask: context.currentTask,
+    currentTask: normalizedTask,
     currentTime: context.currentTime || "第一幕",
-    choiceSet: buildChoiceSet(context),
+    choiceSet: buildChoiceSet({
+      ...context,
+      currentTask: normalizedTask,
+    }),
     stateDelta: {
       sceneChanged: false,
       taskChanged: false,
@@ -88,12 +94,22 @@ export function buildOpeningNarrative(context: NarrativeContext): NarrativeDraft
 export function buildAdvancedNarrative(context: NarrativeContext, input: AdvanceInput): NarrativeDraft {
   const actionText = (input.selectedChoice || input.customInput || "继续推进").trim();
   const normalized = actionText.toLowerCase();
+  const stableCurrentTask = normalizeTaskText(context.currentTask);
   const sceneChanged = normalized.includes("前往") || normalized.includes("去") || normalized.includes("转移");
   const nextScene = pickNextScene(context, actionText, sceneChanged);
   const taskChanged = normalized.includes("调查") || normalized.includes("追查") || normalized.includes("谈判") || normalized.includes("说服") || normalized.includes("潜入");
-  const nextTask = pickNextTask(context, actionText, taskChanged);
+  const nextTask = pickNextTask(stableCurrentTask, actionText, taskChanged);
   const currentTime = advanceTimeLabel(context.currentTime);
-  const consequence = describeConsequence(context, input, nextScene, nextTask, sceneChanged);
+  const consequence = describeConsequence(
+    {
+      ...context,
+      currentTask: stableCurrentTask,
+    },
+    input,
+    nextScene,
+    nextTask,
+    sceneChanged,
+  );
 
   const prose = [
     `${context.playableActorName}${input.mode === "CHOICE" ? "做出了决定" : "主动开口试探局势"}：${actionText}。`,
@@ -132,23 +148,24 @@ export function buildAdvancedNarrative(context: NarrativeContext, input: Advance
 function buildChoiceSet(context: NarrativeContext): ChoiceOption[] {
   const ally = context.factions[0] || "潜在线人";
   const adjacentScene = context.regions.find((region) => region !== context.currentScene) || context.currentScene;
+  const conciseTask = buildChoiceTaskLabel(context.currentTask);
 
   return [
     {
       id: "observe",
-      label: `留在${context.currentScene}继续观察，拆解“${context.currentTask}”里的关键线索`,
+      label: `留在${context.currentScene}继续观察，拆解“${conciseTask}”里的关键线索`,
       intent: "observe",
       difficulty: "低",
     },
     {
       id: "engage",
-      label: `主动接触${ally}相关人物，尝试为“${context.currentTask}”打开突破口`,
+      label: `主动接触${ally}相关人物，尝试为“${conciseTask}”打开突破口`,
       intent: "engage",
       difficulty: "中",
     },
     {
       id: "risk",
-      label: `前往${adjacentScene}冒险推进，以更激烈的方式逼近“${context.currentTask}”`,
+      label: `前往${adjacentScene}冒险推进，以更激烈的方式逼近“${conciseTask}”`,
       intent: "risk",
       difficulty: "高",
     },
@@ -168,24 +185,28 @@ function pickNextScene(context: NarrativeContext, actionText: string, sceneChang
   return context.regions.find((region) => region !== context.currentScene) || context.currentScene;
 }
 
-function pickNextTask(context: NarrativeContext, actionText: string, taskChanged: boolean) {
+function pickNextTask(currentTask: string, actionText: string, taskChanged: boolean) {
   if (!taskChanged) {
-    return `${context.currentTask}，并确认下一步真正的阻力来自谁`;
+    if (currentTask.includes(BLOCKER_SUFFIX)) {
+      return currentTask;
+    }
+
+    return `${trimTaskEnding(currentTask)}，${BLOCKER_SUFFIX}`;
   }
 
   if (actionText.includes("谈判") || actionText.includes("说服")) {
-    return `说服关键人物配合，并为“${context.currentTask}”换取时间`;
+    return `说服关键人物配合，并为“${currentTask}”换取时间`;
   }
 
   if (actionText.includes("调查") || actionText.includes("追查")) {
-    return `追查新暴露的线索，并验证它是否会改写“${context.currentTask}”`;
+    return `追查新暴露的线索，并验证它是否会改写“${currentTask}”`;
   }
 
   if (actionText.includes("潜入") || actionText.includes("冒险")) {
-    return `压着风险继续深入，争取直接撬开“${context.currentTask}”的核心真相`;
+    return `压着风险继续深入，争取直接撬开“${currentTask}”的核心真相`;
   }
 
-  return `${context.currentTask}，但现在需要先处理“${actionText}”带来的连锁反应`;
+  return `${currentTask}，但现在需要先处理“${actionText}”带来的连锁反应`;
 }
 
 function describeConsequence(
@@ -218,4 +239,25 @@ function advanceTimeLabel(currentTime?: string | null) {
   }
 
   return `${currentTime}之后`;
+}
+
+function normalizeTaskText(task: string) {
+  const normalized = trimTaskEnding(task);
+  const duplicatedSuffixPattern = new RegExp(`(?:，?${BLOCKER_SUFFIX})+$`);
+
+  if (duplicatedSuffixPattern.test(normalized)) {
+    const baseTask = normalized.replace(duplicatedSuffixPattern, "");
+    return `${trimTaskEnding(baseTask)}，${BLOCKER_SUFFIX}`;
+  }
+
+  return normalized;
+}
+
+function buildChoiceTaskLabel(task: string) {
+  const normalized = normalizeTaskText(task);
+  return normalized.length > 28 ? `${normalized.slice(0, 28)}...` : normalized;
+}
+
+function trimTaskEnding(task: string) {
+  return task.trim().replace(/[，。；、\s]+$/g, "");
 }

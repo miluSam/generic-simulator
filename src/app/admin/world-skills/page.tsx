@@ -4,6 +4,7 @@ import {
   generateWorldSkillModuleAction,
   publishWorldSkillModuleVersionAction,
 } from "@/app/actions/admin/world-skill-action";
+import { syncLocalSkillModelBindingsFromConfigService } from "@/lib/config-service-binding";
 import { isDatabaseConfigured } from "@/lib/database";
 import prisma from "@/lib/prisma";
 import { formatDateTime } from "@/lib/utils";
@@ -23,6 +24,10 @@ export default async function AdminWorldSkillsPage({
   const params = await searchParams;
   const selectedWorldbookVersionId = Number(readParam(params.worldbookVersionId));
   const selectedModuleId = Number(readParam(params.moduleId));
+
+  if (isDatabaseConfigured()) {
+    await syncLocalSkillModelBindingsFromConfigService();
+  }
 
   const [worldbookVersions, models] = isDatabaseConfigured()
     ? await Promise.all([

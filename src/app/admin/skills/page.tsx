@@ -7,6 +7,7 @@ import {
   seedRuntimeSkillDefaultsAction,
   updateSkillTemplateAction,
 } from "@/app/actions/admin/skill-action";
+import { syncLocalSkillModelBindingsFromConfigService } from "@/lib/config-service-binding";
 import { isDatabaseConfigured } from "@/lib/database";
 import prisma from "@/lib/prisma";
 import { formatDateTime } from "@/lib/utils";
@@ -20,6 +21,10 @@ function readParam(value: string | string[] | undefined) {
 export default async function AdminSkillsPage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams;
   const selectedTemplateId = Number(readParam(params.templateId));
+
+  if (isDatabaseConfigured()) {
+    await syncLocalSkillModelBindingsFromConfigService();
+  }
 
   const [templates, models, selectedTemplate] = isDatabaseConfigured()
     ? await Promise.all([

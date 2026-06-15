@@ -95,6 +95,10 @@ export async function compressMemoryIfNeeded(
     },
   });
 
+  // Fire-and-forget: embed the summary memory
+  const { embedMemoryEntryAsync } = await import("@/lib/vector/memory-service");
+  embedMemoryEntryAsync(summaryEntry);
+
   return summaryEntry;
 }
 
@@ -106,7 +110,7 @@ export async function createPermanentMemory(params: {
   content: string;
   nodeId?: number | null;
 }) {
-  return prisma.memoryEntry.create({
+  const created = await prisma.memoryEntry.create({
     data: {
       projectId: params.projectId,
       actorId: params.actorId ?? null,
@@ -122,9 +126,24 @@ export async function createPermanentMemory(params: {
       isCompressed: false,
     },
   });
+
+  // Fire-and-forget: embed the permanent memory
+  const { embedMemoryEntryAsync } = await import("@/lib/vector/memory-service");
+  embedMemoryEntryAsync(created);
+
+  return created;
 }
 
-export async function loadMemoryContext(projectId: number, actorId?: number | null) {
+export async function loadMemoryContext(
+  projectId: number,
+  actorId?: number | null,
+  options?: {
+    query?: string;
+    includeRecent?: boolean;
+    includeTask?: boolean;
+    includeLocation?: boolean;
+  },
+) {
   const memories = await prisma.memoryEntry.findMany({
     where: {
       projectId,
@@ -134,16 +153,54 @@ export async function loadMemoryContext(projectId: number, actorId?: number | nu
     take: 20,
   });
 
+  // 语义搜索增强
+  let semanticMemories: Awaited<ReturnType<typeof prisma.memoryEntry.findMany>> = [];
+  if (options?.query) {
+    try {
+      const { searchSimilarMemories } = await import("@/lib/vector/memory-service");
+      const results = await searchSimilarMemories(projectId, options.query, {
+        actorId: actorId ?? undefined,
+        limit: 10,
+      });
+      const semanticIds = results.map((r) => r.memoryId);
+      if (semanticIds.length > 0) {
+        semanticMemories = await prisma.memoryEntry.findMany({
+          where: { id: { in: semanticIds } },
+        });
+      }
+    } catch {
+      // 向量搜索不可用，静默使用传统结果
+    }
+  }
+
+  // 合并去重
+  const traditionalIds = new Set(memories.map((m) => m.id));
+  const merged = [
+    ...memories,
+    ...semanticMemories.filter((m) => !traditionalIds.has(m.id)),
+  ];
+
   return {
-    permanentMemories: memories
+    permanentMemories: merged
       .filter((entry) => entry.isPermanent || entry.type === "PERMANENT_MEMORY")
       .map((entry) => entry.content),
-    summaryMemories: memories
+    summaryMemories: merged
       .filter((entry) => entry.type === "SUMMARY_MEMORY")
       .map((entry) => entry.content),
     activeStoryState:
-      memories.find((entry) => entry.type === "STORY_STATE" && entry.memoryKey === "active-story-state")
+      merged.find((entry) => entry.type === "STORY_STATE" && entry.memoryKey === "active-story-state")
         ?.content ?? null,
+    recentContext: options?.includeRecent
+      ? merged
+          .filter((entry) => entry.type === "RECENT_CONTEXT" && !entry.isCompressed)
+          .map((entry) => entry.content)
+      : [],
+    activeTask: options?.includeTask
+      ? merged.find((entry) => entry.type === "TASK" && entry.memoryKey === "active-task")?.content ?? null
+      : null,
+    activeLocation: options?.includeLocation
+      ? merged.find((entry) => entry.type === "LOCATION" && entry.memoryKey === "active-location")?.content ?? null
+      : null,
   };
 }
 

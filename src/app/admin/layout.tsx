@@ -7,6 +7,7 @@ const navItems = [
   { href: "/admin/models", label: "模型中心" },
   { href: "/admin/skills", label: "平台元技能" },
   { href: "/admin/world-skills", label: "世界技能包" },
+  { href: "/admin/memories", label: "记忆中心" },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {

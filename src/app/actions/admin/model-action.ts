@@ -47,6 +47,7 @@ export async function saveModelAction(formData: FormData) {
     callMethod: toOptionalString(formData.get("callMethod")),
     modelVersion: toOptionalString(formData.get("modelVersion")),
     region: toOptionalString(formData.get("region")),
+    modelType: (toOptionalString(formData.get("modelType")) as "CHAT" | "EMBEDDING" | null) ?? "CHAT",
     isActive: toBoolean(formData.get("isActive")),
   };
 

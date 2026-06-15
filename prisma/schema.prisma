@@ -84,6 +84,11 @@ enum MemoryType {
   PERMANENT_MEMORY
 }
 
+enum ModelType {
+  CHAT
+  EMBEDDING
+}
+
 model User {
   id        Int                 @id @default(autoincrement())
   uuid      String              @unique @default(uuid())
@@ -108,6 +113,7 @@ model ModelConfig {
   callMethod      String?
   modelVersion    String?
   region          String?
+  modelType       ModelType       @default(CHAT)
   isActive        Boolean         @default(true)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt

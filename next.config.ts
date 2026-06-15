@@ -7,6 +7,7 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   output: "standalone",
   outputFileTracingRoot: process.cwd(),
+  serverExternalPackages: ["@lancedb/lancedb"],
 };
 
 export default nextConfig;

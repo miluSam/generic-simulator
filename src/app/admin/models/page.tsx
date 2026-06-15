@@ -74,6 +74,15 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
                   >
                     {model.isActive ? "启用" : "停用"}
                   </span>
+                  <span
+                    className={`rounded-full px-2 py-1 text-xs ${
+                      model.modelType === "EMBEDDING"
+                        ? "bg-blue-100 text-blue-700"
+                        : "bg-purple-100 text-purple-700"
+                    }`}
+                  >
+                    {model.modelType === "EMBEDDING" ? "Embedding" : "Chat"}
+                  </span>
                 </div>
                 <div className="mt-3 text-xs text-slate-500">
                   技能引用数：{model._count.skills} / 更新时间：{formatDateTime(model.updatedAt)}
@@ -129,6 +138,18 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
                 className="w-full rounded-md border border-slate-200 px-3 py-2"
                 placeholder="例如 qwen3-30b-a3b"
               />
+            </label>
+
+            <label className="space-y-2 text-sm">
+              <span className="font-medium text-slate-700">模型类型</span>
+              <select
+                name="modelType"
+                defaultValue={selectedModel?.modelType ?? "CHAT"}
+                className="w-full rounded-md border border-slate-200 px-3 py-2"
+              >
+                <option value="CHAT">对话模型 (Chat)</option>
+                <option value="EMBEDDING">嵌入模型 (Embedding)</option>
+              </select>
             </label>
 
             <label className="space-y-2 text-sm">
