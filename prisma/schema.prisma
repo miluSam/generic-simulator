@@ -14,7 +14,7 @@ enum ProjectStatus {
   ARCHIVED
 }
 
-enum PromptScope {
+enum SkillScope {
   WORLD_GENERATION
   NARRATIVE_PLANNING
   NARRATIVE_WRITING
@@ -24,21 +24,21 @@ enum PromptScope {
   SYSTEM
 }
 
-enum WorldPromptPackStatus {
+enum WorldSkillPackStatus {
   DRAFT
   PUBLISHED
   STALE
   FAILED
 }
 
-enum WorldPromptModuleStatus {
+enum WorldSkillModuleStatus {
   DRAFT
   PUBLISHED
   STALE
   FAILED
 }
 
-enum WorldPromptModuleKey {
+enum WorldSkillModuleKey {
   WORLD_CONTEXT_NORMALIZER
   DIALOGUE_INTENT_PARSER
   NARRATIVE_PLANNER
@@ -111,17 +111,17 @@ model ModelConfig {
   isActive        Boolean         @default(true)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
-  prompts         PromptTemplate[]
-  worldPromptModuleVersions WorldPromptModuleVersion[]
+  skills         SkillTemplate[]
+  worldSkillModuleVersions WorldSkillModuleVersion[]
 
   @@index([isActive])
 }
 
-model PromptTemplate {
+model SkillTemplate {
   id             Int             @id @default(autoincrement())
   key            String          @unique
   name           String
-  scope          PromptScope
+  scope          SkillScope
   description    String?
   category       String?
   activeVersion  Int?            @default(1)
@@ -129,13 +129,13 @@ model PromptTemplate {
   selectedModel  ModelConfig?    @relation(fields: [selectedModelId], references: [id])
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
-  versions       PromptVersion[]
+  versions       SkillVersion[]
 }
 
-model PromptVersion {
+model SkillVersion {
   id             Int            @id @default(autoincrement())
   templateId     Int
-  template       PromptTemplate @relation(fields: [templateId], references: [id])
+  template       SkillTemplate @relation(fields: [templateId], references: [id])
   version        Int
   systemPrompt   String?
   userPrompt     String
@@ -214,7 +214,7 @@ model WorldbookVersion {
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
   publishedForWorldbooks Worldbook[] @relation("PublishedWorldbookVersion")
-  promptPacks    WorldPromptPack[]
+  skillPacks     WorldSkillPack[]
   states         SimulationState[]
   narrativeNodes NarrativeNode[]
   llmCallLogs    LlmCallLog[]
@@ -223,40 +223,40 @@ model WorldbookVersion {
   @@index([worldbookId, isPublished])
 }
 
-model WorldPromptPack {
+model WorldSkillPack {
   id                        Int                    @id @default(autoincrement())
   worldbookVersionId        Int
   worldbookVersion          WorldbookVersion       @relation(fields: [worldbookVersionId], references: [id])
-  status                    WorldPromptPackStatus  @default(DRAFT)
+  status                    WorldSkillPackStatus  @default(DRAFT)
   generatedFromBlueprintKey String?
   generatedFromBlueprintVersion Int?
   createdAt                 DateTime               @default(now())
   updatedAt                 DateTime               @updatedAt
-  modules                   WorldPromptModule[]
+  modules                   WorldSkillModule[]
   llmCallLogs               LlmCallLog[]
 
   @@index([worldbookVersionId, status])
 }
 
-model WorldPromptModule {
+model WorldSkillModule {
   id            Int                    @id @default(autoincrement())
   packId         Int
-  pack           WorldPromptPack       @relation(fields: [packId], references: [id])
-  moduleKey      WorldPromptModuleKey
-  status         WorldPromptModuleStatus @default(DRAFT)
+  pack           WorldSkillPack       @relation(fields: [packId], references: [id])
+  moduleKey      WorldSkillModuleKey
+  status         WorldSkillModuleStatus @default(DRAFT)
   activeVersion  Int?
   createdAt      DateTime              @default(now())
   updatedAt      DateTime              @updatedAt
-  versions       WorldPromptModuleVersion[]
+  versions       WorldSkillModuleVersion[]
 
   @@unique([packId, moduleKey])
   @@index([packId, status])
 }
 
-model WorldPromptModuleVersion {
+model WorldSkillModuleVersion {
   id                          Int                 @id @default(autoincrement())
   moduleId                    Int
-  module                      WorldPromptModule   @relation(fields: [moduleId], references: [id])
+  module                      WorldSkillModule   @relation(fields: [moduleId], references: [id])
   version                     Int
   systemPrompt                String?
   userPrompt                  String
@@ -265,8 +265,8 @@ model WorldPromptModuleVersion {
   outputSchema                Json?
   selectedModelId             Int?
   selectedModel               ModelConfig?        @relation(fields: [selectedModelId], references: [id])
-  generatedFromMetaPromptKey  String?
-  generatedFromMetaPromptVersion Int?
+  generatedFromMetaSkillKey  String?
+  generatedFromMetaSkillVersion Int?
   generationError             String?
   isPublished                 Boolean             @default(false)
   createdAt                   DateTime            @default(now())
@@ -380,16 +380,16 @@ model LlmCallLog {
   id              Int       @id @default(autoincrement())
   projectId       Int?
   worldbookVersionId Int?
-  worldPromptPackId Int?
-  worldPromptModuleKey WorldPromptModuleKey?
-  worldPromptModuleVersionId Int?
-  generatedFromMetaPromptKey String?
-  generatedFromMetaPromptVersion Int?
-  promptKey       String?
-  promptVersion   Int?
+  worldSkillPackId Int?
+  worldSkillModuleKey WorldSkillModuleKey?
+  worldSkillModuleVersionId Int?
+  generatedFromMetaSkillKey String?
+  generatedFromMetaSkillVersion Int?
+  skillKey       String?
+  skillVersion   Int?
   modelName       String
   providerName    String?
-  prompt          String
+  skill           String
   response        String?
   inputTokens     Int?
   outputTokens    Int?
@@ -400,9 +400,9 @@ model LlmCallLog {
   createdAt       DateTime  @default(now())
   project         SimulationProject? @relation(fields: [projectId], references: [id])
   worldbookVersion WorldbookVersion? @relation(fields: [worldbookVersionId], references: [id])
-  worldPromptPack  WorldPromptPack? @relation(fields: [worldPromptPackId], references: [id])
-  worldPromptModuleVersion WorldPromptModuleVersion? @relation(fields: [worldPromptModuleVersionId], references: [id])
+  worldSkillPack  WorldSkillPack? @relation(fields: [worldSkillPackId], references: [id])
+  worldSkillModuleVersion WorldSkillModuleVersion? @relation(fields: [worldSkillModuleVersionId], references: [id])
 
   @@index([projectId, createdAt])
-  @@index([promptKey, promptVersion])
+  @@index([skillKey, skillVersion])
 }

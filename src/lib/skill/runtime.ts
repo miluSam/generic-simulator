@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import type { ModelConfig, Prisma } from "@/generated/prisma";
 import prisma from "@/lib/prisma";
-import { findPlatformPromptDefault, platformPromptDefaults } from "@/lib/prompt/defaults";
+import { findPlatformSkillDefault, platformSkillDefaults } from "@/lib/skill/defaults";
 import { safeDecrypt } from "@/lib/crypto";
 
 const openAiChatResponseSchema = z.object({
@@ -23,23 +23,23 @@ const openAiChatResponseSchema = z.object({
     .optional(),
 });
 
-export type PromptResolutionSource = "database" | "default" | "world-runtime";
+export type SkillResolutionSource = "database" | "default" | "world-runtime";
 
-export type PlatformPromptResolution = {
-  promptKey: string;
-  promptVersion: number;
+export type PlatformSkillResolution = {
+  skillKey: string;
+  skillVersion: number;
   systemPrompt: string;
   userPrompt: string;
   params: Prisma.JsonValue | null;
   selectedModel: ModelConfig | null;
-  source: PromptResolutionSource;
+  source: SkillResolutionSource;
 };
 
-export type PromptExecutionResult<T> = {
+export type SkillExecutionResult<T> = {
   data: T;
   rawContent: string;
-  promptKey: string;
-  promptVersion: number;
+  skillKey: string;
+  skillVersion: number;
   renderedSystemPrompt: string;
   renderedUserPrompt: string;
   modelName: string;
@@ -50,34 +50,39 @@ export type PromptExecutionResult<T> = {
   outputTokens: number | null;
   errorType: string | null;
   errorMessage: string | null;
-  source: PromptResolutionSource;
+  source: SkillResolutionSource;
 };
 
-export async function executeStructuredPrompt<T>({
-  promptKey,
+export async function executeStructuredSkill<T>({
+  skillKey,
   variables,
   schema,
   fallback,
   resolvedOverride,
 }: {
-  promptKey: string;
+  skillKey: string;
   variables: Record<string, unknown>;
   schema: z.ZodType<T>;
   fallback: () => T;
-  resolvedOverride?: PlatformPromptResolution;
-}): Promise<PromptExecutionResult<T>> {
-  const resolved = resolvedOverride ?? (await resolvePlatformPrompt(promptKey));
-  const renderedSystemPrompt = renderPromptTemplate(resolved.systemPrompt, variables);
-  const renderedUserPrompt = renderPromptTemplate(resolved.userPrompt, variables);
+  resolvedOverride?: PlatformSkillResolution;
+}): Promise<SkillExecutionResult<T>> {
+  const resolved = resolvedOverride ?? (await resolvePlatformSkill(skillKey));
+  const renderedSystemPrompt = renderSkillTemplate(resolved.systemPrompt, variables);
+  const renderedUserPrompt = renderSkillTemplate(resolved.userPrompt, variables);
   const startedAt = performance.now();
 
-  if (!resolved.selectedModel || !resolved.selectedModel.isActive || !resolved.selectedModel.apiUrl || !safeDecrypt(resolved.selectedModel.apiKey)) {
+  if (
+    !resolved.selectedModel ||
+    !resolved.selectedModel.isActive ||
+    !resolved.selectedModel.apiUrl ||
+    !safeDecrypt(resolved.selectedModel.apiKey)
+  ) {
     const fallbackData = fallback();
     return {
       data: fallbackData,
       rawContent: JSON.stringify(fallbackData),
-      promptKey: resolved.promptKey,
-      promptVersion: resolved.promptVersion,
+      skillKey: resolved.skillKey,
+      skillVersion: resolved.skillVersion,
       renderedSystemPrompt,
       renderedUserPrompt,
       modelName: resolved.selectedModel?.name || "fallback-rule-engine",
@@ -104,8 +109,8 @@ export async function executeStructuredPrompt<T>({
     return {
       data: parsed,
       rawContent: modelResponse.content,
-      promptKey: resolved.promptKey,
-      promptVersion: resolved.promptVersion,
+      skillKey: resolved.skillKey,
+      skillVersion: resolved.skillVersion,
       renderedSystemPrompt,
       renderedUserPrompt,
       modelName: resolved.selectedModel.name,
@@ -123,8 +128,8 @@ export async function executeStructuredPrompt<T>({
     return {
       data: fallbackData,
       rawContent: JSON.stringify(fallbackData),
-      promptKey: resolved.promptKey,
-      promptVersion: resolved.promptVersion,
+      skillKey: resolved.skillKey,
+      skillVersion: resolved.skillVersion,
       renderedSystemPrompt,
       renderedUserPrompt,
       modelName: resolved.selectedModel.name,
@@ -133,16 +138,16 @@ export async function executeStructuredPrompt<T>({
       latencyMs: Math.round(performance.now() - startedAt),
       inputTokens: null,
       outputTokens: null,
-      errorType: error instanceof Error ? error.name : "PromptExecutionError",
+      errorType: error instanceof Error ? error.name : "SkillExecutionError",
       errorMessage: error instanceof Error ? error.message : String(error),
       source: resolved.source,
     };
   }
 }
 
-export async function ensurePlatformPromptDefaults() {
-  for (const definition of platformPromptDefaults) {
-    const existing = await prisma.promptTemplate.findUnique({
+export async function ensurePlatformSkillDefaults() {
+  for (const definition of platformSkillDefaults) {
+    const existing = await prisma.skillTemplate.findUnique({
       where: { key: definition.key },
       include: {
         versions: {
@@ -153,7 +158,7 @@ export async function ensurePlatformPromptDefaults() {
     });
 
     if (!existing) {
-      const created = await prisma.promptTemplate.create({
+      const created = await prisma.skillTemplate.create({
         data: {
           key: definition.key,
           name: definition.name,
@@ -163,7 +168,7 @@ export async function ensurePlatformPromptDefaults() {
         },
       });
 
-      await prisma.promptVersion.create({
+      await prisma.skillVersion.create({
         data: {
           templateId: created.id,
           version: definition.version,
@@ -183,7 +188,7 @@ export async function ensurePlatformPromptDefaults() {
     }
 
     if (existing.versions.length === 0) {
-      await prisma.promptVersion.create({
+      await prisma.skillVersion.create({
         data: {
           templateId: existing.id,
           version: definition.version,
@@ -200,7 +205,7 @@ export async function ensurePlatformPromptDefaults() {
         },
       });
 
-      await prisma.promptTemplate.update({
+      await prisma.skillTemplate.update({
         where: { id: existing.id },
         data: {
           activeVersion: definition.version,
@@ -210,9 +215,9 @@ export async function ensurePlatformPromptDefaults() {
   }
 }
 
-export async function resolvePlatformPrompt(promptKey: string): Promise<PlatformPromptResolution> {
-  const template = await prisma.promptTemplate.findUnique({
-    where: { key: promptKey },
+export async function resolvePlatformSkill(skillKey: string): Promise<PlatformSkillResolution> {
+  const template = await prisma.skillTemplate.findUnique({
+    where: { key: skillKey },
     include: {
       selectedModel: true,
       versions: {
@@ -226,8 +231,8 @@ export async function resolvePlatformPrompt(promptKey: string): Promise<Platform
   if (template && template.versions[0]) {
     const version = template.versions[0];
     return {
-      promptKey,
-      promptVersion: version.version,
+      skillKey,
+      skillVersion: version.version,
       systemPrompt: version.systemPrompt || "",
       userPrompt: version.userPrompt,
       params: version.params,
@@ -236,14 +241,14 @@ export async function resolvePlatformPrompt(promptKey: string): Promise<Platform
     };
   }
 
-  const fallback = findPlatformPromptDefault(promptKey);
+  const fallback = findPlatformSkillDefault(skillKey);
   if (!fallback) {
-    throw new Error(`未找到平台 Prompt：${promptKey}`);
+    throw new Error(`未找到平台技能：${skillKey}`);
   }
 
   return {
-    promptKey: fallback.key,
-    promptVersion: fallback.version,
+    skillKey: fallback.key,
+    skillVersion: fallback.version,
     systemPrompt: fallback.systemPrompt,
     userPrompt: fallback.userPrompt,
     params: (fallback.params as Prisma.JsonValue | undefined) ?? null,
@@ -252,8 +257,10 @@ export async function resolvePlatformPrompt(promptKey: string): Promise<Platform
   };
 }
 
-export function renderPromptTemplate(template: string, variables: Record<string, unknown>) {
-  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => formatVariable(variables[key]));
+export function renderSkillTemplate(template: string, variables: Record<string, unknown>) {
+  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) =>
+    formatVariable(variables[key]),
+  );
 }
 
 async function callOpenAiCompatibleModel({
@@ -281,7 +288,8 @@ async function callOpenAiCompatibleModel({
         ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
         { role: "user", content: userPrompt },
       ],
-      temperature: typeof parameterObject.temperature === "number" ? parameterObject.temperature : 0.7,
+      temperature:
+        typeof parameterObject.temperature === "number" ? parameterObject.temperature : 0.7,
       top_p: typeof parameterObject.topP === "number" ? parameterObject.topP : undefined,
       response_format: { type: "json_object" },
     }),
@@ -298,15 +306,6 @@ async function callOpenAiCompatibleModel({
   };
 }
 
-/**
- * 流式调用 OpenAI 兼容模型
- *
- * 与 callOpenAiCompatibleModel 使用相同的端点和认证逻辑，
- * 但请求体包含 stream: true，返回 ReadableStream 而非完整 JSON。
- *
- * 注意：流式模式下不支持 response_format: { type: "json_object" }，
- * 因此调用方需自行处理输出格式。
- */
 export async function callOpenAiCompatibleModelStreaming({
   model,
   messages,
@@ -328,17 +327,21 @@ export async function callOpenAiCompatibleModelStreaming({
     body: JSON.stringify({
       model: model.name,
       messages,
-      temperature: typeof parameterObject.temperature === "number" ? parameterObject.temperature : 0.7,
+      temperature:
+        typeof parameterObject.temperature === "number" ? parameterObject.temperature : 0.7,
       top_p: typeof parameterObject.topP === "number" ? parameterObject.topP : undefined,
       stream: true,
-      // 流式模式下不支持 response_format 和 structured output
       stream_options: { include_usage: true },
     }),
   });
 
   if (!response.ok) {
     const errorBody = await response.text().catch(() => "");
-    throw new Error(`模型流式调用失败：${response.status} ${response.statusText}${errorBody ? ` — ${errorBody.slice(0, 200)}` : ""}`);
+    throw new Error(
+      `模型流式调用失败：${response.status} ${response.statusText}${
+        errorBody ? ` - ${errorBody.slice(0, 200)}` : ""
+      }`,
+    );
   }
 
   if (!response.body) {
@@ -362,7 +365,8 @@ function extractJsonPayload(content: string) {
     return JSON.parse(trimmed);
   }
 
-  const codeBlock = trimmed.match(/```json\s*([\s\S]*?)```/i) || trimmed.match(/```([\s\S]*?)```/i);
+  const codeBlock =
+    trimmed.match(/```json\s*([\s\S]*?)```/i) || trimmed.match(/```([\s\S]*?)```/i);
   if (codeBlock?.[1]) {
     return JSON.parse(codeBlock[1].trim());
   }

@@ -1,20 +1,24 @@
 import { z } from "zod";
 import type {
   Prisma,
-  PromptTemplate,
-  WorldPromptModuleKey,
-  WorldPromptModuleVersion,
-  WorldPromptPack,
+  SkillTemplate,
+  WorldSkillModuleKey,
+  WorldSkillPack,
 } from "@/generated/prisma";
 import prisma from "@/lib/prisma";
 import {
-  buildWorldPromptFallbackDraft,
-  WORLD_PROMPT_META_KEY_MAP,
-  WORLD_PROMPT_MODULE_KEYS,
-} from "@/lib/world-prompt/defaults";
-import { ensurePlatformPromptDefaults, executeStructuredPrompt, renderPromptTemplate, resolvePlatformPrompt } from "@/lib/prompt/runtime";
+  buildWorldSkillFallbackDraft,
+  WORLD_SKILL_META_KEY_MAP,
+  WORLD_SKILL_MODULE_KEYS,
+} from "@/lib/world-skill/defaults";
+import {
+  ensurePlatformSkillDefaults,
+  executeStructuredSkill,
+  renderSkillTemplate,
+  resolvePlatformSkill,
+} from "@/lib/skill/runtime";
 
-const worldPromptModuleDraftSchema = z.object({
+const worldSkillModuleDraftSchema = z.object({
   description: z.string().min(1),
   systemPrompt: z.string().optional().nullable(),
   userPrompt: z.string().min(1),
@@ -23,37 +27,44 @@ const worldPromptModuleDraftSchema = z.object({
   outputSchema: z.unknown().optional(),
 });
 
-export type WorldRuntimePromptResolution = {
+export type WorldRuntimeSkillResolution = {
   worldbookVersionId: number;
-  worldPromptPackId: number;
-  worldPromptModuleKey: WorldPromptModuleKey;
-  worldPromptModuleVersionId: number;
-  promptVersion: number;
+  worldSkillPackId: number;
+  worldSkillModuleKey: WorldSkillModuleKey;
+  worldSkillModuleVersionId: number;
+  skillVersion: number;
   systemPrompt: string;
   userPrompt: string;
   params: Prisma.JsonValue | null;
   selectedModelId: number | null;
   selectedModel: Awaited<ReturnType<typeof prisma.modelConfig.findUnique>>;
-  generatedFromMetaPromptKey: string | null;
-  generatedFromMetaPromptVersion: number | null;
+  generatedFromMetaSkillKey: string | null;
+  generatedFromMetaSkillVersion: number | null;
 };
 
-export async function resolveWorldRuntimePrompt(worldbookVersionId: number, moduleKey: WorldPromptModuleKey) {
-  const published = await findPublishedWorldRuntimePrompt(worldbookVersionId, moduleKey);
+export async function resolveWorldRuntimeSkill(
+  worldbookVersionId: number,
+  moduleKey: WorldSkillModuleKey,
+) {
+  const published = await findPublishedWorldRuntimeSkill(worldbookVersionId, moduleKey);
   if (published) {
     return published;
   }
 
-  await generateWorldPromptModule(worldbookVersionId, moduleKey);
-  const resolved = await findPublishedWorldRuntimePrompt(worldbookVersionId, moduleKey);
+  await generateWorldSkillModule(worldbookVersionId, moduleKey);
+  const resolved = await findPublishedWorldRuntimeSkill(worldbookVersionId, moduleKey);
   if (!resolved) {
-    throw new Error(`世界运行 Prompt 解析失败：${moduleKey}`);
+    throw new Error(`世界运行技能解析失败：${moduleKey}`);
   }
   return resolved;
 }
 
-export async function generateWorldPromptModule(worldbookVersionId: number, moduleKey: WorldPromptModuleKey, force = false) {
-  await ensurePlatformPromptDefaults();
+export async function generateWorldSkillModule(
+  worldbookVersionId: number,
+  moduleKey: WorldSkillModuleKey,
+  force = false,
+) {
+  await ensurePlatformSkillDefaults();
 
   const worldbookVersion = await prisma.worldbookVersion.findUnique({
     where: { id: worldbookVersionId },
@@ -76,8 +87,8 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
   }
 
   const playableActor = worldbookVersion.worldbook.actors[0];
-  const pack = await ensureWorldPromptPack(worldbookVersionId);
-  const existingModule = await prisma.worldPromptModule.findUnique({
+  const pack = await ensureWorldSkillPack(worldbookVersionId);
+  const existingModule = await prisma.worldSkillModule.findUnique({
     where: {
       packId_moduleKey: {
         packId: pack.id,
@@ -96,10 +107,10 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
     return existingModule;
   }
 
-  const metaPromptKey = WORLD_PROMPT_META_KEY_MAP[moduleKey];
-  const blueprint = await buildWorldPromptBlueprint(worldbookVersionId);
-  const platformPrompt = await resolvePlatformPrompt(metaPromptKey);
-  const fallbackDraft = buildWorldPromptFallbackDraft(moduleKey, {
+  const metaSkillKey = WORLD_SKILL_META_KEY_MAP[moduleKey];
+  const blueprint = await buildWorldSkillBlueprint(worldbookVersionId);
+  const platformSkill = await resolvePlatformSkill(metaSkillKey);
+  const fallbackDraft = buildWorldSkillFallbackDraft(moduleKey, {
     worldName: worldbookVersion.name,
     genre: worldbookVersion.worldbook.project.genre,
     worldSummary: worldbookVersion.summary || "暂无世界摘要",
@@ -113,8 +124,8 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
 
   const moduleNotes = blueprint.moduleNotes ?? {};
 
-  const generated = await executeStructuredPrompt({
-    promptKey: metaPromptKey,
+  const generated = await executeStructuredSkill({
+    skillKey: metaSkillKey,
     variables: {
       moduleKey,
       worldName: worldbookVersion.name,
@@ -132,13 +143,13 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
       memoryPolicy: blueprint.memoryPolicy,
       moduleNote: moduleNotes[moduleKey] || null,
     },
-    schema: worldPromptModuleDraftSchema,
+    schema: worldSkillModuleDraftSchema,
     fallback: () => fallbackDraft,
   });
 
   const moduleRow =
     existingModule ??
-    (await prisma.worldPromptModule.create({
+    (await prisma.worldSkillModule.create({
       data: {
         packId: pack.id,
         moduleKey,
@@ -148,7 +159,7 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
 
   const nextVersion = (existingModule?.versions[0]?.version ?? 0) + 1;
 
-  const createdVersion = await prisma.worldPromptModuleVersion.create({
+  const createdVersion = await prisma.worldSkillModuleVersion.create({
     data: {
       moduleId: moduleRow.id,
       version: nextVersion,
@@ -157,16 +168,16 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
       inputParams: toNullableJson(generated.data.inputParams ?? fallbackDraft.inputParams),
       params: toNullableJson(generated.data.params ?? fallbackDraft.params),
       outputSchema: toNullableJson(generated.data.outputSchema ?? fallbackDraft.outputSchema),
-      selectedModelId: platformPrompt.selectedModel?.id ?? null,
-      generatedFromMetaPromptKey: metaPromptKey,
-      generatedFromMetaPromptVersion: platformPrompt.promptVersion,
+      selectedModelId: platformSkill.selectedModel?.id ?? null,
+      generatedFromMetaSkillKey: metaSkillKey,
+      generatedFromMetaSkillVersion: platformSkill.skillVersion,
       generationError: generated.usedFallback && generated.errorMessage ? generated.errorMessage : null,
       isPublished: true,
     },
   });
 
   await prisma.$transaction([
-    prisma.worldPromptModuleVersion.updateMany({
+    prisma.worldSkillModuleVersion.updateMany({
       where: {
         moduleId: moduleRow.id,
         NOT: { id: createdVersion.id },
@@ -175,14 +186,14 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
         isPublished: false,
       },
     }),
-    prisma.worldPromptModule.update({
+    prisma.worldSkillModule.update({
       where: { id: moduleRow.id },
       data: {
         status: generated.errorMessage ? "FAILED" : "PUBLISHED",
         activeVersion: createdVersion.version,
       },
     }),
-    prisma.worldPromptPack.update({
+    prisma.worldSkillPack.update({
       where: { id: pack.id },
       data: {
         status: "PUBLISHED",
@@ -194,26 +205,26 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
     data: {
       projectId: worldbookVersion.worldbook.projectId,
       worldbookVersionId,
-      worldPromptPackId: pack.id,
-      worldPromptModuleKey: moduleKey,
-      worldPromptModuleVersionId: createdVersion.id,
-      promptKey: generated.promptKey,
-      promptVersion: generated.promptVersion,
+      worldSkillPackId: pack.id,
+      worldSkillModuleKey: moduleKey,
+      worldSkillModuleVersionId: createdVersion.id,
+      skillKey: generated.skillKey,
+      skillVersion: generated.skillVersion,
       modelName: generated.modelName,
       providerName: generated.providerName,
-      prompt: `${generated.renderedSystemPrompt}\n\n${generated.renderedUserPrompt}`,
+      skill: `${generated.renderedSystemPrompt}\n\n${generated.renderedUserPrompt}`,
       response: generated.rawContent,
       inputTokens: generated.inputTokens,
       outputTokens: generated.outputTokens,
       latencyMs: generated.latencyMs,
       errorType: generated.errorType,
       errorMessage: generated.errorMessage,
-      generatedFromMetaPromptKey: metaPromptKey,
-      generatedFromMetaPromptVersion: platformPrompt.promptVersion,
+      generatedFromMetaSkillKey: metaSkillKey,
+      generatedFromMetaSkillVersion: platformSkill.skillVersion,
     },
   });
 
-  return prisma.worldPromptModule.findUnique({
+  return prisma.worldSkillModule.findUnique({
     where: { id: moduleRow.id },
     include: {
       versions: {
@@ -223,7 +234,7 @@ export async function generateWorldPromptModule(worldbookVersionId: number, modu
   });
 }
 
-export async function executeWorldRuntimeStructuredPrompt<T>({
+export async function executeWorldRuntimeStructuredSkill<T>({
   worldbookVersionId,
   moduleKey,
   variables,
@@ -231,23 +242,23 @@ export async function executeWorldRuntimeStructuredPrompt<T>({
   fallback,
 }: {
   worldbookVersionId: number;
-  moduleKey: WorldPromptModuleKey;
+  moduleKey: WorldSkillModuleKey;
   variables: Record<string, unknown>;
   schema: z.ZodType<T>;
   fallback: () => T;
 }) {
-  const resolved = await resolveWorldRuntimePrompt(worldbookVersionId, moduleKey);
-  const renderedSystemPrompt = renderPromptTemplate(resolved.systemPrompt, variables);
-  const renderedUserPrompt = renderPromptTemplate(resolved.userPrompt, variables);
+  const resolved = await resolveWorldRuntimeSkill(worldbookVersionId, moduleKey);
+  const renderedSystemPrompt = renderSkillTemplate(resolved.systemPrompt, variables);
+  const renderedUserPrompt = renderSkillTemplate(resolved.userPrompt, variables);
 
-  const result = await executeStructuredPrompt({
-    promptKey: resolved.generatedFromMetaPromptKey || `world.module.${moduleKey.toLowerCase()}`,
+  const result = await executeStructuredSkill({
+    skillKey: resolved.generatedFromMetaSkillKey || `world.module.${moduleKey.toLowerCase()}`,
     variables,
     schema,
     fallback,
     resolvedOverride: {
-      promptKey: resolved.generatedFromMetaPromptKey || `world.module.${moduleKey.toLowerCase()}`,
-      promptVersion: resolved.generatedFromMetaPromptVersion ?? resolved.promptVersion,
+      skillKey: resolved.generatedFromMetaSkillKey || `world.module.${moduleKey.toLowerCase()}`,
+      skillVersion: resolved.generatedFromMetaSkillVersion ?? resolved.skillVersion,
       systemPrompt: resolved.systemPrompt,
       userPrompt: resolved.userPrompt,
       params: resolved.params,
@@ -261,16 +272,16 @@ export async function executeWorldRuntimeStructuredPrompt<T>({
     renderedSystemPrompt,
     renderedUserPrompt,
     worldbookVersionId: resolved.worldbookVersionId,
-    worldPromptPackId: resolved.worldPromptPackId,
-    worldPromptModuleKey: resolved.worldPromptModuleKey,
-    worldPromptModuleVersionId: resolved.worldPromptModuleVersionId,
-    generatedFromMetaPromptKey: resolved.generatedFromMetaPromptKey,
-    generatedFromMetaPromptVersion: resolved.generatedFromMetaPromptVersion,
+    worldSkillPackId: resolved.worldSkillPackId,
+    worldSkillModuleKey: resolved.worldSkillModuleKey,
+    worldSkillModuleVersionId: resolved.worldSkillModuleVersionId,
+    generatedFromMetaSkillKey: resolved.generatedFromMetaSkillKey,
+    generatedFromMetaSkillVersion: resolved.generatedFromMetaSkillVersion,
   };
 }
 
-export async function listWorldPromptPackMatrix(worldbookVersionId: number) {
-  const pack = await prisma.worldPromptPack.findFirst({
+export async function listWorldSkillPackMatrix(worldbookVersionId: number) {
+  const pack = await prisma.worldSkillPack.findFirst({
     where: {
       worldbookVersionId,
     },
@@ -293,12 +304,15 @@ export async function listWorldPromptPackMatrix(worldbookVersionId: number) {
 
   return {
     pack,
-    moduleKeys: WORLD_PROMPT_MODULE_KEYS,
+    moduleKeys: WORLD_SKILL_MODULE_KEYS,
   };
 }
 
-async function findPublishedWorldRuntimePrompt(worldbookVersionId: number, moduleKey: WorldPromptModuleKey) {
-  const module = await prisma.worldPromptModule.findFirst({
+async function findPublishedWorldRuntimeSkill(
+  worldbookVersionId: number,
+  moduleKey: WorldSkillModuleKey,
+) {
+  const module = await prisma.worldSkillModule.findFirst({
     where: {
       moduleKey,
       pack: {
@@ -327,22 +341,22 @@ async function findPublishedWorldRuntimePrompt(worldbookVersionId: number, modul
 
   return {
     worldbookVersionId,
-    worldPromptPackId: module.packId,
-    worldPromptModuleKey: module.moduleKey,
-    worldPromptModuleVersionId: version.id,
-    promptVersion: version.version,
+    worldSkillPackId: module.packId,
+    worldSkillModuleKey: module.moduleKey,
+    worldSkillModuleVersionId: version.id,
+    skillVersion: version.version,
     systemPrompt: version.systemPrompt || "",
     userPrompt: version.userPrompt,
     params: version.params,
     selectedModelId: version.selectedModelId ?? null,
     selectedModel: version.selectedModel,
-    generatedFromMetaPromptKey: version.generatedFromMetaPromptKey,
-    generatedFromMetaPromptVersion: version.generatedFromMetaPromptVersion,
-  } satisfies WorldRuntimePromptResolution;
+    generatedFromMetaSkillKey: version.generatedFromMetaSkillKey,
+    generatedFromMetaSkillVersion: version.generatedFromMetaSkillVersion,
+  } satisfies WorldRuntimeSkillResolution;
 }
 
-async function ensureWorldPromptPack(worldbookVersionId: number): Promise<WorldPromptPack> {
-  const existing = await prisma.worldPromptPack.findFirst({
+async function ensureWorldSkillPack(worldbookVersionId: number): Promise<WorldSkillPack> {
+  const existing = await prisma.worldSkillPack.findFirst({
     where: {
       worldbookVersionId,
       status: "PUBLISHED",
@@ -354,19 +368,19 @@ async function ensureWorldPromptPack(worldbookVersionId: number): Promise<WorldP
     return existing;
   }
 
-  const blueprintPrompt = await resolvePlatformPrompt("meta.world_prompt_blueprint");
+  const blueprintSkill = await resolvePlatformSkill("meta.world_skill_blueprint");
 
-  return prisma.worldPromptPack.create({
+  return prisma.worldSkillPack.create({
     data: {
       worldbookVersionId,
       status: "DRAFT",
-      generatedFromBlueprintKey: blueprintPrompt.promptKey,
-      generatedFromBlueprintVersion: blueprintPrompt.promptVersion,
+      generatedFromBlueprintKey: blueprintSkill.skillKey,
+      generatedFromBlueprintVersion: blueprintSkill.skillVersion,
     },
   });
 }
 
-async function buildWorldPromptBlueprint(worldbookVersionId: number) {
+async function buildWorldSkillBlueprint(worldbookVersionId: number) {
   const worldbookVersion = await prisma.worldbookVersion.findUnique({
     where: { id: worldbookVersionId },
     include: {
@@ -396,8 +410,8 @@ async function buildWorldPromptBlueprint(worldbookVersionId: number) {
     moduleNotes: z.record(z.string(), z.string()).default({}),
   });
 
-  const result = await executeStructuredPrompt({
-    promptKey: "meta.world_prompt_blueprint",
+  const result = await executeStructuredSkill({
+    skillKey: "meta.world_skill_blueprint",
     variables: {
       worldName: worldbookVersion.name,
       genre: worldbookVersion.worldbook.project.genre,
@@ -410,15 +424,18 @@ async function buildWorldPromptBlueprint(worldbookVersionId: number) {
             biography: playableActor.biography,
           }
         : null,
-      moduleKeys: WORLD_PROMPT_MODULE_KEYS,
+      moduleKeys: WORLD_SKILL_MODULE_KEYS,
     },
     schema: blueprintSchema,
     fallback: () => ({
-      packSummary: `${worldbookVersion.name} 的世界运行 Prompt 包`,
-      styleGuide: "保持连续小说 prose、紧贴当前任务、避免结构化小节标题。",
-      memoryPolicy: "优先永久记忆，再读摘要记忆，最后读取最近结构化状态与必要的短期上下文。",
+      packSummary: `${worldbookVersion.name} 的世界运行技能包`,
+      styleGuide: "保持连续小说 prose，紧贴当前任务，避免标题和列表化输出。",
+      memoryPolicy: "优先永久记忆，其次摘要记忆，最后读取必要的近期上下文。",
       moduleNotes: Object.fromEntries(
-        WORLD_PROMPT_MODULE_KEYS.map((key) => [key, `${key} 负责服务 ${worldbookVersion.name} 的该阶段运行。`]),
+        WORLD_SKILL_MODULE_KEYS.map((key) => [
+          key,
+          `${key} 负责服务 ${worldbookVersion.name} 的该阶段运行。`,
+        ]),
       ),
     }),
   });

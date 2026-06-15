@@ -1,25 +1,25 @@
 /**
  * 从 MySQL 迁移数据到 SQLite。
- * 使用 mysql2 直连 MySQL 读取，PrismaClient 写入 SQLite。
  */
 
 import mysql from "mysql2/promise";
 import { PrismaClient } from "../src/generated/prisma/index.js";
 
-const MYSQL_URL = process.env.MYSQL_SOURCE_URL || "mysql://root:123456@localhost:3306/generic_simulator";
+const MYSQL_URL =
+  process.env.MYSQL_SOURCE_URL || "mysql://root:123456@localhost:3306/generic_simulator";
 const sqlite = new PrismaClient();
 
 const TABLES = [
   "User",
   "ModelConfig",
-  "PromptTemplate",
-  "PromptVersion",
+  "SkillTemplate",
+  "SkillVersion",
   "SimulationProject",
   "Worldbook",
   "WorldbookVersion",
-  "WorldPromptPack",
-  "WorldPromptModule",
-  "WorldPromptModuleVersion",
+  "WorldSkillPack",
+  "WorldSkillModule",
+  "WorldSkillModuleVersion",
   "Actor",
   "SimulationState",
   "NarrativeNode",
@@ -29,13 +29,13 @@ const TABLES = [
 ];
 
 function parseUrl(url) {
-  const u = new URL(url);
+  const parsed = new URL(url);
   return {
-    host: u.hostname,
-    port: u.port || "3306",
-    user: decodeURIComponent(u.username),
-    password: decodeURIComponent(u.password),
-    database: u.pathname.replace("/", ""),
+    host: parsed.hostname,
+    port: parsed.port || "3306",
+    user: decodeURIComponent(parsed.username),
+    password: decodeURIComponent(parsed.password),
+    database: parsed.pathname.replace("/", ""),
   };
 }
 
@@ -49,28 +49,31 @@ async function migrateTable(conn, name) {
   let count = 0;
   for (const row of rows) {
     const data = {};
-    for (const [key, val] of Object.entries(row)) {
-      if (val instanceof Date) {
-        data[key] = val.toISOString();
-      } else if (typeof val === "object" && val !== null) {
-        // JSON 列：MySQL driver 可能已解析，也可能还是字符串
-        data[key] = typeof val === "string" ? val : JSON.stringify(val);
-      } else if (typeof val === "bigint") {
-        data[key] = Number(val);
+    for (const [key, value] of Object.entries(row)) {
+      if (value instanceof Date) {
+        data[key] = value.toISOString();
+      } else if (typeof value === "object" && value !== null) {
+        data[key] = typeof value === "string" ? value : JSON.stringify(value);
+      } else if (typeof value === "bigint") {
+        data[key] = Number(value);
       } else {
-        data[key] = val;
+        data[key] = value;
       }
     }
 
     try {
       await sqlite.$queryRawUnsafe(
-        `INSERT OR IGNORE INTO "${name}" (${Object.keys(data).map(k => `"${k}"`).join(", ")}) VALUES (${Object.keys(data).map(() => "?").join(", ")})`,
+        `INSERT OR IGNORE INTO "${name}" (${Object.keys(data)
+          .map((key) => `"${key}"`)
+          .join(", ")}) VALUES (${Object.keys(data)
+          .map(() => "?")
+          .join(", ")})`,
         ...Object.values(data),
       );
       count++;
-    } catch (e) {
-      if (!e.message.includes("UNIQUE constraint")) {
-        console.error(`  ${name} 插入失败:`, e.message.split("\n")[0]);
+    } catch (error) {
+      if (!String(error.message).includes("UNIQUE constraint")) {
+        console.error(`  ${name} 插入失败:`, String(error.message).split("\n")[0]);
       }
     }
   }
@@ -80,21 +83,19 @@ async function migrateTable(conn, name) {
 }
 
 async function main() {
-  const cfg = parseUrl(MYSQL_URL);
-  console.log(`🔌 连接 MySQL: ${cfg.host}:${cfg.port}/${cfg.database}`);
+  const config = parseUrl(MYSQL_URL);
+  console.log(`连接 MySQL: ${config.host}:${config.port}/${config.database}`);
 
   const conn = await mysql.createConnection({
-    host: cfg.host,
-    port: Number(cfg.port),
-    user: cfg.user,
-    password: cfg.password,
-    database: cfg.database,
+    host: config.host,
+    port: Number(config.port),
+    user: config.user,
+    password: config.password,
+    database: config.database,
   });
 
-  console.log("🔍 读取 MySQL 数据...");
   let total = 0;
 
-  // 启用 SQLite WAL 模式加速写入
   await sqlite.$queryRawUnsafe("PRAGMA journal_mode=WAL");
   await sqlite.$queryRawUnsafe("PRAGMA synchronous=OFF");
 
@@ -103,12 +104,12 @@ async function main() {
   }
 
   await conn.end();
-  console.log(`\n🎉 迁移完成：共 ${total} 条记录写入 SQLite`);
+  console.log(`\n迁移完成：共 ${total} 条记录写入 SQLite`);
 }
 
 main()
-  .catch((e) => {
-    console.error("❌ 迁移失败:", e);
+  .catch((error) => {
+    console.error("迁移失败：", error);
     process.exit(1);
   })
   .finally(async () => {

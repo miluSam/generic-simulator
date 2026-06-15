@@ -2,23 +2,23 @@
 
 import { revalidatePath } from "next/cache";
 import prisma from "@/lib/prisma";
-import { generateWorldPromptModule } from "@/lib/world-prompt/service";
+import { generateWorldSkillModule } from "@/lib/world-skill/service";
 import { toInteger, toOptionalString } from "@/lib/utils";
 
-export async function generateWorldPromptModuleAction(formData: FormData) {
+export async function generateWorldSkillModuleAction(formData: FormData) {
   const worldbookVersionId = toInteger(formData.get("worldbookVersionId"));
   const moduleKey = String(formData.get("moduleKey") ?? "").trim();
   const force = String(formData.get("force") ?? "") === "true";
 
   if (!worldbookVersionId || !moduleKey) {
-    throw new Error("世界 Prompt 模块参数无效");
+    throw new Error("世界技能模块参数无效");
   }
 
-  await generateWorldPromptModule(worldbookVersionId, moduleKey as never, force);
-  revalidatePath("/admin/world-prompts");
+  await generateWorldSkillModule(worldbookVersionId, moduleKey as never, force);
+  revalidatePath("/admin/world-skills");
 }
 
-export async function publishWorldPromptModuleVersionAction(formData: FormData) {
+export async function publishWorldSkillModuleVersionAction(formData: FormData) {
   const moduleId = toInteger(formData.get("moduleId"));
   const versionId = toInteger(formData.get("versionId"));
 
@@ -26,7 +26,7 @@ export async function publishWorldPromptModuleVersionAction(formData: FormData) 
     throw new Error("模块版本参数无效");
   }
 
-  const version = await prisma.worldPromptModuleVersion.findUnique({
+  const version = await prisma.worldSkillModuleVersion.findUnique({
     where: { id: versionId },
   });
 
@@ -35,15 +35,15 @@ export async function publishWorldPromptModuleVersionAction(formData: FormData) 
   }
 
   await prisma.$transaction([
-    prisma.worldPromptModuleVersion.updateMany({
+    prisma.worldSkillModuleVersion.updateMany({
       where: { moduleId },
       data: { isPublished: false },
     }),
-    prisma.worldPromptModuleVersion.update({
+    prisma.worldSkillModuleVersion.update({
       where: { id: versionId },
       data: { isPublished: true },
     }),
-    prisma.worldPromptModule.update({
+    prisma.worldSkillModule.update({
       where: { id: moduleId },
       data: {
         status: "PUBLISHED",
@@ -52,10 +52,10 @@ export async function publishWorldPromptModuleVersionAction(formData: FormData) 
     }),
   ]);
 
-  revalidatePath("/admin/world-prompts");
+  revalidatePath("/admin/world-skills");
 }
 
-export async function createWorldPromptModuleVersionAction(formData: FormData) {
+export async function createWorldSkillModuleVersionAction(formData: FormData) {
   const moduleId = toInteger(formData.get("moduleId"));
   const selectedModelId = toInteger(formData.get("selectedModelId"));
   const systemPrompt = toOptionalString(formData.get("systemPrompt"));
@@ -69,7 +69,7 @@ export async function createWorldPromptModuleVersionAction(formData: FormData) {
     throw new Error("用户提示词不能为空");
   }
 
-  const moduleRow = await prisma.worldPromptModule.findUnique({
+  const moduleRow = await prisma.worldSkillModule.findUnique({
     where: { id: moduleId },
     include: {
       versions: {
@@ -86,7 +86,7 @@ export async function createWorldPromptModuleVersionAction(formData: FormData) {
   const nextVersion = (moduleRow.versions[0]?.version ?? 0) + 1;
   const baseVersion = moduleRow.versions[0];
 
-  await prisma.worldPromptModuleVersion.create({
+  await prisma.worldSkillModuleVersion.create({
     data: {
       moduleId,
       version: nextVersion,
@@ -96,21 +96,21 @@ export async function createWorldPromptModuleVersionAction(formData: FormData) {
       params: parseOptionalJsonField(formData.get("params"), "模型参数 JSON"),
       outputSchema: parseOptionalJsonField(formData.get("outputSchema"), "输出结构 JSON"),
       selectedModelId,
-      generatedFromMetaPromptKey: baseVersion?.generatedFromMetaPromptKey ?? null,
-      generatedFromMetaPromptVersion: baseVersion?.generatedFromMetaPromptVersion ?? null,
+      generatedFromMetaSkillKey: baseVersion?.generatedFromMetaSkillKey ?? null,
+      generatedFromMetaSkillVersion: baseVersion?.generatedFromMetaSkillVersion ?? null,
       isPublished: false,
       generationError: null,
     },
   });
 
-  await prisma.worldPromptModule.update({
+  await prisma.worldSkillModule.update({
     where: { id: moduleId },
     data: {
       status: "DRAFT",
     },
   });
 
-  revalidatePath("/admin/world-prompts");
+  revalidatePath("/admin/world-skills");
 }
 
 function parseOptionalJsonField(value: FormDataEntryValue | null, fieldLabel: string) {

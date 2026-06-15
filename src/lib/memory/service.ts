@@ -1,7 +1,7 @@
+import { z } from "zod";
 import type { Prisma } from "@/generated/prisma";
 import prisma from "@/lib/prisma";
-import { z } from "zod";
-import { executeWorldRuntimeStructuredPrompt } from "@/lib/world-prompt/service";
+import { executeWorldRuntimeStructuredSkill } from "@/lib/world-skill/service";
 
 const memoryCompressionResultSchema = z.object({
   summary: z.string().min(1),
@@ -31,7 +31,7 @@ export async function compressMemoryIfNeeded(
   }
 
   const entriesToCompress = recentEntries.slice(3);
-  const runtimeResult = await executeWorldRuntimeStructuredPrompt({
+  const runtimeResult = await executeWorldRuntimeStructuredSkill({
     worldbookVersionId,
     moduleKey: "MEMORY_COMPRESSOR",
     variables: {
@@ -76,22 +76,22 @@ export async function compressMemoryIfNeeded(
     data: {
       projectId,
       worldbookVersionId,
-      worldPromptPackId: runtimeResult.worldPromptPackId,
-      worldPromptModuleKey: runtimeResult.worldPromptModuleKey,
-      worldPromptModuleVersionId: runtimeResult.worldPromptModuleVersionId,
-      promptKey: runtimeResult.promptKey,
-      promptVersion: runtimeResult.promptVersion,
+      worldSkillPackId: runtimeResult.worldSkillPackId,
+      worldSkillModuleKey: runtimeResult.worldSkillModuleKey,
+      worldSkillModuleVersionId: runtimeResult.worldSkillModuleVersionId,
+      skillKey: runtimeResult.skillKey,
+      skillVersion: runtimeResult.skillVersion,
       modelName: runtimeResult.modelName,
       providerName: runtimeResult.providerName,
-      prompt: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
+      skill: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
       response: runtimeResult.rawContent,
       inputTokens: runtimeResult.inputTokens,
       outputTokens: runtimeResult.outputTokens,
       latencyMs: runtimeResult.latencyMs,
       errorType: runtimeResult.errorType,
       errorMessage: runtimeResult.errorMessage,
-      generatedFromMetaPromptKey: runtimeResult.generatedFromMetaPromptKey,
-      generatedFromMetaPromptVersion: runtimeResult.generatedFromMetaPromptVersion,
+      generatedFromMetaSkillKey: runtimeResult.generatedFromMetaSkillKey,
+      generatedFromMetaSkillVersion: runtimeResult.generatedFromMetaSkillVersion,
     },
   });
 
@@ -135,10 +135,15 @@ export async function loadMemoryContext(projectId: number, actorId?: number | nu
   });
 
   return {
-    permanentMemories: memories.filter((entry) => entry.isPermanent || entry.type === "PERMANENT_MEMORY").map((entry) => entry.content),
-    summaryMemories: memories.filter((entry) => entry.type === "SUMMARY_MEMORY").map((entry) => entry.content),
+    permanentMemories: memories
+      .filter((entry) => entry.isPermanent || entry.type === "PERMANENT_MEMORY")
+      .map((entry) => entry.content),
+    summaryMemories: memories
+      .filter((entry) => entry.type === "SUMMARY_MEMORY")
+      .map((entry) => entry.content),
     activeStoryState:
-      memories.find((entry) => entry.type === "STORY_STATE" && entry.memoryKey === "active-story-state")?.content ?? null,
+      memories.find((entry) => entry.type === "STORY_STATE" && entry.memoryKey === "active-story-state")
+        ?.content ?? null,
   };
 }
 

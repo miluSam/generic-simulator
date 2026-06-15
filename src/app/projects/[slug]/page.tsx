@@ -230,7 +230,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
               <div>
                 <h3 className="text-base font-semibold text-slate-900">对话生成世界观</h3>
                 <p className="mt-1 text-sm leading-6 text-slate-500">
-                  这里开始真正接 Prompt + 模型运行时。你给一段自然语言设定，它会生成标准模板后再落库。
+                  这里开始真正接技能 + 模型运行时。你给一段自然语言设定，它会生成标准模板后再落库。
                 </p>
               </div>
               <TextAreaField

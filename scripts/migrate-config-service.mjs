@@ -1,18 +1,13 @@
 /**
- * 从 config-service 数据库迁移 AIModel/AIConfig 数据到 generic-simulator。
+ * 从 config-service 数据库迁移 AIModel / AIConfig 到 generic-simulator。
  *
  * 使用方式：
  *   node scripts/migrate-config-service.mjs
- *
- * 前提：
- *   - config_service 和 generic_simulator 两个 MySQL 数据库均可访问
- *   - .env 中 ENCRYPTION_KEY 已设置
  */
 
 import { createCipheriv, randomBytes } from "node:crypto";
 import { PrismaClient } from "../src/generated/prisma/index.js";
 
-// ---- AES-256-GCM 加密（与 src/lib/crypto.ts 完全一致）----
 const ENCRYPTION_PREFIX = "enc:v1:";
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
@@ -32,55 +27,52 @@ function encrypt(text) {
   return `${ENCRYPTION_PREFIX}${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
 }
 
-// ---- 数据库连接 ----
-const SOURCE_DB = process.env.CONFIG_SERVICE_DATABASE_URL || "mysql://root:123456@localhost:3306/config_service";
-const TARGET_DB = process.env.DATABASE_URL || "mysql://root:123456@localhost:3306/generic_simulator";
+const SOURCE_DB =
+  process.env.CONFIG_SERVICE_DATABASE_URL || "mysql://root:123456@localhost:3306/config_service";
+const TARGET_DB =
+  process.env.DATABASE_URL || "mysql://root:123456@localhost:3306/generic_simulator";
 
 const sourcePrisma = new PrismaClient({ datasourceUrl: SOURCE_DB });
 const targetPrisma = new PrismaClient({ datasourceUrl: TARGET_DB });
 
-// ---- 主流程 ----
 async function main() {
-  console.log("🔍 读取 config_service 数据...");
+  console.log("读取 config_service 数据...");
 
-  const [aimodels, aiconfigs] = await Promise.all([
+  const [models, configs] = await Promise.all([
     sourcePrisma.$queryRaw`SELECT id, name, apiUrl, apiKey, isActive FROM aimodel ORDER BY id`,
     sourcePrisma.$queryRaw`SELECT id, name, modelId, systemPrompt, userPrompt, inputParams, params, streaming, thinking, outputStructure, description, category, isActive, version FROM aiconfig ORDER BY id`,
   ]);
 
-  console.log(`   AIModel: ${aimodels.length} 条`);
-  console.log(`   AIConfig: ${aiconfigs.length} 条`);
+  console.log(`AIModel: ${models.length}`);
+  console.log(`AIConfig: ${configs.length}`);
 
-  // ---- Step 1: 迁移 AIModel → ModelConfig ----
-  console.log("\n📦 迁移模型配置...");
-  const modelIdMap = new Map(); // old AIModel.id → new ModelConfig.id
+  console.log("\n迁移模型配置...");
+  const modelIdMap = new Map();
 
-  for (const m of aimodels) {
-    // 检查是否已存在同名模型
-    const existing = await targetPrisma.modelConfig.findUnique({ where: { name: m.name } });
+  for (const model of models) {
+    const existing = await targetPrisma.modelConfig.findUnique({ where: { name: model.name } });
     if (existing) {
-      console.log(`   ⏭ 跳过已存在: ${m.name}`);
-      modelIdMap.set(m.id, existing.id);
+      console.log(`跳过已存在模型：${model.name}`);
+      modelIdMap.set(model.id, existing.id);
       continue;
     }
 
     const created = await targetPrisma.modelConfig.create({
       data: {
-        name: m.name,
-        apiUrl: m.apiUrl || null,
-        apiKey: encrypt(String(m.apiKey || "")),
-        isActive: Boolean(m.isActive),
+        name: model.name,
+        apiUrl: model.apiUrl || null,
+        apiKey: encrypt(String(model.apiKey || "")),
+        isActive: Boolean(model.isActive),
       },
     });
-    console.log(`   ✅ ${m.name} → ModelConfig #${created.id}`);
-    modelIdMap.set(m.id, created.id);
+
+    console.log(`创建模型：${model.name} -> #${created.id}`);
+    modelIdMap.set(model.id, created.id);
   }
 
-  // ---- Step 2: 迁移 AIConfig → PromptTemplate + PromptVersion ----
-  console.log("\n📦 迁移 Prompt 配置...");
+  console.log("\n迁移技能模板...");
 
-  // PromptScope 枚举值
-  const PromptScope = {
+  const SkillScope = {
     WORLD_GENERATION: "WORLD_GENERATION",
     NARRATIVE_PLANNING: "NARRATIVE_PLANNING",
     NARRATIVE_WRITING: "NARRATIVE_WRITING",
@@ -90,76 +82,90 @@ async function main() {
     SYSTEM: "SYSTEM",
   };
 
-  // 根据 category/name 推断 scope
   function inferScope(config) {
     const name = (config.name || "").toLowerCase();
     const category = (config.category || "").toLowerCase();
-    if (name.includes("story") || name.includes("writer") || category.includes("story")) return PromptScope.NARRATIVE_WRITING;
-    if (name.includes("character") || category.includes("character")) return PromptScope.WORLD_GENERATION;
-    if (name.includes("check") || category.includes("check")) return PromptScope.SYSTEM;
-    if (name.includes("death") || category.includes("death")) return PromptScope.EVAL_JUDGE;
-    if (name.includes("summary") || name.includes("breakthrough")) return PromptScope.MEMORY_COMPRESSION;
-    return PromptScope.SYSTEM;
+    if (name.includes("story") || name.includes("writer") || category.includes("story")) {
+      return SkillScope.NARRATIVE_WRITING;
+    }
+    if (name.includes("character") || category.includes("character")) {
+      return SkillScope.WORLD_GENERATION;
+    }
+    if (name.includes("check") || category.includes("check")) {
+      return SkillScope.SYSTEM;
+    }
+    if (name.includes("death") || category.includes("death")) {
+      return SkillScope.EVAL_JUDGE;
+    }
+    if (name.includes("summary") || name.includes("breakthrough")) {
+      return SkillScope.MEMORY_COMPRESSION;
+    }
+    return SkillScope.SYSTEM;
   }
 
   let templateCount = 0;
   let versionCount = 0;
 
-  for (const c of aiconfigs) {
-    const templateKey = `migrated_${c.name}`.replace(/[^a-zA-Z0-9_]/g, "_").toLowerCase();
-    const newModelId = modelIdMap.get(c.modelId) || null;
+  for (const config of configs) {
+    const templateKey = `migrated_${config.name}`
+      .replace(/[^a-zA-Z0-9_]/g, "_")
+      .toLowerCase();
+    const newModelId = modelIdMap.get(config.modelId) || null;
 
-    // 解析 outputStructure JSON
     let outputSchema = undefined;
-    if (c.outputStructure) {
+    if (config.outputStructure) {
       try {
-        const parsed = typeof c.outputStructure === "string" ? JSON.parse(c.outputStructure) : c.outputStructure;
+        const parsed =
+          typeof config.outputStructure === "string"
+            ? JSON.parse(config.outputStructure)
+            : config.outputStructure;
         if (parsed && (typeof parsed === "object" ? Object.keys(parsed).length > 0 : true)) {
           outputSchema = parsed;
         }
-      } catch { /* ignore */ }
+      } catch {}
     }
 
-    // 检查是否已存在同 key 的模板
-    const existing = await targetPrisma.promptTemplate.findUnique({ where: { key: templateKey } });
+    const existing = await targetPrisma.skillTemplate.findUnique({ where: { key: templateKey } });
     if (existing) {
-      console.log(`   ⏭ 跳过已存在模板: ${c.name} (key=${templateKey})`);
+      console.log(`跳过已存在模板：${config.name} (key=${templateKey})`);
       continue;
     }
 
-    const template = await targetPrisma.promptTemplate.create({
+    const template = await targetPrisma.skillTemplate.create({
       data: {
         key: templateKey,
-        name: c.name,
-        scope: inferScope(c),
-        description: c.description || null,
-        category: c.category || null,
+        name: config.name,
+        scope: inferScope(config),
+        description: config.description || null,
+        category: config.category || null,
         selectedModelId: newModelId,
-        activeVersion: c.version || 1,
+        activeVersion: config.version || 1,
       },
     });
     templateCount++;
 
-    // 创建版本
-    await targetPrisma.promptVersion.create({
+    await targetPrisma.skillVersion.create({
       data: {
         templateId: template.id,
-        version: c.version || 1,
-        systemPrompt: c.systemPrompt || null,
-        userPrompt: c.userPrompt || "",
-        inputParams: safeJson(c.inputParams),
-        params: safeJson(c.params),
+        version: config.version || 1,
+        systemPrompt: config.systemPrompt || null,
+        userPrompt: config.userPrompt || "",
+        inputParams: safeJson(config.inputParams),
+        params: safeJson(config.params),
         outputSchema,
-        enableThinking: Boolean(c.thinking),
-        streaming: Boolean(c.streaming),
+        enableThinking: Boolean(config.thinking),
+        streaming: Boolean(config.streaming),
         isPublished: true,
       },
     });
     versionCount++;
-    console.log(`   ✅ ${c.name} → PromptTemplate #${template.id} v${c.version}`);
+
+    console.log(`创建技能模板：${config.name} -> SkillTemplate #${template.id} v${config.version}`);
   }
 
-  console.log(`\n🎉 迁移完成：${modelIdMap.size} 个模型，${templateCount} 个模板，${versionCount} 个版本`);
+  console.log(
+    `\n迁移完成：${modelIdMap.size} 个模型，${templateCount} 个技能模板，${versionCount} 个技能版本`,
+  );
 }
 
 function safeJson(value) {
@@ -172,8 +178,8 @@ function safeJson(value) {
 }
 
 main()
-  .catch((e) => {
-    console.error("❌ 迁移失败:", e);
+  .catch((error) => {
+    console.error("迁移失败：", error);
     process.exit(1);
   })
   .finally(async () => {

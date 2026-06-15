@@ -1,5 +1,5 @@
 import { WorldbookTemplateSchema, type WorldbookTemplate } from "@/lib/worldbook/template";
-import { executeStructuredPrompt } from "@/lib/prompt/runtime";
+import { executeStructuredSkill } from "@/lib/skill/runtime";
 
 const worldGenerationSchema = WorldbookTemplateSchema;
 
@@ -8,8 +8,8 @@ export async function generateWorldbookTemplateFromDialogue(input: {
   genre: string;
   brief: string;
 }) {
-  return executeStructuredPrompt({
-    promptKey: "world_generation_dialogue",
+  return executeStructuredSkill({
+    skillKey: "world_generation_dialogue",
     variables: input,
     schema: worldGenerationSchema,
     fallback: () => buildWorldbookDialogueFallback(input),
@@ -21,7 +21,11 @@ export function buildWorldbookDialogueFallback(input: {
   genre: string;
   brief: string;
 }): WorldbookTemplate {
-  const headline = input.brief.split(/[\n。！？]/).map((item) => item.trim()).find(Boolean) || `${input.genre}世界的开场冲突`;
+  const headline =
+    input.brief
+      .split(/[\n。！？]/)
+      .map((item) => item.trim())
+      .find(Boolean) || `${input.genre}世界的开场冲突`;
 
   return {
     meta: {
@@ -40,7 +44,7 @@ export function buildWorldbookDialogueFallback(input: {
       rules: [
         {
           key: "推进约束",
-          description: "每一轮行动都必须改变信息、关系或任务状态。",
+          description: "每一轮行动都必须推动信息、关系或任务状态发生变化。",
           priority: "high",
         },
       ],
@@ -57,8 +61,8 @@ export function buildWorldbookDialogueFallback(input: {
       {
         name: "关键对手",
         role: "阻力来源",
-        biography: "掌握主线冲突的另一端。",
-        relationshipHints: ["与主控角色存在明显利益冲突"],
+        biography: "掌握主线冲突另一端的重要线索。",
+        relationshipHints: ["与主控角色存在明确的利益冲突"],
         initialResources: [],
         tags: ["强势"],
       },

@@ -4,19 +4,23 @@
  * POST /api/chat/stream
  *
  * 接收聊天消息和上下文，通过 SSE 流式返回 AI 生成的叙事文本。
- * 这是整个聊天系统的唯一流式端点，游戏内聊天和世界创建聊天都通过此路由。
  */
 
 import { NextRequest } from "next/server";
-import { callOpenAiCompatibleModelStreaming } from "@/lib/prompt/runtime";
-import { resolveWorldRuntimePrompt, type WorldRuntimePromptResolution } from "@/lib/world-prompt/service";
 import { loadMemoryContext } from "@/lib/memory/service";
-import { renderPromptTemplate } from "@/lib/prompt/runtime";
-import { parseSSEStream, encodeSSE, type SSEEvent } from "@/lib/stream/sse";
-import { createFallbackStream } from "@/lib/stream/fallback";
+import { buildAdvancedNarrative, buildOpeningNarrative } from "@/lib/narrative/engine";
 import { safeDecrypt } from "@/lib/crypto";
 import prisma from "@/lib/prisma";
-import type { ModelConfig } from "@/generated/prisma";
+import {
+  callOpenAiCompatibleModelStreaming,
+  renderSkillTemplate,
+} from "@/lib/skill/runtime";
+import {
+  resolveWorldRuntimeSkill,
+  type WorldRuntimeSkillResolution,
+} from "@/lib/world-skill/service";
+import { createFallbackStream } from "@/lib/stream/fallback";
+import { encodeSSE, parseSSEStream, type SSEEvent } from "@/lib/stream/sse";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,29 +43,32 @@ export async function POST(request: NextRequest) {
       return errorResponse(400, "缺少必要参数：worldbookVersionId 和 messages");
     }
 
-    // 1. 解析世界运行时 Prompt
-    let resolvedPrompt: WorldRuntimePromptResolution;
+    let resolvedSkill: WorldRuntimeSkillResolution;
     try {
-      resolvedPrompt = await resolveWorldRuntimePrompt(worldbookVersionId, "NARRATIVE_WRITER");
+      resolvedSkill = await resolveWorldRuntimeSkill(worldbookVersionId, "NARRATIVE_WRITER");
     } catch {
-      return errorResponse(500, "无法解析世界运行时 Prompt，请先生成世界 Prompt 模块");
+      return errorResponse(500, "无法解析世界运行技能，请先生成世界技能模块");
     }
 
-    const selectedModel = resolvedPrompt.selectedModel;
-    if (!selectedModel || !selectedModel.isActive || !selectedModel.apiUrl || !safeDecrypt(selectedModel.apiKey)) {
-      // 模型不可用，返回 fallback 流
+    const selectedModel = resolvedSkill.selectedModel;
+    if (
+      !selectedModel ||
+      !selectedModel.isActive ||
+      !selectedModel.apiUrl ||
+      !safeDecrypt(selectedModel.apiKey)
+    ) {
       return createFallbackStreamResponse(context, messages);
     }
 
-    // 2. 加载记忆上下文（如果客户端未提供）
-    const memoryContext = providedMemoryContext ?? await loadMemoryContext(projectId).catch(() => ({
-      permanentMemories: [],
-      summaryMemories: [],
-      activeStoryState: null,
-    }));
+    const memoryContext =
+      providedMemoryContext ??
+      (await loadMemoryContext(projectId).catch(() => ({
+        permanentMemories: [],
+        summaryMemories: [],
+        activeStoryState: null,
+      })));
 
-    // 3. 渲染 system prompt 模板
-    const systemPrompt = renderPromptTemplate(resolvedPrompt.systemPrompt, {
+    const systemPrompt = renderSkillTemplate(resolvedSkill.systemPrompt, {
       ...context,
       permanentMemories: memoryContext.permanentMemories,
       summaryMemories: memoryContext.summaryMemories,
@@ -70,30 +77,28 @@ export async function POST(request: NextRequest) {
       styleGuide: styleGuide || "保持连续小说 prose，避免标题、列表和结构化字段。",
       previousProse: context.previousProse || "",
       mode: context.mode || "DIALOGUE",
-      actionText: context.actionText || (messages[messages.length - 1]?.role === "user" ? messages[messages.length - 1].content : "继续推进"),
+      actionText:
+        context.actionText ||
+        (messages[messages.length - 1]?.role === "user"
+          ? messages[messages.length - 1].content
+          : "继续推进"),
     });
 
-    // 4. 构建完整消息数组
     const fullMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
       { role: "system", content: systemPrompt },
-      ...messages.map((msg) => ({
-        role: msg.role as "user" | "assistant",
-        content: msg.content,
+      ...messages.map((message) => ({
+        role: message.role as "user" | "assistant",
+        content: message.content,
       })),
     ];
 
-    // 5. 调用流式模型
     const modelStream = await callOpenAiCompatibleModelStreaming({
       model: selectedModel,
       messages: fullMessages,
-      params: resolvedPrompt.params,
+      params: resolvedSkill.params,
     });
 
-    // 6. 解析 SSE 并编码为客户端格式
-    const eventStream = parseSSEStream(modelStream);
-    const outputStream = createClientSSEStream(eventStream);
-
-    return new Response(outputStream, {
+    return new Response(createClientSSEStream(parseSSEStream(modelStream)), {
       headers: {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -108,15 +113,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-/**
- * 创建 fallback 流式响应
- */
-async function createFallbackStreamResponse(
-  context: ChatStreamContext,
-  messages: ChatMessage[],
-) {
-  // 从 narrative engine 获取 fallback 文本
-  const { buildAdvancedNarrative, buildOpeningNarrative } = await import("@/lib/narrative/engine");
+async function createFallbackStreamResponse(context: ChatStreamContext, messages: ChatMessage[]) {
   const lastUserMessage = messages[messages.length - 1]?.content || "继续推进";
 
   const narrativeContext = {
@@ -144,9 +141,7 @@ async function createFallbackStreamResponse(
       })
     : buildOpeningNarrative(narrativeContext);
 
-  const fallbackStream = createFallbackStream(draft.prose);
-
-  return new Response(fallbackStream, {
+  return new Response(createFallbackStream(draft.prose), {
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
@@ -155,12 +150,7 @@ async function createFallbackStreamResponse(
   });
 }
 
-/**
- * 将异步 SSE 事件流转换为客户端可消费的 ReadableStream
- */
-function createClientSSEStream(
-  events: AsyncGenerator<SSEEvent>,
-): ReadableStream<Uint8Array> {
+function createClientSSEStream(events: AsyncGenerator<SSEEvent>): ReadableStream<Uint8Array> {
   return new ReadableStream({
     async pull(controller) {
       try {
@@ -176,9 +166,7 @@ function createClientSSEStream(
         controller.close();
       }
     },
-    cancel() {
-      // 取消时无需额外清理
-    },
+    cancel() {},
   });
 }
 
@@ -188,8 +176,6 @@ function errorResponse(status: number, message: string) {
     headers: { "Content-Type": "application/json" },
   });
 }
-
-// ----- 类型定义 -----
 
 type ChatMessage = {
   role: "user" | "assistant";

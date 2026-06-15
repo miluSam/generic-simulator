@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import prisma from "@/lib/prisma";
 import { compressMemoryIfNeeded } from "@/lib/memory/service";
-import type { Prisma, WorldPromptModuleKey } from "@/generated/prisma";
+import type { Prisma } from "@/generated/prisma";
 
 export type ChatPersistParams = {
   projectId: number;
@@ -149,11 +149,11 @@ export async function persistChatTurnAction(
     data: {
       projectId,
       worldbookVersionId,
-      promptKey: "chat.narrative",
-      promptVersion: 1,
+      skillKey: "chat.narrative",
+      skillVersion: 1,
       modelName: "chat-stream",
       providerName: "generic-simulator",
-      prompt: userMessage,
+      skill: userMessage,
       response: assistantResponse.slice(0, 500),
       inputTokens: null,
       outputTokens: null,

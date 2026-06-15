@@ -4,7 +4,7 @@ import { resolveMemoryCompressionPolicy } from "@/lib/memory/policy";
 import { buildCompressedMemoryFallback } from "@/lib/memory/service";
 import { buildWorldbookSeedFromBrief, buildWorldbookSeedFromTemplate } from "@/lib/worldbook/seed";
 import { buildAdvancedNarrative, buildOpeningNarrative } from "@/lib/narrative/engine";
-import { renderPromptTemplate } from "@/lib/prompt/runtime";
+import { renderSkillTemplate } from "@/lib/skill/runtime";
 import { buildWorldbookDialogueFallback } from "@/lib/worldbook/dialogue";
 
 describe("worldbook template", () => {
@@ -179,7 +179,7 @@ describe("worldbook template", () => {
   });
 
   it("提示词模板会正确插值", () => {
-    const rendered = renderPromptTemplate("你好，{{ name }}，当前任务是 {{ task }}。", {
+    const rendered = renderSkillTemplate("你好，{{ name }}，当前任务是 {{ task }}。", {
       name: "沈砚",
       task: "追查失踪账本",
     });

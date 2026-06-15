@@ -1,9 +1,9 @@
 import Link from "next/link";
+import { deleteModelAction, saveModelAction, toggleModelAction } from "@/app/actions/admin/model-action";
+import { maskSensitive } from "@/lib/crypto";
 import { isDatabaseConfigured } from "@/lib/database";
 import prisma from "@/lib/prisma";
 import { formatDateTime } from "@/lib/utils";
-import { maskSensitive, safeDecrypt } from "@/lib/crypto";
-import { deleteModelAction, saveModelAction, toggleModelAction } from "@/app/actions/admin/model-action";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
@@ -22,7 +22,7 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
           include: {
             _count: {
               select: {
-                prompts: true,
+                skills: true,
               },
             },
           },
@@ -40,11 +40,11 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
         <h1 className="text-2xl font-bold text-slate-900">模型中心</h1>
         <p className="mt-2 text-sm leading-6 text-slate-600">
-          这里先打通 Web 端第一版模型 CRUD。密钥已加密存储，后续补供应商连通性校验和灰度策略。
+          这里先打通 Web 端第一版模型 CRUD。密钥会加密存储，后续再补供应商连通性校验和灰度策略。
         </p>
         {!isDatabaseConfigured() ? (
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-800">
-            当前未配置 `DATABASE_URL`，本页以静态空状态展示，表单不会真正写入数据库。
+            当前未配置 `DATABASE_URL`，本页会以空状态展示，表单不会真正写入数据库。
           </div>
         ) : null}
       </section>
@@ -76,7 +76,7 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
                   </span>
                 </div>
                 <div className="mt-3 text-xs text-slate-500">
-                  Prompt 引用数：{model._count.prompts} / 更新时间：{formatDateTime(model.updatedAt)}
+                  技能引用数：{model._count.skills} / 更新时间：{formatDateTime(model.updatedAt)}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Link
@@ -155,7 +155,7 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
               <span className="font-medium text-slate-700">API Key</span>
               {selectedModel?.apiKey ? (
                 <span className="ml-2 inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-500">
-                  当前 Key: {maskSensitive(selectedModel.apiKey)}
+                  当前 Key：{maskSensitive(selectedModel.apiKey)}
                 </span>
               ) : null}
               <textarea
@@ -170,7 +170,7 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
               <span className="font-medium text-slate-700">Access Key ID</span>
               {selectedModel?.accessKeyId ? (
                 <span className="ml-2 inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-500">
-                  当前: {maskSensitive(selectedModel.accessKeyId)}
+                  当前：{maskSensitive(selectedModel.accessKeyId)}
                 </span>
               ) : null}
               <input
@@ -184,7 +184,7 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
               <span className="font-medium text-slate-700">Secret Access Key</span>
               {selectedModel?.secretAccessKey ? (
                 <span className="ml-2 inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-500">
-                  当前: {maskSensitive(selectedModel.secretAccessKey)}
+                  当前：{maskSensitive(selectedModel.secretAccessKey)}
                 </span>
               ) : null}
               <input
@@ -230,7 +230,7 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
               />
             </label>
 
-            <label className="flex items-center gap-3 text-sm text-slate-700 md:col-span-2">
+            <label className="md:col-span-2 flex items-center gap-3 text-sm text-slate-700">
               <input
                 type="checkbox"
                 name="isActive"
@@ -239,7 +239,7 @@ export default async function AdminModelsPage({ searchParams }: { searchParams: 
               保存后默认启用模型
             </label>
 
-            <div className="md:col-span-2 flex gap-3 pt-2">
+            <div className="flex gap-3 pt-2 md:col-span-2">
               <button
                 type="submit"
                 className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"

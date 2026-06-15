@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import prisma from "@/lib/prisma";
 import { toInteger, toOptionalString } from "@/lib/utils";
-import { ensurePlatformPromptDefaults } from "@/lib/prompt/runtime";
+import { ensurePlatformSkillDefaults } from "@/lib/skill/runtime";
 import { generateWorldbookTemplateFromDialogue } from "@/lib/worldbook/dialogue";
 import { persistWorldbookSeed } from "@/lib/worldbook/persist";
 import { parseWorldbookTemplate } from "@/lib/worldbook/template";
@@ -88,7 +88,7 @@ export async function generateWorldbookFromDialogueAction(formData: FormData) {
     throw new Error("项目不存在");
   }
 
-  await ensurePlatformPromptDefaults();
+  await ensurePlatformSkillDefaults();
   const runtimeResult = await generateWorldbookTemplateFromDialogue({
     projectName: project.name,
     genre: project.genre,
@@ -102,11 +102,11 @@ export async function generateWorldbookFromDialogueAction(formData: FormData) {
     data: {
       projectId: project.id,
       worldbookVersionId: persisted.worldbookVersion.id,
-      promptKey: runtimeResult.promptKey,
-      promptVersion: runtimeResult.promptVersion,
+      skillKey: runtimeResult.skillKey,
+      skillVersion: runtimeResult.skillVersion,
       modelName: runtimeResult.modelName,
       providerName: runtimeResult.providerName,
-      prompt: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
+      skill: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
       response: runtimeResult.rawContent,
       inputTokens: runtimeResult.inputTokens,
       outputTokens: runtimeResult.outputTokens,

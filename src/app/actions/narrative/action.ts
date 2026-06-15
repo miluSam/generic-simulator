@@ -3,13 +3,13 @@
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import type { Prisma, WorldPromptModuleKey } from "@/generated/prisma";
+import type { Prisma, WorldSkillModuleKey } from "@/generated/prisma";
 import prisma from "@/lib/prisma";
 import { buildAdvancedNarrative, buildOpeningNarrative } from "@/lib/narrative/engine";
 import { compressMemoryIfNeeded, loadMemoryContext } from "@/lib/memory/service";
-import { ensurePlatformPromptDefaults } from "@/lib/prompt/runtime";
+import { ensurePlatformSkillDefaults } from "@/lib/skill/runtime";
 import { toInteger, toOptionalString } from "@/lib/utils";
-import { executeWorldRuntimeStructuredPrompt } from "@/lib/world-prompt/service";
+import { executeWorldRuntimeStructuredSkill } from "@/lib/world-skill/service";
 
 const narrativeChoiceSchema = z.object({
   id: z.string(),
@@ -91,7 +91,7 @@ export async function startNarrativeAction(formData: FormData) {
     throw new Error("请先创建世界观、主控角色和初始状态，再开始剧情");
   }
 
-  await ensurePlatformPromptDefaults();
+  await ensurePlatformSkillDefaults();
   const context = buildNarrativeContext(project, worldbook, actor, state);
   const memoryContext = await loadMemoryContext(project.id, actor.id);
   const worldbookVersionId = state.worldbookVersionId ?? worldbook.publishedVersionId;
@@ -99,7 +99,7 @@ export async function startNarrativeAction(formData: FormData) {
     throw new Error("当前世界缺少已发布版本，无法开始剧情");
   }
 
-  const styleGuideResult = await executeWorldRuntimeStructuredPrompt({
+  const styleGuideResult = await executeWorldRuntimeStructuredSkill({
     worldbookVersionId,
     moduleKey: "STYLE_GUARD",
     variables: {
@@ -113,7 +113,7 @@ export async function startNarrativeAction(formData: FormData) {
     }),
   });
 
-  const runtimeResult = await executeWorldRuntimeStructuredPrompt({
+  const runtimeResult = await executeWorldRuntimeStructuredSkill({
     worldbookVersionId,
     moduleKey: "NARRATIVE_WRITER",
     variables: {
@@ -176,10 +176,10 @@ export async function startNarrativeAction(formData: FormData) {
     currentScene: openingMemory.currentScene,
     currentTask: openingMemory.currentTask,
     memorySummary: `${actor.name}正式进入剧情，目标是${draft.currentTask}`,
-    prompt: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
+    skill: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
     response: runtimeResult.rawContent,
     llmLog: runtimeResult,
-    worldPromptRefs: buildWorldPromptRefs(runtimeResult),
+    worldSkillRefs: buildWorldSkillRefs(runtimeResult),
     projectName: project.name,
     playableActorName: actor.name,
   });
@@ -251,7 +251,7 @@ export async function advanceNarrativeAction(formData: FormData) {
     throw new Error("缺少世界观、主控角色或状态，无法继续推进");
   }
 
-  await ensurePlatformPromptDefaults();
+  await ensurePlatformSkillDefaults();
   const actionText = selectedChoice || customInput || "继续推进";
   const context = buildNarrativeContext(project, worldbook, actor, latestState);
   const memoryContext = await loadMemoryContext(project.id, actor.id);
@@ -268,7 +268,7 @@ export async function advanceNarrativeAction(formData: FormData) {
     take: 5,
   });
 
-  const loopGuardResult = await executeWorldRuntimeStructuredPrompt({
+  const loopGuardResult = await executeWorldRuntimeStructuredSkill({
     worldbookVersionId,
     moduleKey: "LOOP_GUARD",
     variables: {
@@ -285,7 +285,7 @@ export async function advanceNarrativeAction(formData: FormData) {
     }),
   });
 
-  const styleGuideResult = await executeWorldRuntimeStructuredPrompt({
+  const styleGuideResult = await executeWorldRuntimeStructuredSkill({
     worldbookVersionId,
     moduleKey: "STYLE_GUARD",
     variables: {
@@ -304,7 +304,7 @@ export async function advanceNarrativeAction(formData: FormData) {
     selectedChoice,
     customInput,
   });
-  const runtimeResult = await executeWorldRuntimeStructuredPrompt({
+  const runtimeResult = await executeWorldRuntimeStructuredSkill({
     worldbookVersionId,
     moduleKey: "NARRATIVE_WRITER",
     variables: {
@@ -382,10 +382,10 @@ export async function advanceNarrativeAction(formData: FormData) {
       currentScene: advancedMemory.currentScene,
       currentTask: advancedMemory.currentTask,
       memorySummary: `${actor.name}推进到${draft.currentScene}，当前要处理：${draft.currentTask}`,
-      prompt: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
+      skill: `${runtimeResult.renderedSystemPrompt}\n\n${runtimeResult.renderedUserPrompt}`,
       response: runtimeResult.rawContent,
       llmLog: runtimeResult,
-      worldPromptRefs: buildWorldPromptRefs(runtimeResult),
+      worldSkillRefs: buildWorldSkillRefs(runtimeResult),
       projectName: project.name,
       playableActorName: actor.name,
     });
@@ -464,11 +464,11 @@ async function persistNarrativeArtifacts(input: {
   currentScene: string;
   currentTask: string;
   memorySummary: string;
-  prompt: string;
+  skill: string;
   response: string;
   llmLog: {
-    promptKey: string;
-    promptVersion: number;
+    skillKey: string;
+    skillVersion: number;
     modelName: string;
     providerName: string;
     inputTokens: number | null;
@@ -477,12 +477,12 @@ async function persistNarrativeArtifacts(input: {
     errorType: string | null;
     errorMessage: string | null;
   };
-  worldPromptRefs: {
-    worldPromptPackId: number | null;
-    worldPromptModuleKey: WorldPromptModuleKey | null;
-    worldPromptModuleVersionId: number | null;
-    generatedFromMetaPromptKey: string | null;
-    generatedFromMetaPromptVersion: number | null;
+  worldSkillRefs: {
+    worldSkillPackId: number | null;
+    worldSkillModuleKey: WorldSkillModuleKey | null;
+    worldSkillModuleVersionId: number | null;
+    generatedFromMetaSkillKey: string | null;
+    generatedFromMetaSkillVersion: number | null;
   };
   projectName: string;
   playableActorName: string;
@@ -574,22 +574,22 @@ async function persistNarrativeArtifacts(input: {
       data: {
         projectId: input.projectId,
         worldbookVersionId: input.worldbookVersionId,
-        worldPromptPackId: input.worldPromptRefs.worldPromptPackId,
-        worldPromptModuleKey: input.worldPromptRefs.worldPromptModuleKey,
-        worldPromptModuleVersionId: input.worldPromptRefs.worldPromptModuleVersionId,
-        promptKey: input.llmLog.promptKey,
-        promptVersion: input.llmLog.promptVersion,
+        worldSkillPackId: input.worldSkillRefs.worldSkillPackId,
+        worldSkillModuleKey: input.worldSkillRefs.worldSkillModuleKey,
+        worldSkillModuleVersionId: input.worldSkillRefs.worldSkillModuleVersionId,
+        skillKey: input.llmLog.skillKey,
+        skillVersion: input.llmLog.skillVersion,
         modelName: input.llmLog.modelName,
         providerName: input.llmLog.providerName,
-        prompt: input.prompt,
+        skill: input.skill,
         response: input.response,
         inputTokens: input.llmLog.inputTokens,
         outputTokens: input.llmLog.outputTokens,
         latencyMs: input.llmLog.latencyMs,
         errorType: input.llmLog.errorType,
         errorMessage: input.llmLog.errorMessage,
-        generatedFromMetaPromptKey: input.worldPromptRefs.generatedFromMetaPromptKey,
-        generatedFromMetaPromptVersion: input.worldPromptRefs.generatedFromMetaPromptVersion,
+        generatedFromMetaSkillKey: input.worldSkillRefs.generatedFromMetaSkillKey,
+        generatedFromMetaSkillVersion: input.worldSkillRefs.generatedFromMetaSkillVersion,
       },
     });
   });
@@ -667,15 +667,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function buildWorldPromptRefs(
-  runtimeResult: Awaited<ReturnType<typeof executeWorldRuntimeStructuredPrompt>>,
+function buildWorldSkillRefs(
+  runtimeResult: Awaited<ReturnType<typeof executeWorldRuntimeStructuredSkill>>,
 ) {
   return {
-    worldPromptPackId: runtimeResult.worldPromptPackId ?? null,
-    worldPromptModuleKey: runtimeResult.worldPromptModuleKey ?? null,
-    worldPromptModuleVersionId: runtimeResult.worldPromptModuleVersionId ?? null,
-    generatedFromMetaPromptKey: runtimeResult.generatedFromMetaPromptKey ?? null,
-    generatedFromMetaPromptVersion: runtimeResult.generatedFromMetaPromptVersion ?? null,
+    worldSkillPackId: runtimeResult.worldSkillPackId ?? null,
+    worldSkillModuleKey: runtimeResult.worldSkillModuleKey ?? null,
+    worldSkillModuleVersionId: runtimeResult.worldSkillModuleVersionId ?? null,
+    generatedFromMetaSkillKey: runtimeResult.generatedFromMetaSkillKey ?? null,
+    generatedFromMetaSkillVersion: runtimeResult.generatedFromMetaSkillVersion ?? null,
   };
 }
 

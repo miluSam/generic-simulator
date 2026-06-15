@@ -11,7 +11,7 @@ const capabilityList = [
   "模板导入 / 对话生成两种世界观创建方式",
   "选项模式 / 对话模式双推进链路",
   "结构化记忆、长期记忆与永久记忆",
-  "Prompt、日志、Eval、成本控制后台",
+  "技能、日志、Eval、成本控制后台",
 ];
 
 const milestoneList = [
@@ -191,7 +191,7 @@ export default async function HomePage() {
           ))}
           {projects.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-sm leading-6 text-slate-500 lg:col-span-2">
-              还没有任何模拟器项目。先创建一个项目，下一步就可以给它接入世界观、Prompt 和叙事节点。
+              还没有任何模拟器项目。先创建一个项目，下一步就可以给它接入世界观、技能和叙事节点。
             </div>
           ) : null}
         </div>
