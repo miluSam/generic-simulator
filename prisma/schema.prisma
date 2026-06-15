@@ -1,0 +1,410 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider     = "mysql"
+  url          = env("DATABASE_URL")
+  directUrl    = env("DIRECT_URL")
+  relationMode = "prisma"
+}
+
+enum ProjectStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum PromptScope {
+  WORLD_GENERATION
+  NARRATIVE_PLANNING
+  NARRATIVE_WRITING
+  MEMORY_COMPRESSION
+  MEMORY_EXTRACTION
+  EVAL_JUDGE
+  SYSTEM
+}
+
+enum WorldPromptPackStatus {
+  DRAFT
+  PUBLISHED
+  STALE
+  FAILED
+}
+
+enum WorldPromptModuleStatus {
+  DRAFT
+  PUBLISHED
+  STALE
+  FAILED
+}
+
+enum WorldPromptModuleKey {
+  WORLD_CONTEXT_NORMALIZER
+  DIALOGUE_INTENT_PARSER
+  NARRATIVE_PLANNER
+  NARRATIVE_WRITER
+  CHOICE_GENERATOR
+  STATE_UPDATER
+  MEMORY_EXTRACTOR
+  MEMORY_COMPRESSOR
+  RETRIEVAL_ASSEMBLER
+  LOOP_GUARD
+  STYLE_GUARD
+  EVAL_JUDGE
+}
+
+enum NarrativeMode {
+  CHOICE
+  DIALOGUE
+  MIXED
+}
+
+enum NarrativeNodeType {
+  START
+  CHOICE
+  DIALOGUE
+  SYSTEM
+  SUMMARY
+}
+
+enum NarrativeNodeStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+enum MemoryType {
+  RECENT_CONTEXT
+  STORY_STATE
+  TASK
+  RELATION
+  LOCATION
+  ITEM
+  SUMMARY_MEMORY
+  PERMANENT_MEMORY
+}
+
+model User {
+  id        Int                 @id @default(autoincrement())
+  uuid      String              @unique @default(uuid())
+  phone     String?             @unique
+  email     String?             @unique
+  name      String?
+  role      String              @default("USER")
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+  projects   SimulationProject[]
+}
+
+model ModelConfig {
+  id              Int             @id @default(autoincrement())
+  name            String          @unique
+  provider        String?
+  apiUrl          String?
+  apiKey          String?         @db.LongText
+  accessKeyId     String?         @db.LongText
+  secretAccessKey String?         @db.LongText
+  authType        String?
+  callMethod      String?
+  modelVersion    String?
+  region          String?
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  prompts         PromptTemplate[]
+  worldPromptModuleVersions WorldPromptModuleVersion[]
+
+  @@index([isActive])
+}
+
+model PromptTemplate {
+  id             Int             @id @default(autoincrement())
+  key            String          @unique
+  name           String
+  scope          PromptScope
+  description    String?
+  category       String?
+  activeVersion  Int?            @default(1)
+  selectedModelId Int?
+  selectedModel  ModelConfig?    @relation(fields: [selectedModelId], references: [id])
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  versions       PromptVersion[]
+}
+
+model PromptVersion {
+  id             Int            @id @default(autoincrement())
+  templateId     Int
+  template       PromptTemplate @relation(fields: [templateId], references: [id])
+  version        Int
+  systemPrompt   String?        @db.LongText
+  userPrompt     String         @db.LongText
+  inputParams    Json?
+  params         Json?
+  outputSchema   Json?
+  enableThinking Boolean        @default(false)
+  enableSearch   Boolean        @default(false)
+  streaming      Boolean        @default(false)
+  topP           Decimal?       @db.Decimal(5, 4)
+  isPublished    Boolean        @default(false)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@unique([templateId, version])
+  @@index([templateId, isPublished])
+}
+
+model SimulationProject {
+  id            Int              @id @default(autoincrement())
+  name          String
+  slug          String           @unique
+  genre         String
+  description   String?          @db.LongText
+  status        ProjectStatus    @default(DRAFT)
+  defaultMode   NarrativeMode    @default(MIXED)
+  ownerId       Int?
+  owner         User?            @relation(fields: [ownerId], references: [id])
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  worldbooks    Worldbook[]
+  actors        Actor[]
+  states        SimulationState[]
+  narrativeNodes NarrativeNode[]
+  memories      MemoryEntry[]
+  llmCallLogs   LlmCallLog[]
+}
+
+model Worldbook {
+  id               Int               @id @default(autoincrement())
+  projectId        Int
+  project          SimulationProject @relation(fields: [projectId], references: [id])
+  publishedVersionId Int?
+  name             String
+  sourceType       String
+  sourceTemplateId String?
+  summary          String?           @db.LongText
+  rules            Json?
+  regions          Json?
+  factions         Json?
+  economy          Json?
+  rawDefinition    Json
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  publishedVersion WorldbookVersion? @relation("PublishedWorldbookVersion", fields: [publishedVersionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  versions         WorldbookVersion[]
+  actors           Actor[]
+  states           SimulationState[]
+}
+
+model WorldbookVersion {
+  id            Int               @id @default(autoincrement())
+  worldbookId    Int
+  worldbook      Worldbook         @relation(fields: [worldbookId], references: [id])
+  version        Int
+  isPublished    Boolean           @default(true)
+  name           String
+  sourceType     String
+  sourceTemplateId String?
+  summary        String?           @db.LongText
+  rules          Json?
+  regions        Json?
+  factions       Json?
+  economy        Json?
+  rawDefinition  Json
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  publishedForWorldbooks Worldbook[] @relation("PublishedWorldbookVersion")
+  promptPacks    WorldPromptPack[]
+  states         SimulationState[]
+  narrativeNodes NarrativeNode[]
+  llmCallLogs    LlmCallLog[]
+
+  @@unique([worldbookId, version])
+  @@index([worldbookId, isPublished])
+}
+
+model WorldPromptPack {
+  id                        Int                    @id @default(autoincrement())
+  worldbookVersionId        Int
+  worldbookVersion          WorldbookVersion       @relation(fields: [worldbookVersionId], references: [id])
+  status                    WorldPromptPackStatus  @default(DRAFT)
+  generatedFromBlueprintKey String?
+  generatedFromBlueprintVersion Int?
+  createdAt                 DateTime               @default(now())
+  updatedAt                 DateTime               @updatedAt
+  modules                   WorldPromptModule[]
+  llmCallLogs               LlmCallLog[]
+
+  @@index([worldbookVersionId, status])
+}
+
+model WorldPromptModule {
+  id            Int                    @id @default(autoincrement())
+  packId         Int
+  pack           WorldPromptPack       @relation(fields: [packId], references: [id])
+  moduleKey      WorldPromptModuleKey
+  status         WorldPromptModuleStatus @default(DRAFT)
+  activeVersion  Int?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  versions       WorldPromptModuleVersion[]
+
+  @@unique([packId, moduleKey])
+  @@index([packId, status])
+}
+
+model WorldPromptModuleVersion {
+  id                          Int                 @id @default(autoincrement())
+  moduleId                    Int
+  module                      WorldPromptModule   @relation(fields: [moduleId], references: [id])
+  version                     Int
+  systemPrompt                String?             @db.LongText
+  userPrompt                  String              @db.LongText
+  inputParams                 Json?
+  params                      Json?
+  outputSchema                Json?
+  selectedModelId             Int?
+  selectedModel               ModelConfig?        @relation(fields: [selectedModelId], references: [id])
+  generatedFromMetaPromptKey  String?
+  generatedFromMetaPromptVersion Int?
+  generationError             String?             @db.LongText
+  isPublished                 Boolean             @default(false)
+  createdAt                   DateTime            @default(now())
+  updatedAt                   DateTime            @updatedAt
+  llmCallLogs                 LlmCallLog[]
+
+  @@unique([moduleId, version])
+  @@index([moduleId, isPublished])
+}
+
+model Actor {
+  id             Int               @id @default(autoincrement())
+  projectId      Int
+  project        SimulationProject @relation(fields: [projectId], references: [id])
+  worldbookId    Int?
+  worldbook      Worldbook?        @relation(fields: [worldbookId], references: [id])
+  name           String
+  role           String?
+  biography      String?           @db.LongText
+  profile        Json
+  statusSnapshot Json?
+  resources      Json?
+  isPlayable     Boolean           @default(false)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  narrativeNodes NarrativeNode[]
+  memories       MemoryEntry[]
+
+  @@index([projectId, isPlayable])
+}
+
+model SimulationState {
+  id            Int               @id @default(autoincrement())
+  projectId     Int
+  project       SimulationProject @relation(fields: [projectId], references: [id])
+  worldbookId   Int?
+  worldbook     Worldbook?        @relation(fields: [worldbookId], references: [id])
+  worldbookVersionId Int?
+  worldbookVersion WorldbookVersion? @relation(fields: [worldbookVersionId], references: [id])
+  currentScene  String?
+  currentTask   String?
+  currentTime   String?
+  globalState   Json?
+  resourceState Json?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+}
+
+model NarrativeNode {
+  id             Int                 @id @default(autoincrement())
+  projectId      Int
+  project        SimulationProject   @relation(fields: [projectId], references: [id])
+  worldbookVersionId Int?
+  worldbookVersion WorldbookVersion? @relation(fields: [worldbookVersionId], references: [id])
+  parentId       Int?
+  parent         NarrativeNode?      @relation("NarrativeNodeTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  children       NarrativeNode[]     @relation("NarrativeNodeTree")
+  actorId        Int?
+  actor          Actor?              @relation(fields: [actorId], references: [id])
+  nodeType       NarrativeNodeType
+  mode           NarrativeMode
+  status         NarrativeNodeStatus @default(PENDING)
+  inputText      String?             @db.LongText
+  selectedChoice String?
+  choiceSet      Json?
+  planningData   Json?
+  stateDelta     Json?
+  idempotencyKey String?             @unique
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  segment        NarrativeSegment?
+  memories       MemoryEntry[]
+
+  @@index([projectId, createdAt])
+  @@index([projectId, status])
+}
+
+model NarrativeSegment {
+  id          Int           @id @default(autoincrement())
+  nodeId       Int          @unique
+  node         NarrativeNode @relation(fields: [nodeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  prose        String       @db.LongText
+  structured   Json?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+model MemoryEntry {
+  id           Int               @id @default(autoincrement())
+  projectId     Int
+  project       SimulationProject @relation(fields: [projectId], references: [id])
+  nodeId        Int?
+  node          NarrativeNode?   @relation(fields: [nodeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  actorId       Int?
+  actor         Actor?           @relation(fields: [actorId], references: [id])
+  type          MemoryType
+  memoryKey     String
+  content       Json
+  importance    Int              @default(0)
+  isCompressed  Boolean          @default(false)
+  isPermanent   Boolean          @default(false)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  @@unique([projectId, type, memoryKey])
+  @@index([projectId, type, importance])
+  @@index([projectId, actorId, type])
+}
+
+model LlmCallLog {
+  id              Int       @id @default(autoincrement())
+  projectId       Int?
+  worldbookVersionId Int?
+  worldPromptPackId Int?
+  worldPromptModuleKey WorldPromptModuleKey?
+  worldPromptModuleVersionId Int?
+  generatedFromMetaPromptKey String?
+  generatedFromMetaPromptVersion Int?
+  promptKey       String?
+  promptVersion   Int?
+  modelName       String
+  providerName    String?
+  prompt          String    @db.LongText
+  response        String?   @db.LongText
+  inputTokens     Int?
+  outputTokens    Int?
+  cost            Decimal?  @db.Decimal(12, 6)
+  latencyMs       Int?
+  errorType       String?
+  errorMessage    String?   @db.LongText
+  createdAt       DateTime  @default(now())
+  project         SimulationProject? @relation(fields: [projectId], references: [id])
+  worldbookVersion WorldbookVersion? @relation(fields: [worldbookVersionId], references: [id])
+  worldPromptPack  WorldPromptPack? @relation(fields: [worldPromptPackId], references: [id])
+  worldPromptModuleVersion WorldPromptModuleVersion? @relation(fields: [worldPromptModuleVersionId], references: [id])
+
+  @@index([projectId, createdAt])
+  @@index([promptKey, promptVersion])
+}

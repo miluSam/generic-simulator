@@ -1,0 +1,10 @@
+.next
+node_modules
+.tmp
+.env
+.env.local
+coverage
+dist
+src/generated/prisma
+.codex-home
+.codex-tmp

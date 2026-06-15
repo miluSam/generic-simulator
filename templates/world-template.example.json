@@ -1,0 +1,67 @@
+{
+  "meta": {
+    "templateVersion": "1.0.0",
+    "genre": "现代悬疑",
+    "language": "zh-CN"
+  },
+  "world": {
+    "name": "雾港调查局",
+    "summary": "一座沿海城市接连发生失踪案，地下势力、媒体与权力机构互相撕扯。",
+    "tone": "压抑、克制、持续逼近真相",
+    "background": "现代沿海都市",
+    "timeScale": "按天推进",
+    "geography": ["旧港区", "市局", "新闻中心", "地下酒吧"],
+    "factions": ["调查局", "港区商会", "地方媒体", "匿名组织"],
+    "rules": [
+      {
+        "key": "信息不对称",
+        "description": "不同身份掌握的信息层级不同，行动会改变信息可见范围。",
+        "priority": "high"
+      },
+      {
+        "key": "公开后果",
+        "description": "部分情报一旦公开，会永久改变人物关系与社会局势。",
+        "priority": "high"
+      }
+    ]
+  },
+  "playableActor": {
+    "name": "顾临",
+    "role": "调查记者",
+    "biography": "曾因一篇报道得罪资本方，如今再次被卷入失踪案。",
+    "relationshipHints": ["与调查局线人保持脆弱合作", "与匿名组织存在旧怨"],
+    "initialResources": [
+      {
+        "currency": "现金",
+        "amount": 3200,
+        "description": "可自由支配的调查经费"
+      }
+    ],
+    "tags": ["敏锐", "偏执", "有职业道德"]
+  },
+  "supportingActors": [
+    {
+      "name": "沈雁",
+      "role": "调查局刑警",
+      "biography": "办案方式谨慎，但对外部压力极其敏感。",
+      "relationshipHints": ["与主角互相利用又互相试探"],
+      "initialResources": [],
+      "tags": ["克制", "守规矩"]
+    }
+  ],
+  "initialState": {
+    "location": "旧港区",
+    "task": "追查昨夜失踪的码头工人最后出现的位置",
+    "resources": [
+      {
+        "currency": "声望",
+        "amount": 18,
+        "description": "在本地媒体圈的公信力"
+      }
+    ],
+    "flags": {
+      "case_opened": true,
+      "public_attention": "low"
+    }
+  }
+}
