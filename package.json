@@ -54,7 +54,10 @@
       "@prisma/engines",
       "prisma",
       "sharp",
-      "unrs-resolver"
+      "unrs-resolver",
+      "electron",
+      "electron-winstaller",
+      "esbuild"
     ]
   },
   "devDependencies": {

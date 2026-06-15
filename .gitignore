@@ -9,4 +9,5 @@ out
 src/generated/prisma
 .codex-home
 .codex-tmp
+prisma/data/
 data/

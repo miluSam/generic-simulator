@@ -3,9 +3,8 @@ const { spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 
-// 本地数据目录（数据库、向量库等）
-const DATA_DIR = path.join(app.getPath("userData"), "data");
-const DOT_ENV = path.join(app.getPath("userData"), ".env");
+// 延迟初始化——app.getPath() 必须在 ready 事件后才能调用
+let DATA_DIR, DOT_ENV;
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -106,6 +105,9 @@ function createWindow(port) {
 }
 
 app.whenReady().then(async () => {
+  DATA_DIR = path.join(app.getPath("userData"), "data");
+  DOT_ENV = path.join(app.getPath("userData"), ".env");
+
   ensureDataDir();
   ensureEnvFile();
 
