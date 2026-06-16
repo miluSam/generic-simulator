@@ -364,6 +364,17 @@ CREATE TABLE IF NOT EXISTS AsyncTask (
   finishedAt TEXT
 );
 
+CREATE TABLE IF NOT EXISTS WorldStateSchema (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worldbookVersionId INTEGER NOT NULL,
+  entityTypes TEXT NOT NULL DEFAULT '[]',
+  relationTypes TEXT NOT NULL DEFAULT '[]',
+  transitionRules TEXT NOT NULL DEFAULT '{}',
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(worldbookVersionId)
+);
+
 CREATE INDEX IF NOT EXISTS idx_skill_version_published ON SkillVersion(templateId, isPublished);
 CREATE INDEX IF NOT EXISTS idx_world_skill_pack_status ON WorldSkillPack(worldbookVersionId, status);
 CREATE INDEX IF NOT EXISTS idx_world_skill_module_status ON WorldSkillModule(packId, status);
@@ -375,6 +386,8 @@ CREATE INDEX IF NOT EXISTS idx_state_entity_project_branch ON SimulationEntity(p
 CREATE INDEX IF NOT EXISTS idx_state_snapshot_entity ON SimulationEntityState(entityId, createdAt);
 CREATE INDEX IF NOT EXISTS idx_state_relation_project_branch ON SimulationRelation(projectId, branchId, relationType);
 CREATE INDEX IF NOT EXISTS idx_async_task_status ON AsyncTask(status, createdAt);
+CREATE INDEX IF NOT EXISTS idx_world_state_schema_version ON WorldStateSchema(worldbookVersionId);
+CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(projectId, isPermanent, branchId);
 "#;
 
 pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
@@ -398,6 +411,12 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
     ensure_column(&connection, "NarrativeNode", "branchId", "INTEGER")?;
     ensure_column(&connection, "SimulationState", "branchId", "INTEGER")?;
     ensure_column(&connection, "MemoryEntry", "branchId", "INTEGER")?;
+    ensure_column(
+        &connection,
+        "MemoryEntry",
+        "compressionGeneration",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     ensure_column(&connection, "LlmCallLog", "branchId", "INTEGER")?;
 
     seed_main_branches(&connection)?;

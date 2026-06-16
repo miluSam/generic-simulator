@@ -87,3 +87,74 @@ pub struct MemoryCompressionInput {
     pub project_id: i64,
     pub branch_id: Option<i64>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePermanentMemoryInput {
+    pub project_id: i64,
+    pub branch_id: Option<i64>,
+    pub title: String,
+    pub content: String,
+    pub actor_id: Option<i64>,
+    pub node_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromoteToPermanentMemoryInput {
+    pub project_id: i64,
+    pub memory_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEntrySummaryDto {
+    pub id: i64,
+    pub project_id: i64,
+    pub branch_id: Option<i64>,
+    pub memory_type: String,
+    pub memory_key: String,
+    pub content: serde_json::Value,
+    pub importance: i64,
+    pub is_compressed: bool,
+    pub is_permanent: bool,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldStateSchemaInput {
+    pub worldbook_version_id: i64,
+    pub entity_types: Vec<EntityTypeDefinition>,
+    pub relation_types: Vec<RelationTypeDefinition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityTypeDefinition {
+    pub key: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub statuses: Vec<String>,
+    pub payload_schema: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationTypeDefinition {
+    pub key: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub from_entity_type: Option<String>,
+    pub to_entity_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldStateSchemaDto {
+    pub id: i64,
+    pub worldbook_version_id: i64,
+    pub entity_types: Vec<EntityTypeDefinition>,
+    pub relation_types: Vec<RelationTypeDefinition>,
+    pub created_at: Option<String>,
+}

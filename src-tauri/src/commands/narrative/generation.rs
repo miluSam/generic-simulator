@@ -9,10 +9,10 @@ use tauri::State;
 
 use crate::{
     app_state::{AppPaths, AppState},
-    commands::state_machine::graph::sync_narrative_state_entities,
+    commands::state_machine::graph::{apply_state_change_proposal, sync_narrative_state_entities},
     commands::state_machine::memory::{
-        branch_memory_prefix, enqueue_memory_compression_task_internal,
-        process_pending_async_tasks_internal,
+        auto_promote_important_memories, branch_memory_prefix,
+        enqueue_memory_compression_task_internal, process_pending_async_tasks_internal,
     },
     models::{
         GenerateNarrativeTurnInput, NarrativeChoiceDto, NarrativeNodeSummaryDto,
@@ -368,6 +368,18 @@ pub fn generate_narrative_turn(
         draft.summary.as_str(),
     )?;
 
+    // 如果 LLM 产出了结构化状态变更提案，经 schema 校验后落库
+    if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
+        let _ = apply_state_change_proposal(
+            &transaction,
+            input.project_id,
+            branch.id,
+            node_id,
+            latest_state.worldbook_version_id,
+            state_proposal,
+        );
+    }
+
     transaction
         .execute(
             r#"
@@ -439,6 +451,8 @@ pub fn generate_narrative_turn(
         task_ids.push(task_id);
     }
     let _ = tauri::async_runtime::block_on(process_pending_async_tasks_internal(&paths, 5))?;
+
+    let _ = auto_promote_important_memories(&connection, input.project_id, branch.id);
 
     Ok(NarrativeTurnResultDto {
         node_id,
@@ -880,6 +894,45 @@ fn load_narrative_memory_context(
     let active_story_key = format!("{memory_prefix}active-story-state");
     let recent_prefix = format!("{memory_prefix}node-");
 
+    // 优先加载永久记忆（无上限，全部载入）
+    let mut permanent_statement = connection
+        .prepare(
+            r#"
+      SELECT type, memoryKey, content, isCompressed, isPermanent, branchId
+      FROM MemoryEntry
+      WHERE projectId = ?1
+        AND (actorId = ?2 OR actorId IS NULL)
+        AND isPermanent = 1
+        AND (
+          branchId = ?3
+          OR (?4 = 1 AND branchId IS NULL)
+        )
+      ORDER BY importance DESC, createdAt DESC, id DESC
+      "#,
+        )
+        .map_err(|error| format!("准备永久记忆查询失败：{error}"))?;
+
+    let permanent_entries = permanent_statement
+        .query_map(
+            params![
+                project_id,
+                actor_id,
+                branch_id,
+                if include_legacy { 1 } else { 0 }
+            ],
+            |row| {
+                let content_text: String = row.get(2)?;
+                Ok(serde_json::from_str::<Value>(&content_text)
+                    .unwrap_or_else(|_| Value::String(content_text)))
+            },
+        )
+        .map_err(|error| format!("执行永久记忆查询失败：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取永久记忆失败：{error}"))?;
+
+    // 加载普通记忆（按重要性排序，动态容量：总上限 200 条减去永久记忆占用）
+    let remaining_capacity = 200_i64.saturating_sub(permanent_entries.len() as i64).max(20);
+
     let mut statement = connection
         .prepare(
             r#"
@@ -887,12 +940,13 @@ fn load_narrative_memory_context(
       FROM MemoryEntry
       WHERE projectId = ?1
         AND (actorId = ?2 OR actorId IS NULL)
+        AND isPermanent = 0
         AND (
           branchId = ?3
           OR (?4 = 1 AND branchId IS NULL)
         )
       ORDER BY importance DESC, updatedAt DESC, id DESC
-      LIMIT 80
+      LIMIT ?5
       "#,
         )
         .map_err(|error| format!("准备叙事记忆查询失败：{error}"))?;
@@ -903,7 +957,8 @@ fn load_narrative_memory_context(
                 project_id,
                 actor_id,
                 branch_id,
-                if include_legacy { 1 } else { 0 }
+                if include_legacy { 1 } else { 0 },
+                remaining_capacity,
             ],
             |row| {
                 let content_text: String = row.get(2)?;
@@ -922,13 +977,6 @@ fn load_narrative_memory_context(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("读取叙事记忆失败：{error}"))?;
 
-    let permanent_memories = entries
-        .iter()
-        .filter(|(memory_type, _, _, _, is_permanent, _)| {
-            *is_permanent || memory_type.as_str() == "PERMANENT_MEMORY"
-        })
-        .map(|(_, _, content, _, _, _)| content.clone())
-        .collect::<Vec<_>>();
     let summary_memories = entries
         .iter()
         .filter(|(memory_type, _, _, _, _, _)| memory_type.as_str() == "SUMMARY_MEMORY")
@@ -954,7 +1002,7 @@ fn load_narrative_memory_context(
         .collect::<Vec<_>>();
 
     Ok(NarrativeMemoryContext {
-        permanent_memories,
+        permanent_memories: permanent_entries,
         summary_memories,
         active_story_state,
     })

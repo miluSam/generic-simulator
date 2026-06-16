@@ -6,7 +6,10 @@ use tauri::State;
 
 use crate::{
     app_state::{AppPaths, AppState},
-    models::{AsyncTaskSummaryDto, MemoryCompressionInput},
+    models::{
+        AsyncTaskSummaryDto, CreatePermanentMemoryInput, MemoryCompressionInput,
+        MemoryEntrySummaryDto, PromoteToPermanentMemoryInput,
+    },
     services::world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
 };
 
@@ -34,6 +37,198 @@ pub fn process_async_tasks(state: State<'_, AppState>, limit: Option<i64>) -> Re
         &paths,
         limit.unwrap_or(10).clamp(1, 100),
     ))
+}
+
+#[tauri::command]
+pub fn create_permanent_memory(
+    state: State<'_, AppState>,
+    input: CreatePermanentMemoryInput,
+) -> Result<MemoryEntrySummaryDto, String> {
+    let title = input.title.trim().to_string();
+    let content = input.content.trim().to_string();
+    if title.is_empty() || content.is_empty() {
+        return Err("永久记忆标题和内容不能为空".to_string());
+    }
+
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let branch = resolve_branch_context(&connection, input.project_id, input.branch_id)?;
+    let memory_prefix = branch_memory_prefix(branch.id);
+    let memory_key = format!("{memory_prefix}permanent-{}", current_millis());
+
+    let memory_content = json!({
+        "title": title,
+        "content": content,
+    });
+
+    connection
+        .execute(
+            r#"
+            INSERT INTO MemoryEntry (
+                projectId, branchId, nodeId, actorId, type, memoryKey, content,
+                importance, isCompressed, isPermanent, createdAt, updatedAt
+            )
+            VALUES (?1, ?2, ?3, ?4, 'PERMANENT_MEMORY', ?5, ?6, 100, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            "#,
+            params![
+                input.project_id,
+                branch.id,
+                input.node_id,
+                input.actor_id,
+                memory_key,
+                serde_json::to_string_pretty(&memory_content)
+                    .map_err(|error| format!("序列化永久记忆失败：{error}"))?,
+            ],
+        )
+        .map_err(|error| format!("写入永久记忆失败：{error}"))?;
+
+    let memory_id = connection.last_insert_rowid();
+    get_memory_entry_summary(&connection, memory_id)
+}
+
+#[tauri::command]
+pub fn promote_to_permanent_memory(
+    state: State<'_, AppState>,
+    input: PromoteToPermanentMemoryInput,
+) -> Result<MemoryEntrySummaryDto, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let exists = connection
+        .query_row(
+            r#"SELECT id FROM MemoryEntry WHERE id = ?1 AND projectId = ?2 LIMIT 1"#,
+            params![input.memory_id, input.project_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|error| format!("检查记忆条目失败：{error}"))?;
+
+    if exists.is_none() {
+        return Err("记忆条目不存在".to_string());
+    }
+
+    connection
+        .execute(
+            r#"
+            UPDATE MemoryEntry
+            SET type = 'PERMANENT_MEMORY', isPermanent = 1, importance = MAX(importance, 100),
+                isCompressed = 0, updatedAt = CURRENT_TIMESTAMP
+            WHERE id = ?1
+            "#,
+            [input.memory_id],
+        )
+        .map_err(|error| format!("提升永久记忆失败：{error}"))?;
+
+    get_memory_entry_summary(&connection, input.memory_id)
+}
+
+#[tauri::command]
+pub fn list_permanent_memories(
+    state: State<'_, AppState>,
+    project_id: i64,
+    branch_id: Option<i64>,
+) -> Result<Vec<MemoryEntrySummaryDto>, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let branch = resolve_branch_context(&connection, project_id, branch_id)?;
+
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT id, projectId, branchId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt
+            FROM MemoryEntry
+            WHERE projectId = ?1 AND isPermanent = 1
+              AND (branchId = ?2 OR branchId IS NULL)
+            ORDER BY importance DESC, createdAt DESC, id DESC
+            "#,
+        )
+        .map_err(|error| format!("准备永久记忆查询失败：{error}"))?;
+
+    let rows = statement
+        .query_map(params![project_id, branch.id], |row| {
+            let content_text: String = row.get(5)?;
+            Ok(MemoryEntrySummaryDto {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                branch_id: row.get(2)?,
+                memory_type: row.get(3)?,
+                memory_key: row.get(4)?,
+                content: serde_json::from_str(&content_text)
+                    .unwrap_or_else(|_| Value::String(content_text)),
+                importance: row.get(6)?,
+                is_compressed: row.get::<_, i64>(7)? != 0,
+                is_permanent: row.get::<_, i64>(8)? != 0,
+                created_at: row.get(9)?,
+            })
+        })
+        .map_err(|error| format!("执行永久记忆查询失败：{error}"))?;
+
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取永久记忆列表失败：{error}"))
+}
+
+fn get_memory_entry_summary(
+    connection: &Connection,
+    memory_id: i64,
+) -> Result<MemoryEntrySummaryDto, String> {
+    connection
+        .query_row(
+            r#"
+            SELECT id, projectId, branchId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt
+            FROM MemoryEntry
+            WHERE id = ?1
+            "#,
+            [memory_id],
+            |row| {
+                let content_text: String = row.get(5)?;
+                Ok(MemoryEntrySummaryDto {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    branch_id: row.get(2)?,
+                    memory_type: row.get(3)?,
+                    memory_key: row.get(4)?,
+                    content: serde_json::from_str(&content_text)
+                        .unwrap_or_else(|_| Value::String(content_text)),
+                    importance: row.get(6)?,
+                    is_compressed: row.get::<_, i64>(7)? != 0,
+                    is_permanent: row.get::<_, i64>(8)? != 0,
+                    created_at: row.get(9)?,
+                })
+            },
+        )
+        .map_err(|error| format!("读取记忆条目详情失败：{error}"))
+}
+
+/// 在叙事推进后自动检测并提升重要记忆。
+/// 当某条 SUMMARY_MEMORY 或 RECENT_CONTEXT 的 importance 达到阈值且被多次引用时自动提升。
+pub(crate) fn auto_promote_important_memories(
+    connection: &Connection,
+    project_id: i64,
+    branch_id: i64,
+) -> Result<i64, String> {
+    let promoted = connection
+        .execute(
+            r#"
+            UPDATE MemoryEntry
+            SET type = 'PERMANENT_MEMORY', isPermanent = 1, importance = MAX(importance, 100),
+                updatedAt = CURRENT_TIMESTAMP
+            WHERE projectId = ?1
+              AND (branchId = ?2 OR branchId IS NULL)
+              AND isPermanent = 0
+              AND isCompressed = 0
+              AND importance >= 95
+              AND type IN ('SUMMARY_MEMORY', 'STORY_STATE')
+            "#,
+            params![project_id, branch_id],
+        )
+        .map_err(|error| format!("自动提升永久记忆失败：{error}"))?;
+
+    Ok(promoted as i64)
 }
 
 pub(crate) fn enqueue_memory_compression_task_internal(
@@ -312,9 +507,10 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     .execute(
       r#"
       INSERT INTO MemoryEntry (
-        projectId, branchId, nodeId, actorId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
+        projectId, branchId, nodeId, actorId, type, memoryKey, content,
+        importance, isCompressed, isPermanent, compressionGeneration, createdAt, updatedAt
       )
-      VALUES (?1, ?2, ?3, ?4, 'SUMMARY_MEMORY', ?5, ?6, 84, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      VALUES (?1, ?2, ?3, ?4, 'SUMMARY_MEMORY', ?5, ?6, 84, 0, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
         project_id,
