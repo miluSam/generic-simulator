@@ -17,6 +17,7 @@ use crate::{
         StreamWorldbookGenerationInput, WorldbookVersionSummaryDto,
         WorldbuildingDialogueMessageDto, WorldbuildingDialogueTurnDto,
     },
+    services::world_runtime::load_default_chat_model,
 };
 
 struct PreparedActor {
@@ -362,56 +363,57 @@ pub async fn stream_worldbook_generation(
                 return Err("世界观设定不能为空".to_string());
             }
 
-            let rendered = match load_world_generation_skill(&connection)? {
-                Some(skill) => {
-                    let mut vars = HashMap::new();
-                    vars.insert("projectName".to_string(), Value::String(project.0.clone()));
-                    vars.insert("genre".to_string(), Value::String(project.1.clone()));
-                    vars.insert("brief".to_string(), Value::String(brief.clone()));
+            let skill = load_world_generation_skill(&connection)?;
+            let resolved_model = skill
+                .as_ref()
+                .and_then(|s| s.model.clone())
+                .or_else(|| load_default_chat_model(&connection).ok().flatten());
 
-                    let system_prompt = skill.system_prompt.unwrap_or_default();
-                    let user_prompt = render_template(skill.user_prompt.as_str(), &vars);
-                    let messages = vec![
-                        json!({ "role": "system", "content": system_prompt }),
-                        json!({ "role": "user", "content": user_prompt }),
-                    ];
+            let rendered = if let Some(model) = resolved_model {
+                let mut vars = HashMap::new();
+                vars.insert("projectName".to_string(), Value::String(project.0.clone()));
+                vars.insert("genre".to_string(), Value::String(project.1.clone()));
+                vars.insert("brief".to_string(), Value::String(brief.clone()));
 
-                    if let Some(model) = skill.model {
-                        let streamed = stream_openai_compatible_model(
-                            &model,
-                            messages,
-                            skill.params,
-                            &paths.encryption_key_path,
-                            |chunk| {
-                                emit(StreamProgressDto {
-                                    request_id: request_id.clone(),
-                                    stage: "chunk".to_string(),
-                                    chunk: Some(chunk),
-                                    content: None,
-                                    error: None,
-                                });
-                            },
-                        )
-                        .await?;
-                        let payload = extract_json_payload(streamed.as_str())?;
-                        (
-                            serde_json::to_string_pretty(&payload)
-                                .map_err(|error| format!("格式化世界模板 JSON 失败：{error}"))?,
-                            true,
-                        )
-                    } else {
-                        (
-                            serde_json::to_string_pretty(&build_worldbook_fallback_json(
-                                project.0.as_str(),
-                                project.1.as_str(),
-                                brief.as_str(),
-                            ))
-                            .map_err(|error| format!("格式化 fallback 世界模板失败：{error}"))?,
-                            false,
-                        )
-                    }
-                }
-                None => (
+                let system_prompt = skill
+                    .as_ref()
+                    .and_then(|s| s.system_prompt.clone())
+                    .unwrap_or_default();
+                let user_template = skill
+                    .as_ref()
+                    .map(|s| s.user_prompt.as_str())
+                    .unwrap_or("项目名：{{projectName}}\n题材：{{genre}}\n世界设定：{{brief}}\n\n请根据以上信息生成完整的世界观 JSON。");
+                let user_prompt = render_template(user_template, &vars);
+                let messages = vec![
+                    json!({ "role": "system", "content": system_prompt }),
+                    json!({ "role": "user", "content": user_prompt }),
+                ];
+
+                let params = skill.as_ref().and_then(|s| s.params.clone());
+                let streamed = stream_openai_compatible_model(
+                    &model,
+                    messages,
+                    params,
+                    &paths.encryption_key_path,
+                    |chunk| {
+                        emit(StreamProgressDto {
+                            request_id: request_id.clone(),
+                            stage: "chunk".to_string(),
+                            chunk: Some(chunk),
+                            content: None,
+                            error: None,
+                        });
+                    },
+                )
+                .await?;
+                let payload = extract_json_payload(streamed.as_str())?;
+                (
+                    serde_json::to_string_pretty(&payload)
+                        .map_err(|error| format!("格式化世界模板 JSON 失败：{error}"))?,
+                    true,
+                )
+            } else {
+                (
                     serde_json::to_string_pretty(&build_worldbook_fallback_json(
                         project.0.as_str(),
                         project.1.as_str(),
@@ -419,7 +421,7 @@ pub async fn stream_worldbook_generation(
                     ))
                     .map_err(|error| format!("格式化 fallback 世界模板失败：{error}"))?,
                     false,
-                ),
+                )
             };
 
             Ok::<(String, bool), String>(rendered)
@@ -503,74 +505,78 @@ pub async fn generate_worldbuilding_dialogue_turn(
     let mut raw_response = None;
     let mut model_result = None;
 
-    let dialogue_result = match skill {
-        Some(skill) => {
-            if let Some(model) = skill.model.as_ref() {
-                let mut messages = vec![json!({
-                    "role": "system",
-                    "content": build_worldbuilding_dialogue_system_prompt(
-                        skill.system_prompt.as_deref(),
-                        skill.user_prompt.as_str(),
-                    ),
-                })];
+    // 解析模型：优先使用技能绑定的模型，否则回退到默认对话模型
+    let resolved_model = skill
+        .as_ref()
+        .and_then(|s| s.model.clone())
+        .or_else(|| load_default_chat_model(&connection).ok().flatten());
 
-                for message in sanitize_worldbuilding_history(&input.history) {
-                    messages.push(json!({
-                        "role": message.role,
-                        "content": message.content,
-                    }));
-                }
+    let dialogue_result = if let Some(model) = resolved_model.as_ref() {
+        let system_prompt = match skill.as_ref() {
+            Some(s) => build_worldbuilding_dialogue_system_prompt(
+                s.system_prompt.as_deref(),
+                s.user_prompt.as_str(),
+            ),
+            None => build_worldbuilding_dialogue_system_prompt(
+                None,
+                "根据用户提供的信息，构建一个完整的世界观草案。",
+            ),
+        };
 
-                messages.push(json!({
-                    "role": "user",
-                    "content": build_worldbuilding_dialogue_user_prompt(
-                        project.0.as_str(),
-                        project.1.as_str(),
-                        current_draft.as_ref(),
-                        input.user_message.as_str(),
-                    ),
-                }));
+        let mut messages = vec![json!({
+            "role": "system",
+            "content": system_prompt,
+        })];
 
-                let started_at = Instant::now();
-                let result = call_openai_compatible_model(
-                    model,
-                    messages,
-                    skill.params.clone(),
-                    &paths.encryption_key_path,
-                )
-                .await?;
-                let latency_ms = started_at.elapsed().as_millis() as i64;
-                raw_response = Some(result.content.clone());
-                model_result = Some((result.clone(), latency_ms, model.clone()));
-
-                match extract_json_payload(result.content.as_str()) {
-                    Ok(payload) => parse_worldbuilding_dialogue_response(
-                        payload,
-                        fallback_draft.clone(),
-                        fallback_reply.clone(),
-                    ),
-                    Err(_) => WorldbuildingDialogueTurnDto {
-                        assistant_reply: fallback_reply.clone(),
-                        ready_to_create: fallback_missing_fields.is_empty(),
-                        missing_fields: fallback_missing_fields.clone(),
-                        world_draft: fallback_draft.clone(),
-                    },
-                }
-            } else {
-                WorldbuildingDialogueTurnDto {
-                    assistant_reply: fallback_reply.clone(),
-                    ready_to_create: fallback_missing_fields.is_empty(),
-                    missing_fields: fallback_missing_fields.clone(),
-                    world_draft: fallback_draft.clone(),
-                }
-            }
+        for message in sanitize_worldbuilding_history(&input.history) {
+            messages.push(json!({
+                "role": message.role,
+                "content": message.content,
+            }));
         }
-        None => WorldbuildingDialogueTurnDto {
-            assistant_reply: fallback_reply.clone(),
-            ready_to_create: fallback_missing_fields.is_empty(),
-            missing_fields: fallback_missing_fields.clone(),
+
+        messages.push(json!({
+            "role": "user",
+            "content": build_worldbuilding_dialogue_user_prompt(
+                project.0.as_str(),
+                project.1.as_str(),
+                current_draft.as_ref(),
+                input.user_message.as_str(),
+            ),
+        }));
+
+        let started_at = Instant::now();
+        let result = call_openai_compatible_model(
+            model,
+            messages,
+            skill.as_ref().and_then(|s| s.params.clone()),
+            &paths.encryption_key_path,
+        )
+        .await?;
+        let latency_ms = started_at.elapsed().as_millis() as i64;
+        raw_response = Some(result.content.clone());
+        model_result = Some((result.clone(), latency_ms, model.clone()));
+
+        match extract_json_payload(result.content.as_str()) {
+            Ok(payload) => parse_worldbuilding_dialogue_response(
+                payload,
+                fallback_draft.clone(),
+                fallback_reply.clone(),
+            ),
+            Err(_) => WorldbuildingDialogueTurnDto {
+                assistant_reply: fallback_reply.clone(),
+                ready_to_create: fallback_missing_fields.is_empty(),
+                missing_fields: fallback_missing_fields.clone(),
+                world_draft: fallback_draft.clone(),
+            },
+        }
+    } else {
+        WorldbuildingDialogueTurnDto {
+            assistant_reply: "未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string(),
+            ready_to_create: false,
+            missing_fields: vec!["配置对话模型".to_string()],
             world_draft: fallback_draft.clone(),
-        },
+        }
     };
 
     if let Some((result, latency_ms, model)) = model_result {
