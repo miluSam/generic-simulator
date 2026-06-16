@@ -29,7 +29,7 @@ pub fn validate_optional_json_text(
     match value.and_then(trim_optional_string) {
         Some(text) => {
             let parsed: Value =
-                serde_json::from_str(&text).map_err(|_| format!("{field_label} 不是合法 JSON"))?;
+                serde_json::from_str(&text).map_err(|error| format!("{field_label} 不是合法 JSON：{error}"))?;
             serde_json::to_string_pretty(&parsed)
                 .map(Some)
                 .map_err(|error| format!("格式化 {field_label} 失败：{error}"))

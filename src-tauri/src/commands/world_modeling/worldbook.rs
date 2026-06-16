@@ -1016,7 +1016,7 @@ fn prepare_template_worldbook(
 ) -> Result<PreparedWorldbookPayload, String> {
     let template_text = required_text(template_json, "模板 JSON")?;
     let parsed: Value = serde_json::from_str(&template_text)
-        .map_err(|_| "模板 JSON 解析失败，请检查格式是否正确".to_string())?;
+        .map_err(|error| format!("模板 JSON 解析失败：{error}"))?;
 
     let world_name = required_string_at(&parsed, &["world", "name"], "世界名称")?;
     let world_summary = required_string_at(&parsed, &["world", "summary"], "世界简介")?;
