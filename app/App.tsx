@@ -138,66 +138,6 @@ const emptyProjectDraft: CreateProjectInput = {
   defaultMode: "MIXED",
 };
 
-type WorldBuildMode = "PASTE" | "GUIDED";
-
-type GuidedWorldQuestion = {
-  id: string;
-  title: string;
-  prompt: string;
-  placeholder: string;
-  helper?: string;
-};
-
-const guidedWorldQuestions: GuidedWorldQuestion[] = [
-  {
-    id: "premise",
-    title: "核心设定",
-    prompt: "先用一句话告诉我，你想让这个世界成立的核心设定是什么。",
-    placeholder: "例如：现代都市里，一名被调去总部的中层经理卷入公司内部权力重组。",
-    helper: "可以一起说题材、时代和最核心的矛盾。",
-  },
-  {
-    id: "background",
-    title: "世界背景",
-    prompt: "这个世界处在什么时代、行业、地区或社会结构里？哪些规则最重要？",
-    placeholder: "例如：全国连锁教育集团，强 KPI 管理，区域与总部长期博弈。",
-  },
-  {
-    id: "protagonist",
-    title: "主控角色",
-    prompt: "主控角色是谁？他/她当前拥有什么身份、资源和脆弱点？",
-    placeholder: "例如：林知远，32 岁产品经理，刚升职但没有自己的人手。",
-  },
-  {
-    id: "location",
-    title: "开场地点",
-    prompt: "故事开始时，主角人在哪里？场景里最值得观察的细节是什么？",
-    placeholder: "例如：总部 17 楼会议区，所有人都在等新一轮架构调整名单。",
-  },
-  {
-    id: "goal",
-    title: "第一目标",
-    prompt: "第一轮最值得推进的目标或任务是什么？为什么它现在必须处理？",
-    placeholder: "例如：先判断谁会接管华东线业务，否则站队会直接决定去留。",
-  },
-  {
-    id: "resistance",
-    title: "关键阻力",
-    prompt: "真正的阻力来自谁，或者来自什么制度、关系、秘密？",
-    placeholder: "例如：直属上级故意模糊授权，另一个部门主管在等主角犯错。",
-  },
-  {
-    id: "tone",
-    title: "叙事气质",
-    prompt: "你希望整体氛围更偏向什么风格？有没有明确不要出现的东西？",
-    placeholder: "例如：现实职场压迫感，不要玄幻，不要热血爽文式反转。",
-  },
-];
-
-const emptyGuidedWorldAnswers = Object.fromEntries(
-  guidedWorldQuestions.map((question) => [question.id, ""]),
-) as Record<string, string>;
-
 const emptyModelDraft: SaveModelInput = {
   id: null,
   name: "",
@@ -475,6 +415,7 @@ export function App() {
               projects={data.projects}
               worldbookVersions={data.worldbookVersions}
               reloadDashboard={loadDashboard}
+              onNavigate={setActiveSection}
             />
           ) : null}
           {activeSection === "stateMachine" ? (
@@ -1021,97 +962,58 @@ function ProjectsPanel({
   projects,
   worldbookVersions,
   reloadDashboard,
+  onNavigate,
 }: {
   projects: ProjectSummary[];
   worldbookVersions: WorldbookVersionSummary[];
   reloadDashboard: () => Promise<void>;
+  onNavigate: (section: SectionKey) => void;
 }) {
   const [projectDraft, setProjectDraft] = useState<CreateProjectInput>(emptyProjectDraft);
   const [selectedProjectId, setSelectedProjectId] = useState(0);
-  const [buildMode, setBuildMode] = useState<WorldBuildMode>("PASTE");
-  const [longBrief, setLongBrief] = useState("");
-  const [dialogueInput, setDialogueInput] = useState("");
+  const [chatInput, setChatInput] = useState("");
   const [worldChatMessages, setWorldChatMessages] = useState<WorldbuildingDialogueMessage[]>([]);
   const [generatedTemplate, setGeneratedTemplate] = useState<string | null>(null);
-  const [dialogueStatus, setDialogueStatus] = useState<string | null>(null);
-  const [missingFields, setMissingFields] = useState<string[]>([]);
   const [readyToCreate, setReadyToCreate] = useState(false);
   const [runtimeBootstrapStatus, setRuntimeBootstrapStatus] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [phase, setPhase] = useState<"pick-project" | "chat">(
+    projects.length > 0 ? "chat" : "pick-project",
+  );
 
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
-  const generatedTemplatePreview = useMemo(() => {
-    if (!generatedTemplate) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(generatedTemplate) as {
-        world?: { name?: string; summary?: string };
-        playableActor?: { name?: string; role?: string };
-        initialState?: { location?: string; task?: string };
-      };
-      return {
-        worldName: parsed.world?.name ?? "未命名世界",
-        summary: parsed.world?.summary ?? "无摘要",
-        playableActorName: parsed.playableActor?.name ?? "未命名主角",
-        playableActorRole: parsed.playableActor?.role ?? "身份待定",
-        location: parsed.initialState?.location ?? "未设置地点",
-        task: parsed.initialState?.task ?? "未设置任务",
-      };
-    } catch {
-      return null;
-    }
-  }, [generatedTemplate]);
-  const visibleWorldMessages = worldChatMessages.length > 0
-    ? worldChatMessages
-    : [{
-        role: "assistant",
-        content: buildMode === "PASTE"
-          ? "把整段世界设定直接贴给我。我会先用你接入的模型理解它，再把它收束成可创建的世界草案。"
-          : "直接和我说你想构建什么世界。我会一轮轮追问关键缺口，并同步整理可落库的世界数据。",
-      }];
 
   useEffect(() => {
     if (projects.length > 0 && selectedProjectId === 0) {
       setSelectedProjectId(projects[0]?.id ?? 0);
+      setPhase("chat");
     }
   }, [projects, selectedProjectId]);
 
   useEffect(() => {
-    setLongBrief("");
-    setDialogueInput("");
+    setChatInput("");
     setWorldChatMessages([]);
     setGeneratedTemplate(null);
-    setDialogueStatus(null);
-    setMissingFields([]);
     setReadyToCreate(false);
     setRuntimeBootstrapStatus(null);
   }, [selectedProjectId]);
 
-  function resetWorldComposer() {
-    setBuildMode("PASTE");
-    setLongBrief("");
-    setDialogueInput("");
-    setWorldChatMessages([]);
-    setGeneratedTemplate(null);
-    setDialogueStatus(null);
-    setMissingFields([]);
-    setReadyToCreate(false);
-    setRuntimeBootstrapStatus(null);
-  }
-
   async function handleCreateProject() {
+    if (!projectDraft.name.trim() || !projectDraft.genre.trim()) {
+      setMessage("请填写项目名称和题材。");
+      return;
+    }
     setIsSubmitting(true);
     setMessage(null);
     try {
       const created = await desktopApi.createProject(projectDraft);
       setProjectDraft(emptyProjectDraft);
-      setSelectedProjectId((current) => current || created.id);
-      setMessage("项目已创建。");
+      setSelectedProjectId(created.id);
+      setPhase("chat");
       await reloadDashboard();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "创建项目失败");
@@ -1120,40 +1022,28 @@ function ProjectsPanel({
     }
   }
 
-  async function handleSendWorldMessage(userMessage: string) {
-    const trimmedMessage = userMessage.trim();
-    if (!selectedProjectId) {
-      throw new Error("请先选择项目。");
-    }
-    if (!trimmedMessage) {
-      throw new Error(buildMode === "PASTE" ? "请先粘贴世界设定。" : "请先输入这一轮想法。");
-    }
+  async function handleSendChat() {
+    const trimmed = chatInput.trim();
+    if (!trimmed || !selectedProjectId) return;
 
     setIsSubmitting(true);
     setMessage(null);
-    setRuntimeBootstrapStatus(null);
     try {
       const input: GenerateWorldbuildingDialogueTurnInput = {
         projectId: selectedProjectId,
         history: worldChatMessages,
-        userMessage: trimmedMessage,
+        userMessage: trimmed,
         currentDraftJson: generatedTemplate,
       };
       const turn = await desktopApi.generateWorldbuildingDialogueTurn(input);
-      setWorldChatMessages((current) => ([
+      setWorldChatMessages((current) => [
         ...current,
-        { role: "user", content: trimmedMessage },
+        { role: "user", content: trimmed },
         { role: "assistant", content: turn.assistantReply },
-      ]));
+      ]);
       setGeneratedTemplate(JSON.stringify(turn.worldDraft, null, 2));
       setReadyToCreate(turn.readyToCreate);
-      setMissingFields(turn.missingFields);
-      setDialogueStatus(turn.readyToCreate ? "模型已经把世界草案收束到可创建状态。" : "模型已更新世界草案，还在继续补全关键缺口。");
-      if (buildMode === "PASTE") {
-        setLongBrief("");
-      } else {
-        setDialogueInput("");
-      }
+      setChatInput("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "世界共创失败");
     } finally {
@@ -1164,31 +1054,21 @@ function ProjectsPanel({
   async function bootstrapWorldRuntime(worldbookVersionId: number) {
     const generatedModules: string[] = [];
     const failedModules: string[] = [];
-
     for (const moduleKey of defaultWorldRuntimeModuleKeys) {
       try {
         setRuntimeBootstrapStatus(`正在生成世界技能：${moduleKey}`);
-        await desktopApi.generateWorldSkillModule({
-          worldbookVersionId,
-          moduleKey,
-          force: true,
-        });
+        await desktopApi.generateWorldSkillModule({ worldbookVersionId, moduleKey, force: true });
         generatedModules.push(moduleKey);
       } catch {
         failedModules.push(moduleKey);
       }
     }
-
     setRuntimeBootstrapStatus(null);
     return { generatedModules, failedModules };
   }
 
-  async function handleCreateWorldFromDialogue() {
-    if (!generatedTemplate) {
-      setMessage("请先和模型完成至少一轮世界共创，拿到结构化世界草案。");
-      return;
-    }
-
+  async function handleCreateWorld() {
+    if (!generatedTemplate) return;
     setIsSubmitting(true);
     setMessage(null);
     try {
@@ -1206,8 +1086,8 @@ function ProjectsPanel({
         playableActorRole: null,
         playableActorBiography: null,
         sourceBrief: worldChatMessages
-          .filter((message) => message.role === "user")
-          .map((message) => message.content)
+          .filter((m) => m.role === "user")
+          .map((m) => m.content)
           .join("\n"),
         genre: selectedProject?.genre ?? null,
         timeScale: null,
@@ -1217,66 +1097,43 @@ function ProjectsPanel({
         actorTagsText: null,
       });
 
+      setRuntimeBootstrapStatus("正在初始化世界运行层...");
       const bootstrapResult = await bootstrapWorldRuntime(createdWorld.id);
-      if (bootstrapResult.failedModules.length > 0) {
-        setMessage(`世界观已创建，并生成了 ${bootstrapResult.generatedModules.length} 个基础世界技能；失败模块：${bootstrapResult.failedModules.join("、")}。`);
-      } else {
-        setMessage(`世界观已创建，并自动生成了 ${bootstrapResult.generatedModules.length} 个基础世界技能。`);
-      }
-      resetWorldComposer();
       await reloadDashboard();
+
+      setWorldChatMessages((current) => [
+        ...current,
+        {
+          role: "assistant",
+          content: bootstrapResult.failedModules.length > 0
+            ? `世界已创建！已生成 ${bootstrapResult.generatedModules.length} 个世界技能（失败：${bootstrapResult.failedModules.join("、")}）。正在跳转到剧情...`
+            : `世界已创建，${bootstrapResult.generatedModules.length} 个世界技能全部就绪。正在跳转到剧情...`,
+        },
+      ]);
+
+      setTimeout(() => onNavigate("chat"), 1500);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建世界观失败");
+      setMessage(error instanceof Error ? error.message : "创建世界失败");
     } finally {
       setIsSubmitting(false);
     }
   }
 
-  return (
-    <div>
-      <PageHeader title="对话构建世界" description="用自然语言直接生成世界观。你可以粘贴整段设定，也可以一步步对话，把世界、人物、地点和初始局势一起搭起来。" />
+  const visibleMessages: WorldbuildingDialogueMessage[] = worldChatMessages.length > 0
+    ? worldChatMessages
+    : [{ role: "assistant", content: "你好！告诉我你想构建什么样的世界——题材、氛围、主角、冲突，随便聊。我会一步步帮你把世界搭起来，准备好了就可以直接开始游玩。" }];
 
-      {message ? <div className="mt-4"><Notice text={message} /></div> : null}
-
-      <div className="mt-6 grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
-        <Card>
-          <CardLabel>项目容器</CardLabel>
-          <p className="mt-1 text-xs text-slate-500">世界观仍然归属于项目，但创建方式改为对话式。先选项目，再开始生成。</p>
-
-          <div className="mt-4 space-y-3">
-            <FormSelect
-              label="当前项目"
-              value={selectedProjectId ? selectedProjectId.toString() : ""}
-              options={
-                projects.length > 0
-                  ? projects.map((project) => ({
-                      value: project.id.toString(),
-                      label: `${project.name} / ${project.genre}`,
-                    }))
-                  : [{ value: "", label: "请先创建项目" }]
-              }
-              onChange={(value) => setSelectedProjectId(Number(value) || 0)}
-            />
-            {selectedProject ? (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                <div className="text-sm font-medium text-slate-900">{selectedProject.name}</div>
-                <div className="mt-2 leading-6">
-                  题材：{selectedProject.genre || "未设置"}
-                  <br />
-                  默认模式：{selectedProject.defaultMode}
-                  <br />
-                  剧情节点：{selectedProject.narrativeNodeCount} / 世界版本：{selectedProject.worldbookCount}
-                </div>
-              </div>
-            ) : (
-              <EmptyState text="还没有可用项目，先在下面创建一个。" />
-            )}
-          </div>
-
-          <div className="mt-6 border-t border-slate-100 pt-5">
-            <CardLabel>快速创建项目</CardLabel>
-            <p className="mt-1 text-xs text-slate-500">创建后自动生成 `main` 分支作为剧情基线。</p>
-            <div className="mt-4 space-y-3">
+  if (phase === "pick-project") {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <div className="w-full max-w-md">
+          <Card>
+            <div className="text-center">
+              <div className="text-lg font-semibold text-slate-900">开始构建你的世界</div>
+              <p className="mt-2 text-sm text-slate-500">先创建一个项目容器，然后通过对话生成世界。</p>
+            </div>
+            {message ? <div className="mt-4"><Notice text={message} /></div> : null}
+            <div className="mt-6 space-y-4">
               <FormInput
                 label="项目名称"
                 value={projectDraft.name}
@@ -1287,194 +1144,122 @@ function ProjectsPanel({
                 value={projectDraft.genre}
                 onChange={(value) => setProjectDraft((current) => ({ ...current, genre: value }))}
               />
-              <FormSelect
-                label="默认模式"
-                value={projectDraft.defaultMode}
-                options={[
-                  { value: "MIXED", label: "MIXED" },
-                  { value: "CHOICE", label: "CHOICE" },
-                  { value: "DIALOGUE", label: "DIALOGUE" },
-                ]}
-                onChange={(value) => setProjectDraft((current) => ({ ...current, defaultMode: value }))}
-              />
-              <FormTextArea
-                label="项目描述"
-                value={projectDraft.description ?? ""}
-                rows={3}
-                onChange={(value) =>
-                  setProjectDraft((current) => ({ ...current, description: emptyToNull(value) }))
-                }
-              />
               <PrimaryButton disabled={isSubmitting} onClick={() => void handleCreateProject()}>
-                {isSubmitting ? "创建中..." : "创建项目"}
+                {isSubmitting ? "创建中..." : "创建项目并开始对话"}
               </PrimaryButton>
             </div>
-          </div>
-        </Card>
-
-        <Card>
-          <CardLabel>世界构建台</CardLabel>
-          <p className="mt-1 text-xs text-slate-500">这里是真实模型共创，不是伪装成聊天的表单。系统会让你接入的模型一轮轮返回“对话回复 + 结构化世界草案”，再据此创建世界和运行层。</p>
-
-          <div className="mt-4 flex flex-wrap gap-2">
-            <ModeButton active={buildMode === "PASTE"} onClick={() => setBuildMode("PASTE")}>
-              粘贴长文本
-            </ModeButton>
-            <ModeButton active={buildMode === "GUIDED"} onClick={() => setBuildMode("GUIDED")}>
-              LLM 共创对话
-            </ModeButton>
-            <SecondaryButton disabled={isSubmitting} onClick={resetWorldComposer}>
-              清空当前构建
-            </SecondaryButton>
-          </div>
-
-          {buildMode === "PASTE" ? (
-            <div className="mt-5 space-y-4">
-              <FormTextArea
-                label="世界设定输入"
-                rows={14}
-                value={longBrief}
-                helper="可以直接粘贴一大段世界观、剧情前提、人物关系、地点设定。点击发送后，会把它作为首轮消息交给你接入的模型。"
-                onChange={setLongBrief}
-              />
-              <div className="flex flex-wrap gap-2">
-                <PrimaryButton disabled={isSubmitting || !selectedProjectId} onClick={() => void handleSendWorldMessage(longBrief)}>
-                  {isSubmitting ? "模型思考中..." : "发给模型整理"}
-                </PrimaryButton>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-5 space-y-4">
-              <FormTextArea
-                label="本轮发给模型的话"
-                rows={5}
-                value={dialogueInput}
-                helper="直接告诉模型你想构建什么世界，或者补充主角、地点、冲突、开场任务、风格限制。"
-                onChange={setDialogueInput}
-              />
-              <div className="flex flex-wrap gap-2">
-                <PrimaryButton disabled={isSubmitting || !selectedProjectId} onClick={() => void handleSendWorldMessage(dialogueInput)}>
-                  {isSubmitting ? "模型思考中..." : "发送这一轮"}
-                </PrimaryButton>
-              </div>
-            </div>
-          )}
-
-          <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-            <div className="text-xs text-slate-400">世界共创对话</div>
-            <div className="mt-4 space-y-3">
-              {visibleWorldMessages.map((message, index) => (
-                <DialogueBubble
-                  key={`world-message-${index}`}
-                  role={message.role === "user" ? "user" : "assistant"}
-                  title={message.role === "user" ? "你" : "世界构建助手"}
-                >
-                  {message.content}
-                </DialogueBubble>
-              ))}
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {(dialogueStatus || generatedTemplate) ? (
-        <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_360px]">
-          <Card>
-            <CardLabel>结构化世界草案</CardLabel>
-            {dialogueStatus ? (
-              <div className="mt-2 text-xs text-indigo-600">{dialogueStatus}</div>
-            ) : null}
-            {generatedTemplate ? (
-              <pre className="mt-3 max-h-[520px] overflow-auto rounded-lg bg-slate-900 p-4 text-xs leading-6 text-slate-200">
-                {generatedTemplate}
-              </pre>
-            ) : (
-              <EmptyState text="模型还没有返回结构化世界草案。" />
-            )}
-          </Card>
-
-          <Card>
-            <CardLabel>结构预览</CardLabel>
-            {generatedTemplatePreview ? (
-              <div className="mt-4 space-y-3">
-                <InfoRow label="世界名称" value={generatedTemplatePreview.worldName} />
-                <InfoRow label="主控角色" value={`${generatedTemplatePreview.playableActorName} / ${generatedTemplatePreview.playableActorRole}`} />
-                <InfoRow label="开场地点" value={generatedTemplatePreview.location} />
-                <InfoRow label="当前任务" value={generatedTemplatePreview.task} />
-                <InfoRow label="可创建状态" value={readyToCreate ? "可以创建" : "还需补全"} />
-                {missingFields.length > 0 ? (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs leading-6 text-amber-800">
-                    当前还缺：{missingFields.join("、")}
-                  </div>
-                ) : null}
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-6 text-slate-600">
-                  {generatedTemplatePreview.summary}
+            {projects.length > 0 ? (
+              <div className="mt-6 border-t border-slate-100 pt-4">
+                <p className="text-xs text-slate-400">或选择已有项目：</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {projects.map((project) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                      onClick={() => { setSelectedProjectId(project.id); setPhase("chat"); }}
+                    >
+                      {project.name}
+                    </button>
+                  ))}
                 </div>
-                <PrimaryButton disabled={isSubmitting || !selectedProjectId || !generatedTemplate} onClick={() => void handleCreateWorldFromDialogue()}>
-                  写入当前项目
-                </PrimaryButton>
-                {runtimeBootstrapStatus ? <Notice text={runtimeBootstrapStatus} /> : null}
               </div>
-            ) : generatedTemplate ? (
-              <Notice text="模型已经返回内容，但当前草案不是标准世界结构，请继续和模型补全或修正。" className="mt-4" />
-            ) : (
-              <EmptyState text="先生成一次世界结构，这里会显示主角、地点和任务摘要。" />
-            )}
+            ) : null}
           </Card>
         </div>
-      ) : null}
+      </div>
+    );
+  }
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-2">
-        <Card>
-          <CardLabel>已有项目</CardLabel>
-          {projects.length === 0 ? (
-            <EmptyState text="还没有项目。" />
-          ) : (
-            <div className="mt-3 space-y-2">
-              {projects.map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  onClick={() => setSelectedProjectId(project.id)}
-                  className={`w-full rounded-lg border px-4 py-3 text-left transition ${
-                    selectedProjectId === project.id
-                      ? "border-indigo-300 bg-indigo-50"
-                      : "border-slate-100 bg-slate-50 hover:bg-slate-100"
-                  }`}
-                >
-                  <div className="font-medium text-slate-900">{project.name}</div>
-                  <div className="mt-1 text-xs text-slate-500">
-                    {project.genre} / {project.defaultMode} / 更新于 {project.updatedAt ?? "—"}
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </Card>
+  return (
+    <div className="flex h-full flex-col">
 
-        <Card>
-          <CardLabel>世界版本</CardLabel>
-          {worldbookVersions.length === 0 ? (
-            <EmptyState text="还没有世界版本。" />
-          ) : (
-            <div className="mt-3 space-y-2">
-              {worldbookVersions.map((worldbookVersion) => (
-                <div key={worldbookVersion.id} className="rounded-lg border border-slate-100 bg-slate-50 px-4 py-3">
-                  <div className="font-medium text-slate-900">
-                    {worldbookVersion.worldbookName} v{worldbookVersion.versionNumber}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500">
-                    {worldbookVersion.projectName} / {worldbookVersion.summary?.slice(0, 60) ?? "无摘要"}
-                  </div>
-                </div>
-              ))}
+      {/* 顶部栏 */}
+      <div className="flex items-center gap-3 border-b border-slate-100 px-4 py-3">
+        <div className="flex-1">
+          <span className="text-sm font-medium text-slate-900">
+            {selectedProject?.name ?? "世界构建"}
+          </span>
+          <span className="ml-2 text-xs text-slate-400">
+            {selectedProject?.genre ?? ""}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-50"
+          onClick={() => setPhase("pick-project")}
+        >
+          切换项目
+        </button>
+      </div>
+
+      {message ? <div className="px-4 pt-3"><Notice text={message} /></div> : null}
+
+      {/* 聊天消息区 */}
+      <div className="flex-1 overflow-y-auto px-4 py-4">
+        <div className="mx-auto max-w-2xl space-y-4">
+          {visibleMessages.map((msg, index) => (
+            <DialogueBubble
+              key={`world-chat-${index}`}
+              role={msg.role === "user" ? "user" : "assistant"}
+              title={msg.role === "user" ? "你" : "世界构建助手"}
+            >
+              {msg.content}
+            </DialogueBubble>
+          ))}
+          {isSubmitting ? (
+            <DialogueBubble role="assistant" title="世界构建助手">
+              <span className="inline-block animate-pulse text-slate-400">
+                {runtimeBootstrapStatus ?? "思考中..."}
+              </span>
+            </DialogueBubble>
+          ) : null}
+          {readyToCreate && generatedTemplate && !isSubmitting ? (
+            <div className="flex justify-center py-2">
+              <button
+                type="button"
+                className="rounded-2xl bg-emerald-600 px-8 py-3 text-sm font-medium text-white shadow-md transition hover:bg-emerald-700 active:scale-[0.98]"
+                onClick={() => void handleCreateWorld()}
+              >
+                创建世界并开始游玩
+              </button>
             </div>
-          )}
-        </Card>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 输入区 */}
+      <div className="border-t border-slate-100 px-4 py-3">
+        <div className="mx-auto flex max-w-2xl gap-2">
+          <textarea
+            className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+            rows={2}
+            placeholder="描述你想要的世界..."
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void handleSendChat();
+              }
+            }}
+            disabled={isSubmitting}
+          />
+          <button
+            type="button"
+            className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
+            disabled={isSubmitting || !chatInput.trim()}
+            onClick={() => void handleSendChat()}
+          >
+            发送
+          </button>
+        </div>
       </div>
     </div>
   );
 }
+
+
 
 // ─── State Machine Panel ───
 
