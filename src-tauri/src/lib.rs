@@ -68,7 +68,10 @@ pub fn run() {
             commands::state_machine::branch::create_branch_from_snapshot,
             commands::state_machine::branch::switch_active_branch,
             commands::state_machine::schema::save_world_state_schema,
-            commands::state_machine::schema::get_world_state_schema_by_version
+            commands::state_machine::schema::get_world_state_schema_by_version,
+            commands::runtime::cache::get_llm_cache_stats,
+            commands::runtime::cache::clear_llm_cache,
+            commands::runtime::cache::evict_stale_llm_cache,
         ])
         .run(tauri::generate_context!())
         .expect("运行 Tauri 桌面应用失败");

@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
 
+pub mod cache;
 mod security;
 
 pub(crate) use self::security::{
@@ -16,6 +18,44 @@ pub struct ResolvedModelConfig {
     pub provider: Option<String>,
     pub api_url: String,
     pub api_key: Option<String>,
+}
+
+/// 检测模型提供商是否支持前缀缓存，以及使用哪种协议
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
+pub enum PrefixCacheProtocol {
+    /// Anthropic: 使用 cache_control 块标记
+    Anthropic,
+    /// OpenAI/DeepSeek: 自动前缀缓存（确保 system prompt 稳定即可）
+    OpenAiAutomatic,
+    /// 不支持或无法识别
+    None,
+}
+
+pub fn detect_prefix_cache_protocol(model: &ResolvedModelConfig) -> PrefixCacheProtocol {
+    let signature = format!(
+        "{} {} {}",
+        model.name.to_lowercase(),
+        model.api_url.to_lowercase(),
+        model.provider.as_deref().unwrap_or("").to_lowercase()
+    );
+
+    if signature.contains("anthropic") || signature.contains("claude") {
+        return PrefixCacheProtocol::Anthropic;
+    }
+
+    // OpenAI / DeepSeek / 通义千问 等自动支持前缀缓存
+    if signature.contains("openai")
+        || signature.contains("deepseek")
+        || signature.contains("gpt-")
+        || signature.contains("qwen")
+        || signature.contains("dashscope")
+        || signature.contains("aliyun")
+    {
+        return PrefixCacheProtocol::OpenAiAutomatic;
+    }
+
+    PrefixCacheProtocol::OpenAiAutomatic
 }
 
 #[derive(Clone, Debug)]
@@ -67,11 +107,37 @@ pub fn extract_json_payload(content: &str) -> Result<Value, String> {
     Err("模型输出中没有可解析的 JSON".to_string())
 }
 
+/// 带缓存的模型调用。先查本地缓存，命中则直接返回；未命中则调用 API 并写入缓存。
+pub async fn call_openai_compatible_model_cached(
+    model: &ResolvedModelConfig,
+    messages: Vec<Value>,
+    params: Option<Value>,
+    encryption_key_path: &Path,
+    database_path: &Path,
+    skill_key: Option<&str>,
+) -> Result<ModelCallResult, String> {
+    let cache_key = cache::compute_cache_key(&model.name, &messages, &params);
+
+    // 查缓存
+    if let Ok(Some(cached)) = cache::lookup_cache(database_path, &cache_key) {
+        return Ok(cached);
+    }
+
+    // 调用 API
+    let result =
+        call_openai_compatible_model(model, messages, params, encryption_key_path).await?;
+
+    // 写入缓存（忽略写入错误，不影响主流程）
+    let _ = cache::store_cache(database_path, &cache_key, &model.name, skill_key, &result);
+
+    Ok(result)
+}
+
 pub async fn call_openai_compatible_model(
     model: &ResolvedModelConfig,
     messages: Vec<Value>,
     params: Option<Value>,
-    encryption_key_path: &std::path::Path,
+    encryption_key_path: &Path,
 ) -> Result<ModelCallResult, String> {
     let api_key = decrypt_if_present(&model.api_key, encryption_key_path)?;
     let endpoint = build_chat_completions_endpoint(model.api_url.as_str());
@@ -273,6 +339,85 @@ fn build_request_body(
     }
 
     Value::Object(body)
+}
+
+/// 为 Anthropic 协议的消息添加 cache_control 标记。
+/// 将 system 消息的 content 转为带 cache_control 的 content block 结构。
+pub fn apply_anthropic_cache_control(messages: &mut [Value]) {
+    for message in messages.iter_mut() {
+        let is_system = message
+            .get("role")
+            .and_then(Value::as_str)
+            .map(|role| role == "system")
+            .unwrap_or(false);
+
+        if !is_system {
+            continue;
+        }
+
+        // 将 system message 的 content 转换为带 cache_control 的 content block
+        if let Some(content) = message.get("content").cloned() {
+            match content {
+                Value::String(text) => {
+                    message.as_object_mut().unwrap().insert(
+                        "content".to_string(),
+                        json!([
+                            {
+                                "type": "text",
+                                "text": text,
+                                "cache_control": { "type": "ephemeral" }
+                            }
+                        ]),
+                    );
+                }
+                Value::Array(blocks) => {
+                    // 在最后一个 block 上添加 cache_control
+                    let mut new_blocks = blocks;
+                    if let Some(last) = new_blocks.last_mut() {
+                        if let Some(obj) = last.as_object_mut() {
+                            obj.insert(
+                                "cache_control".to_string(),
+                                json!({ "type": "ephemeral" }),
+                            );
+                        }
+                    }
+                    message
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("content".to_string(), Value::Array(new_blocks));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 为支持自动前缀缓存的 API（OpenAI/DeepSeek）优化消息结构。
+/// 确保 system prompt 在前，动态内容在后。此函数不需要修改消息格式，
+/// 但可以添加 prompt_cache_key 来提升路由命中率。
+#[allow(dead_code)]
+pub fn compute_prefix_cache_key(messages: &[Value]) -> Option<String> {
+    // 提取 system message 的前 256 字符作为缓存路由 hint
+    let system_content = messages.iter().find_map(|msg| {
+        let is_system = msg.get("role").and_then(Value::as_str) == Some("system");
+        if is_system {
+            msg.get("content").and_then(Value::as_str)
+        } else {
+            None
+        }
+    })?;
+
+    if system_content.len() < 100 {
+        return None;
+    }
+
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    // 只取前 512 字符参与哈希，保证稳定性
+    let prefix = &system_content[..system_content.len().min(512)];
+    prefix.hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
 }
 
 fn value_to_template_text(value: &Value) -> String {
