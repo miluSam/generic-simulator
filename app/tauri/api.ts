@@ -35,7 +35,6 @@ import type {
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
-  LlmCacheStats,
   WorldStateSchema,
   WorldStateSchemaInput,
 } from "@app/tauri/types";
@@ -115,9 +114,4 @@ export const desktopApi = {
     desktopInvoke<WorldStateSchema>("save_world_state_schema", { input }),
   getWorldStateSchema: (worldbookVersionId: number) =>
     desktopInvoke<WorldStateSchema>("get_world_state_schema_by_version", { worldbookVersionId }),
-  // LLM 缓存管理
-  getLlmCacheStats: () => desktopInvoke<LlmCacheStats>("get_llm_cache_stats"),
-  clearLlmCache: () => desktopInvoke<number>("clear_llm_cache"),
-  evictStaleLlmCache: (maxAgeDays?: number) =>
-    desktopInvoke<number>("evict_stale_llm_cache", { maxAgeDays }),
 };

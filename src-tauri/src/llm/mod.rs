@@ -5,7 +5,6 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
 
-pub mod cache;
 mod security;
 
 pub(crate) use self::security::{
@@ -105,32 +104,6 @@ pub fn extract_json_payload(content: &str) -> Result<Value, String> {
     }
 
     Err("模型输出中没有可解析的 JSON".to_string())
-}
-
-/// 带缓存的模型调用。先查本地缓存，命中则直接返回；未命中则调用 API 并写入缓存。
-pub async fn call_openai_compatible_model_cached(
-    model: &ResolvedModelConfig,
-    messages: Vec<Value>,
-    params: Option<Value>,
-    encryption_key_path: &Path,
-    database_path: &Path,
-    skill_key: Option<&str>,
-) -> Result<ModelCallResult, String> {
-    let cache_key = cache::compute_cache_key(&model.name, &messages, &params);
-
-    // 查缓存
-    if let Ok(Some(cached)) = cache::lookup_cache(database_path, &cache_key) {
-        return Ok(cached);
-    }
-
-    // 调用 API
-    let result =
-        call_openai_compatible_model(model, messages, params, encryption_key_path).await?;
-
-    // 写入缓存（忽略写入错误，不影响主流程）
-    let _ = cache::store_cache(database_path, &cache_key, &model.name, skill_key, &result);
-
-    Ok(result)
 }
 
 pub async fn call_openai_compatible_model(

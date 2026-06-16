@@ -6,9 +6,8 @@ use serde_json::{json, Value};
 use crate::{
     app_state::AppPaths,
     llm::{
-        apply_anthropic_cache_control, call_openai_compatible_model_cached,
-        detect_prefix_cache_protocol, extract_json_payload, render_template, PrefixCacheProtocol,
-        ResolvedModelConfig,
+        apply_anthropic_cache_control, call_openai_compatible_model, detect_prefix_cache_protocol,
+        extract_json_payload, render_template, PrefixCacheProtocol, ResolvedModelConfig,
     },
 };
 
@@ -291,15 +290,8 @@ pub async fn execute_prepared_world_runtime_skill(
     }
     // OpenAI/DeepSeek 的前缀缓存是自动的，只需确保 system prompt 稳定在前
 
-    match call_openai_compatible_model_cached(
-        &model,
-        messages,
-        prepared.params.clone(),
-        &paths.encryption_key_path,
-        &paths.database_path,
-        Some(prepared.skill_key.as_str()),
-    )
-    .await
+    match call_openai_compatible_model(&model, messages, prepared.params.clone(), &paths.encryption_key_path)
+        .await
     {
         Ok(result) => match extract_json_payload(result.content.as_str()) {
             Ok(data) => Ok(RuntimeExecutionResult {
