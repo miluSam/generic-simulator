@@ -1,6 +1,7 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import { startTransition, useEffect, useMemo, useState } from "react";
+import { startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
+import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   AsyncTaskSummary,
@@ -13,7 +14,6 @@ import type {
   CreateWorldSkillVersionInput,
   DashboardOverview,
   EvalRunSummary,
-  GenerateWorldbuildingDialogueTurnInput,
   GenerateWorldSkillInput,
   GenerateNarrativeTurnInput,
   InteractiveRelation,
@@ -31,9 +31,11 @@ import type {
   SkillTemplateDetail,
   SimulationStateGraph,
   SnapshotSummary,
+  StreamProgress,
   SystemState,
   UpdateSkillTemplateInput,
   WorldbuildingDialogueMessage,
+  WorldbuildingDialogueTurn,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -229,6 +231,11 @@ export function App() {
   const [startupNotice, setStartupNotice] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings | null>(null);
 
+  const [worldChatMessages, setWorldChatMessages] = useState<WorldbuildingDialogueMessage[]>([]);
+  const [worldChatDraft, setWorldChatDraft] = useState<string | null>(null);
+  const [worldChatReady, setWorldChatReady] = useState(false);
+  const [worldChatProjectId, setWorldChatProjectId] = useState(0);
+
   async function loadDashboard() {
     setIsLoading(true);
     setErrorMessage(null);
@@ -416,6 +423,14 @@ export function App() {
               worldbookVersions={data.worldbookVersions}
               reloadDashboard={loadDashboard}
               onNavigate={setActiveSection}
+              worldChatMessages={worldChatMessages}
+              setWorldChatMessages={setWorldChatMessages}
+              worldChatDraft={worldChatDraft}
+              setWorldChatDraft={setWorldChatDraft}
+              worldChatReady={worldChatReady}
+              setWorldChatReady={setWorldChatReady}
+              worldChatProjectId={worldChatProjectId}
+              setWorldChatProjectId={setWorldChatProjectId}
             />
           ) : null}
           {activeSection === "stateMachine" ? (
@@ -963,44 +978,54 @@ function ProjectsPanel({
   worldbookVersions,
   reloadDashboard,
   onNavigate,
+  worldChatMessages,
+  setWorldChatMessages,
+  worldChatDraft,
+  setWorldChatDraft,
+  worldChatReady,
+  setWorldChatReady,
+  worldChatProjectId,
+  setWorldChatProjectId,
 }: {
   projects: ProjectSummary[];
   worldbookVersions: WorldbookVersionSummary[];
   reloadDashboard: () => Promise<void>;
   onNavigate: (section: SectionKey) => void;
+  worldChatMessages: WorldbuildingDialogueMessage[];
+  setWorldChatMessages: Dispatch<SetStateAction<WorldbuildingDialogueMessage[]>>;
+  worldChatDraft: string | null;
+  setWorldChatDraft: Dispatch<SetStateAction<string | null>>;
+  worldChatReady: boolean;
+  setWorldChatReady: Dispatch<SetStateAction<boolean>>;
+  worldChatProjectId: number;
+  setWorldChatProjectId: Dispatch<SetStateAction<number>>;
 }) {
   const [projectDraft, setProjectDraft] = useState<CreateProjectInput>(emptyProjectDraft);
-  const [selectedProjectId, setSelectedProjectId] = useState(0);
   const [chatInput, setChatInput] = useState("");
-  const [worldChatMessages, setWorldChatMessages] = useState<WorldbuildingDialogueMessage[]>([]);
-  const [generatedTemplate, setGeneratedTemplate] = useState<string | null>(null);
-  const [readyToCreate, setReadyToCreate] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
   const [runtimeBootstrapStatus, setRuntimeBootstrapStatus] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [phase, setPhase] = useState<"pick-project" | "chat">(
     projects.length > 0 ? "chat" : "pick-project",
   );
+  const chatEndRef = useRef<HTMLDivElement>(null);
 
   const selectedProject = useMemo(
-    () => projects.find((project) => project.id === selectedProjectId) ?? null,
-    [projects, selectedProjectId],
+    () => projects.find((project) => project.id === worldChatProjectId) ?? null,
+    [projects, worldChatProjectId],
   );
 
   useEffect(() => {
-    if (projects.length > 0 && selectedProjectId === 0) {
-      setSelectedProjectId(projects[0]?.id ?? 0);
+    if (projects.length > 0 && worldChatProjectId === 0) {
+      setWorldChatProjectId(projects[0]?.id ?? 0);
       setPhase("chat");
     }
-  }, [projects, selectedProjectId]);
+  }, [projects, worldChatProjectId, setWorldChatProjectId]);
 
   useEffect(() => {
-    setChatInput("");
-    setWorldChatMessages([]);
-    setGeneratedTemplate(null);
-    setReadyToCreate(false);
-    setRuntimeBootstrapStatus(null);
-  }, [selectedProjectId]);
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [worldChatMessages, streamingText]);
 
   async function handleCreateProject() {
     if (!projectDraft.name.trim() || !projectDraft.genre.trim()) {
@@ -1012,7 +1037,10 @@ function ProjectsPanel({
     try {
       const created = await desktopApi.createProject(projectDraft);
       setProjectDraft(emptyProjectDraft);
-      setSelectedProjectId(created.id);
+      setWorldChatProjectId(created.id);
+      setWorldChatMessages([]);
+      setWorldChatDraft(null);
+      setWorldChatReady(false);
       setPhase("chat");
       await reloadDashboard();
     } catch (error) {
@@ -1024,29 +1052,63 @@ function ProjectsPanel({
 
   async function handleSendChat() {
     const trimmed = chatInput.trim();
-    if (!trimmed || !selectedProjectId) return;
+    if (!trimmed || !worldChatProjectId) return;
 
     setIsSubmitting(true);
     setMessage(null);
+    setStreamingText("");
+    setChatInput("");
+
+    setWorldChatMessages((current) => [
+      ...current,
+      { role: "user", content: trimmed },
+    ]);
+
+    const requestId = `world-chat-${Date.now()}`;
+    const eventName = `world-chat-progress-${requestId}`;
+
     try {
-      const input: GenerateWorldbuildingDialogueTurnInput = {
-        projectId: selectedProjectId,
+      const unlisten = await listen<StreamProgress>(eventName, (event) => {
+        const payload = event.payload;
+        if (payload.stage === "chunk" && payload.chunk) {
+          setStreamingText((prev) => prev + payload.chunk);
+        } else if (payload.stage === "done" && payload.content) {
+          try {
+            const turn: WorldbuildingDialogueTurn = JSON.parse(payload.content);
+            setWorldChatMessages((current) => [
+              ...current,
+              { role: "assistant", content: turn.assistantReply },
+            ]);
+            setWorldChatDraft(JSON.stringify(turn.worldDraft, null, 2));
+            setWorldChatReady(turn.readyToCreate);
+          } catch {
+            setWorldChatMessages((current) => [
+              ...current,
+              { role: "assistant", content: payload.content ?? "" },
+            ]);
+          }
+          setStreamingText("");
+          setIsSubmitting(false);
+          unlisten();
+        } else if (payload.stage === "error") {
+          setMessage(payload.error ?? "世界共创失败");
+          setStreamingText("");
+          setIsSubmitting(false);
+          unlisten();
+        }
+      });
+
+      await desktopApi.streamWorldbuildingDialogueTurn({
+        projectId: worldChatProjectId,
         history: worldChatMessages,
         userMessage: trimmed,
-        currentDraftJson: generatedTemplate,
-      };
-      const turn = await desktopApi.generateWorldbuildingDialogueTurn(input);
-      setWorldChatMessages((current) => [
-        ...current,
-        { role: "user", content: trimmed },
-        { role: "assistant", content: turn.assistantReply },
-      ]);
-      setGeneratedTemplate(JSON.stringify(turn.worldDraft, null, 2));
-      setReadyToCreate(turn.readyToCreate);
-      setChatInput("");
+        currentDraftJson: worldChatDraft,
+        requestId,
+        progressEventName: eventName,
+      });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "世界共创失败");
-    } finally {
+      setStreamingText("");
       setIsSubmitting(false);
     }
   }
@@ -1068,14 +1130,17 @@ function ProjectsPanel({
   }
 
   async function handleCreateWorld() {
-    if (!generatedTemplate) return;
+    if (!worldChatDraft) {
+      setMessage("还没有生成世界草案，无法创建。请继续和助手对话。");
+      return;
+    }
     setIsSubmitting(true);
     setMessage(null);
     try {
       const createdWorld = await desktopApi.createWorldbook({
-        projectId: selectedProjectId,
+        projectId: worldChatProjectId,
         mode: "TEMPLATE_JSON",
-        templateJson: generatedTemplate,
+        templateJson: worldChatDraft,
         worldName: null,
         worldSummary: null,
         worldTone: null,
@@ -1113,7 +1178,12 @@ function ProjectsPanel({
 
       setTimeout(() => onNavigate("chat"), 1500);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建世界失败");
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      setMessage(`创建世界失败：${errorMsg}`);
+      setWorldChatMessages((current) => [
+        ...current,
+        { role: "assistant", content: `创建失败：${errorMsg}` },
+      ]);
     } finally {
       setIsSubmitting(false);
     }
@@ -1157,7 +1227,7 @@ function ProjectsPanel({
                       key={project.id}
                       type="button"
                       className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
-                      onClick={() => { setSelectedProjectId(project.id); setPhase("chat"); }}
+                      onClick={() => { setWorldChatProjectId(project.id); setPhase("chat"); }}
                     >
                       {project.name}
                     </button>
@@ -1207,14 +1277,20 @@ function ProjectsPanel({
               {msg.content}
             </DialogueBubble>
           ))}
-          {isSubmitting ? (
+          {streamingText ? (
+            <DialogueBubble role="assistant" title="世界构建助手">
+              {streamingText}
+              <span className="inline-block animate-pulse">&#9679;</span>
+            </DialogueBubble>
+          ) : null}
+          {isSubmitting && !streamingText ? (
             <DialogueBubble role="assistant" title="世界构建助手">
               <span className="inline-block animate-pulse text-slate-400">
                 {runtimeBootstrapStatus ?? "思考中..."}
               </span>
             </DialogueBubble>
           ) : null}
-          {readyToCreate && generatedTemplate && !isSubmitting ? (
+          {worldChatReady && worldChatDraft && !isSubmitting ? (
             <div className="flex justify-center py-2">
               <button
                 type="button"
@@ -1225,6 +1301,7 @@ function ProjectsPanel({
               </button>
             </div>
           ) : null}
+          <div ref={chatEndRef} />
         </div>
       </div>
 
@@ -1258,7 +1335,6 @@ function ProjectsPanel({
     </div>
   );
 }
-
 
 
 // ─── State Machine Panel ───

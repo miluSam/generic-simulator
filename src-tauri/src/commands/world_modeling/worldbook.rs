@@ -14,8 +14,9 @@ use crate::{
     },
     models::{
         CreateWorldbookInput, GenerateWorldbuildingDialogueTurnInput, StreamProgressDto,
-        StreamWorldbookGenerationInput, WorldbookVersionSummaryDto,
-        WorldbuildingDialogueMessageDto, WorldbuildingDialogueTurnDto,
+        StreamWorldbookGenerationInput, StreamWorldbuildingDialogueTurnInput,
+        WorldbookVersionSummaryDto, WorldbuildingDialogueMessageDto,
+        WorldbuildingDialogueTurnDto,
     },
     services::world_runtime::load_default_chat_model,
 };
@@ -613,6 +614,192 @@ pub async fn generate_worldbuilding_dialogue_turn(
     }
 
     Ok(dialogue_result)
+}
+
+#[tauri::command]
+pub async fn stream_worldbuilding_dialogue_turn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: StreamWorldbuildingDialogueTurnInput,
+) -> Result<String, String> {
+    let request_id = input.request_id.clone();
+    let event_name = input.progress_event_name.clone();
+    let app_handle = app.clone();
+    let app_state = state.inner().clone();
+
+    tauri::async_runtime::spawn(async move {
+        let emit = |payload: StreamProgressDto| {
+            let _ = app_handle.emit(event_name.as_str(), payload);
+        };
+
+        emit(StreamProgressDto {
+            request_id: request_id.clone(),
+            stage: "started".to_string(),
+            chunk: None,
+            content: None,
+            error: None,
+        });
+
+        let result: Result<String, String> = async {
+            let paths = app_state.current_paths()?;
+            let connection = Connection::open(&paths.database_path)
+                .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+            let project = connection
+                .query_row(
+                    r#"SELECT name, genre FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
+                    [input.project_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(|error| format!("读取项目失败：{error}"))?
+                .ok_or_else(|| "项目不存在".to_string())?;
+
+            let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
+            let mut fallback_draft =
+                build_worldbook_fallback_json(project.0.as_str(), project.1.as_str(), brief.as_str());
+            let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
+            if let Some(existing_draft) = current_draft.as_ref() {
+                merge_json_value(&mut fallback_draft, existing_draft);
+            }
+
+            let skill = load_world_generation_skill(&connection)?;
+            let resolved_model = skill
+                .as_ref()
+                .and_then(|s| s.model.clone())
+                .or_else(|| load_default_chat_model(&connection).ok().flatten());
+
+            let model = resolved_model.ok_or_else(|| {
+                "未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string()
+            })?;
+
+            let system_prompt = match skill.as_ref() {
+                Some(s) => build_worldbuilding_dialogue_system_prompt(
+                    s.system_prompt.as_deref(),
+                    s.user_prompt.as_str(),
+                ),
+                None => build_worldbuilding_dialogue_system_prompt(
+                    None,
+                    "根据用户提供的信息，构建一个完整的世界观草案。",
+                ),
+            };
+
+            let mut messages = vec![json!({
+                "role": "system",
+                "content": system_prompt,
+            })];
+
+            for message in sanitize_worldbuilding_history(&input.history) {
+                messages.push(json!({
+                    "role": message.role,
+                    "content": message.content,
+                }));
+            }
+
+            messages.push(json!({
+                "role": "user",
+                "content": build_worldbuilding_dialogue_user_prompt(
+                    project.0.as_str(),
+                    project.1.as_str(),
+                    current_draft.as_ref(),
+                    input.user_message.as_str(),
+                ),
+            }));
+
+            let params = skill.as_ref().and_then(|s| s.params.clone());
+            let rid = request_id.clone();
+            let streamed = stream_openai_compatible_model(
+                &model,
+                messages,
+                params,
+                &paths.encryption_key_path,
+                |chunk| {
+                    emit(StreamProgressDto {
+                        request_id: rid.clone(),
+                        stage: "chunk".to_string(),
+                        chunk: Some(chunk),
+                        content: None,
+                        error: None,
+                    });
+                },
+            )
+            .await?;
+
+            // 解析完整响应
+            let fallback_missing_fields = collect_missing_world_fields(&fallback_draft);
+            let fallback_reply = if fallback_missing_fields.is_empty() {
+                "我已经把这个世界收束成可创建状态了。".to_string()
+            } else {
+                format!("还缺：{}。", fallback_missing_fields.join("、"))
+            };
+
+            let dialogue_result = match extract_json_payload(streamed.as_str()) {
+                Ok(payload) => parse_worldbuilding_dialogue_response(
+                    payload,
+                    fallback_draft,
+                    fallback_reply,
+                ),
+                Err(_) => {
+                    // 模型没有返回结构化 JSON，把原始文本当成 assistantReply
+                    let collected_missing = collect_missing_world_fields(&fallback_draft);
+                    WorldbuildingDialogueTurnDto {
+                        assistant_reply: streamed.clone(),
+                        ready_to_create: collected_missing.is_empty(),
+                        missing_fields: collected_missing,
+                        world_draft: fallback_draft,
+                    }
+                }
+            };
+
+            let result_json = serde_json::to_string(&dialogue_result)
+                .map_err(|error| format!("格式化世界共创结果失败：{error}"))?;
+
+            // 写日志
+            let _ = connection.execute(
+                r#"
+                INSERT INTO LlmCallLog (
+                    projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+                    skillKey, skillVersion, modelName, providerName, skill, response,
+                    inputTokens, outputTokens, latencyMs, errorType, errorMessage,
+                    generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
+                )
+                VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, 'stream', ?4, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
+                "#,
+                params![
+                    input.project_id,
+                    model.name.as_str(),
+                    model.provider.as_deref(),
+                    &result_json,
+                ],
+            );
+
+            Ok(result_json)
+        }
+        .await;
+
+        match result {
+            Ok(content) => {
+                emit(StreamProgressDto {
+                    request_id: request_id.clone(),
+                    stage: "done".to_string(),
+                    chunk: None,
+                    content: Some(content),
+                    error: None,
+                });
+            }
+            Err(error) => {
+                emit(StreamProgressDto {
+                    request_id: request_id.clone(),
+                    stage: "error".to_string(),
+                    chunk: None,
+                    content: None,
+                    error: Some(error),
+                });
+            }
+        }
+    });
+
+    Ok(input.request_id)
 }
 
 fn ensure_project_branch(

@@ -67,6 +67,17 @@ pub struct GenerateWorldbuildingDialogueTurnInput {
     pub current_draft_json: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamWorldbuildingDialogueTurnInput {
+    pub project_id: i64,
+    pub history: Vec<WorldbuildingDialogueMessageDto>,
+    pub user_message: String,
+    pub current_draft_json: Option<String>,
+    pub request_id: String,
+    pub progress_event_name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorldbuildingDialogueTurnDto {
