@@ -514,3 +514,12 @@ export type WorldStateSchema = {
   relationTypes: RelationTypeDefinition[];
   createdAt: string | null;
 };
+
+// ─── LLM 缓存类型 ───
+
+export type LlmCacheStats = {
+  totalEntries: number;
+  totalHits: number;
+  totalBytes: number;
+  estimatedTokensSaved: number;
+};

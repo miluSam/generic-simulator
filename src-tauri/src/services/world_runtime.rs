@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use crate::{
     app_state::AppPaths,
     llm::{
-        call_openai_compatible_model, extract_json_payload, render_template, ResolvedModelConfig,
+        call_openai_compatible_model_cached, extract_json_payload, render_template,
+        ResolvedModelConfig,
     },
 };
 
@@ -213,11 +214,13 @@ pub async fn execute_prepared_world_runtime_skill(
     };
 
     let messages = prepared.build_messages();
-    match call_openai_compatible_model(
+    match call_openai_compatible_model_cached(
         &model,
         messages,
         prepared.params.clone(),
         &paths.encryption_key_path,
+        &paths.database_path,
+        Some(prepared.skill_key.as_str()),
     )
     .await
     {

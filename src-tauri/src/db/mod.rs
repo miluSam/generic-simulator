@@ -388,6 +388,25 @@ CREATE INDEX IF NOT EXISTS idx_state_relation_project_branch ON SimulationRelati
 CREATE INDEX IF NOT EXISTS idx_async_task_status ON AsyncTask(status, createdAt);
 CREATE INDEX IF NOT EXISTS idx_world_state_schema_version ON WorldStateSchema(worldbookVersionId);
 CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(projectId, isPermanent, branchId);
+
+CREATE TABLE IF NOT EXISTS LlmResponseCache (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cacheKey TEXT NOT NULL UNIQUE,
+  modelName TEXT NOT NULL,
+  skillKey TEXT,
+  requestHash TEXT NOT NULL,
+  responseContent TEXT NOT NULL,
+  promptTokens INTEGER,
+  completionTokens INTEGER,
+  hitCount INTEGER NOT NULL DEFAULT 0,
+  byteSize INTEGER NOT NULL DEFAULT 0,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  lastHitAt TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_cache_key ON LlmResponseCache(cacheKey);
+CREATE INDEX IF NOT EXISTS idx_llm_cache_model ON LlmResponseCache(modelName);
+CREATE INDEX IF NOT EXISTS idx_llm_cache_created ON LlmResponseCache(createdAt);
 "#;
 
 pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
