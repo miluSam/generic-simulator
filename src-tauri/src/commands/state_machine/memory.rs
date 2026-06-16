@@ -1,0 +1,656 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use tauri::State;
+
+use crate::{
+    app_state::{AppPaths, AppState},
+    models::{AsyncTaskSummaryDto, MemoryCompressionInput},
+    world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
+};
+
+#[tauri::command]
+pub fn enqueue_memory_compression_task(
+    state: State<'_, AppState>,
+    input: MemoryCompressionInput,
+) -> Result<Option<AsyncTaskSummaryDto>, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let task_id =
+        enqueue_memory_compression_task_internal(&connection, input.project_id, input.branch_id)?;
+    match task_id {
+        Some(id) => get_async_task_summary(&connection, id).map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn process_async_tasks(state: State<'_, AppState>, limit: Option<i64>) -> Result<i64, String> {
+    let paths = state.current_paths()?;
+    tauri::async_runtime::block_on(process_pending_async_tasks_internal(
+        &paths,
+        limit.unwrap_or(10).clamp(1, 100),
+    ))
+}
+
+pub(crate) fn enqueue_memory_compression_task_internal(
+    connection: &Connection,
+    project_id: i64,
+    branch_id: Option<i64>,
+) -> Result<Option<i64>, String> {
+    let branch = resolve_branch_context(connection, project_id, branch_id)?;
+    let actor_id = load_playable_actor_id(connection, project_id)?;
+    let worldbook_version_id = load_latest_worldbook_version_id(connection, project_id, branch.id)?;
+
+    let recent_entries =
+        load_recent_context_entries(connection, project_id, branch.id, branch.include_legacy)?;
+    if recent_entries.len() <= 4 {
+        return Ok(None);
+    }
+
+    let dedupe_key = format!("memory-compression:{project_id}:{}", branch.id);
+    let existing = connection
+        .query_row(
+            r#"
+      SELECT id
+      FROM AsyncTask
+      WHERE taskType = 'memory_compression'
+        AND dedupeKey = ?1
+        AND status IN ('PENDING', 'RUNNING')
+      LIMIT 1
+      "#,
+            [dedupe_key.as_str()],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|error| format!("检查记忆压缩任务去重失败：{error}"))?;
+
+    if existing.is_some() {
+        return Ok(None);
+    }
+
+    let payload = json!({
+      "projectId": project_id,
+      "branchId": branch.id,
+      "actorId": actor_id,
+      "worldbookVersionId": worldbook_version_id,
+      "branchKey": branch.key,
+    });
+
+    connection
+    .execute(
+      r#"
+      INSERT INTO AsyncTask (
+        taskType, status, projectId, branchId, actorId, worldbookVersionId, dedupeKey, payload, retryCount, createdAt
+      )
+      VALUES ('memory_compression', 'PENDING', ?1, ?2, ?3, ?4, ?5, ?6, 0, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        project_id,
+        branch.id,
+        actor_id,
+        worldbook_version_id,
+        dedupe_key,
+        serde_json::to_string_pretty(&payload).map_err(|error| format!("序列化任务载荷失败：{error}"))?,
+      ],
+    )
+    .map_err(|error| format!("写入记忆压缩任务失败：{error}"))?;
+
+    Ok(Some(connection.last_insert_rowid()))
+}
+
+pub(crate) async fn process_pending_async_tasks_internal(
+    paths: &AppPaths,
+    limit: i64,
+) -> Result<i64, String> {
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+    let mut statement = connection
+        .prepare(
+            r#"
+      SELECT id
+      FROM AsyncTask
+      WHERE status = 'PENDING'
+      ORDER BY createdAt ASC, id ASC
+      LIMIT ?1
+      "#,
+        )
+        .map_err(|error| format!("准备待处理任务查询失败：{error}"))?;
+
+    let task_ids = statement
+        .query_map([limit], |row| row.get::<_, i64>(0))
+        .map_err(|error| format!("查询待处理任务失败：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取待处理任务 ID 失败：{error}"))?;
+
+    let mut processed = 0_i64;
+    for task_id in task_ids {
+        let task_type = connection
+            .query_row(
+                r#"SELECT taskType FROM AsyncTask WHERE id = ?1 LIMIT 1"#,
+                [task_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| format!("读取任务类型失败：{error}"))?;
+
+        let result = match task_type.as_deref() {
+            Some("memory_compression") => process_memory_compression_task(paths, task_id).await,
+            Some(_) => Err("暂不支持的任务类型".to_string()),
+            None => Ok(()),
+        };
+
+        match result {
+            Ok(()) => {
+                processed += 1;
+            }
+            Err(error) => {
+                mark_task_failed(paths, task_id, error)?;
+            }
+        }
+    }
+
+    Ok(processed)
+}
+
+async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Result<(), String> {
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+    connection
+        .execute(
+            r#"
+      UPDATE AsyncTask
+      SET status = 'RUNNING', startedAt = CURRENT_TIMESTAMP, lastError = NULL
+      WHERE id = ?1
+      "#,
+            [task_id],
+        )
+        .map_err(|error| format!("更新记忆压缩任务状态失败：{error}"))?;
+
+    let payload_text = connection
+        .query_row(
+            r#"SELECT payload FROM AsyncTask WHERE id = ?1 LIMIT 1"#,
+            [task_id],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|error| format!("读取记忆压缩任务载荷失败：{error}"))?;
+
+    let payload: Value = serde_json::from_str(&payload_text)
+        .map_err(|error| format!("解析记忆压缩任务载荷失败：{error}"))?;
+
+    let project_id = payload
+        .get("projectId")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "记忆压缩任务缺少 projectId".to_string())?;
+    let branch_id = payload
+        .get("branchId")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "记忆压缩任务缺少 branchId".to_string())?;
+    let actor_id = payload.get("actorId").and_then(Value::as_i64);
+    let worldbook_version_id = payload.get("worldbookVersionId").and_then(Value::as_i64);
+    let branch_key = payload
+        .get("branchKey")
+        .and_then(Value::as_str)
+        .unwrap_or("main")
+        .to_string();
+    let include_legacy = branch_key == "main";
+
+    let recent_entries =
+        load_recent_context_entries(&connection, project_id, branch_id, include_legacy)?;
+    if recent_entries.len() <= 4 {
+        connection
+            .execute(
+                r#"
+        UPDATE AsyncTask
+        SET status = 'COMPLETED', finishedAt = CURRENT_TIMESTAMP
+        WHERE id = ?1
+        "#,
+                [task_id],
+            )
+            .map_err(|error| format!("更新空压缩任务状态失败：{error}"))?;
+        return Ok(());
+    }
+
+    let entries_to_compress = recent_entries.into_iter().skip(3).collect::<Vec<_>>();
+    let normalized = entries_to_compress
+        .iter()
+        .map(|entry| memory_content_to_text(&entry.content))
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>();
+    let key_facts = normalized.iter().take(4).cloned().collect::<Vec<_>>();
+    let fallback_summary = key_facts.join("；").chars().take(600).collect::<String>();
+    let final_fallback_summary = if fallback_summary.trim().is_empty() {
+        "近期剧情已压缩为一条桌面摘要记忆。".to_string()
+    } else {
+        fallback_summary
+    };
+
+    let project_name =
+        load_project_name(&connection, project_id)?.unwrap_or_else(|| "通用模拟器项目".to_string());
+    let actor_name = actor_id
+        .and_then(|id| load_actor_name(&connection, id).ok().flatten())
+        .unwrap_or_else(|| "主控角色".to_string());
+
+    let runtime_result = if let Some(version_id) = worldbook_version_id {
+        let mut variables = std::collections::HashMap::new();
+        variables.insert(
+            "projectName".to_string(),
+            Value::String(project_name.clone()),
+        );
+        variables.insert(
+            "playableActorName".to_string(),
+            Value::String(actor_name.clone()),
+        );
+        variables.insert(
+            "recentMemories".to_string(),
+            Value::Array(normalized.iter().cloned().map(Value::String).collect()),
+        );
+        let prepared =
+            prepare_world_runtime_skill(&connection, version_id, "MEMORY_COMPRESSOR", &variables)?;
+        execute_prepared_world_runtime_skill(
+            paths,
+            prepared,
+            json!({
+              "summary": final_fallback_summary,
+              "keyFacts": key_facts,
+            }),
+            "memory.compression.desktop_fallback",
+        )
+        .await?
+    } else {
+        execute_prepared_world_runtime_skill(
+            paths,
+            None,
+            json!({
+              "summary": final_fallback_summary,
+              "keyFacts": key_facts,
+            }),
+            "memory.compression.desktop_fallback",
+        )
+        .await?
+    };
+
+    let summary_text = runtime_result
+        .data
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(final_fallback_summary.as_str())
+        .to_string();
+    let parsed_key_facts = runtime_result
+        .data
+        .get("keyFacts")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty())
+        .unwrap_or_else(|| key_facts.clone());
+    let summary_key = format!(
+        "{}summary-{}",
+        branch_memory_prefix(branch_id),
+        current_millis()
+    );
+    let summary_content = json!({
+      "summary": summary_text,
+      "keyFacts": parsed_key_facts,
+      "sourceMemoryIds": entries_to_compress.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+    });
+
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("重新打开数据库失败：{error}"))?;
+    connection
+    .execute(
+      r#"
+      INSERT INTO MemoryEntry (
+        projectId, branchId, nodeId, actorId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
+      )
+      VALUES (?1, ?2, ?3, ?4, 'SUMMARY_MEMORY', ?5, ?6, 84, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        project_id,
+        branch_id,
+        entries_to_compress.first().and_then(|entry| entry.node_id),
+        actor_id,
+        summary_key,
+        serde_json::to_string_pretty(&summary_content).map_err(|error| format!("序列化摘要记忆失败：{error}"))?,
+      ],
+    )
+    .map_err(|error| format!("写入摘要记忆失败：{error}"))?;
+
+    let memory_ids = entries_to_compress
+        .iter()
+        .map(|entry| entry.id)
+        .collect::<Vec<_>>();
+    if !memory_ids.is_empty() {
+        let placeholders = std::iter::repeat_n("?", memory_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        connection
+      .execute(
+        &format!(
+          r#"UPDATE MemoryEntry SET isCompressed = 1, updatedAt = CURRENT_TIMESTAMP WHERE id IN ({placeholders})"#
+        ),
+        rusqlite::params_from_iter(memory_ids.iter()),
+      )
+      .map_err(|error| format!("标记原始近期记忆为已压缩失败：{error}"))?;
+    }
+
+    connection
+    .execute(
+      r#"
+      INSERT INTO LlmCallLog (
+        projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+        skillKey, skillVersion, modelName, providerName, skill, response,
+        inputTokens, outputTokens, latencyMs, errorType, errorMessage,
+        generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
+      )
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        project_id,
+        worldbook_version_id,
+        runtime_result.world_skill_pack_id,
+        runtime_result.world_skill_module_key.as_deref(),
+        runtime_result.world_skill_module_version_id,
+        runtime_result.skill_key.as_str(),
+        runtime_result.skill_version,
+        runtime_result.model_name.as_str(),
+        runtime_result.provider_name.as_deref(),
+        format!(
+          "{}\n\n{}",
+          runtime_result.rendered_system_prompt, runtime_result.rendered_user_prompt
+        ),
+        runtime_result.raw_content.as_str(),
+        runtime_result.input_tokens,
+        runtime_result.output_tokens,
+        runtime_result.latency_ms,
+        runtime_result.error_type.as_deref(),
+        runtime_result.error_message.as_deref(),
+        runtime_result.generated_from_meta_skill_key.as_deref(),
+        runtime_result.generated_from_meta_skill_version,
+        branch_id,
+      ],
+    )
+    .map_err(|error| format!("写入记忆压缩日志失败：{error}"))?;
+
+    connection
+        .execute(
+            r#"
+      UPDATE AsyncTask
+      SET status = 'COMPLETED', finishedAt = CURRENT_TIMESTAMP
+      WHERE id = ?1
+      "#,
+            [task_id],
+        )
+        .map_err(|error| format!("更新记忆压缩任务完成状态失败：{error}"))?;
+
+    Ok(())
+}
+
+fn mark_task_failed(paths: &AppPaths, task_id: i64, error: String) -> Result<(), String> {
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|open_error| format!("打开数据库失败：{open_error}"))?;
+    connection
+    .execute(
+      r#"
+      UPDATE AsyncTask
+      SET status = 'FAILED', lastError = ?2, retryCount = retryCount + 1, finishedAt = CURRENT_TIMESTAMP
+      WHERE id = ?1
+      "#,
+      params![task_id, error],
+    )
+    .map_err(|update_error| format!("标记任务失败状态失败：{update_error}"))?;
+    Ok(())
+}
+
+fn get_async_task_summary(
+    connection: &Connection,
+    task_id: i64,
+) -> Result<AsyncTaskSummaryDto, String> {
+    connection
+        .query_row(
+            r#"
+      SELECT
+        id, taskType, status, projectId, branchId, actorId, worldbookVersionId,
+        retryCount, dedupeKey, lastError, createdAt, startedAt, finishedAt
+      FROM AsyncTask
+      WHERE id = ?1
+      "#,
+            [task_id],
+            |row| {
+                Ok(AsyncTaskSummaryDto {
+                    id: row.get(0)?,
+                    task_type: row.get(1)?,
+                    status: row.get(2)?,
+                    project_id: row.get(3)?,
+                    branch_id: row.get(4)?,
+                    actor_id: row.get(5)?,
+                    worldbook_version_id: row.get(6)?,
+                    retry_count: row.get(7)?,
+                    dedupe_key: row.get(8)?,
+                    last_error: row.get(9)?,
+                    created_at: row.get(10)?,
+                    started_at: row.get(11)?,
+                    finished_at: row.get(12)?,
+                })
+            },
+        )
+        .map_err(|error| format!("读取异步任务详情失败：{error}"))
+}
+
+#[derive(Clone)]
+struct BranchContext {
+    id: i64,
+    key: String,
+    include_legacy: bool,
+}
+
+#[derive(Clone)]
+struct RecentMemoryEntry {
+    id: i64,
+    node_id: Option<i64>,
+    content: Value,
+}
+
+fn resolve_branch_context(
+    connection: &Connection,
+    project_id: i64,
+    branch_id: Option<i64>,
+) -> Result<BranchContext, String> {
+    let branch = match branch_id {
+        Some(id) => connection
+            .query_row(
+                r#"SELECT id, key FROM NarrativeBranch WHERE id = ?1 AND projectId = ?2 LIMIT 1"#,
+                params![id, project_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|error| format!("读取指定分支失败：{error}"))?,
+        None => connection
+            .query_row(
+                r#"
+        SELECT nb.id, nb.key
+        FROM SimulationProject sp
+        JOIN NarrativeBranch nb ON nb.id = sp.activeBranchId
+        WHERE sp.id = ?1
+        LIMIT 1
+        "#,
+                [project_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|error| format!("读取项目活动分支失败：{error}"))?,
+    }
+    .ok_or_else(|| "项目分支不存在".to_string())?;
+
+    Ok(BranchContext {
+        id: branch.0,
+        include_legacy: branch.1 == "main",
+        key: branch.1,
+    })
+}
+
+fn load_playable_actor_id(connection: &Connection, project_id: i64) -> Result<Option<i64>, String> {
+    connection
+        .query_row(
+            r#"
+      SELECT id
+      FROM Actor
+      WHERE projectId = ?1 AND isPlayable = 1
+      ORDER BY updatedAt DESC, id DESC
+      LIMIT 1
+      "#,
+            [project_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取主控角色失败：{error}"))
+}
+
+fn load_latest_worldbook_version_id(
+    connection: &Connection,
+    project_id: i64,
+    branch_id: i64,
+) -> Result<Option<i64>, String> {
+    let branch_state = connection
+        .query_row(
+            r#"
+      SELECT worldbookVersionId
+      FROM SimulationState
+      WHERE projectId = ?1 AND branchId = ?2
+      ORDER BY createdAt DESC, id DESC
+      LIMIT 1
+      "#,
+            params![project_id, branch_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取分支世界版本失败：{error}"))?
+        .flatten();
+
+    if branch_state.is_some() {
+        return Ok(branch_state);
+    }
+
+    connection
+        .query_row(
+            r#"
+      SELECT wb.publishedVersionId
+      FROM Worldbook wb
+      WHERE wb.projectId = ?1
+      ORDER BY wb.updatedAt DESC, wb.id DESC
+      LIMIT 1
+      "#,
+            [project_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取项目已发布世界版本失败：{error}"))
+        .map(|value| value.flatten())
+}
+
+fn load_recent_context_entries(
+    connection: &Connection,
+    project_id: i64,
+    branch_id: i64,
+    include_legacy: bool,
+) -> Result<Vec<RecentMemoryEntry>, String> {
+    let branch_prefix = format!("{}node-", branch_memory_prefix(branch_id));
+    let legacy_prefix = "node-".to_string();
+
+    let mut statement = connection
+        .prepare(
+            r#"
+      SELECT id, nodeId, content
+      FROM MemoryEntry
+      WHERE projectId = ?1
+        AND type = 'RECENT_CONTEXT'
+        AND isCompressed = 0
+        AND (
+          (branchId = ?2 AND memoryKey LIKE ?3)
+          OR (?4 = 1 AND branchId IS NULL AND memoryKey LIKE ?5)
+        )
+      ORDER BY createdAt DESC, id DESC
+      "#,
+        )
+        .map_err(|error| format!("准备近期记忆查询失败：{error}"))?;
+
+    let rows = statement
+        .query_map(
+            params![
+                project_id,
+                branch_id,
+                format!("{branch_prefix}%"),
+                if include_legacy { 1 } else { 0 },
+                format!("{legacy_prefix}%"),
+            ],
+            |row| {
+                let content_text: String = row.get(2)?;
+                Ok(RecentMemoryEntry {
+                    id: row.get(0)?,
+                    node_id: row.get(1)?,
+                    content: serde_json::from_str(&content_text)
+                        .unwrap_or_else(|_| Value::String(content_text)),
+                })
+            },
+        )
+        .map_err(|error| format!("执行近期记忆查询失败：{error}"))?;
+
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取近期记忆失败：{error}"))
+}
+
+fn load_project_name(connection: &Connection, project_id: i64) -> Result<Option<String>, String> {
+    connection
+        .query_row(
+            r#"SELECT name FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
+            [project_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取项目名称失败：{error}"))
+}
+
+fn load_actor_name(connection: &Connection, actor_id: i64) -> Result<Option<String>, String> {
+    connection
+        .query_row(
+            r#"SELECT name FROM Actor WHERE id = ?1 LIMIT 1"#,
+            [actor_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取角色名称失败：{error}"))
+}
+
+fn memory_content_to_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(map) => map
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default()),
+        _ => serde_json::to_string(value).unwrap_or_default(),
+    }
+}
+
+pub(crate) fn branch_memory_prefix(branch_id: i64) -> String {
+    format!("branch-{branch_id}-")
+}
+
+fn current_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}

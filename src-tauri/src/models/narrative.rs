@@ -1,0 +1,50 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeChoiceDto {
+    pub id: String,
+    pub label: String,
+    pub intent: String,
+    pub difficulty: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeNodeSummaryDto {
+    pub id: i64,
+    pub project_id: i64,
+    pub branch_id: Option<i64>,
+    pub node_type: String,
+    pub mode: String,
+    pub current_scene: Option<String>,
+    pub current_task: Option<String>,
+    pub prose_preview: String,
+    pub selected_choice: Option<String>,
+    pub input_text: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeTurnResultDto {
+    pub node_id: i64,
+    pub branch_id: i64,
+    pub prose: String,
+    pub summary: String,
+    pub current_scene: String,
+    pub current_task: String,
+    pub current_time: String,
+    pub choice_set: Vec<NarrativeChoiceDto>,
+    pub task_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateNarrativeTurnInput {
+    pub project_id: i64,
+    pub branch_id: Option<i64>,
+    pub mode: String,
+    pub selected_choice: Option<String>,
+    pub custom_input: Option<String>,
+}

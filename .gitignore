@@ -1,13 +1,12 @@
-.next
 node_modules
 .tmp
 .env
 .env.local
 coverage
 dist
-out
-src/generated/prisma
 .codex-home
 .codex-tmp
-prisma/data/
+.claude
+src-tauri/target
+tsconfig.tsbuildinfo
 data/

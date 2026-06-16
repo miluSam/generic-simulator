@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extractWorldFactsFromSeed } from "@/lib/vector/knowledge-service";
-import type { WorldbookCreationSeed } from "@/lib/worldbook/seed";
+import { extractWorldFactsFromSeed } from "@/shared/world-modeling/knowledge/facts";
+import type { WorldbookCreationSeed } from "@/shared/world-modeling/seed";
 
 function makeSeed(overrides: Partial<WorldbookCreationSeed> = {}): WorldbookCreationSeed {
   return {

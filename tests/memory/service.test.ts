@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resolveMemoryCompressionPolicy } from "@/lib/memory/policy";
-import { buildCompressedMemoryFallback } from "@/lib/memory/service";
+import { buildCompressedMemoryFallback } from "@/shared/state-machine/memory/fallback";
+import { resolveMemoryCompressionPolicy } from "@/shared/state-machine/memory/policy";
 
 describe("resolveMemoryCompressionPolicy", () => {
   it("永久记忆不可压缩", () => {

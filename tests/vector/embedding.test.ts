@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMBEDDING_DIMENSIONS } from "@/lib/vector/db";
+import { EMBEDDING_DIMENSIONS } from "@/shared/retrieval/embedding/constants";
 
 describe("embedding dimensions", () => {
   it("已知模型的维度正确", () => {

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseWorldbookTemplate } from "@/lib/worldbook/template";
-import { resolveMemoryCompressionPolicy } from "@/lib/memory/policy";
-import { buildCompressedMemoryFallback } from "@/lib/memory/service";
-import { buildWorldbookSeedFromBrief, buildWorldbookSeedFromTemplate } from "@/lib/worldbook/seed";
-import { buildAdvancedNarrative, buildOpeningNarrative } from "@/lib/narrative/engine";
-import { renderSkillTemplate } from "@/lib/skill/runtime";
-import { buildWorldbookDialogueFallback } from "@/lib/worldbook/dialogue";
+import { buildCompressedMemoryFallback } from "@/shared/state-machine/memory/fallback";
+import { resolveMemoryCompressionPolicy } from "@/shared/state-machine/memory/policy";
+import { buildAdvancedNarrative, buildOpeningNarrative } from "@/shared/narrative/fallback/engine";
+import { renderSkillTemplate } from "@/shared/skill/foundation/template";
+import { buildWorldbookDialogueFallback } from "@/shared/world-modeling/dialogue/fallback";
+import { buildWorldbookSeedFromBrief, buildWorldbookSeedFromTemplate } from "@/shared/world-modeling/seed";
+import { parseWorldbookTemplate } from "@/shared/world-modeling/template/schema";
 
 describe("worldbook template", () => {
   it("能够解析有效的世界观模板", () => {

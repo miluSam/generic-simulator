@@ -1,0 +1,72 @@
+mod app_state;
+mod commands;
+mod db;
+mod llm;
+mod models;
+mod security;
+mod support;
+mod world_runtime;
+
+use app_state::AppState;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            if cfg!(debug_assertions) {
+                app.handle().plugin(
+                    tauri_plugin_log::Builder::default()
+                        .level(log::LevelFilter::Info)
+                        .build(),
+                )?;
+            }
+
+            let state = AppState::bootstrap(app.handle())?;
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::runtime::system::get_system_state,
+            commands::runtime::system::get_dashboard_overview,
+            commands::runtime::system::get_app_settings,
+            commands::runtime::system::save_app_settings,
+            commands::simulation::project::list_projects,
+            commands::simulation::project::create_project,
+            commands::simulation::project::archive_project,
+            commands::world_modeling::worldbook::list_worldbook_versions,
+            commands::world_modeling::worldbook::create_worldbook,
+            commands::world_modeling::worldbook::stream_worldbook_generation,
+            commands::skill::model::list_models,
+            commands::skill::model::save_model,
+            commands::skill::model::toggle_model,
+            commands::skill::model::delete_model,
+            commands::skill::platform::list_skill_templates,
+            commands::skill::platform::get_skill_template_detail,
+            commands::skill::platform::create_skill_template,
+            commands::skill::platform::update_skill_template,
+            commands::skill::platform::create_skill_version,
+            commands::skill::platform::publish_skill_version,
+            commands::world_modeling::world_skill::list_world_skill_modules,
+            commands::world_modeling::world_skill::get_world_skill_module_detail,
+            commands::world_modeling::world_skill::generate_world_skill_module,
+            commands::world_modeling::world_skill::create_world_skill_version,
+            commands::world_modeling::world_skill::publish_world_skill_version,
+            commands::narrative::generation::list_narrative_nodes,
+            commands::narrative::generation::generate_narrative_turn,
+            commands::state_machine::memory::enqueue_memory_compression_task,
+            commands::state_machine::memory::process_async_tasks,
+            commands::runtime::observability::list_runtime_logs,
+            commands::runtime::observability::list_async_tasks,
+            commands::runtime::eval::list_eval_runs,
+            commands::runtime::eval::run_project_eval,
+            commands::state_machine::graph::get_simulation_state_graph,
+            commands::state_machine::branch::list_branches,
+            commands::state_machine::branch::list_snapshots,
+            commands::state_machine::branch::create_snapshot,
+            commands::state_machine::branch::create_branch_from_snapshot,
+            commands::state_machine::branch::switch_active_branch
+        ])
+        .run(tauri::generate_context!())
+        .expect("运行 Tauri 桌面应用失败");
+}

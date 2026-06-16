@@ -1,0 +1,40 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "通用模拟器",
+  "version": "0.1.0",
+  "identifier": "com.generic.simulator.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeDevCommand": "node scripts/run-local-bin.cjs vite --host 127.0.0.1 --port 1420",
+    "beforeBuildCommand": "node scripts/run-local-bin.cjs vite build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "通用模拟器",
+        "width": 1460,
+        "height": 920,
+        "minWidth": 1180,
+        "minHeight": 760,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

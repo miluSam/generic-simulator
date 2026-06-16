@@ -1,0 +1,100 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppSettings,
+  AsyncTaskSummary,
+  BranchSummary,
+  CreateProjectInput,
+  CreateBranchFromSnapshotInput,
+  CreateSnapshotInput,
+  CreateWorldbookInput,
+  CreateSkillTemplateInput,
+  CreateSkillVersionInput,
+  CreateWorldSkillVersionInput,
+  DashboardOverview,
+  EvalRunSummary,
+  GenerateWorldSkillInput,
+  GenerateNarrativeTurnInput,
+  StreamWorldbookGenerationInput,
+  MemoryCompressionInput,
+  ModelSummary,
+  NarrativeNodeSummary,
+  NarrativeTurnResult,
+  ProjectSummary,
+  RuntimeLogSummary,
+  RunProjectEvalInput,
+  SaveModelInput,
+  SkillSummary,
+  SkillTemplateDetail,
+  SimulationStateGraph,
+  SnapshotSummary,
+  SystemState,
+  UpdateSkillTemplateInput,
+  WorldbookVersionSummary,
+  WorldSkillModuleDetail,
+  WorldSkillSummary,
+} from "@desktop/types";
+
+async function desktopInvoke<T>(command: string, payload?: Record<string, unknown>) {
+  return invoke<T>(command, payload);
+}
+
+export const desktopApi = {
+  getSystemState: () => desktopInvoke<SystemState>("get_system_state"),
+  getDashboardOverview: () => desktopInvoke<DashboardOverview>("get_dashboard_overview"),
+  getAppSettings: () => desktopInvoke<AppSettings>("get_app_settings"),
+  saveAppSettings: (settings: AppSettings) => desktopInvoke<void>("save_app_settings", { settings }),
+  listProjects: () => desktopInvoke<ProjectSummary[]>("list_projects"),
+  createProject: (input: CreateProjectInput) => desktopInvoke<ProjectSummary>("create_project", { input }),
+  archiveProject: (projectId: number) => desktopInvoke<void>("archive_project", { projectId }),
+  listWorldbookVersions: () => desktopInvoke<WorldbookVersionSummary[]>("list_worldbook_versions"),
+  createWorldbook: (input: CreateWorldbookInput) =>
+    desktopInvoke<WorldbookVersionSummary>("create_worldbook", { input }),
+  streamWorldbookGeneration: (input: StreamWorldbookGenerationInput) =>
+    desktopInvoke<string>("stream_worldbook_generation", { input }),
+  listModels: () => desktopInvoke<ModelSummary[]>("list_models"),
+  saveModel: (input: SaveModelInput) => desktopInvoke<ModelSummary>("save_model", { input }),
+  toggleModel: (modelId: number) => desktopInvoke<void>("toggle_model", { modelId }),
+  deleteModel: (modelId: number) => desktopInvoke<void>("delete_model", { modelId }),
+  listSkillTemplates: () => desktopInvoke<SkillSummary[]>("list_skill_templates"),
+  getSkillTemplateDetail: (templateId: number) =>
+    desktopInvoke<SkillTemplateDetail>("get_skill_template_detail", { templateId }),
+  createSkillTemplate: (input: CreateSkillTemplateInput) =>
+    desktopInvoke<SkillTemplateDetail>("create_skill_template", { input }),
+  updateSkillTemplate: (input: UpdateSkillTemplateInput) =>
+    desktopInvoke<SkillTemplateDetail>("update_skill_template", { input }),
+  createSkillVersion: (input: CreateSkillVersionInput) =>
+    desktopInvoke<SkillTemplateDetail>("create_skill_version", { input }),
+  publishSkillVersion: (templateId: number, versionId: number) =>
+    desktopInvoke<SkillTemplateDetail>("publish_skill_version", { templateId, versionId }),
+  listWorldSkillModules: () => desktopInvoke<WorldSkillSummary[]>("list_world_skill_modules"),
+  getWorldSkillModuleDetail: (moduleId: number) =>
+    desktopInvoke<WorldSkillModuleDetail>("get_world_skill_module_detail", { moduleId }),
+  generateWorldSkillModule: (input: GenerateWorldSkillInput) =>
+    desktopInvoke<WorldSkillModuleDetail>("generate_world_skill_module", { input }),
+  createWorldSkillVersion: (input: CreateWorldSkillVersionInput) =>
+    desktopInvoke<WorldSkillModuleDetail>("create_world_skill_version", { input }),
+  publishWorldSkillVersion: (moduleId: number, versionId: number) =>
+    desktopInvoke<WorldSkillModuleDetail>("publish_world_skill_version", { moduleId, versionId }),
+  listNarrativeNodes: (projectId: number, branchId?: number | null, limit = 12) =>
+    desktopInvoke<NarrativeNodeSummary[]>("list_narrative_nodes", { projectId, branchId, limit }),
+  generateNarrativeTurn: (input: GenerateNarrativeTurnInput) =>
+    desktopInvoke<NarrativeTurnResult>("generate_narrative_turn", { input }),
+  enqueueMemoryCompressionTask: (input: MemoryCompressionInput) =>
+    desktopInvoke<AsyncTaskSummary | null>("enqueue_memory_compression_task", { input }),
+  processAsyncTasks: (limit = 10) => desktopInvoke<number>("process_async_tasks", { limit }),
+  listRuntimeLogs: (limit = 30) => desktopInvoke<RuntimeLogSummary[]>("list_runtime_logs", { limit }),
+  listAsyncTasks: (limit = 30) => desktopInvoke<AsyncTaskSummary[]>("list_async_tasks", { limit }),
+  listEvalRuns: (limit = 20) => desktopInvoke<EvalRunSummary[]>("list_eval_runs", { limit }),
+  runProjectEval: (input: RunProjectEvalInput) =>
+    desktopInvoke<EvalRunSummary>("run_project_eval", { input }),
+  listBranches: () => desktopInvoke<BranchSummary[]>("list_branches"),
+  listSnapshots: () => desktopInvoke<SnapshotSummary[]>("list_snapshots"),
+  createSnapshot: (input: CreateSnapshotInput) =>
+    desktopInvoke<SnapshotSummary>("create_snapshot", { input }),
+  createBranchFromSnapshot: (input: CreateBranchFromSnapshotInput) =>
+    desktopInvoke<BranchSummary>("create_branch_from_snapshot", { input }),
+  switchActiveBranch: (projectId: number, branchId: number) =>
+    desktopInvoke<BranchSummary>("switch_active_branch", { projectId, branchId }),
+  getSimulationStateGraph: (projectId: number, branchId?: number | null) =>
+    desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { projectId, branchId }),
+};

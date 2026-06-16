@@ -1,0 +1,952 @@
+use std::collections::HashMap;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, State};
+
+use crate::{
+    app_state::AppState,
+    commands::state_machine::graph::sync_world_state_entities,
+    llm::{
+        extract_json_payload, render_template, stream_openai_compatible_model, ResolvedModelConfig,
+    },
+    models::{
+        CreateWorldbookInput, StreamProgressDto, StreamWorldbookGenerationInput,
+        WorldbookVersionSummaryDto,
+    },
+};
+
+struct PreparedActor {
+    name: String,
+    role: String,
+    biography: String,
+    profile: Value,
+    resources: Value,
+}
+
+struct PreparedInitialState {
+    current_scene: String,
+    current_task: String,
+    current_time: String,
+    global_state: Value,
+    resource_state: Value,
+}
+
+struct PreparedWorldbookPayload {
+    world_name: String,
+    source_type: String,
+    summary: String,
+    rules: Value,
+    regions: Value,
+    factions: Value,
+    economy: Value,
+    raw_definition: Value,
+    playable_actor: PreparedActor,
+    supporting_actors: Vec<PreparedActor>,
+    initial_state: PreparedInitialState,
+}
+
+#[tauri::command]
+pub fn list_worldbook_versions(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorldbookVersionSummaryDto>, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let mut statement = connection
+        .prepare(
+            r#"
+      SELECT
+        wbv.id,
+        sp.id,
+        sp.name,
+        wb.id,
+        wb.name,
+        wbv.version,
+        wbv.name,
+        wbv.sourceType,
+        wbv.summary,
+        (
+          SELECT a.name
+          FROM Actor a
+          WHERE a.worldbookId = wb.id AND a.isPlayable = 1
+          ORDER BY a.updatedAt DESC, a.id DESC
+          LIMIT 1
+        ) AS playableActorName,
+        (
+          SELECT COUNT(*)
+          FROM WorldSkillModule wsm
+          JOIN WorldSkillPack wsp ON wsp.id = wsm.packId
+          WHERE wsp.worldbookVersionId = wbv.id
+        ) AS moduleCount,
+        wbv.updatedAt
+      FROM WorldbookVersion wbv
+      JOIN Worldbook wb ON wb.id = wbv.worldbookId
+      JOIN SimulationProject sp ON sp.id = wb.projectId
+      ORDER BY wbv.updatedAt DESC, wbv.id DESC
+      "#,
+        )
+        .map_err(|error| format!("准备世界版本查询失败：{error}"))?;
+
+    let rows = statement
+        .query_map([], |row| {
+            Ok(WorldbookVersionSummaryDto {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                project_name: row.get(2)?,
+                worldbook_id: row.get(3)?,
+                worldbook_name: row.get(4)?,
+                version_number: row.get(5)?,
+                version_name: row.get(6)?,
+                source_type: row.get(7)?,
+                summary: row.get(8)?,
+                playable_actor_name: row.get(9)?,
+                module_count: row.get(10)?,
+                updated_at: row.get(11)?,
+            })
+        })
+        .map_err(|error| format!("执行世界版本查询失败：{error}"))?;
+
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取世界版本列表失败：{error}"))
+}
+
+#[tauri::command]
+pub fn create_worldbook(
+    state: State<'_, AppState>,
+    input: CreateWorldbookInput,
+) -> Result<WorldbookVersionSummaryDto, String> {
+    let paths = state.current_paths()?;
+    let mut connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let project = connection
+        .query_row(
+            r#"SELECT id, genre, activeBranchId FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
+            [input.project_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取项目失败：{error}"))?
+        .ok_or_else(|| "项目不存在".to_string())?;
+
+    let payload = prepare_worldbook_payload(input, &project.1)?;
+    let branch_id = ensure_project_branch(&connection, project.0, project.2)?;
+
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("开启世界观创建事务失败：{error}"))?;
+
+    transaction
+    .execute(
+      r#"
+      INSERT INTO Worldbook (
+        projectId, name, sourceType, summary, rules, regions, factions, economy, rawDefinition, createdAt, updatedAt
+      )
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        project.0,
+        payload.world_name.as_str(),
+        payload.source_type.as_str(),
+        payload.summary.as_str(),
+        to_pretty_json(&payload.rules)?,
+        to_pretty_json(&payload.regions)?,
+        to_pretty_json(&payload.factions)?,
+        to_pretty_json(&payload.economy)?,
+        to_pretty_json(&payload.raw_definition)?,
+      ],
+    )
+    .map_err(|error| format!("创建世界观失败：{error}"))?;
+    let worldbook_id = transaction.last_insert_rowid();
+
+    transaction
+    .execute(
+      r#"
+      INSERT INTO WorldbookVersion (
+        worldbookId, version, isPublished, name, sourceType, sourceTemplateId, summary, rules, regions, factions, economy, rawDefinition, createdAt, updatedAt
+      )
+      VALUES (?1, 1, 1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        worldbook_id,
+        payload.world_name.as_str(),
+        payload.source_type.as_str(),
+        payload.summary.as_str(),
+        to_pretty_json(&payload.rules)?,
+        to_pretty_json(&payload.regions)?,
+        to_pretty_json(&payload.factions)?,
+        to_pretty_json(&payload.economy)?,
+        to_pretty_json(&payload.raw_definition)?,
+      ],
+    )
+    .map_err(|error| format!("创建世界版本失败：{error}"))?;
+    let worldbook_version_id = transaction.last_insert_rowid();
+
+    transaction
+    .execute(
+      r#"UPDATE Worldbook SET publishedVersionId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
+      params![worldbook_id, worldbook_version_id],
+    )
+    .map_err(|error| format!("更新世界观发布版本失败：{error}"))?;
+
+    transaction
+    .execute(
+      r#"
+      INSERT INTO Actor (
+        projectId, worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
+      )
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        project.0,
+        worldbook_id,
+        payload.playable_actor.name.as_str(),
+        payload.playable_actor.role.as_str(),
+        payload.playable_actor.biography.as_str(),
+        to_pretty_json(&payload.playable_actor.profile)?,
+        to_pretty_json(&payload.playable_actor.resources)?,
+      ],
+    )
+    .map_err(|error| format!("创建主控角色失败：{error}"))?;
+    let playable_actor_id = transaction.last_insert_rowid();
+
+    for actor in payload.supporting_actors {
+        transaction
+      .execute(
+        r#"
+        INSERT INTO Actor (
+          projectId, worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        "#,
+        params![
+          project.0,
+          worldbook_id,
+          actor.name.as_str(),
+          actor.role.as_str(),
+          actor.biography.as_str(),
+          to_pretty_json(&actor.profile)?,
+          to_pretty_json(&actor.resources)?,
+        ],
+      )
+      .map_err(|error| format!("创建配角失败：{error}"))?;
+    }
+
+    transaction
+    .execute(
+      r#"
+      INSERT INTO SimulationState (
+        projectId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
+      )
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        project.0,
+        worldbook_id,
+        worldbook_version_id,
+        branch_id,
+        payload.initial_state.current_scene.as_str(),
+        payload.initial_state.current_task.as_str(),
+        payload.initial_state.current_time.as_str(),
+        to_pretty_json(&payload.initial_state.global_state)?,
+        to_pretty_json(&payload.initial_state.resource_state)?,
+      ],
+    )
+    .map_err(|error| format!("创建初始模拟状态失败：{error}"))?;
+
+    upsert_permanent_memory(
+        &transaction,
+        project.0,
+        branch_id,
+        playable_actor_id,
+        format!("world-core-{worldbook_id}"),
+        format!("{}：{}", payload.world_name, payload.summary),
+        100,
+    )?;
+
+    upsert_permanent_memory(
+        &transaction,
+        project.0,
+        branch_id,
+        playable_actor_id,
+        format!("playable-actor-{playable_actor_id}"),
+        format!(
+            "{} / {}：{}",
+            payload.playable_actor.name,
+            payload.playable_actor.role,
+            payload.playable_actor.biography
+        ),
+        96,
+    )?;
+
+    sync_world_state_entities(
+        &transaction,
+        project.0,
+        branch_id,
+        worldbook_id,
+        playable_actor_id,
+        payload.world_name.as_str(),
+        payload.summary.as_str(),
+        payload.playable_actor.name.as_str(),
+        payload.playable_actor.role.as_str(),
+        payload.playable_actor.biography.as_str(),
+        payload.initial_state.current_scene.as_str(),
+        payload.initial_state.current_task.as_str(),
+    )?;
+
+    transaction
+        .execute(
+            r#"UPDATE SimulationProject SET updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
+            [project.0],
+        )
+        .map_err(|error| format!("刷新项目更新时间失败：{error}"))?;
+
+    transaction
+        .commit()
+        .map_err(|error| format!("提交世界观创建事务失败：{error}"))?;
+
+    get_worldbook_version_summary(&connection, worldbook_version_id)
+}
+
+#[tauri::command]
+pub async fn stream_worldbook_generation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: StreamWorldbookGenerationInput,
+) -> Result<String, String> {
+    let request_id = input.request_id.clone();
+    let event_name = input.progress_event_name.clone();
+    let app_handle = app.clone();
+    let app_state = state.inner().clone();
+
+    tauri::async_runtime::spawn(async move {
+        let emit = |payload: StreamProgressDto| {
+            let _ = app_handle.emit(event_name.as_str(), payload);
+        };
+
+        emit(StreamProgressDto {
+            request_id: request_id.clone(),
+            stage: "started".to_string(),
+            chunk: None,
+            content: None,
+            error: None,
+        });
+
+        let result = async {
+            let paths = app_state.current_paths()?;
+            let connection = Connection::open(&paths.database_path)
+                .map_err(|error| format!("打开数据库失败：{error}"))?;
+            let project = connection
+                .query_row(
+                    r#"SELECT name, genre FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
+                    [input.project_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(|error| format!("读取项目失败：{error}"))?
+                .ok_or_else(|| "项目不存在".to_string())?;
+
+            let brief = input.brief.trim().to_string();
+            if brief.is_empty() {
+                return Err("世界观设定不能为空".to_string());
+            }
+
+            let rendered = match load_world_generation_skill(&connection)? {
+                Some(skill) => {
+                    let mut vars = HashMap::new();
+                    vars.insert("projectName".to_string(), Value::String(project.0.clone()));
+                    vars.insert("genre".to_string(), Value::String(project.1.clone()));
+                    vars.insert("brief".to_string(), Value::String(brief.clone()));
+
+                    let system_prompt = skill.system_prompt.unwrap_or_default();
+                    let user_prompt = render_template(skill.user_prompt.as_str(), &vars);
+                    let messages = vec![
+                        json!({ "role": "system", "content": system_prompt }),
+                        json!({ "role": "user", "content": user_prompt }),
+                    ];
+
+                    if let Some(model) = skill.model {
+                        let streamed = stream_openai_compatible_model(
+                            &model,
+                            messages,
+                            skill.params,
+                            &paths.encryption_key_path,
+                            |chunk| {
+                                emit(StreamProgressDto {
+                                    request_id: request_id.clone(),
+                                    stage: "chunk".to_string(),
+                                    chunk: Some(chunk),
+                                    content: None,
+                                    error: None,
+                                });
+                            },
+                        )
+                        .await?;
+                        let payload = extract_json_payload(streamed.as_str())?;
+                        (
+                            serde_json::to_string_pretty(&payload)
+                                .map_err(|error| format!("格式化世界模板 JSON 失败：{error}"))?,
+                            true,
+                        )
+                    } else {
+                        (
+                            serde_json::to_string_pretty(&build_worldbook_fallback_json(
+                                project.0.as_str(),
+                                project.1.as_str(),
+                                brief.as_str(),
+                            ))
+                            .map_err(|error| format!("格式化 fallback 世界模板失败：{error}"))?,
+                            false,
+                        )
+                    }
+                }
+                None => (
+                    serde_json::to_string_pretty(&build_worldbook_fallback_json(
+                        project.0.as_str(),
+                        project.1.as_str(),
+                        brief.as_str(),
+                    ))
+                    .map_err(|error| format!("格式化 fallback 世界模板失败：{error}"))?,
+                    false,
+                ),
+            };
+
+            Ok::<(String, bool), String>(rendered)
+        }
+        .await;
+
+        match result {
+            Ok((content, used_live_stream)) => {
+                if !used_live_stream {
+                    for chunk in chunk_string(content.as_str(), 120) {
+                        emit(StreamProgressDto {
+                            request_id: request_id.clone(),
+                            stage: "chunk".to_string(),
+                            chunk: Some(chunk),
+                            content: None,
+                            error: None,
+                        });
+                    }
+                }
+                emit(StreamProgressDto {
+                    request_id: request_id.clone(),
+                    stage: "done".to_string(),
+                    chunk: None,
+                    content: Some(content),
+                    error: None,
+                });
+            }
+            Err(error) => {
+                emit(StreamProgressDto {
+                    request_id: request_id.clone(),
+                    stage: "error".to_string(),
+                    chunk: None,
+                    content: None,
+                    error: Some(error),
+                });
+            }
+        }
+    });
+
+    Ok(input.request_id)
+}
+
+fn ensure_project_branch(
+    connection: &Connection,
+    project_id: i64,
+    active_branch_id: Option<i64>,
+) -> Result<i64, String> {
+    if let Some(branch_id) = active_branch_id {
+        return Ok(branch_id);
+    }
+
+    connection
+        .execute(
+            r#"
+      INSERT OR IGNORE INTO NarrativeBranch (projectId, key, name, createdAt, updatedAt)
+      VALUES (?1, 'main', '主线分支', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+            [project_id],
+        )
+        .map_err(|error| format!("创建项目主分支失败：{error}"))?;
+
+    let branch_id = connection
+        .query_row(
+            r#"SELECT id FROM NarrativeBranch WHERE projectId = ?1 AND key = 'main' LIMIT 1"#,
+            [project_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取项目主分支失败：{error}"))?
+        .ok_or_else(|| "项目主分支不存在".to_string())?;
+
+    connection
+    .execute(
+      r#"UPDATE SimulationProject SET activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
+      params![project_id, branch_id],
+    )
+    .map_err(|error| format!("回填项目活动分支失败：{error}"))?;
+
+    Ok(branch_id)
+}
+
+fn upsert_permanent_memory(
+    connection: &Connection,
+    project_id: i64,
+    branch_id: i64,
+    actor_id: i64,
+    memory_key: String,
+    content: String,
+    importance: i64,
+) -> Result<(), String> {
+    connection
+    .execute(
+      r#"
+      INSERT INTO MemoryEntry (
+        projectId, branchId, actorId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
+      )
+      VALUES (?1, ?2, ?3, 'PERMANENT_MEMORY', ?4, ?5, ?6, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ON CONFLICT(projectId, type, memoryKey) DO UPDATE SET
+        branchId = excluded.branchId,
+        actorId = excluded.actorId,
+        content = excluded.content,
+        importance = excluded.importance,
+        isCompressed = 0,
+        isPermanent = 1,
+        updatedAt = CURRENT_TIMESTAMP
+      "#,
+      params![project_id, branch_id, actor_id, memory_key, json!(content).to_string(), importance],
+    )
+    .map_err(|error| format!("写入永久记忆失败：{error}"))?;
+    Ok(())
+}
+
+fn get_worldbook_version_summary(
+    connection: &Connection,
+    worldbook_version_id: i64,
+) -> Result<WorldbookVersionSummaryDto, String> {
+    connection
+        .query_row(
+            r#"
+      SELECT
+        wbv.id,
+        sp.id,
+        sp.name,
+        wb.id,
+        wb.name,
+        wbv.version,
+        wbv.name,
+        wbv.sourceType,
+        wbv.summary,
+        (
+          SELECT a.name
+          FROM Actor a
+          WHERE a.worldbookId = wb.id AND a.isPlayable = 1
+          ORDER BY a.updatedAt DESC, a.id DESC
+          LIMIT 1
+        ) AS playableActorName,
+        (
+          SELECT COUNT(*)
+          FROM WorldSkillModule wsm
+          JOIN WorldSkillPack wsp ON wsp.id = wsm.packId
+          WHERE wsp.worldbookVersionId = wbv.id
+        ) AS moduleCount,
+        wbv.updatedAt
+      FROM WorldbookVersion wbv
+      JOIN Worldbook wb ON wb.id = wbv.worldbookId
+      JOIN SimulationProject sp ON sp.id = wb.projectId
+      WHERE wbv.id = ?1
+      "#,
+            [worldbook_version_id],
+            |row| {
+                Ok(WorldbookVersionSummaryDto {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    project_name: row.get(2)?,
+                    worldbook_id: row.get(3)?,
+                    worldbook_name: row.get(4)?,
+                    version_number: row.get(5)?,
+                    version_name: row.get(6)?,
+                    source_type: row.get(7)?,
+                    summary: row.get(8)?,
+                    playable_actor_name: row.get(9)?,
+                    module_count: row.get(10)?,
+                    updated_at: row.get(11)?,
+                })
+            },
+        )
+        .map_err(|error| format!("读取世界版本详情失败：{error}"))
+}
+
+fn prepare_worldbook_payload(
+    input: CreateWorldbookInput,
+    project_genre: &str,
+) -> Result<PreparedWorldbookPayload, String> {
+    let mode = input.mode.trim().to_uppercase();
+    if mode == "TEMPLATE_JSON" {
+        return prepare_template_worldbook(input.template_json);
+    }
+
+    prepare_brief_worldbook(input, project_genre)
+}
+
+fn prepare_brief_worldbook(
+    input: CreateWorldbookInput,
+    project_genre: &str,
+) -> Result<PreparedWorldbookPayload, String> {
+    let world_name = required_text(input.world_name, "世界名称")?;
+    let world_summary = required_text(input.world_summary, "世界简介")?;
+    let world_tone = required_text(input.world_tone, "叙事基调")?;
+    let world_background = required_text(input.world_background, "时代背景")?;
+    let current_location = required_text(input.current_location, "初始地点")?;
+    let current_task = required_text(input.current_task, "初始任务")?;
+    let playable_actor_name = required_text(input.playable_actor_name, "主控角色名称")?;
+    let playable_actor_role = required_text(input.playable_actor_role, "主控角色身份")?;
+    let playable_actor_biography = required_text(input.playable_actor_biography, "主控角色背景")?;
+    let source_brief = required_text(input.source_brief, "世界观设定说明")?;
+    let time_scale = optional_text(input.time_scale).unwrap_or_else(|| "按场景推进".to_string());
+    let genre = optional_text(input.genre).unwrap_or_else(|| project_genre.to_string());
+    let geography = split_line_or_comma(input.geography_text.as_deref().unwrap_or_default());
+    let factions = split_line_or_comma(input.factions_text.as_deref().unwrap_or_default());
+    let actor_tags = split_line_or_comma(input.actor_tags_text.as_deref().unwrap_or_default());
+    let rules = split_line_or_comma(input.rules_text.as_deref().unwrap_or_default())
+        .into_iter()
+        .enumerate()
+        .map(|(index, description)| {
+            json!({
+              "key": format!("rule_{}", index + 1),
+              "description": description,
+              "priority": "medium",
+            })
+        })
+        .collect::<Vec<_>>();
+
+    Ok(PreparedWorldbookPayload {
+        world_name,
+        source_type: "TEXT_BRIEF".to_string(),
+        summary: world_summary.clone(),
+        rules: Value::Array(rules),
+        regions: Value::Array(geography.into_iter().map(Value::String).collect()),
+        factions: Value::Array(factions.into_iter().map(Value::String).collect()),
+        economy: Value::Array(Vec::new()),
+        raw_definition: json!({
+          "sourceBrief": source_brief,
+          "genre": genre,
+          "worldTone": world_tone,
+          "worldBackground": world_background,
+        }),
+        playable_actor: PreparedActor {
+            name: playable_actor_name,
+            role: playable_actor_role,
+            biography: playable_actor_biography,
+            profile: json!({
+              "tags": actor_tags,
+              "sourceBrief": source_brief,
+            }),
+            resources: Value::Array(Vec::new()),
+        },
+        supporting_actors: Vec::new(),
+        initial_state: PreparedInitialState {
+            current_scene: current_location,
+            current_task,
+            current_time: time_scale,
+            global_state: json!({
+              "worldTone": world_tone,
+              "worldBackground": world_background,
+              "sourceBrief": source_brief,
+            }),
+            resource_state: Value::Array(Vec::new()),
+        },
+    })
+}
+
+fn prepare_template_worldbook(
+    template_json: Option<String>,
+) -> Result<PreparedWorldbookPayload, String> {
+    let template_text = required_text(template_json, "模板 JSON")?;
+    let parsed: Value = serde_json::from_str(&template_text)
+        .map_err(|_| "模板 JSON 解析失败，请检查格式是否正确".to_string())?;
+
+    let world_name = required_string_at(&parsed, &["world", "name"], "世界名称")?;
+    let world_summary = required_string_at(&parsed, &["world", "summary"], "世界简介")?;
+    let current_scene = required_string_at(&parsed, &["initialState", "location"], "初始地点")?;
+    let current_task = required_string_at(&parsed, &["initialState", "task"], "初始任务")?;
+    let current_time = required_string_at(&parsed, &["world", "timeScale"], "时间尺度")?;
+    let playable_actor_name =
+        required_string_at(&parsed, &["playableActor", "name"], "主控角色名称")?;
+    let playable_actor_role =
+        required_string_at(&parsed, &["playableActor", "role"], "主控角色身份")?;
+    let playable_actor_biography =
+        required_string_at(&parsed, &["playableActor", "biography"], "主控角色背景")?;
+
+    let regions = value_at(&parsed, &["world", "geography"])
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let factions = value_at(&parsed, &["world", "factions"])
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let rules = value_at(&parsed, &["world", "rules"])
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let resource_state = value_at(&parsed, &["initialState", "resources"])
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+
+    let supporting_actors = value_at(&parsed, &["supportingActors"])
+        .and_then(Value::as_array)
+        .map(|actors| {
+            actors
+                .iter()
+                .map(|actor| {
+                    Ok(PreparedActor {
+                        name: required_string_at(actor, &["name"], "配角名称")?,
+                        role: required_string_at(actor, &["role"], "配角身份")?,
+                        biography: required_string_at(actor, &["biography"], "配角背景")?,
+                        profile: actor.clone(),
+                        resources: value_at(actor, &["initialResources"])
+                            .cloned()
+                            .unwrap_or_else(|| Value::Array(Vec::new())),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+
+    Ok(PreparedWorldbookPayload {
+        world_name,
+        source_type: "TEMPLATE_JSON".to_string(),
+        summary: world_summary,
+        rules,
+        regions,
+        factions,
+        economy: resource_state.clone(),
+        raw_definition: parsed.clone(),
+        playable_actor: PreparedActor {
+            name: playable_actor_name,
+            role: playable_actor_role,
+            biography: playable_actor_biography,
+            profile: value_at(&parsed, &["playableActor"])
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Default::default())),
+            resources: value_at(&parsed, &["playableActor", "initialResources"])
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())),
+        },
+        supporting_actors,
+        initial_state: PreparedInitialState {
+            current_scene,
+            current_task,
+            current_time,
+            global_state: json!({
+              "worldTone": optional_string_at(&parsed, &["world", "tone"]),
+              "worldBackground": optional_string_at(&parsed, &["world", "background"]),
+              "flags": value_at(&parsed, &["initialState", "flags"]).cloned().unwrap_or_else(|| json!({})),
+              "coreConflict": value_at(&parsed, &["world", "coreConflict"]).cloned(),
+              "atmosphereDetails": optional_string_at(&parsed, &["world", "atmosphereDetails"]),
+              "keyEvents": value_at(&parsed, &["world", "keyEvents"]).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
+              "worldSecrets": value_at(&parsed, &["world", "worldSecrets"]).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
+              "taskContext": optional_string_at(&parsed, &["initialState", "taskContext"]),
+            }),
+            resource_state,
+        },
+    })
+}
+
+fn required_text(value: Option<String>, label: &str) -> Result<String, String> {
+    optional_text(value).ok_or_else(|| format!("{label}不能为空"))
+}
+
+fn optional_text(value: Option<String>) -> Option<String> {
+    value.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
+}
+
+fn split_line_or_comma(value: &str) -> Vec<String> {
+    value
+        .split(['\n', ',', '，'])
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn to_pretty_json(value: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(value).map_err(|error| format!("序列化 JSON 失败：{error}"))
+}
+
+fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut current = value;
+    for key in path {
+        current = current.get(*key)?;
+    }
+    Some(current)
+}
+
+fn optional_string_at(value: &Value, path: &[&str]) -> Option<String> {
+    value_at(value, path)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn required_string_at(value: &Value, path: &[&str], label: &str) -> Result<String, String> {
+    optional_string_at(value, path).ok_or_else(|| format!("{label}不能为空"))
+}
+
+struct LoadedSkill {
+    system_prompt: Option<String>,
+    user_prompt: String,
+    params: Option<Value>,
+    model: Option<ResolvedModelConfig>,
+}
+
+fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedSkill>, String> {
+    let row = connection
+        .query_row(
+            r#"
+      SELECT
+        sv.systemPrompt,
+        sv.userPrompt,
+        sv.params,
+        mc.name,
+        mc.provider,
+        mc.apiUrl,
+        mc.apiKey
+      FROM SkillTemplate st
+      JOIN SkillVersion sv
+        ON sv.templateId = st.id AND sv.isPublished = 1
+      LEFT JOIN ModelConfig mc ON mc.id = st.selectedModelId
+      WHERE st.key = 'world_generation_dialogue'
+      ORDER BY sv.version DESC
+      LIMIT 1
+      "#,
+            [],
+            |row| {
+                let params_text: Option<String> = row.get(2)?;
+                let model_name: Option<String> = row.get(3)?;
+                Ok(LoadedSkill {
+                    system_prompt: row.get(0)?,
+                    user_prompt: row.get(1)?,
+                    params: params_text
+                        .as_deref()
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok()),
+                    model: model_name.map(|name| ResolvedModelConfig {
+                        name,
+                        provider: row.get::<_, Option<String>>(4).ok().flatten(),
+                        api_url: row
+                            .get::<_, Option<String>>(5)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default(),
+                        api_key: row.get::<_, Option<String>>(6).ok().flatten(),
+                    }),
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取世界生成技能失败：{error}"))?;
+
+    Ok(row)
+}
+
+fn build_worldbook_fallback_json(project_name: &str, genre: &str, brief: &str) -> Value {
+    let headline = brief
+        .split(['\n', '。', '！', '？'])
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .unwrap_or("通用世界的开场冲突");
+
+    json!({
+      "meta": {
+        "templateVersion": "2.0.0",
+        "genre": genre,
+        "language": "zh-CN"
+      },
+      "world": {
+        "name": format!("{project_name}世界"),
+        "summary": headline,
+        "tone": "紧张、悬念、充满张力",
+        "background": format!("{genre}题材下的叙事世界。{brief}"),
+        "timeScale": "按场景推进",
+        "coreConflict": {
+          "description": headline,
+          "history": format!("在{genre}世界中，一场关键冲突正在酝酿。"),
+          "stakes": "失败意味着失去最重要的东西。",
+          "keyFactions": ["主角阵营", "对立势力", "中立观察者"]
+        },
+        "atmosphereDetails": "整个世界弥漫着紧张与不确定的气息。",
+        "geography": [
+          { "name": "主场景", "type": "neutral", "description": "故事起点", "atmosphere": "表面平静，暗藏危机", "notableFeatures": ["核心地标"] },
+          { "name": "风险地带", "type": "dangerous", "description": "危险区域", "atmosphere": "压抑", "notableFeatures": ["危险标记"] },
+          { "name": "安全角落", "type": "safe", "description": "暂时庇护所", "atmosphere": "相对安宁", "notableFeatures": ["休憩点"] }
+        ],
+        "factions": [
+          { "name": "主角阵营", "type": "ally", "description": "与主控角色立场相近的力量", "agenda": "追求真相", "keyMembers": ["主控角色"], "relationToPlayable": "直接关联" },
+          { "name": "对立势力", "type": "enemy", "description": "阻挠主角目标的力量", "agenda": "隐藏真相", "keyMembers": ["核心对手"], "relationToPlayable": "敌对" }
+        ],
+        "rules": [
+          { "key": "推进约束", "description": "每一轮行动都必须推动任务状态发生变化。", "priority": "high" },
+          { "key": "信息代价", "description": "获取关键信息需要付出代价。", "priority": "medium" }
+        ],
+        "keyEvents": [format!("故事开始前，{headline}已经发生。")],
+        "worldSecrets": ["世界隐藏着一个尚未暴露的真相。"]
+      },
+      "playableActor": {
+        "name": "主控角色",
+        "role": "局中人",
+        "biography": format!("{brief}。角色身处世界核心漩涡。"),
+        "motivation": {
+          "primaryGoal": "揭开真相",
+          "hiddenGoals": ["寻找答案"],
+          "fears": ["失去重要之人"],
+          "values": ["真相", "责任"]
+        },
+        "relationshipHints": ["与关键角色存在未解纠葛"],
+        "initialResources": [],
+        "tags": ["可塑", "有目标"],
+        "initialStatus": { "health": "正常", "mood": "紧张", "condition": [] },
+        "secrets": ["知道某个不该知道的事"]
+      },
+      "supportingActors": [
+        {
+          "name": "关键对手",
+          "role": "阻力来源",
+          "biography": "掌握主线冲突另一端的重要线索。",
+          "relationshipWithPlayable": "立场对立",
+          "agenda": "阻止主角达成目标",
+          "secrets": ["知道一个关键秘密"],
+          "relationshipHints": ["与主控角色存在明确利益冲突"],
+          "initialResources": [],
+          "tags": ["强势", "有隐藏动机"]
+        }
+      ],
+      "initialState": {
+        "location": "主场景",
+        "task": "先确认第一轮最值得推进的冲突",
+        "taskContext": "故事开端需要明确最紧迫的目标。",
+        "initialItems": [{ "name": "基础装备", "quantity": 1, "description": "角色随身物品", "category": "道具" }],
+        "resources": [],
+        "flags": { "source": "desktop-fallback" }
+      }
+    })
+}
+
+fn chunk_string(content: &str, size: usize) -> Vec<String> {
+    let chars = content.chars().collect::<Vec<_>>();
+    chars
+        .chunks(size.max(1))
+        .map(|chunk| chunk.iter().collect::<String>())
+        .collect()
+}

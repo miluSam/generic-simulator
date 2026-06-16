@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { extractMemoryText } from "@/lib/vector/memory-service";
-import type { MemoryEntry } from "@/generated/prisma";
+import {
+  extractMemoryText,
+  type SharedMemoryEntry,
+  type SharedMemoryType,
+} from "@/shared/state-machine/memory/vector";
 
 function makeMemory(
-  overrides: Partial<MemoryEntry> & { id: number; projectId: number; type: MemoryEntry["type"] },
-): MemoryEntry {
+  overrides: Partial<SharedMemoryEntry> & { id: number; projectId: number; type: SharedMemoryType },
+): SharedMemoryEntry {
   return {
     nodeId: null,
     actorId: null,
@@ -16,7 +19,7 @@ function makeMemory(
     updatedAt: new Date(),
     content: {},
     ...overrides,
-  } as MemoryEntry;
+  };
 }
 
 describe("extractMemoryText", () => {

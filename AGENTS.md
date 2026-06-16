@@ -4,27 +4,37 @@
 
 ## 项目概述
 
-通用模拟器（Generic Simulator）是从 MOB.AI 工程骨架重构出的多题材、多模型、多玩法文本模拟平台。同时支持 Web 端和桌面端（Electron），可单机本地运行，也可部署为多人服务。
+通用模拟器（Generic Simulator）是一个 **Windows 原生桌面端** 的多题材文本模拟器。项目核心目标是把世界生成、剧情推进、任务演化、人物关系、地点状态、记忆压缩和评估统一收束为：
 
-技术栈：**Next.js 15 App Router + TypeScript + Prisma + SQLite + Tailwind CSS v4 + Electron + LanceDB**
+- **技能驱动**
+- **状态机约束**
+- **本地优先**
+
+当前技术主线：
+
+- `Tauri`
+- `Rust` 命令层与事件流
+- `Vite + React + TypeScript + Tailwind CSS v4`
+- `SQLite`
+- `LanceDB`
+
+不再保留 Web 发布能力，不再以 `Next.js / App Router / Server Action / Electron` 为产品主线。
 
 ## 开发命令
 
 所有命令都通过 `scripts/run-local-bin.cjs` 包装器执行，该脚本会将 `HOME/TEMP` 重定向到 `.codex-home` / `.codex-tmp`：
 
 ```bash
-pnpm dev              # 启动 Web 开发服务器，端口 3017
-pnpm build            # 生产构建（standalone 模式）
-pnpm start            # 生产启动，端口 3017
-pnpm desktop:dev      # 启动 Electron 桌面开发模式
-pnpm desktop:build    # 打包 Electron 桌面应用
+pnpm dev              # 启动 Tauri 桌面开发模式
+pnpm build            # 构建桌面应用（不打安装包）
+pnpm desktop:dev      # 同 pnpm dev
+pnpm desktop:build    # 同 pnpm build
+pnpm desktop:pack     # 打 Windows 安装包（NSIS）
 pnpm typecheck        # TypeScript 类型检查（tsc --noEmit）
-pnpm test             # 运行 vitest 测试（tests/**/*.test.ts）
-pnpm prisma:generate  # 生成 Prisma client 到 src/generated/prisma/
-pnpm prisma:push      # 推送 schema 到 SQLite（--skip-generate）
+pnpm test             # 运行 vitest 测试
 ```
 
-测试位于 `tests/` 目录，使用 vitest。Prisma client 输出到 `src/generated/prisma/`，并已被 `.gitignore` 排除。
+测试位于 `tests/` 目录。纯 TypeScript 的共享逻辑已经按领域收敛到 `src/shared/`，避免再回到旧的 Web/Prisma 目录结构。
 
 ## 环境变量
 
@@ -44,126 +54,123 @@ pnpm prisma:push      # 推送 schema 到 SQLite（--skip-generate）
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-## 架构
+## 桌面导航结构
 
-### 路由结构
+桌面前端当前围绕以下模块组织：
 
-- `/`：首页，展示项目列表、创建项目表单和核心能力
-- `/projects/[slug]`：项目详情，包含世界观工作台、游戏界面、叙事节点与记忆展示
-- `/admin`：后台首页
-- `/admin/models`：模型配置 CRUD
-- `/admin/skills`：平台元技能管理
-- `/admin/world-skills`：世界技能包矩阵
+- 项目
+- 状态机
+- 模型
+- 技能
+- 世界技能
+- 运行观测
+- Eval
+- 剧情分支
+- 设置
 
-所有页面使用 `export const dynamic = "force-dynamic"`。所有数据变更均为 Server Action。
+前端不得再绕回本地 HTTP、Web 路由或 Server Action。所有业务调用统一走：
 
-### 双层技能系统
+- 普通命令：Tauri `invoke`
+- 流式生成：Rust 后台事件
 
-这是当前项目最重要的抽象。
+## 技能系统
 
-1. **平台元技能**（`SkillTemplate` / `SkillVersion`，在 `/admin/skills` 管理）
+项目统一采用 **技能（Skill）驱动** 抽象。
 
-这些技能负责回答“如何为某个世界版本生成运行时技能模块”。它们不直接产出剧情，而是生成真正运行期消费的世界技能。关键的 `meta.module.*` 系列技能与 `WorldSkillModuleKey` 一一对应。
+### 1. 平台技能
 
-2. **世界技能包**（`WorldSkillPack` / `WorldSkillModule` / `WorldSkillModuleVersion`，在 `/admin/world-skills` 管理）
+平台技能负责定义生成规则、运行规则和元能力，例如：
 
-按世界版本生成。每个技能包包含 12 个模块，如：
+- 世界观生成
+- 世界技能模块生成
+- 叙事规划
+- 记忆压缩
+- Eval 判定
 
-- `WORLD_CONTEXT_NORMALIZER`
-- `NARRATIVE_WRITER`
-- `MEMORY_COMPRESSOR`
-- `LOOP_GUARD`
-- `STYLE_GUARD`
-- `EVAL_JUDGE`
+### 2. 世界技能
 
-这些模块是游戏运行时真正消费的技能定义。
+世界技能是发布到具体世界版本上的运行模块。运行期应读取已发布世界技能，而不是临时拼接旧式提示词。
 
-生成流程：
+### 3. Fallback 原则
 
-选择一个世界版本 → 对某个模块点击“生成” → 执行对应 `meta.module.*` 元技能 → 将结果保存为 `WorldSkillModuleVersion`
+所有 AI 主链路必须有清晰 fallback：
 
-### 核心库（`src/lib/`）
+- 模型不可用时仍能运行
+- 世界生成失败时仍能给出结构化可落库结果
+- 剧情推进失败时仍能维持状态图谱推进
 
-- `prisma.ts`：Prisma 单例客户端
-- `database.ts`：`isDatabaseConfigured()` 守卫函数
-- `utils.ts`：`slugify()`、`formatDateTime()`、表单数据提取工具
-- `crypto.ts`：AES-256-GCM 加解密与遮蔽显示
-- `skill/runtime.ts`：平台技能执行引擎，负责解析已发布技能、渲染模板、调用模型和 fallback
-- `skill/defaults.ts`：平台默认技能定义
-- `world-skill/service.ts`：世界运行技能解析、生成与执行封装
-- `world-skill/defaults.ts`：12 个世界技能模块的 fallback 草稿
-- `worldbook/template.ts`：世界模板 schema 与解析器
-- `worldbook/seed.ts`：世界模板 / 文本简述转统一种子数据
-- `worldbook/persist.ts`：事务化落库
-- `worldbook/dialogue.ts`：通过技能生成世界模板，同时提供 fallback
-- `narrative/engine.ts`：确定性 fallback 叙事引擎
-- `memory/policy.ts`：记忆压缩策略
-- `memory/service.ts`：记忆加载、永久记忆创建、摘要压缩
+## 交互状态机
 
-### 关键架构模式
+这个项目的核心难点不是“生成文字”，而是让 **剧情、任务、人物、地点、关系、世界局势** 都具备连续状态。
 
-**Fallback 优先的 AI 设计**
+当前桌面端已经引入状态图谱层，核心实体包括：
 
-每个 AI 调用都必须提供 `fallback()`。当模型不可用、未激活或出错时，系统会优雅降级到确定性输出。
-
-**幂等性**
-
-`NarrativeNode` 使用唯一 `idempotencyKey`，避免重复提交产生重复剧情节点。
-
-**记忆压缩**
-
-当 `RECENT_CONTEXT` 超过 4 条时，通过 `MEMORY_COMPRESSOR` 世界技能将超出内容压缩为 `SUMMARY_MEMORY`，并记录完整 `LlmCallLog`。
-
-**世界观版本管理**
-
-`Worldbook` 通过 `publishedVersionId` 指向当前已发布版本，运行期始终读取已发布版本。
-
-### Prisma Schema 关键关系
-
-- `SimulationProject -> Worldbook -> WorldbookVersion -> WorldSkillPack -> WorldSkillModule -> WorldSkillModuleVersion`
-- `SimulationProject -> Actor / SimulationState / NarrativeNode / MemoryEntry / LlmCallLog`
-- `ModelConfig` 同时被 `SkillTemplate` 和 `WorldSkillModuleVersion` 引用
-- `NarrativeNode` 是自引用树，并与 `NarrativeSegment` 一对一
-- `MemoryEntry` 具有 `[projectId, type, memoryKey]` 复合唯一约束
-
-### MemoryType 枚举
-
-- `RECENT_CONTEXT`
-- `STORY_STATE`
+- `WORLD`
+- `ACTOR`
+- `LOCATION`
 - `TASK`
 - `RELATION`
-- `LOCATION`
-- `ITEM`
-- `SUMMARY_MEMORY`
-- `PERMANENT_MEMORY`
 
-### UI 约定
+核心思想：
 
-- Tailwind CSS v4（基于 `@import "tailwindcss"`）
-- 界面全部中文（zh-CN）
-- 无组件库，纯 Tailwind 工具类
-- 统一卡片样式：`rounded-2xl border border-slate-200 bg-white p-6 shadow-sm`
-- 空状态使用虚线边框卡片
-- 数据库未配置提示使用 amber 警告框
+- 每个实体都有可追踪状态快照
+- 每轮推进都允许更新实体状态与实体关系
+- 人物、地点、任务必须是可交互节点，而不是叙事文本里的装饰词
+- 分支创建时需要复制状态图谱基线，保证分支隔离
 
-### 当前开发阶段
+设计时优先考虑：
 
-已完成：
+- 状态字段是否能长期稳定演化
+- 状态变化是否能被日志和快照追溯
+- LLM 输出是否受到系统状态约束
+- 不同题材是否能在统一实体模型上扩展
 
-- 模型 CRUD 后台
-- 平台元技能 CRUD 及版本管理
-- 世界技能包生成（每个世界版本 12 个模块）
-- 文本快速建世界 + JSON 模板导入
-- LLM 驱动的世界观对话生成
-- 叙事引擎（LLM 路径 + 确定性 fallback）
-- 记忆压缩（含 fallback）
-- 所有 AI 调用的 `LlmCallLog` 记录
+## 当前重点目录
 
-规划中但尚未完成：
+- `desktop/`：桌面前端
+- `src/shared/state-machine/`：状态机核心、记忆策略与状态文本化逻辑
+- `src/shared/world-modeling/`：世界模板、世界种子、世界事实抽取与世界生成 fallback
+- `src/shared/narrative/fallback/`：纯叙事 fallback 引擎
+- `src/shared/skill/foundation/`：技能模板与基础渲染能力
+- `src/shared/retrieval/`：embedding 与检索相关纯常量
+- `src-tauri/src/commands/simulation/`：项目管理与主线模拟入口
+- `src-tauri/src/commands/world_modeling/`：世界观、世界技能与世界运行配置
+- `src-tauri/src/commands/state_machine/`：状态图谱、记忆、快照与分支
+- `src-tauri/src/commands/narrative/`：剧情推进与叙事生成
+- `src-tauri/src/commands/runtime/`：系统设置、运行观测与 Eval
+- `src-tauri/src/commands/skill/`：模型与平台技能中心
+- `src-tauri/src/models/`：按领域拆分的命令 DTO
+- `src-tauri/src/app_state.rs`：应用数据目录与运行路径装配
+- `src-tauri/src/db.rs`：SQLite 表结构初始化
+- `src-tauri/src/llm.rs`：OpenAI-compatible 模型调用层
+- `docs/桌面状态机与交互图谱设计.md`：状态机设计说明
 
-- 向量检索
-- BullMQ 异步压缩
-- Eval 系统
-- 用户认证 / Session
-- 防循环护栏深度集成
-- 存档 / 分支能力
+## 架构原则
+
+### 1. 本地优先
+
+- 数据目录落在应用数据目录
+- 不依赖 `localhost`
+- 不依赖 Redis
+- 不依赖远程 Web 服务壳
+
+### 2. 流式优先
+
+世界生成、剧情生成等长耗时任务要优先支持流式事件，让桌面前端能看到阶段与 chunk。
+
+### 3. 幂等与可回放
+
+- 关键写操作需要 request id / idempotency key
+- 重要状态变更需要日志与快照
+- 分支派生必须可回放、可审计
+
+### 4. 状态先于文案
+
+在复杂剧情系统里，文案只是状态变化的表现层。新增功能时，先思考：
+
+1. 这会新增什么实体？
+2. 这会改变什么状态？
+3. 这会影响什么关系？
+4. 这能否被分支复制与回放？
+
+只有这四个问题明确之后，再考虑 LLM 如何生成更好的表达。
