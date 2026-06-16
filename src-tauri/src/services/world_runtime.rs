@@ -131,7 +131,7 @@ pub fn prepare_world_runtime_skill(
     variables: &HashMap<String, Value>,
 ) -> Result<Option<PreparedWorldRuntimeSkill>, String> {
     let module_key = module_key.trim().to_uppercase();
-    let row = connection
+    let mut row = connection
         .query_row(
             r#"
       SELECT
@@ -220,7 +220,39 @@ pub fn prepare_world_runtime_skill(
         .optional()
         .map_err(|error| format!("读取世界运行技能失败：{error}"))?;
 
+    if let Some(prepared) = row.as_mut() {
+        if prepared.selected_model.is_none() {
+            prepared.selected_model = load_default_chat_model(connection)?;
+        }
+    }
+
     Ok(row)
+}
+
+fn load_default_chat_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
+    connection
+        .query_row(
+            r#"
+      SELECT name, provider, apiUrl, apiKey
+      FROM ModelConfig
+      WHERE isActive = 1
+        AND modelType = 'CHAT'
+        AND TRIM(COALESCE(apiUrl, '')) <> ''
+      ORDER BY updatedAt DESC, id DESC
+      LIMIT 1
+      "#,
+            [],
+            |row| {
+                Ok(ResolvedModelConfig {
+                    name: row.get(0)?,
+                    provider: row.get(1)?,
+                    api_url: row.get(2)?,
+                    api_key: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取默认对话模型失败：{error}"))
 }
 
 pub async fn execute_prepared_world_runtime_skill(

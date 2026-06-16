@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NarrativeChoiceDto {
     pub id: String,
@@ -22,6 +22,7 @@ pub struct NarrativeNodeSummaryDto {
     pub prose_preview: String,
     pub selected_choice: Option<String>,
     pub input_text: Option<String>,
+    pub choice_set: Vec<NarrativeChoiceDto>,
     pub created_at: Option<String>,
 }
 
@@ -37,6 +38,11 @@ pub struct NarrativeTurnResultDto {
     pub current_time: String,
     pub choice_set: Vec<NarrativeChoiceDto>,
     pub task_ids: Vec<i64>,
+    pub used_fallback: bool,
+    pub model_name: String,
+    pub provider_name: Option<String>,
+    pub error_type: Option<String>,
+    pub error_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

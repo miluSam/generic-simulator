@@ -7,11 +7,17 @@ pub struct SystemStateDto {
     pub app_data_dir: String,
     pub database_path: String,
     pub vector_dir: String,
+    pub vector_model_key: String,
+    pub vector_model_dimension: i64,
+    pub vector_model_dir: String,
+    pub vector_model_ready: bool,
     pub log_dir: String,
     pub settings_path: String,
+    pub clean_uninstall_script_path: String,
     pub database_exists: bool,
     pub vector_dir_exists: bool,
     pub legacy_database_path: Option<String>,
+    pub needs_onboarding: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,4 +86,18 @@ pub struct AppSettingsDto {
     pub vector_dir: String,
     pub log_dir: String,
     pub copy_legacy_data_on_first_run: bool,
+    #[serde(default = "default_vector_model_key")]
+    pub vector_model_key: String,
+    #[serde(default = "default_vector_model_dimension")]
+    pub vector_model_dimension: i64,
+    #[serde(default)]
+    pub has_completed_onboarding: bool,
+}
+
+fn default_vector_model_key() -> String {
+    "bge-small-zh-v1.5".to_string()
+}
+
+fn default_vector_model_dimension() -> i64 {
+    512
 }

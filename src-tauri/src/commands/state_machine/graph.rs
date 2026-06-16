@@ -737,7 +737,7 @@ pub(crate) struct ApplyProposalResult {
     pub rejected: Vec<String>,
 }
 
-fn load_entities(
+pub(crate) fn load_entities(
     connection: &Connection,
     project_id: i64,
     branch_id: i64,
@@ -802,7 +802,7 @@ fn load_entities(
         .map_err(|error| format!("读取交互实体失败：{error}"))
 }
 
-fn load_relations(
+pub(crate) fn load_relations(
     connection: &Connection,
     project_id: i64,
     branch_id: i64,

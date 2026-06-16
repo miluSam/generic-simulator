@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "desktop:dev": "node scripts/run-local-bin.cjs tauri dev",
+    "desktop:debug-build": "node scripts/run-local-bin.cjs tauri build --debug --no-bundle",
     "desktop:build": "node scripts/run-local-bin.cjs tauri build --no-bundle",
     "desktop:pack": "node scripts/run-local-bin.cjs tauri build --bundles nsis"
   },

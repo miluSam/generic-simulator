@@ -101,6 +101,13 @@ fn default_relation_types() -> Vec<RelationTypeDefinition> {
             to_entity_type: Some("TASK".to_string()),
         },
         RelationTypeDefinition {
+            key: "LOCATION_CONNECTS".to_string(),
+            name: "地点连通".to_string(),
+            description: Some("两个地点之间存在可通行连接".to_string()),
+            from_entity_type: Some("LOCATION".to_string()),
+            to_entity_type: Some("LOCATION".to_string()),
+        },
+        RelationTypeDefinition {
             key: "ACTOR_BELONGS_TO".to_string(),
             name: "角色隶属".to_string(),
             description: Some("角色所属阵营".to_string()),

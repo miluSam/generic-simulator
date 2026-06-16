@@ -1,6 +1,5 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useMemo, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { desktopApi } from "@app/tauri/api";
 import type {
   AppSettings,
@@ -9,16 +8,17 @@ import type {
   CreateBranchFromSnapshotInput,
   CreateProjectInput,
   CreateSnapshotInput,
-  CreateWorldbookInput,
   CreateSkillTemplateInput,
   CreateSkillVersionInput,
   CreateWorldSkillVersionInput,
   DashboardOverview,
   EvalRunSummary,
+  GenerateWorldbuildingDialogueTurnInput,
   GenerateWorldSkillInput,
   GenerateNarrativeTurnInput,
   InteractiveRelation,
   InteractiveEntitySummary,
+  NarrativeChoice,
   NarrativeNodeSummary,
   NarrativeTurnResult,
   RunProjectEvalInput,
@@ -32,8 +32,8 @@ import type {
   SimulationStateGraph,
   SnapshotSummary,
   SystemState,
-  StreamProgress,
   UpdateSkillTemplateInput,
+  WorldbuildingDialogueMessage,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -84,6 +84,17 @@ const worldSkillModuleOptions = [
   "EVAL_JUDGE",
 ];
 
+const defaultWorldRuntimeModuleKeys = [
+  "WORLD_CONTEXT_NORMALIZER",
+  "DIALOGUE_INTENT_PARSER",
+  "NARRATIVE_PLANNER",
+  "NARRATIVE_WRITER",
+  "CHOICE_GENERATOR",
+  "STATE_UPDATER",
+  "MEMORY_EXTRACTOR",
+  "MEMORY_COMPRESSOR",
+];
+
 // ─── App Data ───
 
 type AppData = {
@@ -127,27 +138,65 @@ const emptyProjectDraft: CreateProjectInput = {
   defaultMode: "MIXED",
 };
 
-const emptyWorldbookDraft: CreateWorldbookInput = {
-  projectId: 0,
-  mode: "TEXT_BRIEF",
-  templateJson: null,
-  worldName: null,
-  worldSummary: null,
-  worldTone: null,
-  worldBackground: null,
-  currentLocation: null,
-  currentTask: null,
-  playableActorName: null,
-  playableActorRole: null,
-  playableActorBiography: null,
-  sourceBrief: null,
-  genre: null,
-  timeScale: null,
-  geographyText: null,
-  factionsText: null,
-  rulesText: null,
-  actorTagsText: null,
+type WorldBuildMode = "PASTE" | "GUIDED";
+
+type GuidedWorldQuestion = {
+  id: string;
+  title: string;
+  prompt: string;
+  placeholder: string;
+  helper?: string;
 };
+
+const guidedWorldQuestions: GuidedWorldQuestion[] = [
+  {
+    id: "premise",
+    title: "核心设定",
+    prompt: "先用一句话告诉我，你想让这个世界成立的核心设定是什么。",
+    placeholder: "例如：现代都市里，一名被调去总部的中层经理卷入公司内部权力重组。",
+    helper: "可以一起说题材、时代和最核心的矛盾。",
+  },
+  {
+    id: "background",
+    title: "世界背景",
+    prompt: "这个世界处在什么时代、行业、地区或社会结构里？哪些规则最重要？",
+    placeholder: "例如：全国连锁教育集团，强 KPI 管理，区域与总部长期博弈。",
+  },
+  {
+    id: "protagonist",
+    title: "主控角色",
+    prompt: "主控角色是谁？他/她当前拥有什么身份、资源和脆弱点？",
+    placeholder: "例如：林知远，32 岁产品经理，刚升职但没有自己的人手。",
+  },
+  {
+    id: "location",
+    title: "开场地点",
+    prompt: "故事开始时，主角人在哪里？场景里最值得观察的细节是什么？",
+    placeholder: "例如：总部 17 楼会议区，所有人都在等新一轮架构调整名单。",
+  },
+  {
+    id: "goal",
+    title: "第一目标",
+    prompt: "第一轮最值得推进的目标或任务是什么？为什么它现在必须处理？",
+    placeholder: "例如：先判断谁会接管华东线业务，否则站队会直接决定去留。",
+  },
+  {
+    id: "resistance",
+    title: "关键阻力",
+    prompt: "真正的阻力来自谁，或者来自什么制度、关系、秘密？",
+    placeholder: "例如：直属上级故意模糊授权，另一个部门主管在等主角犯错。",
+  },
+  {
+    id: "tone",
+    title: "叙事气质",
+    prompt: "你希望整体氛围更偏向什么风格？有没有明确不要出现的东西？",
+    placeholder: "例如：现实职场压迫感，不要玄幻，不要热血爽文式反转。",
+  },
+];
+
+const emptyGuidedWorldAnswers = Object.fromEntries(
+  guidedWorldQuestions.map((question) => [question.id, ""]),
+) as Record<string, string>;
 
 const emptyModelDraft: SaveModelInput = {
   id: null,
@@ -237,6 +286,7 @@ export function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [startupNotice, setStartupNotice] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<AppSettings | null>(null);
 
   async function loadDashboard() {
@@ -313,6 +363,7 @@ export function App() {
 
     try {
       await desktopApi.saveAppSettings(settingsDraft);
+      setStartupNotice("设置已保存。");
       await loadDashboard();
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "保存设置失败");
@@ -321,9 +372,47 @@ export function App() {
     }
   }
 
+  async function handleCompleteInitialSetup() {
+    if (!settingsDraft) {
+      return;
+    }
+
+    setIsSavingSettings(true);
+    setErrorMessage(null);
+
+    try {
+      await desktopApi.saveAppSettings({
+        ...settingsDraft,
+        hasCompletedOnboarding: true,
+      });
+      await loadDashboard();
+      setActiveSection("models");
+      setStartupNotice("初始化完成。下一步先接入文本生成模型。向量检索默认使用内置的 bge-small-zh-v1.5；如果你想替换向量模型，可以稍后到设置里的高级向量区调整。");
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "首次初始化失败");
+    } finally {
+      setIsSavingSettings(false);
+    }
+  }
+
+  const needsOnboarding = !isLoading && Boolean(settingsDraft && !settingsDraft.hasCompletedOnboarding);
+
   const mainGroup = navSections.filter((s) => s.group === "main");
   const configGroup = navSections.filter((s) => s.group === "config");
   const systemGroup = navSections.filter((s) => s.group === "system");
+
+  if (needsOnboarding) {
+    return (
+      <InitialSetupScreen
+        settingsDraft={settingsDraft}
+        isSaving={isSavingSettings}
+        systemState={data.systemState}
+        errorMessage={errorMessage}
+        onChange={setSettingsDraft}
+        onSave={() => void handleCompleteInitialSetup()}
+      />
+    );
+  }
 
   return (
     <div className="flex h-screen overflow-hidden bg-gradient-to-br from-slate-50 via-white to-slate-100 text-slate-900">
@@ -360,6 +449,11 @@ export function App() {
       {/* ─── Main Content ─── */}
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[1400px] px-6 py-6">
+          {startupNotice ? (
+            <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+              {startupNotice}
+            </div>
+          ) : null}
           {errorMessage ? (
             <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
               {errorMessage}
@@ -380,8 +474,6 @@ export function App() {
             <ProjectsPanel
               projects={data.projects}
               worldbookVersions={data.worldbookVersions}
-              branches={data.branches}
-              isLoading={isLoading}
               reloadDashboard={loadDashboard}
             />
           ) : null}
@@ -398,7 +490,12 @@ export function App() {
             />
           ) : null}
           {activeSection === "models" ? (
-            <ModelsPanel models={data.models} isLoading={isLoading} reloadDashboard={loadDashboard} />
+            <ModelsPanel
+              models={data.models}
+              isLoading={isLoading}
+              reloadDashboard={loadDashboard}
+              startupNotice={startupNotice}
+            />
           ) : null}
           {activeSection === "skills" ? (
             <SkillsPanel
@@ -488,6 +585,110 @@ function NavGroup({
   );
 }
 
+function InitialSetupScreen({
+  settingsDraft,
+  isSaving,
+  systemState,
+  errorMessage,
+  onChange,
+  onSave,
+}: {
+  settingsDraft: AppSettings | null;
+  isSaving: boolean;
+  systemState: SystemState | null;
+  errorMessage: string | null;
+  onChange: (value: AppSettings | null) => void;
+  onSave: () => void;
+}) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,_rgba(59,130,246,0.12),_transparent_40%),linear-gradient(135deg,_#f8fafc,_#eef6ff)] px-6 py-10">
+      <div className="w-full max-w-5xl rounded-[28px] border border-slate-200 bg-white/95 p-8 shadow-[0_30px_80px_rgba(15,23,42,0.12)] backdrop-blur-sm">
+        <div className="grid gap-8 xl:grid-cols-[1.05fr_0.95fr]">
+          <div>
+            <div className="inline-flex rounded-full bg-sky-100 px-3 py-1 text-xs font-medium text-sky-700">
+              首次启动初始化
+            </div>
+            <h1 className="mt-4 text-3xl font-bold tracking-tight text-slate-900">先确定本地数据落点，再开始接入模型</h1>
+            <p className="mt-3 max-w-xl text-sm leading-7 text-slate-600">
+              安装包已经自带默认元 skill。第一次打开时，你只需要确认数据库、向量目录和日志目录，保存后应用会直接进入模型接入页。
+            </p>
+
+            {errorMessage ? (
+              <div className="mt-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                {errorMessage}
+              </div>
+            ) : null}
+
+            <div className="mt-6 grid gap-4 md:grid-cols-3">
+              <SetupStat label="应用数据目录" value={systemState?.appDataDir ?? "准备中"} />
+              <SetupStat label="默认数据库" value={systemState?.databasePath ?? "准备中"} />
+              <SetupStat label="日志目录" value={systemState?.logDir ?? "准备中"} />
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5">
+            <div className="text-sm font-semibold text-slate-800">初始化路径</div>
+            <div className="mt-4 space-y-3">
+              <FormInput
+                label="数据库文件"
+                value={settingsDraft?.databasePath ?? ""}
+                onChange={(value) =>
+                  onChange(settingsDraft ? { ...settingsDraft, databasePath: value } : null)
+                }
+              />
+              <FormInput
+                label="向量目录"
+                value={settingsDraft?.vectorDir ?? ""}
+                onChange={(value) =>
+                  onChange(settingsDraft ? { ...settingsDraft, vectorDir: value } : null)
+                }
+              />
+              <FormInput
+                label="日志目录"
+                value={settingsDraft?.logDir ?? ""}
+                onChange={(value) =>
+                  onChange(settingsDraft ? { ...settingsDraft, logDir: value } : null)
+                }
+              />
+              <FormCheckbox
+                label="如果发现旧数据库，首次初始化时尝试复制"
+                checked={settingsDraft?.copyLegacyDataOnFirstRun ?? false}
+                onChange={(checked) =>
+                  onChange(
+                    settingsDraft ? { ...settingsDraft, copyLegacyDataOnFirstRun: checked } : null,
+                  )
+                }
+              />
+            <div className="rounded-xl bg-white px-4 py-3 text-xs leading-6 text-slate-500">
+                完成这一步后会自动进入“模型配置”。普通情况下你只需要先接入文本生成模型；向量检索默认走内置的
+                {" "}
+                <span className="font-semibold text-slate-700">bge-small-zh-v1.5</span>
+                {" "}
+                中文小模型，维度
+                {" "}
+                <span className="font-semibold text-slate-700">512</span>
+                。这个本地模型会直接释放到你确认的向量目录下面。如果以后要替换向量模型，再到高级设置修改。
+            </div>
+              <PrimaryButton disabled={!settingsDraft || isSaving} onClick={onSave}>
+                {isSaving ? "保存中..." : "保存并进入模型配置"}
+              </PrimaryButton>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SetupStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
+      <div className="text-[11px] uppercase tracking-wider text-slate-400">{label}</div>
+      <div className="mt-2 break-all text-xs leading-6 text-slate-700">{value}</div>
+    </div>
+  );
+}
+
 // ─── Chat / Narrative Panel ───
 
 function ChatPanel({
@@ -549,13 +750,22 @@ function ChatPanel({
   );
   const timelineNodes = useMemo(() => [...narrativeNodes].reverse(), [narrativeNodes]);
   const canEnterNarrative = projects.length > 0 && narrativeDraft.projectId !== 0 && selectedWorldbook !== null;
-  const quickChoices = narrativeResult?.choiceSet ?? [];
+  const latestNode = narrativeNodes[0] ?? null;
+  const quickChoices = useMemo(
+    () => narrativeResult?.choiceSet ?? latestNode?.choiceSet ?? [],
+    [latestNode?.choiceSet, narrativeResult?.choiceSet],
+  );
 
   async function handleGenerateNarrative() {
     setIsSubmitting(true);
     setMessage(null);
     try {
-      const result = await desktopApi.generateNarrativeTurn(narrativeDraft);
+      const input = normalizeNarrativeSubmitInput(narrativeDraft, quickChoices, timelineNodes.length > 0);
+      if (!input) {
+        setMessage("请选择一个选项，或者切到自由输入写下你的行动。");
+        return;
+      }
+      const result = await desktopApi.generateNarrativeTurn(input);
       setNarrativeResult(result);
       setNarrativeDraft((current) => ({
         ...current,
@@ -563,7 +773,7 @@ function ChatPanel({
         selectedChoice: null,
         customInput: null,
       }));
-      setMessage("剧情已推进");
+      setMessage(buildNarrativeResultMessage(result));
       await reloadDashboard();
       const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.projectId, result.branchId, 12);
       setNarrativeNodes(nodes);
@@ -585,12 +795,12 @@ function ChatPanel({
             <h3 className="mt-4 text-lg font-semibold text-slate-900">开始你的第一个故事</h3>
             <p className="mt-2 text-sm leading-6 text-slate-500">
               {projects.length === 0
-                ? "你需要先创建一个项目和世界观，然后就可以开始推进剧情了。"
-                : "当前项目还没有世界观。去「世界」页面创建世界观后即可开始。"}
+                ? "你需要先创建一个项目，再通过对话方式生成世界观，然后就可以开始推进剧情了。"
+                : "当前项目还没有世界观。去「世界」页面用对话方式生成世界观后即可开始。"}
             </p>
             <div className="mt-6">
               <PrimaryButton onClick={() => onNavigate("projects")}>
-                {projects.length === 0 ? "创建项目与世界" : "去创建世界观"}
+                {projects.length === 0 ? "创建项目并构建世界" : "去对话构建世界"}
               </PrimaryButton>
             </div>
           </div>
@@ -684,8 +894,17 @@ function ChatPanel({
                 <CardLabel>最新状态</CardLabel>
                 <div className="mt-3 space-y-1.5 text-sm text-slate-700">
                   <InfoRow label="场景" value={narrativeResult.currentScene} />
-                  <InfoRow label="任务" value={narrativeResult.currentTask} />
-                  <InfoRow label="时间" value={narrativeResult.currentTime} />
+                <InfoRow label="任务" value={narrativeResult.currentTask} />
+                <InfoRow label="时间" value={narrativeResult.currentTime} />
+              </div>
+            </Card>
+            ) : latestNode ? (
+              <Card className="border-indigo-100 bg-indigo-50/50">
+                <CardLabel>最新状态</CardLabel>
+                <div className="mt-3 space-y-1.5 text-sm text-slate-700">
+                  <InfoRow label="场景" value={latestNode.currentScene ?? "—"} />
+                  <InfoRow label="任务" value={latestNode.currentTask ?? "—"} />
+                  <InfoRow label="时间" value={latestNode.createdAt ?? "—"} />
                 </div>
               </Card>
             ) : null}
@@ -762,18 +981,11 @@ function ChatPanel({
                 }
                 onChange={(event) => {
                   const nextValue = emptyToNull(event.target.value);
-                  if (narrativeDraft.mode === "CHOICE") {
-                    setNarrativeDraft((current) => ({
-                      ...current,
-                      selectedChoice: nextValue,
-                      customInput: null,
-                    }));
-                    return;
-                  }
                   setNarrativeDraft((current) => ({
                     ...current,
                     customInput: nextValue,
                     selectedChoice: null,
+                    mode: "DIALOGUE",
                   }));
                 }}
                 className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm outline-none transition focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100"
@@ -808,28 +1020,89 @@ function ChatPanel({
 function ProjectsPanel({
   projects,
   worldbookVersions,
-  branches,
-  isLoading,
   reloadDashboard,
 }: {
   projects: ProjectSummary[];
   worldbookVersions: WorldbookVersionSummary[];
-  branches: BranchSummary[];
-  isLoading: boolean;
   reloadDashboard: () => Promise<void>;
 }) {
   const [projectDraft, setProjectDraft] = useState<CreateProjectInput>(emptyProjectDraft);
-  const [worldbookDraft, setWorldbookDraft] = useState<CreateWorldbookInput>(emptyWorldbookDraft);
-  const [worldbookStreamingText, setWorldbookStreamingText] = useState("");
-  const [worldbookStreamingStatus, setWorldbookStreamingStatus] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState(0);
+  const [buildMode, setBuildMode] = useState<WorldBuildMode>("PASTE");
+  const [longBrief, setLongBrief] = useState("");
+  const [dialogueInput, setDialogueInput] = useState("");
+  const [worldChatMessages, setWorldChatMessages] = useState<WorldbuildingDialogueMessage[]>([]);
+  const [generatedTemplate, setGeneratedTemplate] = useState<string | null>(null);
+  const [dialogueStatus, setDialogueStatus] = useState<string | null>(null);
+  const [missingFields, setMissingFields] = useState<string[]>([]);
+  const [readyToCreate, setReadyToCreate] = useState(false);
+  const [runtimeBootstrapStatus, setRuntimeBootstrapStatus] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (projects.length > 0 && worldbookDraft.projectId === 0) {
-      setWorldbookDraft((current) => ({ ...current, projectId: projects[0]?.id ?? 0 }));
+  const selectedProject = useMemo(
+    () => projects.find((project) => project.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId],
+  );
+  const generatedTemplatePreview = useMemo(() => {
+    if (!generatedTemplate) {
+      return null;
     }
-  }, [projects, worldbookDraft.projectId]);
+    try {
+      const parsed = JSON.parse(generatedTemplate) as {
+        world?: { name?: string; summary?: string };
+        playableActor?: { name?: string; role?: string };
+        initialState?: { location?: string; task?: string };
+      };
+      return {
+        worldName: parsed.world?.name ?? "未命名世界",
+        summary: parsed.world?.summary ?? "无摘要",
+        playableActorName: parsed.playableActor?.name ?? "未命名主角",
+        playableActorRole: parsed.playableActor?.role ?? "身份待定",
+        location: parsed.initialState?.location ?? "未设置地点",
+        task: parsed.initialState?.task ?? "未设置任务",
+      };
+    } catch {
+      return null;
+    }
+  }, [generatedTemplate]);
+  const visibleWorldMessages = worldChatMessages.length > 0
+    ? worldChatMessages
+    : [{
+        role: "assistant",
+        content: buildMode === "PASTE"
+          ? "把整段世界设定直接贴给我。我会先用你接入的模型理解它，再把它收束成可创建的世界草案。"
+          : "直接和我说你想构建什么世界。我会一轮轮追问关键缺口，并同步整理可落库的世界数据。",
+      }];
+
+  useEffect(() => {
+    if (projects.length > 0 && selectedProjectId === 0) {
+      setSelectedProjectId(projects[0]?.id ?? 0);
+    }
+  }, [projects, selectedProjectId]);
+
+  useEffect(() => {
+    setLongBrief("");
+    setDialogueInput("");
+    setWorldChatMessages([]);
+    setGeneratedTemplate(null);
+    setDialogueStatus(null);
+    setMissingFields([]);
+    setReadyToCreate(false);
+    setRuntimeBootstrapStatus(null);
+  }, [selectedProjectId]);
+
+  function resetWorldComposer() {
+    setBuildMode("PASTE");
+    setLongBrief("");
+    setDialogueInput("");
+    setWorldChatMessages([]);
+    setGeneratedTemplate(null);
+    setDialogueStatus(null);
+    setMissingFields([]);
+    setReadyToCreate(false);
+    setRuntimeBootstrapStatus(null);
+  }
 
   async function handleCreateProject() {
     setIsSubmitting(true);
@@ -837,11 +1110,7 @@ function ProjectsPanel({
     try {
       const created = await desktopApi.createProject(projectDraft);
       setProjectDraft(emptyProjectDraft);
-      setWorldbookDraft((current) => ({
-        ...current,
-        projectId: current.projectId || created.id,
-        genre: current.genre ?? created.genre,
-      }));
+      setSelectedProjectId((current) => current || created.id);
       setMessage("项目已创建。");
       await reloadDashboard();
     } catch (error) {
@@ -851,17 +1120,110 @@ function ProjectsPanel({
     }
   }
 
-  async function handleCreateWorldbook() {
+  async function handleSendWorldMessage(userMessage: string) {
+    const trimmedMessage = userMessage.trim();
+    if (!selectedProjectId) {
+      throw new Error("请先选择项目。");
+    }
+    if (!trimmedMessage) {
+      throw new Error(buildMode === "PASTE" ? "请先粘贴世界设定。" : "请先输入这一轮想法。");
+    }
+
+    setIsSubmitting(true);
+    setMessage(null);
+    setRuntimeBootstrapStatus(null);
+    try {
+      const input: GenerateWorldbuildingDialogueTurnInput = {
+        projectId: selectedProjectId,
+        history: worldChatMessages,
+        userMessage: trimmedMessage,
+        currentDraftJson: generatedTemplate,
+      };
+      const turn = await desktopApi.generateWorldbuildingDialogueTurn(input);
+      setWorldChatMessages((current) => ([
+        ...current,
+        { role: "user", content: trimmedMessage },
+        { role: "assistant", content: turn.assistantReply },
+      ]));
+      setGeneratedTemplate(JSON.stringify(turn.worldDraft, null, 2));
+      setReadyToCreate(turn.readyToCreate);
+      setMissingFields(turn.missingFields);
+      setDialogueStatus(turn.readyToCreate ? "模型已经把世界草案收束到可创建状态。" : "模型已更新世界草案，还在继续补全关键缺口。");
+      if (buildMode === "PASTE") {
+        setLongBrief("");
+      } else {
+        setDialogueInput("");
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "世界共创失败");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function bootstrapWorldRuntime(worldbookVersionId: number) {
+    const generatedModules: string[] = [];
+    const failedModules: string[] = [];
+
+    for (const moduleKey of defaultWorldRuntimeModuleKeys) {
+      try {
+        setRuntimeBootstrapStatus(`正在生成世界技能：${moduleKey}`);
+        await desktopApi.generateWorldSkillModule({
+          worldbookVersionId,
+          moduleKey,
+          force: true,
+        });
+        generatedModules.push(moduleKey);
+      } catch {
+        failedModules.push(moduleKey);
+      }
+    }
+
+    setRuntimeBootstrapStatus(null);
+    return { generatedModules, failedModules };
+  }
+
+  async function handleCreateWorldFromDialogue() {
+    if (!generatedTemplate) {
+      setMessage("请先和模型完成至少一轮世界共创，拿到结构化世界草案。");
+      return;
+    }
+
     setIsSubmitting(true);
     setMessage(null);
     try {
-      await desktopApi.createWorldbook(worldbookDraft);
-      setWorldbookDraft((current) => ({
-        ...emptyWorldbookDraft,
-        projectId: current.projectId,
-        mode: current.mode,
-      }));
-      setMessage("世界观已创建，并写入默认状态与永久记忆。");
+      const createdWorld = await desktopApi.createWorldbook({
+        projectId: selectedProjectId,
+        mode: "TEMPLATE_JSON",
+        templateJson: generatedTemplate,
+        worldName: null,
+        worldSummary: null,
+        worldTone: null,
+        worldBackground: null,
+        currentLocation: null,
+        currentTask: null,
+        playableActorName: null,
+        playableActorRole: null,
+        playableActorBiography: null,
+        sourceBrief: worldChatMessages
+          .filter((message) => message.role === "user")
+          .map((message) => message.content)
+          .join("\n"),
+        genre: selectedProject?.genre ?? null,
+        timeScale: null,
+        geographyText: null,
+        factionsText: null,
+        rulesText: null,
+        actorTagsText: null,
+      });
+
+      const bootstrapResult = await bootstrapWorldRuntime(createdWorld.id);
+      if (bootstrapResult.failedModules.length > 0) {
+        setMessage(`世界观已创建，并生成了 ${bootstrapResult.generatedModules.length} 个基础世界技能；失败模块：${bootstrapResult.failedModules.join("、")}。`);
+      } else {
+        setMessage(`世界观已创建，并自动生成了 ${bootstrapResult.generatedModules.length} 个基础世界技能。`);
+      }
+      resetWorldComposer();
       await reloadDashboard();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "创建世界观失败");
@@ -870,245 +1232,198 @@ function ProjectsPanel({
     }
   }
 
-  async function handleGenerateWorldbookTemplate() {
-    const sourceBrief = worldbookDraft.sourceBrief?.trim();
-    if (!worldbookDraft.projectId || !sourceBrief) {
-      setMessage("请先选择项目并填写世界观简述。");
-      return;
-    }
-
-    setIsSubmitting(true);
-    setMessage(null);
-    setWorldbookStreamingText("");
-    setWorldbookStreamingStatus("正在启动世界生成流...");
-
-    const requestId = `worldbook-${Date.now()}`;
-
-    try {
-      const progressEventName = `desktop:worldbook:${requestId}`;
-
-      await new Promise<void>(async (resolve, reject) => {
-        const unlisten = await listen<StreamProgress>(progressEventName, (event) => {
-          const payload = event.payload;
-          if (payload.requestId !== requestId) {
-            return;
-          }
-
-          if (payload.stage === "started") {
-            setWorldbookStreamingStatus("模型已接入，正在生成...");
-            return;
-          }
-
-          if (payload.stage === "chunk" && payload.chunk) {
-            setWorldbookStreamingText((current) => current + payload.chunk);
-            return;
-          }
-
-          if (payload.stage === "complete") {
-            setWorldbookStreamingStatus("生成完成。");
-            resolve();
-            unlisten();
-            return;
-          }
-
-          if (payload.stage === "error") {
-            reject(new Error(payload.error ?? "流式生成失败"));
-            unlisten();
-          }
-        });
-
-        await desktopApi.streamWorldbookGeneration({
-          projectId: worldbookDraft.projectId,
-          brief: sourceBrief,
-          requestId,
-          progressEventName,
-        });
-      });
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "世界生成失败");
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
-
   return (
     <div>
-      <PageHeader title="项目与世界" description="创建项目、配置世界观、管理世界版本。项目是剧情的容器，世界观定义了故事的规则。" />
+      <PageHeader title="对话构建世界" description="用自然语言直接生成世界观。你可以粘贴整段设定，也可以一步步对话，把世界、人物、地点和初始局势一起搭起来。" />
 
       {message ? <div className="mt-4"><Notice text={message} /></div> : null}
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-2">
-        {/* Create Project */}
+      <div className="mt-6 grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
         <Card>
-          <CardLabel>创建新项目</CardLabel>
-          <p className="mt-1 text-xs text-slate-500">创建后自动生成 main 分支作为剧情基线。</p>
+          <CardLabel>项目容器</CardLabel>
+          <p className="mt-1 text-xs text-slate-500">世界观仍然归属于项目，但创建方式改为对话式。先选项目，再开始生成。</p>
+
           <div className="mt-4 space-y-3">
-            <FormInput
-              label="项目名称"
-              value={projectDraft.name}
-              onChange={(value) => setProjectDraft((current) => ({ ...current, name: value }))}
-            />
-            <FormInput
-              label="题材"
-              value={projectDraft.genre}
-              onChange={(value) => setProjectDraft((current) => ({ ...current, genre: value }))}
-            />
             <FormSelect
-              label="默认模式"
-              value={projectDraft.defaultMode}
-              options={[
-                { value: "MIXED", label: "MIXED" },
-                { value: "CHOICE", label: "CHOICE" },
-                { value: "DIALOGUE", label: "DIALOGUE" },
-              ]}
-              onChange={(value) => setProjectDraft((current) => ({ ...current, defaultMode: value }))}
-            />
-            <FormTextArea
-              label="描述"
-              value={projectDraft.description ?? ""}
-              rows={3}
-              onChange={(value) =>
-                setProjectDraft((current) => ({ ...current, description: emptyToNull(value) }))
+              label="当前项目"
+              value={selectedProjectId ? selectedProjectId.toString() : ""}
+              options={
+                projects.length > 0
+                  ? projects.map((project) => ({
+                      value: project.id.toString(),
+                      label: `${project.name} / ${project.genre}`,
+                    }))
+                  : [{ value: "", label: "请先创建项目" }]
               }
+              onChange={(value) => setSelectedProjectId(Number(value) || 0)}
             />
-            <PrimaryButton disabled={isSubmitting} onClick={() => void handleCreateProject()}>
-              {isSubmitting ? "创建中..." : "创建项目"}
-            </PrimaryButton>
+            {selectedProject ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                <div className="text-sm font-medium text-slate-900">{selectedProject.name}</div>
+                <div className="mt-2 leading-6">
+                  题材：{selectedProject.genre || "未设置"}
+                  <br />
+                  默认模式：{selectedProject.defaultMode}
+                  <br />
+                  剧情节点：{selectedProject.narrativeNodeCount} / 世界版本：{selectedProject.worldbookCount}
+                </div>
+              </div>
+            ) : (
+              <EmptyState text="还没有可用项目，先在下面创建一个。" />
+            )}
+          </div>
+
+          <div className="mt-6 border-t border-slate-100 pt-5">
+            <CardLabel>快速创建项目</CardLabel>
+            <p className="mt-1 text-xs text-slate-500">创建后自动生成 `main` 分支作为剧情基线。</p>
+            <div className="mt-4 space-y-3">
+              <FormInput
+                label="项目名称"
+                value={projectDraft.name}
+                onChange={(value) => setProjectDraft((current) => ({ ...current, name: value }))}
+              />
+              <FormInput
+                label="题材"
+                value={projectDraft.genre}
+                onChange={(value) => setProjectDraft((current) => ({ ...current, genre: value }))}
+              />
+              <FormSelect
+                label="默认模式"
+                value={projectDraft.defaultMode}
+                options={[
+                  { value: "MIXED", label: "MIXED" },
+                  { value: "CHOICE", label: "CHOICE" },
+                  { value: "DIALOGUE", label: "DIALOGUE" },
+                ]}
+                onChange={(value) => setProjectDraft((current) => ({ ...current, defaultMode: value }))}
+              />
+              <FormTextArea
+                label="项目描述"
+                value={projectDraft.description ?? ""}
+                rows={3}
+                onChange={(value) =>
+                  setProjectDraft((current) => ({ ...current, description: emptyToNull(value) }))
+                }
+              />
+              <PrimaryButton disabled={isSubmitting} onClick={() => void handleCreateProject()}>
+                {isSubmitting ? "创建中..." : "创建项目"}
+              </PrimaryButton>
+            </div>
           </div>
         </Card>
 
-        {/* Create Worldbook */}
         <Card>
-          <CardLabel>创建世界观</CardLabel>
-          <p className="mt-1 text-xs text-slate-500">提交后自动写入世界版本、主控角色、初始状态和永久记忆。</p>
-          <div className="mt-4 space-y-3">
-            <FormSelect
-              label="所属项目"
-              value={worldbookDraft.projectId ? worldbookDraft.projectId.toString() : ""}
-              options={projects.map((project) => ({
-                value: project.id.toString(),
-                label: `${project.name} / ${project.genre}`,
-              }))}
-              onChange={(value) =>
-                setWorldbookDraft((current) => ({ ...current, projectId: Number(value) || 0 }))
-              }
-            />
-            <FormSelect
-              label="创建模式"
-              value={worldbookDraft.mode}
-              options={[
-                { value: "TEXT_BRIEF", label: "文本速建" },
-                { value: "TEMPLATE_JSON", label: "模板 JSON" },
-              ]}
-              onChange={(value) => setWorldbookDraft((current) => ({ ...current, mode: value }))}
-            />
+          <CardLabel>世界构建台</CardLabel>
+          <p className="mt-1 text-xs text-slate-500">这里是真实模型共创，不是伪装成聊天的表单。系统会让你接入的模型一轮轮返回“对话回复 + 结构化世界草案”，再据此创建世界和运行层。</p>
 
-            {worldbookDraft.mode === "TEMPLATE_JSON" ? (
+          <div className="mt-4 flex flex-wrap gap-2">
+            <ModeButton active={buildMode === "PASTE"} onClick={() => setBuildMode("PASTE")}>
+              粘贴长文本
+            </ModeButton>
+            <ModeButton active={buildMode === "GUIDED"} onClick={() => setBuildMode("GUIDED")}>
+              LLM 共创对话
+            </ModeButton>
+            <SecondaryButton disabled={isSubmitting} onClick={resetWorldComposer}>
+              清空当前构建
+            </SecondaryButton>
+          </div>
+
+          {buildMode === "PASTE" ? (
+            <div className="mt-5 space-y-4">
               <FormTextArea
-                label="模板 JSON"
-                rows={12}
-                value={worldbookDraft.templateJson ?? ""}
-                helper="直接粘贴完整世界模板 JSON。"
-                onChange={(value) =>
-                  setWorldbookDraft((current) => ({ ...current, templateJson: emptyToNull(value) }))
-                }
+                label="世界设定输入"
+                rows={14}
+                value={longBrief}
+                helper="可以直接粘贴一大段世界观、剧情前提、人物关系、地点设定。点击发送后，会把它作为首轮消息交给你接入的模型。"
+                onChange={setLongBrief}
               />
-            ) : (
-              <>
-                <FormInput
-                  label="世界名称"
-                  value={worldbookDraft.worldName ?? ""}
-                  onChange={(value) =>
-                    setWorldbookDraft((current) => ({ ...current, worldName: emptyToNull(value) }))
-                  }
-                />
-                <FormTextArea
-                  label="世界简介"
-                  rows={3}
-                  value={worldbookDraft.worldSummary ?? ""}
-                  onChange={(value) =>
-                    setWorldbookDraft((current) => ({ ...current, worldSummary: emptyToNull(value) }))
-                  }
-                />
-                <div className="grid gap-3 md:grid-cols-2">
-                  <FormInput
-                    label="叙事基调"
-                    value={worldbookDraft.worldTone ?? ""}
-                    onChange={(value) =>
-                      setWorldbookDraft((current) => ({ ...current, worldTone: emptyToNull(value) }))
-                    }
-                  />
-                  <FormInput
-                    label="时间尺度"
-                    value={worldbookDraft.timeScale ?? ""}
-                    onChange={(value) =>
-                      setWorldbookDraft((current) => ({ ...current, timeScale: emptyToNull(value) }))
-                    }
-                  />
-                </div>
-                <FormTextArea
-                  label="主控角色简介"
-                  rows={2}
-                  value={worldbookDraft.playableActorBiography ?? ""}
-                  onChange={(value) =>
-                    setWorldbookDraft((current) => ({ ...current, playableActorBiography: emptyToNull(value) }))
-                  }
-                />
-                <div className="grid gap-3 md:grid-cols-2">
-                  <FormInput
-                    label="角色名"
-                    value={worldbookDraft.playableActorName ?? ""}
-                    onChange={(value) =>
-                      setWorldbookDraft((current) => ({ ...current, playableActorName: emptyToNull(value) }))
-                    }
-                  />
-                  <FormInput
-                    label="角色身份"
-                    value={worldbookDraft.playableActorRole ?? ""}
-                    onChange={(value) =>
-                      setWorldbookDraft((current) => ({ ...current, playableActorRole: emptyToNull(value) }))
-                    }
-                  />
-                </div>
-                <FormTextArea
-                  label="AI 生成简述（选填，填入后可自动生成世界模板）"
-                  rows={3}
-                  value={worldbookDraft.sourceBrief ?? ""}
-                  onChange={(value) =>
-                    setWorldbookDraft((current) => ({ ...current, sourceBrief: emptyToNull(value) }))
-                  }
-                />
-              </>
-            )}
+              <div className="flex flex-wrap gap-2">
+                <PrimaryButton disabled={isSubmitting || !selectedProjectId} onClick={() => void handleSendWorldMessage(longBrief)}>
+                  {isSubmitting ? "模型思考中..." : "发给模型整理"}
+                </PrimaryButton>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-5 space-y-4">
+              <FormTextArea
+                label="本轮发给模型的话"
+                rows={5}
+                value={dialogueInput}
+                helper="直接告诉模型你想构建什么世界，或者补充主角、地点、冲突、开场任务、风格限制。"
+                onChange={setDialogueInput}
+              />
+              <div className="flex flex-wrap gap-2">
+                <PrimaryButton disabled={isSubmitting || !selectedProjectId} onClick={() => void handleSendWorldMessage(dialogueInput)}>
+                  {isSubmitting ? "模型思考中..." : "发送这一轮"}
+                </PrimaryButton>
+              </div>
+            </div>
+          )}
 
-            <div className="flex flex-wrap gap-2">
-              <PrimaryButton disabled={isSubmitting} onClick={() => void handleCreateWorldbook()}>
-                {isSubmitting ? "创建中..." : "创建世界观"}
-              </PrimaryButton>
-              {worldbookDraft.mode === "TEXT_BRIEF" && worldbookDraft.sourceBrief?.trim() ? (
-                <SecondaryButton disabled={isSubmitting} onClick={() => void handleGenerateWorldbookTemplate()}>
-                  {isSubmitting ? "生成中..." : "AI 生成模板"}
-                </SecondaryButton>
-              ) : null}
+          <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+            <div className="text-xs text-slate-400">世界共创对话</div>
+            <div className="mt-4 space-y-3">
+              {visibleWorldMessages.map((message, index) => (
+                <DialogueBubble
+                  key={`world-message-${index}`}
+                  role={message.role === "user" ? "user" : "assistant"}
+                  title={message.role === "user" ? "你" : "世界构建助手"}
+                >
+                  {message.content}
+                </DialogueBubble>
+              ))}
             </div>
           </div>
         </Card>
       </div>
 
-      {/* Streaming output */}
-      {worldbookStreamingStatus ? (
-        <Card className="mt-6">
-          <CardLabel>世界模板生成</CardLabel>
-          <div className="mt-2 text-xs text-indigo-600">{worldbookStreamingStatus}</div>
-          {worldbookStreamingText ? (
-            <pre className="mt-3 max-h-[400px] overflow-auto rounded-lg bg-slate-900 p-4 text-xs leading-6 text-slate-200">
-              {worldbookStreamingText}
-            </pre>
-          ) : null}
-        </Card>
+      {(dialogueStatus || generatedTemplate) ? (
+        <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_360px]">
+          <Card>
+            <CardLabel>结构化世界草案</CardLabel>
+            {dialogueStatus ? (
+              <div className="mt-2 text-xs text-indigo-600">{dialogueStatus}</div>
+            ) : null}
+            {generatedTemplate ? (
+              <pre className="mt-3 max-h-[520px] overflow-auto rounded-lg bg-slate-900 p-4 text-xs leading-6 text-slate-200">
+                {generatedTemplate}
+              </pre>
+            ) : (
+              <EmptyState text="模型还没有返回结构化世界草案。" />
+            )}
+          </Card>
+
+          <Card>
+            <CardLabel>结构预览</CardLabel>
+            {generatedTemplatePreview ? (
+              <div className="mt-4 space-y-3">
+                <InfoRow label="世界名称" value={generatedTemplatePreview.worldName} />
+                <InfoRow label="主控角色" value={`${generatedTemplatePreview.playableActorName} / ${generatedTemplatePreview.playableActorRole}`} />
+                <InfoRow label="开场地点" value={generatedTemplatePreview.location} />
+                <InfoRow label="当前任务" value={generatedTemplatePreview.task} />
+                <InfoRow label="可创建状态" value={readyToCreate ? "可以创建" : "还需补全"} />
+                {missingFields.length > 0 ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs leading-6 text-amber-800">
+                    当前还缺：{missingFields.join("、")}
+                  </div>
+                ) : null}
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-6 text-slate-600">
+                  {generatedTemplatePreview.summary}
+                </div>
+                <PrimaryButton disabled={isSubmitting || !selectedProjectId || !generatedTemplate} onClick={() => void handleCreateWorldFromDialogue()}>
+                  写入当前项目
+                </PrimaryButton>
+                {runtimeBootstrapStatus ? <Notice text={runtimeBootstrapStatus} /> : null}
+              </div>
+            ) : generatedTemplate ? (
+              <Notice text="模型已经返回内容，但当前草案不是标准世界结构，请继续和模型补全或修正。" className="mt-4" />
+            ) : (
+              <EmptyState text="先生成一次世界结构，这里会显示主角、地点和任务摘要。" />
+            )}
+          </Card>
+        </div>
       ) : null}
 
-      {/* Existing projects & worldbooks */}
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         <Card>
           <CardLabel>已有项目</CardLabel>
@@ -1117,12 +1432,21 @@ function ProjectsPanel({
           ) : (
             <div className="mt-3 space-y-2">
               {projects.map((project) => (
-                <div key={project.id} className="rounded-lg border border-slate-100 bg-slate-50 px-4 py-3">
+                <button
+                  key={project.id}
+                  type="button"
+                  onClick={() => setSelectedProjectId(project.id)}
+                  className={`w-full rounded-lg border px-4 py-3 text-left transition ${
+                    selectedProjectId === project.id
+                      ? "border-indigo-300 bg-indigo-50"
+                      : "border-slate-100 bg-slate-50 hover:bg-slate-100"
+                  }`}
+                >
                   <div className="font-medium text-slate-900">{project.name}</div>
                   <div className="mt-1 text-xs text-slate-500">
                     {project.genre} / {project.defaultMode} / 更新于 {project.updatedAt ?? "—"}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -1134,11 +1458,13 @@ function ProjectsPanel({
             <EmptyState text="还没有世界版本。" />
           ) : (
             <div className="mt-3 space-y-2">
-              {worldbookVersions.map((wb) => (
-                <div key={wb.id} className="rounded-lg border border-slate-100 bg-slate-50 px-4 py-3">
-                  <div className="font-medium text-slate-900">{wb.worldbookName} v{wb.versionNumber}</div>
+              {worldbookVersions.map((worldbookVersion) => (
+                <div key={worldbookVersion.id} className="rounded-lg border border-slate-100 bg-slate-50 px-4 py-3">
+                  <div className="font-medium text-slate-900">
+                    {worldbookVersion.worldbookName} v{worldbookVersion.versionNumber}
+                  </div>
                   <div className="mt-1 text-xs text-slate-500">
-                    {wb.projectName} / {wb.summary?.slice(0, 60) ?? "无摘要"}
+                    {worldbookVersion.projectName} / {worldbookVersion.summary?.slice(0, 60) ?? "无摘要"}
                   </div>
                 </div>
               ))}
@@ -1288,10 +1614,12 @@ function ModelsPanel({
   models,
   isLoading,
   reloadDashboard,
+  startupNotice,
 }: {
   models: ModelSummary[];
   isLoading: boolean;
   reloadDashboard: () => Promise<void>;
+  startupNotice: string | null;
 }) {
   const [draft, setDraft] = useState<SaveModelInput>(emptyModelDraft);
   const [message, setMessage] = useState<string | null>(null);
@@ -1354,7 +1682,13 @@ function ModelsPanel({
 
   return (
     <div>
-      <PageHeader title="模型配置" description="管理 LLM 模型的 API 地址、密钥与调用方式。支持 OpenAI 兼容协议。" />
+      <PageHeader title="模型配置" description="这里就是接入模型。为不同用途登记 API 地址、密钥和模型名，运行时会按用途选用。" />
+
+      {startupNotice ? (
+        <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-700">
+          {startupNotice}
+        </div>
+      ) : null}
 
       <div className="mt-6 grid gap-6 xl:grid-cols-[400px_minmax(0,1fr)]">
         <Card>
@@ -1374,16 +1708,21 @@ function ModelsPanel({
             <FormInput label="模型名称" value={draft.name} onChange={(value) => updateDraft(setDraft, "name", value)} />
             <div className="grid gap-3 md:grid-cols-2">
               <FormSelect
-                label="类型"
+                label="接入用途"
                 value={draft.modelType}
                 options={[
-                  { value: "CHAT", label: "对话 (Chat)" },
-                  { value: "EMBEDDING", label: "嵌入 (Embedding)" },
+                  { value: "CHAT", label: "文本生成 / 剧情对话" },
+                  { value: "EMBEDDING", label: "远程嵌入 / 高级替代" },
                 ]}
                 onChange={(value) => updateDraft(setDraft, "modelType", value)}
               />
               <FormInput label="Provider" value={draft.provider ?? ""} onChange={(value) => updateDraft(setDraft, "provider", emptyToNull(value))} />
             </div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-6 text-slate-500">
+                {draft.modelType === "CHAT"
+                  ? "文本生成模型：用于世界生成、剧情推进、技能生成、评测等会产出文字或结构化 JSON 的场景。"
+                  : "远程嵌入模型：高级替代方案。默认情况下，向量检索会优先使用内置的 bge-small-zh-v1.5 本地中文小模型。"}
+              </div>
             <FormInput label="API 地址" value={draft.apiUrl ?? ""} onChange={(value) => updateDraft(setDraft, "apiUrl", emptyToNull(value))} />
             <FormTextArea
               label="API Key"
@@ -1430,7 +1769,7 @@ function ModelsPanel({
                     <div>
                       <div className="font-medium text-slate-900">{model.name}</div>
                       <div className="mt-1 text-xs text-slate-500">
-                        {model.provider || "—"} / {model.modelType} / {model.modelVersion || "—"}
+                        {model.provider || "—"} / {modelTypeLabel(model.modelType)} / {model.modelVersion || "—"}
                       </div>
                       <div className="mt-1 text-xs text-slate-400">
                         Key {model.hasApiKey ? "✓" : "✗"} / AK {model.hasAccessKeyId ? "✓" : "✗"}
@@ -2342,12 +2681,51 @@ function SettingsPanel({
               onChange={(value) => onChange(settingsDraft ? { ...settingsDraft, logDir: value } : null)}
             />
             <FormCheckbox
-              label="首次启动复制遗留数据库"
+              label="若检测到旧数据库，初始化时尝试复制"
               checked={settingsDraft?.copyLegacyDataOnFirstRun ?? false}
               onChange={(checked) =>
                 onChange(settingsDraft ? { ...settingsDraft, copyLegacyDataOnFirstRun: checked } : null)
               }
             />
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+              <div className="text-xs font-semibold text-slate-700">高级向量设置</div>
+              <div className="mt-1 text-[11px] leading-6 text-slate-500">
+                默认内置本地向量模型为
+                {" "}
+                <span className="font-semibold text-slate-700">bge-small-zh-v1.5</span>
+                ，体积通常约 100MB ~ 150MB，默认向量维度为
+                {" "}
+                <span className="font-semibold text-slate-700">512</span>
+                。模型文件会跟着当前“向量目录”一起放置到
+                {" "}
+                <span className="font-semibold text-slate-700">embedding-models/bge-small-zh-v1.5</span>
+                {" "}
+                子目录下。
+              </div>
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                <FormInput
+                  label="向量模型 Key"
+                  value={settingsDraft?.vectorModelKey ?? ""}
+                  onChange={(value) =>
+                    onChange(settingsDraft ? { ...settingsDraft, vectorModelKey: value } : null)
+                  }
+                />
+                <FormInput
+                  label="向量维度"
+                  value={(settingsDraft?.vectorModelDimension ?? 512).toString()}
+                  onChange={(value) =>
+                    onChange(
+                      settingsDraft
+                        ? {
+                            ...settingsDraft,
+                            vectorModelDimension: Number(value.replace(/[^\d]/g, "")) || 512,
+                          }
+                        : null,
+                    )
+                  }
+                />
+              </div>
+            </div>
             <PrimaryButton disabled={!settingsDraft || isSaving} onClick={onSave}>
               {isSaving ? "保存中..." : "保存设置"}
             </PrimaryButton>
@@ -2360,8 +2738,48 @@ function SettingsPanel({
             <StatusLine label="应用数据目录" value={systemState?.appDataDir ?? "未初始化"} />
             <StatusLine label="数据库路径" value={systemState?.databasePath ?? "未初始化"} />
             <StatusLine label="向量目录" value={systemState?.vectorDir ?? "未初始化"} />
+            <StatusLine
+              label="默认向量模型"
+              value={
+                settingsDraft
+                  ? `${settingsDraft.vectorModelKey} / ${settingsDraft.vectorModelDimension} 维`
+                  : "未初始化"
+              }
+            />
+            <StatusLine
+              label="向量模型目录"
+              value={systemState?.vectorModelDir ?? "未初始化"}
+            />
+            <StatusLine
+              label="向量模型状态"
+              value={systemState ? (systemState.vectorModelReady ? "已就绪" : "待释放") : "未初始化"}
+            />
             <StatusLine label="日志目录" value={systemState?.logDir ?? "未初始化"} />
             <StatusLine label="设置文件" value={systemState?.settingsPath ?? "未初始化"} />
+          </div>
+        </Card>
+      </div>
+
+      <div className="mt-6">
+        <Card>
+          <CardLabel>干净卸载</CardLabel>
+          <div className="mt-4 space-y-3">
+            <Notice
+              text="如果你要完全卸载，可以先关闭应用，再运行安装包内置的 Windows 清理脚本。它会先调用卸载器，然后只删除当前项目自己的数据库文件、内置向量模型目录、向量索引目录、项目日志目录和应用数据目录，不会直接整段抹掉你自定义的整个向量目录或日志目录。"
+            />
+            <StatusLine
+              label="卸载脚本路径"
+              value={systemState?.cleanUninstallScriptPath ?? "未找到"}
+            />
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-6 text-slate-600">
+              推荐命令：
+              <div className="mt-2 break-all rounded-lg bg-white px-3 py-2 font-mono text-[11px] text-slate-700">
+                powershell -ExecutionPolicy Bypass -File "{systemState?.cleanUninstallScriptPath ?? ""}" -Force
+              </div>
+              <div className="mt-2 text-[11px] text-slate-500">
+                如果你只想清理数据、不调用安装卸载器，可以额外加上 `-SkipUninstaller`。
+              </div>
+            </div>
           </div>
         </Card>
       </div>
@@ -2443,6 +2861,30 @@ function RelationCard({
       </div>
       <div className="mt-1 text-xs text-slate-500">
         {relation.relationType} / {relation.status}
+      </div>
+    </div>
+  );
+}
+
+function DialogueBubble({
+  role,
+  title,
+  children,
+}: {
+  role: "assistant" | "user";
+  title: string;
+  children: ReactNode;
+}) {
+  const containerClass = role === "assistant" ? "justify-start" : "justify-end";
+  const bubbleClass = role === "assistant"
+    ? "border-slate-200 bg-white text-slate-700"
+    : "border-indigo-200 bg-indigo-50 text-indigo-900";
+
+  return (
+    <div className={`flex ${containerClass}`}>
+      <div className={`max-w-[88%] rounded-2xl border px-4 py-3 shadow-sm ${bubbleClass}`}>
+        <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">{title}</div>
+        <div className="mt-2 whitespace-pre-wrap text-sm leading-6">{children}</div>
       </div>
     </div>
   );
@@ -2586,6 +3028,16 @@ function EmptyState({ text }: { text: string }) {
   );
 }
 
+function modelTypeLabel(modelType: string) {
+  switch (modelType.trim().toUpperCase()) {
+    case "EMBEDDING":
+      return "向量嵌入";
+    case "CHAT":
+    default:
+      return "文本生成";
+  }
+}
+
 function DataPanel({
   title,
   description,
@@ -2643,6 +3095,65 @@ function DataPanel({
 function emptyToNull(value: string) {
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
+}
+
+function normalizeNarrativeSubmitInput(
+  draft: GenerateNarrativeTurnInput,
+  quickChoices: NarrativeChoice[],
+  hasHistory: boolean,
+): GenerateNarrativeTurnInput | null {
+  const selectedChoice = emptyToNull(draft.selectedChoice ?? "");
+  const customInput = emptyToNull(draft.customInput ?? "");
+
+  if (!hasHistory) {
+    return {
+      ...draft,
+      mode: "CHOICE",
+      selectedChoice: null,
+      customInput: null,
+    };
+  }
+
+  if (selectedChoice) {
+    const matchedChoice = quickChoices.find(
+      (choice) => choice.id === selectedChoice || choice.label === selectedChoice,
+    );
+    if (matchedChoice) {
+      return {
+        ...draft,
+        mode: "CHOICE",
+        selectedChoice: matchedChoice.label,
+        customInput: null,
+      };
+    }
+
+    return {
+      ...draft,
+      mode: "DIALOGUE",
+      selectedChoice: null,
+      customInput: selectedChoice,
+    };
+  }
+
+  if (customInput) {
+    return {
+      ...draft,
+      mode: "DIALOGUE",
+      selectedChoice: null,
+      customInput,
+    };
+  }
+
+  return null;
+}
+
+function buildNarrativeResultMessage(result: NarrativeTurnResult) {
+  if (!result.usedFallback) {
+    return `剧情已由模型推进：${result.modelName}`;
+  }
+
+  const reason = result.errorMessage || result.errorType || "未命中可用世界运行技能";
+  return `剧情已用本地 fallback 推进，未使用 LLM：${reason}`;
 }
 
 function updateDraft<T extends object, K extends keyof T>(

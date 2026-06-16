@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +49,31 @@ pub struct StreamWorldbookGenerationInput {
     pub brief: String,
     pub request_id: String,
     pub progress_event_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldbuildingDialogueMessageDto {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateWorldbuildingDialogueTurnInput {
+    pub project_id: i64,
+    pub history: Vec<WorldbuildingDialogueMessageDto>,
+    pub user_message: String,
+    pub current_draft_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldbuildingDialogueTurnDto {
+    pub assistant_reply: String,
+    pub ready_to_create: bool,
+    pub missing_fields: Vec<String>,
+    pub world_draft: Value,
 }
 
 #[derive(Debug, Clone, Serialize)]

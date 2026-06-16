@@ -3,6 +3,7 @@ import { EMBEDDING_DIMENSIONS } from "@core/retrieval/embedding/constants";
 
 describe("embedding dimensions", () => {
   it("已知模型的维度正确", () => {
+    expect(EMBEDDING_DIMENSIONS["bge-small-zh-v1.5"]).toBe(512);
     expect(EMBEDDING_DIMENSIONS["text-embedding-ada-002"]).toBe(1536);
     expect(EMBEDDING_DIMENSIONS["text-embedding-3-small"]).toBe(1536);
     expect(EMBEDDING_DIMENSIONS["text-embedding-3-large"]).toBe(3072);
@@ -13,7 +14,7 @@ describe("embedding dimensions", () => {
 
   it("未知模型使用默认维度", () => {
     expect(EMBEDDING_DIMENSIONS["unknown-model"]).toBeUndefined();
-    expect(EMBEDDING_DIMENSIONS.default).toBe(1536);
+    expect(EMBEDDING_DIMENSIONS.default).toBe(512);
   });
 });
 

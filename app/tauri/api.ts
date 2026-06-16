@@ -12,6 +12,7 @@ import type {
   CreateSkillVersionInput,
   CreateWorldSkillVersionInput,
   DashboardOverview,
+  GenerateWorldbuildingDialogueTurnInput,
   EvalRunSummary,
   GenerateWorldSkillInput,
   GenerateNarrativeTurnInput,
@@ -32,6 +33,7 @@ import type {
   SnapshotSummary,
   SystemState,
   UpdateSkillTemplateInput,
+  WorldbuildingDialogueTurn,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -56,6 +58,8 @@ export const desktopApi = {
     desktopInvoke<WorldbookVersionSummary>("create_worldbook", { input }),
   streamWorldbookGeneration: (input: StreamWorldbookGenerationInput) =>
     desktopInvoke<string>("stream_worldbook_generation", { input }),
+  generateWorldbuildingDialogueTurn: (input: GenerateWorldbuildingDialogueTurnInput) =>
+    desktopInvoke<WorldbuildingDialogueTurn>("generate_worldbuilding_dialogue_turn", { input }),
   listModels: () => desktopInvoke<ModelSummary[]>("list_models"),
   saveModel: (input: SaveModelInput) => desktopInvoke<ModelSummary>("save_model", { input }),
   toggleModel: (modelId: number) => desktopInvoke<void>("toggle_model", { modelId }),

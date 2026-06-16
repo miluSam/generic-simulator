@@ -1,30 +1,35 @@
-use std::fs;
-
 use rusqlite::Connection;
 use tauri::State;
 
 use crate::{
-    app_state::AppState,
+    app_state::{AppState, bundled_vector_model_ready},
     models::{AppSettingsDto, DashboardOverviewDto, SystemStateDto},
 };
 
 #[tauri::command]
 pub fn get_system_state(state: State<'_, AppState>) -> Result<SystemStateDto, String> {
     let paths = state.current_paths()?;
+    let settings = state.get_settings()?;
 
     Ok(SystemStateDto {
         product_name: "通用模拟器".to_string(),
         app_data_dir: paths.app_data_dir.display().to_string(),
         database_path: paths.database_path.display().to_string(),
         vector_dir: paths.vector_dir.display().to_string(),
+        vector_model_key: settings.vector_model_key,
+        vector_model_dimension: settings.vector_model_dimension,
+        vector_model_dir: paths.vector_model_dir.display().to_string(),
+        vector_model_ready: bundled_vector_model_ready(&paths.vector_model_dir),
         log_dir: paths.log_dir.display().to_string(),
         settings_path: paths.settings_path.display().to_string(),
+        clean_uninstall_script_path: paths.clean_uninstall_script_path.display().to_string(),
         database_exists: paths.database_path.exists(),
         vector_dir_exists: paths.vector_dir.exists(),
         legacy_database_path: paths
             .legacy_database_path
             .as_ref()
             .map(|path| path.display().to_string()),
+        needs_onboarding: !settings.has_completed_onboarding,
     })
 }
 
@@ -56,10 +61,7 @@ pub fn get_dashboard_overview(state: State<'_, AppState>) -> Result<DashboardOve
 
 #[tauri::command]
 pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsDto, String> {
-    let paths = state.current_paths()?;
-    let content = fs::read_to_string(&paths.settings_path)
-        .map_err(|error| format!("读取设置失败：{error}"))?;
-    serde_json::from_str(&content).map_err(|error| format!("解析设置失败：{error}"))
+    state.get_settings()
 }
 
 #[tauri::command]

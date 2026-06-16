@@ -32,6 +32,7 @@ pnpm desktop:build    # 同 pnpm build
 pnpm desktop:pack     # 打 Windows 安装包（NSIS）
 pnpm typecheck        # TypeScript 类型检查（tsc --noEmit）
 pnpm test             # 运行 vitest 测试
+pnpm desktop:debug-build # 构建可双击运行的 Debug 桌面 exe
 ```
 
 测试位于 `tests/` 目录。纯 TypeScript 的领域逻辑已经收敛到 `core/`，避免再回到旧的 Web/Prisma 目录结构。

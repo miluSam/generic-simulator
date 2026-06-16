@@ -12,13 +12,16 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
+            let log_level = if cfg!(debug_assertions) {
+                log::LevelFilter::Debug
+            } else {
+                log::LevelFilter::Info
+            };
+            app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log_level)
+                    .build(),
+            )?;
 
             let state = AppState::bootstrap(app.handle())?;
             app.manage(state);
@@ -35,6 +38,7 @@ pub fn run() {
             commands::world_modeling::worldbook::list_worldbook_versions,
             commands::world_modeling::worldbook::create_worldbook,
             commands::world_modeling::worldbook::stream_worldbook_generation,
+            commands::world_modeling::worldbook::generate_worldbuilding_dialogue_turn,
             commands::skill::model::list_models,
             commands::skill::model::save_model,
             commands::skill::model::toggle_model,

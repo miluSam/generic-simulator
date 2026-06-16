@@ -9,7 +9,9 @@ use tauri::State;
 
 use crate::{
     app_state::{AppPaths, AppState},
-    commands::state_machine::graph::{apply_state_change_proposal, sync_narrative_state_entities},
+    commands::state_machine::graph::{
+        apply_state_change_proposal, load_entities, load_relations, sync_narrative_state_entities,
+    },
     commands::state_machine::memory::{
         auto_promote_important_memories, branch_memory_prefix,
         enqueue_memory_compression_task_internal, process_pending_async_tasks_internal,
@@ -18,7 +20,16 @@ use crate::{
         GenerateNarrativeTurnInput, NarrativeChoiceDto, NarrativeNodeSummaryDto,
         NarrativeTurnResultDto,
     },
-    services::world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
+    services::{
+        desktop_logging::record_command_error,
+        state_machine::{
+            build_choice_set_from_actions, derive_event_lifecycle, ensure_selected_action_allowed,
+            resolve_available_actions, validate_narrative_state_patch,
+            NarrativePatchValidationContext, RuntimeActionKind, RuntimeActionResolverContext,
+            RuntimeResolvedAction,
+        },
+        world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
+    },
 };
 
 const BLOCKER_SUFFIX: &str = "并确认下一步真正的阻力来自谁";
@@ -50,6 +61,7 @@ pub fn list_narrative_nodes(
         COALESCE(substr(ns.prose, 1, 240), nn.inputText, '') AS prosePreview,
         nn.selectedChoice,
         nn.inputText,
+        nn.choiceSet,
         nn.createdAt
       FROM NarrativeNode nn
       LEFT JOIN NarrativeSegment ns ON ns.nodeId = nn.id
@@ -73,7 +85,11 @@ pub fn list_narrative_nodes(
                 prose_preview: row.get(7)?,
                 selected_choice: row.get(8)?,
                 input_text: row.get(9)?,
-                created_at: row.get(10)?,
+                choice_set: row
+                    .get::<_, Option<String>>(10)?
+                    .and_then(|raw| serde_json::from_str::<Vec<NarrativeChoiceDto>>(&raw).ok())
+                    .unwrap_or_default(),
+                created_at: row.get(11)?,
             })
         })
         .map_err(|error| format!("执行叙事节点查询失败：{error}"))?;
@@ -85,6 +101,33 @@ pub fn list_narrative_nodes(
 #[tauri::command]
 pub fn generate_narrative_turn(
     state: State<'_, AppState>,
+    input: GenerateNarrativeTurnInput,
+) -> Result<NarrativeTurnResultDto, String> {
+    let project_id = input.project_id;
+    let branch_id = input.branch_id;
+    let result = generate_narrative_turn_inner(&state, input);
+    if let Err(error) = &result {
+        if let Ok(paths) = state.current_paths() {
+            record_command_error(
+                &paths,
+                "generate_narrative_turn",
+                Some(project_id),
+                branch_id,
+                error,
+            );
+        } else {
+            log::error!(
+                target: "generic_simulator::desktop_command",
+                "generate_narrative_turn 失败，且无法读取日志路径：{}",
+                error
+            );
+        }
+    }
+    result
+}
+
+fn generate_narrative_turn_inner(
+    state: &State<'_, AppState>,
     input: GenerateNarrativeTurnInput,
 ) -> Result<NarrativeTurnResultDto, String> {
     let paths = state.current_paths()?;
@@ -111,18 +154,41 @@ pub fn generate_narrative_turn(
     }
 
     let context = build_narrative_context(&project, &world, &actor, &latest_state);
-    let action_text = trim_optional_string(input.selected_choice.clone())
+    let current_mode = if latest_node.is_none() {
+        normalize_mode(project.default_mode.as_str())
+    } else {
+        normalize_mode(input.mode.as_str())
+    };
+    let state_entities = load_entities(&connection, input.project_id, branch.id)?;
+    let state_relations = load_relations(&connection, input.project_id, branch.id)?;
+    let available_actions = resolve_available_actions(&RuntimeActionResolverContext {
+        entities: state_entities.clone(),
+        relations: state_relations.clone(),
+        player_entity_key: format!("actor-{}", actor.id),
+        current_scene: context.current_scene.clone(),
+        current_task: context.current_task.clone(),
+        known_regions: context.regions.clone(),
+    });
+    let selected_action = if latest_node.is_none() {
+        None
+    } else {
+        ensure_selected_action_allowed(
+            current_mode,
+            input.selected_choice.as_deref(),
+            input.custom_input.as_deref(),
+            &available_actions,
+        )?
+    };
+    let action_text = selected_action
+        .as_ref()
+        .map(|action| action.label.clone())
+        .or_else(|| trim_optional_string(input.selected_choice.clone()))
         .or_else(|| trim_optional_string(input.custom_input.clone()))
         .unwrap_or_else(|| "开场生成".to_string());
     let fallback_draft = if latest_node.is_none() {
-        build_opening_narrative(&context)
+        build_opening_narrative(&context, &available_actions)
     } else {
-        build_advanced_narrative(
-            &context,
-            normalize_mode(input.mode.as_str()),
-            input.selected_choice.clone(),
-            input.custom_input.clone(),
-        )
+        build_advanced_narrative(&context, current_mode, action_text.as_str(), selected_action.as_ref())
     };
 
     let memory_context = load_narrative_memory_context(
@@ -150,16 +216,20 @@ pub fn generate_narrative_turn(
         latest_state.current_scene.as_deref(),
         latest_state.current_task.as_deref(),
     )?;
+    let event_lifecycle = state_entities
+        .iter()
+        .find(|entity| entity.entity_type == "TASK" && entity.name == context.current_task)
+        .map(|entity| derive_event_lifecycle(Some(&entity.payload)))
+        .unwrap_or_else(|| derive_event_lifecycle(None));
 
     let narrative_variables = build_narrative_variables(
         &context,
         latest_node.as_ref().and_then(|node| node.prose.clone()),
-        if latest_node.is_none() {
-            project.default_mode.as_str()
-        } else {
-            normalize_mode(input.mode.as_str())
-        },
+        current_mode,
         action_text.as_str(),
+        &available_actions,
+        selected_action.as_ref(),
+        &event_lifecycle,
         &memory_context,
         loop_guard.as_str(),
         style_guide.as_str(),
@@ -182,16 +252,41 @@ pub fn generate_narrative_turn(
         narrative_draft_to_value(&fallback_draft),
         "narrative.desktop_fallback",
     ))?;
-    let draft = parse_narrative_draft(runtime_result.data.clone(), &context, &fallback_draft);
-
-    let node_mode = if latest_node.is_none() {
-        project.default_mode.clone()
-    } else {
-        normalize_mode(input.mode.as_str()).to_string()
+    let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context, &fallback_draft);
+    let guarded_draft =
+        enforce_draft_action_guardrails(parsed_draft, &context, selected_action.as_ref());
+    let next_actions = resolve_available_actions(&RuntimeActionResolverContext {
+        entities: state_entities.clone(),
+        relations: state_relations.clone(),
+        player_entity_key: format!("actor-{}", actor.id),
+        current_scene: guarded_draft.current_scene.clone(),
+        current_task: guarded_draft.current_task.clone(),
+        known_regions: context.regions.clone(),
+    });
+    let draft = NarrativeDraft {
+        choice_set: build_choice_set_from_actions(&next_actions),
+        ..guarded_draft
     };
+    let patch_validation_errors = runtime_result
+        .data
+        .get("stateProposal")
+        .map(|proposal| {
+            validate_narrative_state_patch(
+                &NarrativePatchValidationContext {
+                    entities: state_entities.clone(),
+                    player_entity_key: format!("actor-{}", actor.id),
+                    allowed_actions: available_actions.clone(),
+                    selected_action: selected_action.clone(),
+                },
+                proposal,
+            )
+        })
+        .unwrap_or_default();
+
+    let node_mode = current_mode.to_string();
     let node_type = if latest_node.is_none() {
         "START".to_string()
-    } else if normalize_mode(input.mode.as_str()) == "CHOICE" {
+    } else if current_mode == "CHOICE" {
         "CHOICE".to_string()
     } else {
         "DIALOGUE".to_string()
@@ -203,6 +298,14 @@ pub fn generate_narrative_turn(
         node_mode,
         current_millis()
     );
+    let canonical_selected_choice = if current_mode == "CHOICE" {
+        selected_action
+            .as_ref()
+            .map(|action| action.label.clone())
+            .or_else(|| trim_optional_string(input.selected_choice.clone()))
+    } else {
+        None
+    };
 
     let transaction = connection
         .transaction()
@@ -226,11 +329,14 @@ pub fn generate_narrative_turn(
         node_type,
         node_mode,
         trim_optional_string(input.custom_input.clone()),
-        trim_optional_string(input.selected_choice.clone()),
+        canonical_selected_choice,
         serde_json::to_string_pretty(&draft.choice_set).map_err(|error| format!("序列化选项集合失败：{error}"))?,
         serde_json::to_string_pretty(&json!({
           "summary": draft.summary,
           "actionText": action_text,
+          "selectedActionId": selected_action.as_ref().map(|action| action.id.clone()),
+          "allowedActionIds": available_actions.iter().map(|action| action.id.clone()).collect::<Vec<_>>(),
+          "patchValidationErrors": patch_validation_errors.clone(),
           "usedFallback": runtime_result.used_fallback,
         }))
         .map_err(|error| format!("序列化规划数据失败：{error}"))?,
@@ -369,15 +475,17 @@ pub fn generate_narrative_turn(
     )?;
 
     // 如果 LLM 产出了结构化状态变更提案，经 schema 校验后落库
-    if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
-        let _ = apply_state_change_proposal(
-            &transaction,
-            input.project_id,
-            branch.id,
-            node_id,
-            latest_state.worldbook_version_id,
-            state_proposal,
-        );
+    if patch_validation_errors.is_empty() {
+        if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
+            let _ = apply_state_change_proposal(
+                &transaction,
+                input.project_id,
+                branch.id,
+                node_id,
+                latest_state.worldbook_version_id,
+                state_proposal,
+            );
+        }
     }
 
     transaction
@@ -464,6 +572,11 @@ pub fn generate_narrative_turn(
         current_time: draft.current_time,
         choice_set: draft.choice_set,
         task_ids,
+        used_fallback: runtime_result.used_fallback,
+        model_name: runtime_result.model_name,
+        provider_name: runtime_result.provider_name,
+        error_type: runtime_result.error_type,
+        error_message: runtime_result.error_message,
     })
 }
 
@@ -1158,6 +1271,9 @@ fn build_narrative_variables(
     previous_prose: Option<String>,
     mode: &str,
     action_text: &str,
+    available_actions: &[RuntimeResolvedAction],
+    selected_action: Option<&RuntimeResolvedAction>,
+    event_lifecycle: &crate::services::state_machine::EventLifecycleState,
     memory_context: &NarrativeMemoryContext,
     loop_guard: &str,
     style_guide: &str,
@@ -1261,6 +1377,22 @@ fn build_narrative_variables(
         "actionText".to_string(),
         Value::String(action_text.to_string()),
     );
+    variables.insert(
+        "allowedActions".to_string(),
+        Value::Array(
+            available_actions
+                .iter()
+                .map(RuntimeResolvedAction::to_prompt_value)
+                .collect(),
+        ),
+    );
+    variables.insert(
+        "selectedAction".to_string(),
+        selected_action
+            .map(RuntimeResolvedAction::to_prompt_value)
+            .unwrap_or(Value::Null),
+    );
+    variables.insert("eventLifecycle".to_string(), event_lifecycle.to_prompt_value());
     variables.insert(
         "permanentMemories".to_string(),
         Value::Array(memory_context.permanent_memories.clone()),
@@ -1458,7 +1590,10 @@ fn normalize_mode(mode: &str) -> &str {
     }
 }
 
-fn build_opening_narrative(context: &NarrativeContext) -> NarrativeDraft {
+fn build_opening_narrative(
+    context: &NarrativeContext,
+    available_actions: &[RuntimeResolvedAction],
+) -> NarrativeDraft {
     let normalized_task = normalize_task_text(context.current_task.as_str());
     let prose = [
         format!(
@@ -1508,12 +1643,7 @@ fn build_opening_narrative(context: &NarrativeContext) -> NarrativeDraft {
         current_scene: context.current_scene.clone(),
         current_task: normalized_task.clone(),
         current_time: context.current_time.clone(),
-        choice_set: build_choice_set(
-            context,
-            context.current_scene.as_str(),
-            normalized_task.as_str(),
-            context.current_time.as_str(),
-        ),
+        choice_set: build_choice_set_from_actions(available_actions),
         state_delta: NarrativeStateDelta {
             scene_changed: false,
             task_changed: false,
@@ -1525,32 +1655,39 @@ fn build_opening_narrative(context: &NarrativeContext) -> NarrativeDraft {
 fn build_advanced_narrative(
     context: &NarrativeContext,
     mode: &str,
-    selected_choice: Option<String>,
-    custom_input: Option<String>,
+    action_text: &str,
+    selected_action: Option<&RuntimeResolvedAction>,
 ) -> NarrativeDraft {
-    let action_text = trim_optional_string(selected_choice.clone())
-        .or_else(|| trim_optional_string(custom_input.clone()))
-        .unwrap_or_else(|| "继续推进".to_string());
     let normalized = action_text.to_lowercase();
     let stable_current_task = normalize_task_text(context.current_task.as_str());
-    let scene_changed =
-        normalized.contains("前往") || normalized.contains("去") || normalized.contains("转移");
-    let next_scene = pick_next_scene(context, action_text.as_str(), scene_changed);
-    let task_changed = normalized.contains("调查")
+    let scene_changed = matches!(
+        selected_action.map(|action| &action.kind),
+        Some(RuntimeActionKind::Travel) | Some(RuntimeActionKind::Risk)
+    ) || normalized.contains("前往")
+        || normalized.contains("去")
+        || normalized.contains("转移");
+    let next_scene = selected_action
+        .and_then(|action| action.target_location_name.clone())
+        .unwrap_or_else(|| pick_next_scene(context, action_text, scene_changed));
+    let task_changed = matches!(
+        selected_action.map(|action| &action.kind),
+        Some(RuntimeActionKind::Engage) | Some(RuntimeActionKind::Travel) | Some(RuntimeActionKind::Risk)
+    ) || normalized.contains("调查")
         || normalized.contains("追查")
         || normalized.contains("谈判")
         || normalized.contains("说服")
         || normalized.contains("潜入");
     let next_task = pick_next_task(
         stable_current_task.as_str(),
-        action_text.as_str(),
+        action_text,
         task_changed,
+        selected_action,
     );
     let current_time = advance_time_label(context.current_time.as_str());
     let consequence = describe_consequence(
         context,
         mode,
-        action_text.as_str(),
+        action_text,
         next_scene.as_str(),
         next_task.as_str(),
         scene_changed,
@@ -1574,12 +1711,7 @@ fn build_advanced_narrative(
         current_scene: next_scene.clone(),
         current_task: next_task.clone(),
         current_time: current_time.clone(),
-        choice_set: build_choice_set(
-            context,
-            next_scene.as_str(),
-            next_task.as_str(),
-            current_time.as_str(),
-        ),
+        choice_set: Vec::new(),
         state_delta: NarrativeStateDelta {
             scene_changed,
             task_changed,
@@ -1588,46 +1720,31 @@ fn build_advanced_narrative(
     }
 }
 
-fn build_choice_set(
+fn enforce_draft_action_guardrails(
+    mut draft: NarrativeDraft,
     context: &NarrativeContext,
-    current_scene: &str,
-    current_task: &str,
-    current_time: &str,
-) -> Vec<NarrativeChoiceDto> {
-    let _ = current_time;
-    let ally = context
-        .factions
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "潜在线人".to_string());
-    let adjacent_scene = context
-        .regions
-        .iter()
-        .find(|region| region.as_str() != current_scene)
-        .cloned()
-        .unwrap_or_else(|| current_scene.to_string());
-    let concise_task = build_choice_task_label(current_task);
+    selected_action: Option<&RuntimeResolvedAction>,
+) -> NarrativeDraft {
+    let Some(action) = selected_action else {
+        return draft;
+    };
 
-    vec![
-        NarrativeChoiceDto {
-            id: "observe".to_string(),
-            label: format!("留在{current_scene}继续观察，拆解“{concise_task}”里的关键线索"),
-            intent: "observe".to_string(),
-            difficulty: "低".to_string(),
-        },
-        NarrativeChoiceDto {
-            id: "engage".to_string(),
-            label: format!("主动接触{ally}相关人物，尝试为“{concise_task}”打开突破口"),
-            intent: "engage".to_string(),
-            difficulty: "中".to_string(),
-        },
-        NarrativeChoiceDto {
-            id: "risk".to_string(),
-            label: format!("前往{adjacent_scene}冒险推进，以更激烈的方式逼近“{concise_task}”"),
-            intent: "risk".to_string(),
-            difficulty: "高".to_string(),
-        },
-    ]
+    match action.kind {
+        RuntimeActionKind::Observe
+        | RuntimeActionKind::Engage
+        | RuntimeActionKind::Dialogue => {
+            draft.current_scene = context.current_scene.clone();
+            draft.state_delta.scene_changed = false;
+        }
+        RuntimeActionKind::Travel | RuntimeActionKind::Risk => {
+            if let Some(target_location_name) = action.target_location_name.clone() {
+                draft.current_scene = target_location_name.clone();
+                draft.state_delta.scene_changed = target_location_name != context.current_scene;
+            }
+        }
+    }
+
+    draft
 }
 
 fn pick_next_scene(context: &NarrativeContext, action_text: &str, scene_changed: bool) -> String {
@@ -1651,12 +1768,42 @@ fn pick_next_scene(context: &NarrativeContext, action_text: &str, scene_changed:
         .unwrap_or_else(|| context.current_scene.clone())
 }
 
-fn pick_next_task(current_task: &str, action_text: &str, task_changed: bool) -> String {
+fn pick_next_task(
+    current_task: &str,
+    action_text: &str,
+    task_changed: bool,
+    selected_action: Option<&RuntimeResolvedAction>,
+) -> String {
     if !task_changed {
         if current_task.contains(BLOCKER_SUFFIX) {
             return current_task.to_string();
         }
         return format!("{}，{}", trim_task_ending(current_task), BLOCKER_SUFFIX);
+    }
+
+    match selected_action.map(|action| &action.kind) {
+        Some(RuntimeActionKind::Observe) => {
+            return format!("{}，{}", trim_task_ending(current_task), BLOCKER_SUFFIX)
+        }
+        Some(RuntimeActionKind::Engage) => {
+            let actor_name = selected_action
+                .and_then(|action| action.target_actor_name.clone())
+                .unwrap_or_else(|| "关键人物".to_string());
+            return format!("说服{actor_name}配合，并为“{current_task}”换取时间");
+        }
+        Some(RuntimeActionKind::Travel) => {
+            let location_name = selected_action
+                .and_then(|action| action.target_location_name.clone())
+                .unwrap_or_else(|| "新地点".to_string());
+            return format!("在{location_name}确认能够真正推进“{current_task}”的线索");
+        }
+        Some(RuntimeActionKind::Risk) => {
+            let location_name = selected_action
+                .and_then(|action| action.target_location_name.clone())
+                .unwrap_or_else(|| "高压区域".to_string());
+            return format!("压着风险深入{location_name}，争取直接撬开“{current_task}”的核心真相");
+        }
+        Some(RuntimeActionKind::Dialogue) | None => {}
     }
 
     if action_text.contains("谈判") || action_text.contains("说服") {
@@ -1720,16 +1867,6 @@ fn normalize_task_text(task: &str) -> String {
         return normalized;
     }
     normalized
-}
-
-fn build_choice_task_label(task: &str) -> String {
-    let normalized = normalize_task_text(task);
-    let count = normalized.chars().count();
-    if count > 28 {
-        normalized.chars().take(28).collect::<String>() + "..."
-    } else {
-        normalized
-    }
 }
 
 fn trim_task_ending(task: &str) -> String {

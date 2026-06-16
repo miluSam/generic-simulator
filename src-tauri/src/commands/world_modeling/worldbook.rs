@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Instant;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -8,11 +9,13 @@ use crate::{
     app_state::AppState,
     commands::state_machine::graph::sync_world_state_entities,
     llm::{
-        extract_json_payload, render_template, stream_openai_compatible_model, ResolvedModelConfig,
+        call_openai_compatible_model, extract_json_payload, render_template,
+        stream_openai_compatible_model, ResolvedModelConfig,
     },
     models::{
-        CreateWorldbookInput, StreamProgressDto, StreamWorldbookGenerationInput,
-        WorldbookVersionSummaryDto,
+        CreateWorldbookInput, GenerateWorldbuildingDialogueTurnInput, StreamProgressDto,
+        StreamWorldbookGenerationInput, WorldbookVersionSummaryDto,
+        WorldbuildingDialogueMessageDto, WorldbuildingDialogueTurnDto,
     },
 };
 
@@ -457,6 +460,153 @@ pub async fn stream_worldbook_generation(
     });
 
     Ok(input.request_id)
+}
+
+#[tauri::command]
+pub async fn generate_worldbuilding_dialogue_turn(
+    state: State<'_, AppState>,
+    input: GenerateWorldbuildingDialogueTurnInput,
+) -> Result<WorldbuildingDialogueTurnDto, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let project = connection
+        .query_row(
+            r#"SELECT name, genre FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
+            [input.project_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取项目失败：{error}"))?
+        .ok_or_else(|| "项目不存在".to_string())?;
+
+    let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
+    let mut fallback_draft =
+        build_worldbook_fallback_json(project.0.as_str(), project.1.as_str(), brief.as_str());
+    let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
+    if let Some(existing_draft) = current_draft.as_ref() {
+        merge_json_value(&mut fallback_draft, existing_draft);
+    }
+
+    let fallback_missing_fields = collect_missing_world_fields(&fallback_draft);
+    let fallback_reply = if fallback_missing_fields.is_empty() {
+        "我已经把这个世界收束成可创建状态了。你可以直接创建世界；如果还想微调，我也可以继续改主角、地点、冲突或开场任务。".to_string()
+    } else {
+        format!(
+            "我已经整理出一版世界草案。现在最关键还缺：{}。你只要先补这一点，我就能继续把世界收束得更稳。",
+            fallback_missing_fields.join("、")
+        )
+    };
+
+    let skill = load_world_generation_skill(&connection)?;
+    let mut raw_response = None;
+    let mut model_result = None;
+
+    let dialogue_result = match skill {
+        Some(skill) => {
+            if let Some(model) = skill.model.as_ref() {
+                let mut messages = vec![json!({
+                    "role": "system",
+                    "content": build_worldbuilding_dialogue_system_prompt(
+                        skill.system_prompt.as_deref(),
+                        skill.user_prompt.as_str(),
+                    ),
+                })];
+
+                for message in sanitize_worldbuilding_history(&input.history) {
+                    messages.push(json!({
+                        "role": message.role,
+                        "content": message.content,
+                    }));
+                }
+
+                messages.push(json!({
+                    "role": "user",
+                    "content": build_worldbuilding_dialogue_user_prompt(
+                        project.0.as_str(),
+                        project.1.as_str(),
+                        current_draft.as_ref(),
+                        input.user_message.as_str(),
+                    ),
+                }));
+
+                let started_at = Instant::now();
+                let result = call_openai_compatible_model(
+                    model,
+                    messages,
+                    skill.params.clone(),
+                    &paths.encryption_key_path,
+                )
+                .await?;
+                let latency_ms = started_at.elapsed().as_millis() as i64;
+                raw_response = Some(result.content.clone());
+                model_result = Some((result.clone(), latency_ms, model.clone()));
+
+                match extract_json_payload(result.content.as_str()) {
+                    Ok(payload) => parse_worldbuilding_dialogue_response(
+                        payload,
+                        fallback_draft.clone(),
+                        fallback_reply.clone(),
+                    ),
+                    Err(_) => WorldbuildingDialogueTurnDto {
+                        assistant_reply: fallback_reply.clone(),
+                        ready_to_create: fallback_missing_fields.is_empty(),
+                        missing_fields: fallback_missing_fields.clone(),
+                        world_draft: fallback_draft.clone(),
+                    },
+                }
+            } else {
+                WorldbuildingDialogueTurnDto {
+                    assistant_reply: fallback_reply.clone(),
+                    ready_to_create: fallback_missing_fields.is_empty(),
+                    missing_fields: fallback_missing_fields.clone(),
+                    world_draft: fallback_draft.clone(),
+                }
+            }
+        }
+        None => WorldbuildingDialogueTurnDto {
+            assistant_reply: fallback_reply.clone(),
+            ready_to_create: fallback_missing_fields.is_empty(),
+            missing_fields: fallback_missing_fields.clone(),
+            world_draft: fallback_draft.clone(),
+        },
+    };
+
+    if let Some((result, latency_ms, model)) = model_result {
+        let response_json = serde_json::to_string_pretty(&dialogue_result)
+            .map_err(|error| format!("格式化世界共创结果失败：{error}"))?;
+        connection
+            .execute(
+                r#"
+          INSERT INTO LlmCallLog (
+            projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+            skillKey, skillVersion, modelName, providerName, skill, response,
+            inputTokens, outputTokens, latencyMs, errorType, errorMessage,
+            generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
+          )
+          VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
+          "#,
+                params![
+                    input.project_id,
+                    model.name.as_str(),
+                    model.provider.as_deref(),
+                    build_worldbuilding_log_prompt(
+                        project.0.as_str(),
+                        project.1.as_str(),
+                        &input.history,
+                        input.user_message.as_str(),
+                    ),
+                    raw_response.unwrap_or(response_json),
+                    result.prompt_tokens,
+                    result.completion_tokens,
+                    latency_ms,
+                ],
+            )
+            .map_err(|error| format!("写入世界共创日志失败：{error}"))?;
+    }
+
+    Ok(dialogue_result)
 }
 
 fn ensure_project_branch(
@@ -941,6 +1091,216 @@ fn build_worldbook_fallback_json(project_name: &str, genre: &str, brief: &str) -
         "flags": { "source": "desktop-fallback" }
       }
     })
+}
+
+fn build_worldbuilding_brief(
+    history: &[WorldbuildingDialogueMessageDto],
+    user_message: &str,
+) -> String {
+    let mut parts = history
+        .iter()
+        .filter(|message| message.role.trim().eq_ignore_ascii_case("user"))
+        .map(|message| message.content.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>();
+    let current_message = user_message.trim();
+    if !current_message.is_empty() {
+        parts.push(current_message.to_string());
+    }
+    parts.join("\n")
+}
+
+fn sanitize_worldbuilding_history(
+    history: &[WorldbuildingDialogueMessageDto],
+) -> Vec<WorldbuildingDialogueMessageDto> {
+    history
+        .iter()
+        .filter_map(|message| {
+            let role = message.role.trim().to_lowercase();
+            let content = message.content.trim();
+            if content.is_empty() {
+                return None;
+            }
+            match role.as_str() {
+                "user" | "assistant" => Some(WorldbuildingDialogueMessageDto {
+                    role,
+                    content: content.to_string(),
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn parse_optional_json_object(raw: Option<&str>) -> Option<Value> {
+    raw.and_then(|text| {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .filter(|value| value.is_object())
+    })
+}
+
+fn build_worldbuilding_dialogue_system_prompt(
+    base_system_prompt: Option<&str>,
+    base_user_prompt: &str,
+) -> String {
+    format!(
+        "{}\n\n你现在处于“世界共创对话”模式。你的任务不是假装问卷，也不是直接把用户塞进表单，而是先与用户自然共创世界，再把结果稳定收束为可落库的结构化世界数据。\n你每一轮都必须只输出 JSON，不要输出任何额外解释。JSON 结构固定为：\n{{\n  \"assistantReply\": \"string\",\n  \"readyToCreate\": true,\n  \"missingFields\": [\"string\"],\n  \"worldDraft\": {{}}\n}}\n规则：\n1. assistantReply 是给用户看的自然语言回复，必须中文、自然、像真实对话，不要提 JSON 或 schema。\n2. 一次最多追问一个最关键的问题；如果信息已经足够，就直接总结并告诉用户可以创建世界。\n3. worldDraft 必须始终返回尽可能完整的世界草案，至少包含 meta、world、playableActor、supportingActors、initialState。\n4. 你可以合理补全细节，但不能和已有事实冲突。\n5. readyToCreate 只有在这个草案已经足以创建一个可玩的初始世界时才为 true。\n6. missingFields 只列当前最关键的缺口；如果已经足够，就返回空数组。\n7. worldDraft 里的 geography、factions、rules、keyEvents、worldSecrets 不能为空数组；initialState 必须有 location、task、taskContext、resources、flags。\n8. 整体目标是让系统后续能基于 worldDraft 继续生成世界技能、状态和叙事运行层。\n\n参考世界生成任务：{}",
+        base_system_prompt.unwrap_or("你是桌面模拟器的世界共创助手。"),
+        base_user_prompt
+    )
+}
+
+fn build_worldbuilding_dialogue_user_prompt(
+    project_name: &str,
+    genre: &str,
+    current_draft: Option<&Value>,
+    user_message: &str,
+) -> String {
+    let draft_text = current_draft
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "null".to_string());
+    format!(
+        "项目名：{project_name}\n题材：{genre}\n当前世界草案：{draft_text}\n\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
+        user_message.trim()
+    )
+}
+
+fn parse_worldbuilding_dialogue_response(
+    payload: Value,
+    fallback_draft: Value,
+    fallback_reply: String,
+) -> WorldbuildingDialogueTurnDto {
+    let mut world_draft = payload
+        .get("worldDraft")
+        .cloned()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| fallback_draft.clone());
+    merge_json_value(&mut world_draft, &fallback_draft);
+
+    let missing_fields = collect_missing_world_fields(&world_draft);
+    let ready_to_create = payload
+        .get("readyToCreate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && missing_fields.is_empty();
+    let assistant_reply = payload
+        .get("assistantReply")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(fallback_reply.as_str())
+        .to_string();
+    let model_missing_fields = payload
+        .get("missingFields")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    WorldbuildingDialogueTurnDto {
+        assistant_reply,
+        ready_to_create,
+        missing_fields: if ready_to_create || missing_fields.is_empty() {
+            Vec::new()
+        } else if model_missing_fields.is_empty() {
+            missing_fields
+        } else {
+            model_missing_fields
+        },
+        world_draft,
+    }
+}
+
+fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
+    let checks = [
+        ("world.name", "世界名称"),
+        ("world.summary", "世界简介"),
+        ("world.background", "世界背景"),
+        ("playableActor.name", "主控角色名称"),
+        ("playableActor.role", "主控角色身份"),
+        ("playableActor.biography", "主控角色背景"),
+        ("initialState.location", "开场地点"),
+        ("initialState.task", "初始任务"),
+        ("initialState.taskContext", "任务上下文"),
+    ];
+
+    checks
+        .iter()
+        .filter_map(|(path, label)| {
+            let value = value_at_path(world_draft, path)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+            if value.is_some() {
+                None
+            } else {
+                Some((*label).to_string())
+            }
+        })
+        .collect()
+}
+
+fn value_at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = value;
+    for key in path.split('.') {
+        current = current.get(key)?;
+    }
+    Some(current)
+}
+
+fn merge_json_value(target: &mut Value, source: &Value) {
+    if target.is_null() {
+        *target = source.clone();
+        return;
+    }
+
+    match (target, source) {
+        (Value::Object(target_map), Value::Object(source_map)) => {
+            for (key, source_value) in source_map {
+                match target_map.get_mut(key) {
+                    Some(target_value) => merge_json_value(target_value, source_value),
+                    None => {
+                        target_map.insert(key.clone(), source_value.clone());
+                    }
+                }
+            }
+        }
+        (Value::Array(target_items), Value::Array(source_items)) => {
+            if target_items.is_empty() && !source_items.is_empty() {
+                *target_items = source_items.clone();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_worldbuilding_log_prompt(
+    project_name: &str,
+    genre: &str,
+    history: &[WorldbuildingDialogueMessageDto],
+    user_message: &str,
+) -> String {
+    let history_text = history
+        .iter()
+        .map(|message| format!("{}: {}", message.role, message.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "项目名：{project_name}\n题材：{genre}\n历史对话：\n{history_text}\n\n本轮用户输入：{}",
+        user_message.trim()
+    )
 }
 
 fn chunk_string(content: &str, size: usize) -> Vec<String> {

@@ -420,6 +420,7 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
     ensure_column(&connection, "LlmCallLog", "branchId", "INTEGER")?;
 
     seed_main_branches(&connection)?;
+    seed_builtin_skills(&connection)?;
 
     Ok(())
 }
@@ -580,4 +581,271 @@ fn update_branch_backfill(
         )
         .map_err(|error| format!("回填 {table}.branchId 失败：{error}"))?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct BuiltinSkillSeed {
+    key: &'static str,
+    name: &'static str,
+    scope: &'static str,
+    description: &'static str,
+    category: &'static str,
+    system_prompt: &'static str,
+    user_prompt: &'static str,
+    output_schema: &'static str,
+}
+
+fn seed_builtin_skills(connection: &Connection) -> Result<(), String> {
+    for seed in builtin_skill_seeds() {
+        let template_id = if let Some(template_id) = connection
+            .query_row(
+                r#"SELECT id FROM SkillTemplate WHERE key = ?1 LIMIT 1"#,
+                [seed.key],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|error| format!("检查内置技能模板失败：{error}"))?
+        {
+            template_id
+        } else {
+            connection
+                .execute(
+                    r#"
+                    INSERT INTO SkillTemplate (
+                      key, name, scope, description, category, activeVersion, selectedModelId, createdAt, updatedAt
+                    )
+                    VALUES (?1, ?2, ?3, ?4, ?5, 1, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    "#,
+                    params![
+                        seed.key,
+                        seed.name,
+                        seed.scope,
+                        seed.description,
+                        seed.category,
+                    ],
+                )
+                .map_err(|error| format!("写入内置技能模板失败：{error}"))?;
+            connection.last_insert_rowid()
+        };
+
+        let existing_version_id = connection
+            .query_row(
+                r#"
+                SELECT id
+                FROM SkillVersion
+                WHERE templateId = ?1
+                ORDER BY isPublished DESC, version DESC, id DESC
+                LIMIT 1
+                "#,
+                [template_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|error| format!("检查内置技能版本失败：{error}"))?
+            ;
+
+        if let Some(version_id) = existing_version_id {
+            connection
+                .execute(
+                    r#"
+                    UPDATE SkillVersion
+                    SET
+                      systemPrompt = CASE
+                        WHEN TRIM(COALESCE(systemPrompt, '')) = '' THEN ?2
+                        ELSE systemPrompt
+                      END,
+                      userPrompt = CASE
+                        WHEN TRIM(COALESCE(userPrompt, '')) = '' THEN ?3
+                        ELSE userPrompt
+                      END,
+                      outputSchema = CASE
+                        WHEN TRIM(COALESCE(outputSchema, '')) = '' THEN ?4
+                        ELSE outputSchema
+                      END,
+                      isPublished = 1,
+                      updatedAt = CURRENT_TIMESTAMP
+                    WHERE id = ?1
+                    "#,
+                    params![
+                        version_id,
+                        seed.system_prompt,
+                        seed.user_prompt,
+                        seed.output_schema,
+                    ],
+                )
+                .map_err(|error| format!("修复内置技能版本失败：{error}"))?;
+        } else {
+            connection
+                .execute(
+                    r#"
+                    INSERT INTO SkillVersion (
+                      templateId, version, systemPrompt, userPrompt, inputParams, params, outputSchema,
+                      enableThinking, enableSearch, streaming, topP, isPublished, createdAt, updatedAt
+                    )
+                    VALUES (?1, 1, ?2, ?3, NULL, NULL, ?4, 0, 0, 0, NULL, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    "#,
+                    params![template_id, seed.system_prompt, seed.user_prompt, seed.output_schema],
+                )
+                .map_err(|error| format!("写入内置技能版本失败：{error}"))?;
+        }
+
+        connection
+            .execute(
+                r#"
+                UPDATE SkillTemplate
+                SET activeVersion = COALESCE(activeVersion, 1),
+                    updatedAt = CURRENT_TIMESTAMP
+                WHERE id = ?1
+                "#,
+                [template_id],
+            )
+            .map_err(|error| format!("回填内置技能活动版本失败：{error}"))?;
+    }
+
+    Ok(())
+}
+
+fn builtin_skill_seeds() -> &'static [BuiltinSkillSeed] {
+    &[
+        BuiltinSkillSeed {
+            key: "world_generation_dialogue",
+            name: "世界观生成",
+            scope: "WORLD_GENERATION",
+            description: "首次安装随应用内置的世界观生成元技能。",
+            category: "BUILTIN",
+            system_prompt: "你是桌面模拟器的世界观生成器。输出必须是 JSON，不要输出额外说明。",
+            user_prompt: r#"请基于给定输入生成一个结构化世界设定。输出 JSON，至少包含 world、initialState、playableActor 字段。"#,
+            output_schema: r#"{"world":"object","initialState":"object","playableActor":"object"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.world_skill_blueprint",
+            name: "世界技能蓝图",
+            scope: "SYSTEM",
+            description: "世界技能包的内置蓝图元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责为具体世界生成模块化技能蓝图。输出必须是 JSON。",
+            user_prompt: r#"请根据世界设定，为世界技能包生成模块蓝图建议。输出 JSON，包含 modules 数组。"#,
+            output_schema: r#"{"modules":"array"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.world_context_normalizer",
+            name: "世界上下文归一化元技能",
+            scope: "SYSTEM",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责把世界事实整理成稳定上下文。输出 JSON。",
+            user_prompt: r#"请输出适合运行期使用的稳定世界上下文。"#,
+            output_schema: r#"{"context":"object"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.dialogue_intent_parser",
+            name: "对话意图解析元技能",
+            scope: "SYSTEM",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责解析玩家输入意图。输出 JSON。",
+            user_prompt: r#"请解析输入的主要意图、风险和目标。"#,
+            output_schema: r#"{"intent":"string","risk":"string","target":"string"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.narrative_planner",
+            name: "叙事规划元技能",
+            scope: "NARRATIVE_PLANNING",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责把当前状态和行动变成可执行叙事计划。输出 JSON。",
+            user_prompt: r#"请输出下一轮叙事推进计划。"#,
+            output_schema: r#"{"plan":"object"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.narrative_writer",
+            name: "叙事生成元技能",
+            scope: "NARRATIVE_WRITING",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责基于允许行动和当前状态生成叙事结果。输出 JSON。",
+            user_prompt: r#"请输出 prose、summary、currentScene、currentTask、currentTime、choiceSet，并可选输出 stateProposal。"#,
+            output_schema: r#"{"prose":"string","summary":"string","currentScene":"string","currentTask":"string","currentTime":"string","choiceSet":"array","stateProposal":"object|null"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.choice_generator",
+            name: "选项生成元技能",
+            scope: "SYSTEM",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责基于状态生成可行动作选项。输出 JSON。",
+            user_prompt: r#"请输出与当前状态一致的动作建议。"#,
+            output_schema: r#"{"choices":"array"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.state_updater",
+            name: "状态更新元技能",
+            scope: "SYSTEM",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责把叙事结果转成结构化状态 patch。输出 JSON。",
+            user_prompt: r#"请输出 entities 与 relations 两个数组组成的状态 patch。"#,
+            output_schema: r#"{"entities":"array","relations":"array"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.memory_extractor",
+            name: "记忆提取元技能",
+            scope: "MEMORY_EXTRACTION",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责从一轮叙事中抽取记忆。输出 JSON。",
+            user_prompt: r#"请输出需要保留的关键记忆。"#,
+            output_schema: r#"{"memories":"array"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.memory_compressor",
+            name: "记忆压缩元技能",
+            scope: "MEMORY_COMPRESSION",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责压缩低优先级记忆。输出 JSON。",
+            user_prompt: r#"请输出 summary 与 keyFacts。"#,
+            output_schema: r#"{"summary":"string","keyFacts":"array"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.retrieval_assembler",
+            name: "检索组装元技能",
+            scope: "SYSTEM",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责把向量检索结果整理成可供运行期消费的上下文。输出 JSON。",
+            user_prompt: r#"请输出 retrievalContext。"#,
+            output_schema: r#"{"retrievalContext":"array"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.loop_guard",
+            name: "重复循环守卫元技能",
+            scope: "SYSTEM",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责识别剧情循环与重复动作风险。输出 JSON。",
+            user_prompt: r#"请输出 loopRisk、repeatedPatterns 和建议限制。"#,
+            output_schema: r#"{"loopRisk":"string","repeatedPatterns":"array","blockedPatterns":"array"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.style_guard",
+            name: "文风守卫元技能",
+            scope: "SYSTEM",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责约束输出文风与格式。输出 JSON。",
+            user_prompt: r#"请输出 styleGuide 字段。"#,
+            output_schema: r#"{"styleGuide":"string"}"#,
+        },
+        BuiltinSkillSeed {
+            key: "meta.module.eval_judge",
+            name: "评测裁判元技能",
+            scope: "EVAL_JUDGE",
+            description: "内置世界技能元技能。",
+            category: "BUILTIN",
+            system_prompt: "你负责对运行结果进行规则评估。输出 JSON。",
+            user_prompt: r#"请输出 verdict、score、reason。"#,
+            output_schema: r#"{"verdict":"string","score":"number","reason":"string"}"#,
+        },
+    ]
 }

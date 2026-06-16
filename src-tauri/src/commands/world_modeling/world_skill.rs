@@ -4,6 +4,9 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
+    llm::{
+        call_openai_compatible_model, extract_json_payload, ModelCallResult, ResolvedModelConfig,
+    },
     models::{
         CreateWorldSkillVersionInput, GenerateWorldSkillInput, WorldSkillModuleDetailDto,
         WorldSkillSummaryDto, WorldSkillVersionDetailDto,
@@ -29,6 +32,9 @@ struct GeneratedDraft {
     input_params: Option<String>,
     params: Option<String>,
     output_schema: Option<String>,
+    generated_by: String,
+    selected_model_id: Option<i64>,
+    model_name: Option<String>,
 }
 
 const WORLD_SKILL_MODULE_KEYS: [&str; 12] = [
@@ -155,14 +161,14 @@ pub fn generate_world_skill_module(
     }
 
     let generated_meta = load_meta_skill_binding(&connection, &module_key)?;
-    let draft = build_world_skill_fallback_draft(&module_key, &context);
+    let draft = build_world_skill_draft(&paths.encryption_key_path, &generated_meta, &module_key, &context)?;
     let version_json = json!({
       "systemPrompt": draft.system_prompt,
       "userPrompt": draft.user_prompt,
       "inputParams": draft.input_params.as_ref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
       "params": draft.params.as_ref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
       "outputSchema": draft.output_schema.as_ref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
-      "generatedBy": "desktop-fallback",
+      "generatedBy": draft.generated_by,
     });
 
     let transaction = connection
@@ -210,7 +216,7 @@ pub fn generate_world_skill_module(
         draft.input_params.as_deref(),
         draft.params.as_deref(),
         draft.output_schema.as_deref(),
-        generated_meta.selected_model_id,
+        draft.selected_model_id.or(generated_meta.selected_model_id),
         generated_meta.meta_skill_key.as_str(),
         generated_meta.meta_skill_version,
       ],
@@ -262,7 +268,7 @@ pub fn generate_world_skill_module(
         version_id,
         generated_meta.meta_skill_key.as_str(),
         generated_meta.meta_skill_version,
-        generated_meta.model_name.as_str(),
+        draft.model_name.as_deref().unwrap_or(generated_meta.model_name.as_str()),
         format!("{}\n\n{}", draft.system_prompt, draft.user_prompt),
         serde_json::to_string_pretty(&version_json).map_err(|error| format!("格式化世界技能日志失败：{error}"))?,
       ],
@@ -525,21 +531,49 @@ fn load_meta_skill_binding(
     let binding = connection
         .query_row(
             r#"
-      SELECT st.activeVersion, st.selectedModelId, mc.name
+      SELECT
+        st.activeVersion,
+        st.selectedModelId,
+        mc.name,
+        mc.provider,
+        mc.apiUrl,
+        mc.apiKey,
+        sv.systemPrompt,
+        sv.userPrompt,
+        sv.params
       FROM SkillTemplate st
+      LEFT JOIN SkillVersion sv ON sv.templateId = st.id AND sv.isPublished = 1
       LEFT JOIN ModelConfig mc ON mc.id = st.selectedModelId
       WHERE st.key = ?1
+      ORDER BY sv.version DESC
       LIMIT 1
       "#,
             [meta_skill_key],
             |row| {
+                let params_text: Option<String> = row.get(8)?;
+                let model_name: Option<String> = row.get(2)?;
                 Ok(MetaSkillBinding {
                     meta_skill_key: meta_skill_key.to_string(),
                     meta_skill_version: row.get::<_, Option<i64>>(0)?,
                     selected_model_id: row.get::<_, Option<i64>>(1)?,
-                    model_name: row
-                        .get::<_, Option<String>>(2)?
+                    model_name: model_name
+                        .clone()
                         .unwrap_or_else(|| "desktop-fallback".to_string()),
+                    system_prompt: row.get(6)?,
+                    user_prompt: row.get(7)?,
+                    params: params_text
+                        .as_deref()
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok()),
+                    model: model_name.map(|name| ResolvedModelConfig {
+                        name,
+                        provider: row.get::<_, Option<String>>(3).ok().flatten(),
+                        api_url: row
+                            .get::<_, Option<String>>(4)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default(),
+                        api_key: row.get::<_, Option<String>>(5).ok().flatten(),
+                    }),
                 })
             },
         )
@@ -551,7 +585,120 @@ fn load_meta_skill_binding(
         meta_skill_version: None,
         selected_model_id: None,
         model_name: "desktop-fallback".to_string(),
+        system_prompt: None,
+        user_prompt: None,
+        params: None,
+        model: None,
     }))
+}
+
+fn build_world_skill_draft(
+    encryption_key_path: &std::path::Path,
+    meta_binding: &MetaSkillBinding,
+    module_key: &str,
+    context: &WorldContext,
+) -> Result<GeneratedDraft, String> {
+    let fallback = build_world_skill_fallback_draft(module_key, context);
+    let Some(model) = meta_binding.model.as_ref() else {
+        return Ok(fallback);
+    };
+
+    let system_prompt = format!(
+        "{}\n\n你现在负责为桌面模拟器生成“世界技能模块草案”。你必须只输出 JSON，不要输出任何额外说明。\n输出结构固定为：{{\"systemPrompt\":\"string\",\"userPrompt\":\"string\",\"inputParams\":null,\"params\":null,\"outputSchema\":null}}\n要求：\n1. systemPrompt 与 userPrompt 必须直接服务于运行期，不是解释文案。\n2. 允许参考 fallbackDraft，但必须根据当前世界事实重写得更贴合。\n3. 如果不确定 inputParams、params、outputSchema，就返回 null。",
+        meta_binding
+            .system_prompt
+            .as_deref()
+            .unwrap_or("你是世界技能模块生成器。")
+    );
+    let user_prompt = format!(
+        "模块 Key：{module_key}\n模块职责参考：{}\n\n世界名称：{}\n世界摘要：{}\n主控角色：{} / {}\n角色背景：{}\n世界规则：{}\n\nfallbackDraft：{}\n\n请输出这个模块的最终 JSON 草案。",
+        meta_binding
+            .user_prompt
+            .as_deref()
+            .unwrap_or("请生成适合该模块的运行期技能草案。"),
+        context.world_name,
+        context.world_summary,
+        context.playable_actor_name,
+        context.playable_actor_role.as_deref().unwrap_or("未知身份"),
+        context.playable_actor_biography.as_deref().unwrap_or("暂无背景"),
+        serde_json::to_string(&context.world_rules).unwrap_or_else(|_| "[]".to_string()),
+        serde_json::to_string_pretty(&json!({
+            "systemPrompt": fallback.system_prompt,
+            "userPrompt": fallback.user_prompt,
+            "inputParams": fallback.input_params,
+            "params": fallback.params,
+            "outputSchema": fallback.output_schema,
+        }))
+        .unwrap_or_else(|_| "{}".to_string())
+    );
+
+    let result = match tauri::async_runtime::block_on(call_openai_compatible_model(
+        model,
+        vec![
+            json!({"role": "system", "content": system_prompt}),
+            json!({"role": "user", "content": user_prompt}),
+        ],
+        meta_binding.params.clone(),
+        encryption_key_path,
+    )) {
+        Ok(result) => result,
+        Err(_) => return Ok(fallback),
+    };
+    let payload = match extract_json_payload(result.content.as_str()) {
+        Ok(payload) => payload,
+        Err(_) => return Ok(fallback),
+    };
+
+    Ok(parse_generated_world_skill_draft(
+        payload,
+        fallback,
+        meta_binding,
+        Some(result),
+    ))
+}
+
+fn parse_generated_world_skill_draft(
+    payload: Value,
+    fallback: GeneratedDraft,
+    meta_binding: &MetaSkillBinding,
+    model_result: Option<ModelCallResult>,
+) -> GeneratedDraft {
+    let read_text = |field: &str, default_value: &str| {
+        payload
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(default_value)
+            .to_string()
+    };
+
+    let read_optional_json_text = |field: &str| {
+        payload.get(field).and_then(|value| {
+            if value.is_null() {
+                None
+            } else if let Some(text) = value.as_str() {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            } else {
+                serde_json::to_string_pretty(value).ok()
+            }
+        })
+    };
+
+    GeneratedDraft {
+        system_prompt: read_text("systemPrompt", fallback.system_prompt.as_str()),
+        user_prompt: read_text("userPrompt", fallback.user_prompt.as_str()),
+        input_params: read_optional_json_text("inputParams").or(fallback.input_params),
+        params: read_optional_json_text("params").or(fallback.params),
+        output_schema: read_optional_json_text("outputSchema").or(fallback.output_schema),
+        generated_by: "llm".to_string(),
+        selected_model_id: meta_binding.selected_model_id,
+        model_name: model_result
+            .as_ref()
+            .map(|_| meta_binding.model_name.clone())
+            .or(fallback.model_name),
+    }
 }
 
 fn load_world_skill_module_detail(
@@ -669,6 +816,10 @@ struct MetaSkillBinding {
     meta_skill_version: Option<i64>,
     selected_model_id: Option<i64>,
     model_name: String,
+    system_prompt: Option<String>,
+    user_prompt: Option<String>,
+    params: Option<Value>,
+    model: Option<ResolvedModelConfig>,
 }
 
 fn module_meta_key(module_key: &str) -> &'static str {
@@ -700,108 +851,148 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
     let world_rules =
         serde_json::to_string(&context.world_rules).unwrap_or_else(|_| "[]".to_string());
 
-    match module_key {
-    "WORLD_CONTEXT_NORMALIZER" => GeneratedDraft {
-      system_prompt: format!("你负责整理 {world_note} 的运行上下文，只输出 JSON。"),
-      user_prompt: format!(
-        "请整理以下上下文为标准输入 JSON。\n\n主控角色：{playable_actor}\n当前状态：{{{{currentState}}}}\n结构化记忆：{{{{structuredMemories}}}}\n摘要记忆：{{{{summaryMemories}}}}\n永久记忆：{{{{permanentMemories}}}}"
-      ),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "DIALOGUE_INTENT_PARSER" => GeneratedDraft {
-      system_prompt: format!("你负责解析 {world_note} 中用户的自由输入，只输出 JSON。"),
-      user_prompt: format!(
-        "主控角色：{playable_actor}\n当前任务：{{{{currentTask}}}}\n用户输入：{{{{customInput}}}}\n\n输出 actionType、target、tone、riskLevel、rewrittenAction。"
-      ),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "NARRATIVE_PLANNER" => GeneratedDraft {
-      system_prompt: format!("你负责规划 {world_note} 的下一轮剧情，只输出 JSON。"),
-      user_prompt: format!(
-        "主控角色：{playable_actor} / {actor_role}\n角色背景：{actor_biography}\n当前场景：{{{{currentScene}}}}\n当前任务：{{{{currentTask}}}}\n上一段正文：{{{{previousProse}}}}\n本轮动作：{{{{actionText}}}}\nLoop Guard：{{{{loopGuard}}}}\n\n输出 summary、storyBeat、sceneOutcome、taskOutcome、risk。"
-      ),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "NARRATIVE_WRITER" => GeneratedDraft {
-      system_prompt: format!("你是 {} 的专属叙事作者。只输出 JSON，正文必须是连续小说 prose。", context.world_name),
-      user_prompt: format!(
-        "题材：{}\n主控角色：{} / {}\n角色背景：{}\n世界摘要：{}\n世界规则：{}\n当前场景：{{{{currentScene}}}}\n当前任务：{{{{currentTask}}}}\n当前时间：{{{{currentTime}}}}\n上一段正文：{{{{previousProse}}}}\n本轮模式：{{{{mode}}}}\n本轮动作：{{{{actionText}}}}\n永久记忆：{{{{permanentMemories}}}}\n摘要记忆：{{{{summaryMemories}}}}\n最近状态记忆：{{{{activeStoryState}}}}\nLoop Guard：{{{{loopGuard}}}}\n风格护栏：{{{{styleGuide}}}}\n\n输出字段：prose、summary、currentScene、currentTask、currentTime、choiceSet、stateDelta。",
-        context.genre, playable_actor, actor_role, actor_biography, context.world_summary, world_rules
-      ),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "CHOICE_GENERATOR" => GeneratedDraft {
-      system_prompt: format!("你负责为 {} 生成下一轮选项，只输出 JSON。", context.world_name),
-      user_prompt: "当前场景：{{currentScene}}\n当前任务：{{currentTask}}\n本轮摘要：{{summary}}\n\n输出 3 个 choiceSet 项。".to_string(),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "STATE_UPDATER" => GeneratedDraft {
-      system_prompt: format!("你负责更新 {} 的通用状态，只输出 JSON。", context.world_name),
-      user_prompt: "当前状态：{{currentState}}\n本轮摘要：{{summary}}\n本轮动作：{{actionText}}\n\n输出 stateDelta、resourceDelta、flags。".to_string(),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "MEMORY_EXTRACTOR" => GeneratedDraft {
-      system_prompt: format!("你负责为 {} 提取结构化记忆，只输出 JSON。", context.world_name),
-      user_prompt: "本轮正文：{{prose}}\n本轮摘要：{{summary}}\n状态变化：{{stateDelta}}\n\n输出 storyState、task、location、relations、items。".to_string(),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "MEMORY_COMPRESSOR" => GeneratedDraft {
-      system_prompt: format!("你负责压缩 {} 的近期记忆，只输出 JSON。", context.world_name),
-      user_prompt: format!("主控角色：{playable_actor}\n近期记忆：{{{{recentMemories}}}}\n\n输出 summary 与 keyFacts。"),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "RETRIEVAL_ASSEMBLER" => GeneratedDraft {
-      system_prompt: format!("你负责拼装 {} 的检索上下文，只输出 JSON。", context.world_name),
-      user_prompt: "永久记忆：{{permanentMemories}}\n摘要记忆：{{summaryMemories}}\n状态记忆：{{activeStoryState}}\n向量召回：{{vectorMemories}}\n\n输出 runtimeContext。".to_string(),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "LOOP_GUARD" => GeneratedDraft {
-      system_prompt: format!("你负责阻止 {} 的剧情原地循环，只输出 JSON。", context.world_name),
-      user_prompt: "最近行为：{{recentActions}}\n最近场景：{{recentScenes}}\n最近任务：{{recentTasks}}\n失败尝试：{{failedAttempts}}\n\n输出 loopGuard、blockedPatterns、mustAvoid。".to_string(),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "STYLE_GUARD" => GeneratedDraft {
-      system_prompt: format!("你负责维持 {} 的输出风格，只输出 JSON。", context.world_name),
-      user_prompt: format!("世界摘要：{}\n世界规则：{}\n\n输出 styleGuide、forbiddenPatterns、languageNotes。", context.world_summary, world_rules),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    "EVAL_JUDGE" => GeneratedDraft {
-      system_prompt: format!("你负责评估 {} 的输出质量，只输出 JSON。", context.world_name),
-      user_prompt: format!("世界规则：{}\n候选输出：{{{{candidateOutput}}}}\n\n输出 score、issues、passed。", world_rules),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-    _ => GeneratedDraft {
-      system_prompt: format!("你负责 {} 的 {} 技能，只输出 JSON。", context.world_name, module_key),
-      user_prompt: format!("请围绕 {} 生成 {} 所需输出。", context.world_name, module_key),
-      input_params: None,
-      params: None,
-      output_schema: None,
-    },
-  }
+    let draft = match module_key {
+        "WORLD_CONTEXT_NORMALIZER" => GeneratedDraft {
+            system_prompt: format!("你负责整理 {world_note} 的运行上下文，只输出 JSON。"),
+            user_prompt: format!(
+                "请整理以下上下文为标准输入 JSON。\n\n主控角色：{playable_actor}\n当前状态：{{{{currentState}}}}\n结构化记忆：{{{{structuredMemories}}}}\n摘要记忆：{{{{summaryMemories}}}}\n永久记忆：{{{{permanentMemories}}}}"
+            ),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "DIALOGUE_INTENT_PARSER" => GeneratedDraft {
+            system_prompt: format!("你负责解析 {world_note} 中用户的自由输入，只输出 JSON。"),
+            user_prompt: format!(
+                "主控角色：{playable_actor}\n当前任务：{{{{currentTask}}}}\n用户输入：{{{{customInput}}}}\n\n输出 actionType、target、tone、riskLevel、rewrittenAction。"
+            ),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "NARRATIVE_PLANNER" => GeneratedDraft {
+            system_prompt: format!("你负责规划 {world_note} 的下一轮剧情，只输出 JSON。"),
+            user_prompt: format!(
+                "主控角色：{playable_actor} / {actor_role}\n角色背景：{actor_biography}\n当前场景：{{{{currentScene}}}}\n当前任务：{{{{currentTask}}}}\n上一段正文：{{{{previousProse}}}}\n本轮动作：{{{{actionText}}}}\nLoop Guard：{{{{loopGuard}}}}\n\n输出 summary、storyBeat、sceneOutcome、taskOutcome、risk。"
+            ),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "NARRATIVE_WRITER" => GeneratedDraft {
+            system_prompt: format!("你是 {} 的专属叙事作者。只输出 JSON，正文必须是连续小说 prose。", context.world_name),
+            user_prompt: format!(
+                "题材：{}\n主控角色：{} / {}\n角色背景：{}\n世界摘要：{}\n世界规则：{}\n当前场景：{{{{currentScene}}}}\n当前任务：{{{{currentTask}}}}\n当前时间：{{{{currentTime}}}}\n上一段正文：{{{{previousProse}}}}\n本轮模式：{{{{mode}}}}\n本轮动作：{{{{actionText}}}}\n永久记忆：{{{{permanentMemories}}}}\n摘要记忆：{{{{summaryMemories}}}}\n最近状态记忆：{{{{activeStoryState}}}}\nLoop Guard：{{{{loopGuard}}}}\n风格护栏：{{{{styleGuide}}}}\n\n输出字段：prose、summary、currentScene、currentTask、currentTime、choiceSet、stateDelta。",
+                context.genre, playable_actor, actor_role, actor_biography, context.world_summary, world_rules
+            ),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "CHOICE_GENERATOR" => GeneratedDraft {
+            system_prompt: format!("你负责为 {} 生成下一轮选项，只输出 JSON。", context.world_name),
+            user_prompt: "当前场景：{{currentScene}}\n当前任务：{{currentTask}}\n本轮摘要：{{summary}}\n\n输出 3 个 choiceSet 项。".to_string(),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "STATE_UPDATER" => GeneratedDraft {
+            system_prompt: format!("你负责更新 {} 的通用状态，只输出 JSON。", context.world_name),
+            user_prompt: "当前状态：{{currentState}}\n本轮摘要：{{summary}}\n本轮动作：{{actionText}}\n\n输出 stateDelta、resourceDelta、flags。".to_string(),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "MEMORY_EXTRACTOR" => GeneratedDraft {
+            system_prompt: format!("你负责为 {} 提取结构化记忆，只输出 JSON。", context.world_name),
+            user_prompt: "本轮正文：{{prose}}\n本轮摘要：{{summary}}\n状态变化：{{stateDelta}}\n\n输出 storyState、task、location、relations、items。".to_string(),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "MEMORY_COMPRESSOR" => GeneratedDraft {
+            system_prompt: format!("你负责压缩 {} 的近期记忆，只输出 JSON。", context.world_name),
+            user_prompt: format!("主控角色：{playable_actor}\n近期记忆：{{{{recentMemories}}}}\n\n输出 summary 与 keyFacts。"),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "RETRIEVAL_ASSEMBLER" => GeneratedDraft {
+            system_prompt: format!("你负责拼装 {} 的检索上下文，只输出 JSON。", context.world_name),
+            user_prompt: "永久记忆：{{permanentMemories}}\n摘要记忆：{{summaryMemories}}\n状态记忆：{{activeStoryState}}\n向量召回：{{vectorMemories}}\n\n输出 runtimeContext。".to_string(),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "LOOP_GUARD" => GeneratedDraft {
+            system_prompt: format!("你负责阻止 {} 的剧情原地循环，只输出 JSON。", context.world_name),
+            user_prompt: "最近行为：{{recentActions}}\n最近场景：{{recentScenes}}\n最近任务：{{recentTasks}}\n失败尝试：{{failedAttempts}}\n\n输出 loopGuard、blockedPatterns、mustAvoid。".to_string(),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "STYLE_GUARD" => GeneratedDraft {
+            system_prompt: format!("你负责维持 {} 的输出风格，只输出 JSON。", context.world_name),
+            user_prompt: format!("世界摘要：{}\n世界规则：{}\n\n输出 styleGuide、forbiddenPatterns、languageNotes。", context.world_summary, world_rules),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        "EVAL_JUDGE" => GeneratedDraft {
+            system_prompt: format!("你负责评估 {} 的输出质量，只输出 JSON。", context.world_name),
+            user_prompt: format!("世界规则：{}\n候选输出：{{{{candidateOutput}}}}\n\n输出 score、issues、passed。", world_rules),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+        _ => GeneratedDraft {
+            system_prompt: format!("你负责 {} 的 {} 技能，只输出 JSON。", context.world_name, module_key),
+            user_prompt: format!("请围绕 {} 生成 {} 所需输出。", context.world_name, module_key),
+            input_params: None,
+            params: None,
+            output_schema: None,
+            generated_by: "desktop-fallback".to_string(),
+            selected_model_id: None,
+            model_name: None,
+        },
+    };
+    draft
 }
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {

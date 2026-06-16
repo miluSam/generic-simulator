@@ -16,11 +16,17 @@ export type SystemState = {
   appDataDir: string;
   databasePath: string;
   vectorDir: string;
+  vectorModelKey: string;
+  vectorModelDimension: number;
+  vectorModelDir: string;
+  vectorModelReady: boolean;
   logDir: string;
   settingsPath: string;
+  cleanUninstallScriptPath: string;
   databaseExists: boolean;
   vectorDirExists: boolean;
   legacyDatabasePath: string | null;
+  needsOnboarding: boolean;
 };
 
 export type DashboardOverview = {
@@ -97,6 +103,25 @@ export type StreamWorldbookGenerationInput = {
   brief: string;
   requestId: string;
   progressEventName: string;
+};
+
+export type WorldbuildingDialogueMessage = {
+  role: string;
+  content: string;
+};
+
+export type GenerateWorldbuildingDialogueTurnInput = {
+  projectId: number;
+  history: WorldbuildingDialogueMessage[];
+  userMessage: string;
+  currentDraftJson: string | null;
+};
+
+export type WorldbuildingDialogueTurn = {
+  assistantReply: string;
+  readyToCreate: boolean;
+  missingFields: string[];
+  worldDraft: unknown;
 };
 
 export type ModelSummary = {
@@ -396,6 +421,7 @@ export type NarrativeNodeSummary = {
   prosePreview: string;
   selectedChoice: string | null;
   inputText: string | null;
+  choiceSet: NarrativeChoice[];
   createdAt: string | null;
 };
 
@@ -427,6 +453,11 @@ export type NarrativeTurnResult = {
   currentTime: string;
   choiceSet: NarrativeChoice[];
   taskIds: number[];
+  usedFallback: boolean;
+  modelName: string;
+  providerName: string | null;
+  errorType: string | null;
+  errorMessage: string | null;
 };
 
 export type MemoryCompressionInput = {
@@ -444,6 +475,9 @@ export type AppSettings = {
   vectorDir: string;
   logDir: string;
   copyLegacyDataOnFirstRun: boolean;
+  vectorModelKey: string;
+  vectorModelDimension: number;
+  hasCompletedOnboarding: boolean;
 };
 
 export type StreamProgress = {
