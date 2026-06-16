@@ -48,6 +48,47 @@ function formatError(context: string, error: unknown): string {
   return `${context}：${detail}`;
 }
 
+function extractAssistantReplyFromStream(rawText: string): string {
+  const patterns = ['"assistantReply":"', '"assistantReply": "'];
+  let startIndex = -1;
+  for (const pattern of patterns) {
+    const idx = rawText.indexOf(pattern);
+    if (idx !== -1) {
+      startIndex = idx + pattern.length;
+      break;
+    }
+  }
+
+  if (startIndex === -1) {
+    if (rawText.trimStart().startsWith("{")) return "";
+    return rawText;
+  }
+
+  let result = "";
+  let i = startIndex;
+  while (i < rawText.length) {
+    if (rawText[i] === "\\") {
+      if (i + 1 < rawText.length) {
+        const next = rawText[i + 1];
+        if (next === '"') { result += '"'; i += 2; }
+        else if (next === "\\") { result += "\\"; i += 2; }
+        else if (next === "n") { result += "\n"; i += 2; }
+        else if (next === "r") { result += "\r"; i += 2; }
+        else if (next === "t") { result += "\t"; i += 2; }
+        else { result += "\\" + next; i += 2; }
+      } else {
+        break;
+      }
+    } else if (rawText[i] === '"') {
+      break;
+    } else {
+      result += rawText[i];
+      i++;
+    }
+  }
+  return result;
+}
+
 // ─── Navigation Structure ───
 
 const navSections: Array<{
@@ -1017,6 +1058,7 @@ function ProjectsPanel({
     projects.length > 0 ? "chat" : "pick-project",
   );
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const rawStreamRef = useRef("");
 
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === worldChatProjectId) ?? null,
@@ -1064,6 +1106,7 @@ function ProjectsPanel({
     setIsSubmitting(true);
     setMessage(null);
     setStreamingText("");
+    rawStreamRef.current = "";
     setChatInput("");
 
     setWorldChatMessages((current) => [
@@ -1078,7 +1121,9 @@ function ProjectsPanel({
       const unlisten = await listen<StreamProgress>(eventName, (event) => {
         const payload = event.payload;
         if (payload.stage === "chunk" && payload.chunk) {
-          setStreamingText((prev) => prev + payload.chunk);
+          rawStreamRef.current += payload.chunk;
+          const extracted = extractAssistantReplyFromStream(rawStreamRef.current);
+          setStreamingText(extracted);
         } else if (payload.stage === "done" && payload.content) {
           try {
             const turn: WorldbuildingDialogueTurn = JSON.parse(payload.content);
@@ -1094,11 +1139,13 @@ function ProjectsPanel({
               { role: "assistant", content: payload.content ?? "" },
             ]);
           }
+          rawStreamRef.current = "";
           setStreamingText("");
           setIsSubmitting(false);
           unlisten();
         } else if (payload.stage === "error") {
           setMessage(payload.error ?? "世界共创失败");
+          rawStreamRef.current = "";
           setStreamingText("");
           setIsSubmitting(false);
           unlisten();
@@ -1115,6 +1162,7 @@ function ProjectsPanel({
       });
     } catch (error) {
       setMessage(formatError("世界共创失败", error));
+      rawStreamRef.current = "";
       setStreamingText("");
       setIsSubmitting(false);
     }

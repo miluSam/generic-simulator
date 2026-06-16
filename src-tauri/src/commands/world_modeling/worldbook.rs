@@ -1018,17 +1018,22 @@ fn prepare_template_worldbook(
     let parsed: Value = serde_json::from_str(&template_text)
         .map_err(|error| format!("模板 JSON 解析失败：{error}"))?;
 
-    let world_name = required_string_at(&parsed, &["world", "name"], "世界名称")?;
-    let world_summary = required_string_at(&parsed, &["world", "summary"], "世界简介")?;
-    let current_scene = required_string_at(&parsed, &["initialState", "location"], "初始地点")?;
-    let current_task = required_string_at(&parsed, &["initialState", "task"], "初始任务")?;
-    let current_time = required_string_at(&parsed, &["world", "timeScale"], "时间尺度")?;
-    let playable_actor_name =
-        required_string_at(&parsed, &["playableActor", "name"], "主控角色名称")?;
-    let playable_actor_role =
-        required_string_at(&parsed, &["playableActor", "role"], "主控角色身份")?;
-    let playable_actor_biography =
-        required_string_at(&parsed, &["playableActor", "biography"], "主控角色背景")?;
+    let world_name = optional_string_at(&parsed, &["world", "name"])
+        .unwrap_or_else(|| "未命名世界".to_string());
+    let world_summary = optional_string_at(&parsed, &["world", "summary"])
+        .unwrap_or_else(|| "由对话共创生成的世界。".to_string());
+    let current_scene = optional_string_at(&parsed, &["initialState", "location"])
+        .unwrap_or_else(|| "主场景".to_string());
+    let current_task = optional_string_at(&parsed, &["initialState", "task"])
+        .unwrap_or_else(|| "确认第一轮最值得推进的冲突".to_string());
+    let current_time = optional_string_at(&parsed, &["world", "timeScale"])
+        .unwrap_or_else(|| "按场景推进".to_string());
+    let playable_actor_name = optional_string_at(&parsed, &["playableActor", "name"])
+        .unwrap_or_else(|| "主控角色".to_string());
+    let playable_actor_role = optional_string_at(&parsed, &["playableActor", "role"])
+        .unwrap_or_else(|| "局中人".to_string());
+    let playable_actor_biography = optional_string_at(&parsed, &["playableActor", "biography"])
+        .unwrap_or_else(|| "角色身处世界核心漩涡。".to_string());
 
     let regions = value_at(&parsed, &["world", "geography"])
         .cloned()
@@ -1048,20 +1053,24 @@ fn prepare_template_worldbook(
         .map(|actors| {
             actors
                 .iter()
-                .map(|actor| {
-                    Ok(PreparedActor {
-                        name: required_string_at(actor, &["name"], "配角名称")?,
-                        role: required_string_at(actor, &["role"], "配角身份")?,
-                        biography: required_string_at(actor, &["biography"], "配角背景")?,
+                .filter_map(|actor| {
+                    let name = optional_string_at(actor, &["name"])?;
+                    let role = optional_string_at(actor, &["role"])
+                        .unwrap_or_else(|| "配角".to_string());
+                    let biography = optional_string_at(actor, &["biography"])
+                        .unwrap_or_else(|| "暂无详细背景。".to_string());
+                    Some(PreparedActor {
+                        name,
+                        role,
+                        biography,
                         profile: actor.clone(),
                         resources: value_at(actor, &["initialResources"])
                             .cloned()
                             .unwrap_or_else(|| Value::Array(Vec::new())),
                     })
                 })
-                .collect::<Result<Vec<_>, String>>()
+                .collect::<Vec<_>>()
         })
-        .transpose()?
         .unwrap_or_default();
 
     Ok(PreparedWorldbookPayload {
@@ -1421,6 +1430,7 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
         ("world.name", "世界名称"),
         ("world.summary", "世界简介"),
         ("world.background", "世界背景"),
+        ("world.timeScale", "时间尺度"),
         ("playableActor.name", "主控角色名称"),
         ("playableActor.role", "主控角色身份"),
         ("playableActor.biography", "主控角色背景"),
