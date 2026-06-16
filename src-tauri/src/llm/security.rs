@@ -126,7 +126,7 @@ fn decode_hex_key(key_hex: &str) -> Result<[u8; 32], String> {
     let bytes = hex::decode(key_hex).map_err(|error| format!("解析桌面加密密钥失败：{error}"))?;
     let array: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| "桌面端加密密钥长度必须为 32 字节".to_string())?;
+        .map_err(|bytes: Vec<u8>| format!("桌面端加密密钥长度必须为 32 字节，实际为 {} 字节", bytes.len()))?;
     Ok(array)
 }
 

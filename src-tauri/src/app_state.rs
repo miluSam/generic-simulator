@@ -99,7 +99,7 @@ impl AppState {
     pub fn current_paths(&self) -> Result<AppPaths, String> {
         self.paths
             .read()
-            .map_err(|_| "读取桌面路径状态失败".to_string())
+            .map_err(|error| format!("读取桌面路径状态失败：{error}"))
             .map(|paths| paths.clone())
     }
 
@@ -114,7 +114,7 @@ impl AppState {
         let mut guard = self
             .paths
             .write()
-            .map_err(|_| "写入桌面路径状态失败".to_string())?;
+            .map_err(|error| format!("写入桌面路径状态失败：{error}"))?;
 
         let normalized_settings = normalize_settings(settings)?;
         let database_path = PathBuf::from(&normalized_settings.database_path);

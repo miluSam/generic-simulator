@@ -41,6 +41,13 @@ import type {
   WorldSkillSummary,
 } from "@app/tauri/types";
 
+// ─── Helpers ───
+
+function formatError(context: string, error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  return `${context}：${detail}`;
+}
+
 // ─── Navigation Structure ───
 
 const navSections: Array<{
@@ -290,7 +297,7 @@ export function App() {
         setSettingsDraft(settings);
       });
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "桌面数据加载失败");
+      setErrorMessage(formatError("桌面数据加载失败", error));
     } finally {
       setIsLoading(false);
     }
@@ -313,7 +320,7 @@ export function App() {
       setStartupNotice("设置已保存。");
       await loadDashboard();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "保存设置失败");
+      setErrorMessage(formatError("保存设置失败", error));
     } finally {
       setIsSavingSettings(false);
     }
@@ -336,7 +343,7 @@ export function App() {
       setActiveSection("models");
       setStartupNotice("初始化完成。下一步先接入文本生成模型。向量检索默认使用内置的 bge-small-zh-v1.5；如果你想替换向量模型，可以稍后到设置里的高级向量区调整。");
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "首次初始化失败");
+      setErrorMessage(formatError("首次初始化失败", error));
     } finally {
       setIsSavingSettings(false);
     }
@@ -734,7 +741,7 @@ function ChatPanel({
       const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.projectId, result.branchId, 12);
       setNarrativeNodes(nodes);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "剧情推进失败");
+      setMessage(formatError("剧情推进失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1044,7 +1051,7 @@ function ProjectsPanel({
       setPhase("chat");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建项目失败");
+      setMessage(formatError("创建项目失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1107,7 +1114,7 @@ function ProjectsPanel({
         progressEventName: eventName,
       });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "世界共创失败");
+      setMessage(formatError("世界共创失败", error));
       setStreamingText("");
       setIsSubmitting(false);
     }
@@ -1178,11 +1185,11 @@ function ProjectsPanel({
 
       setTimeout(() => onNavigate("chat"), 1500);
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      setMessage(`创建世界失败：${errorMsg}`);
+      const msg = formatError("创建世界失败", error);
+      setMessage(msg);
       setWorldChatMessages((current) => [
         ...current,
-        { role: "assistant", content: `创建失败：${errorMsg}` },
+        { role: "assistant", content: msg },
       ]);
     } finally {
       setIsSubmitting(false);
@@ -1372,7 +1379,7 @@ function StateMachinePanel({
       const nextGraph = await desktopApi.getSimulationStateGraph(projectId, branchId);
       setGraph(nextGraph);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "加载状态机图谱失败");
+      setMessage(formatError("加载状态机图谱失败", error));
     } finally {
       setIsFetching(false);
     }
@@ -1514,7 +1521,7 @@ function ModelsPanel({
       setMessage(draft.id ? "模型已更新。" : "模型已创建。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "保存模型失败");
+      setMessage(formatError("保存模型失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1525,7 +1532,7 @@ function ModelsPanel({
       await desktopApi.toggleModel(modelId);
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "切换模型状态失败");
+      setMessage(formatError("切换模型状态失败", error));
     }
   }
 
@@ -1537,7 +1544,7 @@ function ModelsPanel({
       }
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "删除模型失败");
+      setMessage(formatError("删除模型失败", error));
     }
   }
 
@@ -1702,7 +1709,7 @@ function SkillsPanel({
         setVersionDraft((current) => ({ ...current, templateId: detail.id }));
       })
       .catch((error) => {
-        if (!cancelled) setMessage(error instanceof Error ? error.message : "读取技能详情失败");
+        if (!cancelled) setMessage(formatError("读取技能详情失败", error));
       })
       .finally(() => {
         if (!cancelled) setIsDetailLoading(false);
@@ -1737,7 +1744,7 @@ function SkillsPanel({
       await reloadDashboard();
       await refreshSkillDetail(detail.id);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建技能模板失败");
+      setMessage(formatError("创建技能模板失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1760,7 +1767,7 @@ function SkillsPanel({
       await reloadDashboard();
       await refreshSkillDetail(selectedTemplate.id);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "更新失败");
+      setMessage(formatError("更新失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1777,7 +1784,7 @@ function SkillsPanel({
       await reloadDashboard();
       await refreshSkillDetail(selectedTemplate.id);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建版本失败");
+      setMessage(formatError("创建版本失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1793,7 +1800,7 @@ function SkillsPanel({
       await reloadDashboard();
       await refreshSkillDetail(selectedTemplate.id);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "发布失败");
+      setMessage(formatError("发布失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1965,7 +1972,7 @@ function WorldSkillsPanel({
       setMessage("世界技能模块已生成并发布。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "生成失败");
+      setMessage(formatError("生成失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1982,7 +1989,7 @@ function WorldSkillsPanel({
       setMessage("新版本已创建。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建版本失败");
+      setMessage(formatError("创建版本失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -1998,7 +2005,7 @@ function WorldSkillsPanel({
       setMessage("版本已发布。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "发布失败");
+      setMessage(formatError("发布失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -2010,7 +2017,7 @@ function WorldSkillsPanel({
       setSelectedModule(detail);
       setVersionDraft((current) => ({ ...current, moduleId: detail.id }));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "加载模块详情失败");
+      setMessage(formatError("加载模块详情失败", error));
     }
   }
 
@@ -2158,7 +2165,7 @@ function RuntimePanel({
       setMessage(`处理完成，${result} 个任务已执行。`);
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "处理任务失败");
+      setMessage(formatError("处理任务失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -2247,7 +2254,7 @@ function EvalPanel({
       setMessage("回归验收已执行。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "执行 Eval 失败");
+      setMessage(formatError("执行 Eval 失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -2348,7 +2355,7 @@ function BranchesPanel({
       setMessage("快照已创建。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建快照失败");
+      setMessage(formatError("创建快照失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -2363,7 +2370,7 @@ function BranchesPanel({
       setMessage("分支已创建，状态与记忆基线已复制。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "创建分支失败");
+      setMessage(formatError("创建分支失败", error));
     } finally {
       setIsSubmitting(false);
     }
@@ -2376,7 +2383,7 @@ function BranchesPanel({
       setMessage("已切换活动分支。");
       await reloadDashboard();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "切换失败");
+      setMessage(formatError("切换失败", error));
     } finally {
       setIsSubmitting(false);
     }
