@@ -4,7 +4,11 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
 
-use crate::security::decrypt_if_present;
+mod security;
+
+pub(crate) use self::security::{
+    decrypt_if_present, encrypt_if_present, has_secret, normalize_optional_string,
+};
 
 #[derive(Clone, Debug)]
 pub struct ResolvedModelConfig {

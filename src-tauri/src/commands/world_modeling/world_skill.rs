@@ -8,7 +8,7 @@ use crate::{
         CreateWorldSkillVersionInput, GenerateWorldSkillInput, WorldSkillModuleDetailDto,
         WorldSkillSummaryDto, WorldSkillVersionDetailDto,
     },
-    support::validate_optional_json_text,
+    services::support::validate_optional_json_text,
 };
 
 struct WorldContext {

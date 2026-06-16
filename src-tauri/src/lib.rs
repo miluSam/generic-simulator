@@ -3,9 +3,7 @@ mod commands;
 mod db;
 mod llm;
 mod models;
-mod security;
-mod support;
-mod world_runtime;
+mod services;
 
 use app_state::AppState;
 use tauri::Manager;

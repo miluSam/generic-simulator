@@ -1,6 +1,7 @@
 export type SectionKey =
-  | "overview"
+  | "chat"
   | "projects"
+  | "overview"
   | "stateMachine"
   | "models"
   | "skills"

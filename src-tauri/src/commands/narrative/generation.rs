@@ -18,7 +18,7 @@ use crate::{
         GenerateNarrativeTurnInput, NarrativeChoiceDto, NarrativeNodeSummaryDto,
         NarrativeTurnResultDto,
     },
-    world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
+    services::world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
 };
 
 const BLOCKER_SUFFIX: &str = "并确认下一步真正的阻力来自谁";

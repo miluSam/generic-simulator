@@ -1,4 +1,4 @@
-import type { WorldbookTemplate } from "@/shared/world-modeling/template/schema";
+import type { WorldbookTemplate } from "@core/world-modeling/template/schema";
 
 export function buildWorldbookDialogueFallback(input: {
   projectName: string;

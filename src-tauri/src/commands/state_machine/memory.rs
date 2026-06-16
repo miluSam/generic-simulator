@@ -7,7 +7,7 @@ use tauri::State;
 use crate::{
     app_state::{AppPaths, AppState},
     models::{AsyncTaskSummaryDto, MemoryCompressionInput},
-    world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
+    services::world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
 };
 
 #[tauri::command]

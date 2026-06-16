@@ -1,9 +1,9 @@
 import { z } from "zod";
-import type { JsonValue } from "@/shared/state-machine/core/json";
+import type { JsonValue } from "@core/state-machine/core/json";
 import {
   parseWorldbookTemplate,
   type WorldbookTemplate,
-} from "@/shared/world-modeling/template/schema";
+} from "@core/world-modeling/template/schema";
 
 const BriefWorldbookSchema = z.object({
   worldName: z.string().min(1, "世界名称不能为空"),
@@ -94,12 +94,12 @@ export function buildWorldbookSeedFromTemplate(template: WorldbookTemplate): Wor
       role: template.playableActor.role,
       biography: template.playableActor.biography,
       profile: {
-        relationshipHints: template.playableActor.relationshipHints,
-        tags: template.playableActor.tags,
-        genre: template.meta.genre,
-        motivation: template.playableActor.motivation,
-        initialStatus: template.playableActor.initialStatus,
-        secrets: template.playableActor.secrets,
+        relationshipHints: template.playableActor.relationshipHints ?? [],
+        tags: template.playableActor.tags ?? [],
+        genre: template.meta.genre ?? null,
+        motivation: template.playableActor.motivation ?? null,
+        initialStatus: template.playableActor.initialStatus ?? null,
+        secrets: template.playableActor.secrets ?? [],
       },
       resources: template.playableActor.initialResources,
     },
@@ -108,12 +108,12 @@ export function buildWorldbookSeedFromTemplate(template: WorldbookTemplate): Wor
       role: actor.role,
       biography: actor.biography,
       profile: {
-        relationshipHints: actor.relationshipHints,
-        tags: actor.tags,
-        relationshipWithPlayable: actor.relationshipWithPlayable,
-        agenda: actor.agenda,
-        secrets: actor.secrets,
-        motivation: actor.motivation,
+        relationshipHints: actor.relationshipHints ?? [],
+        tags: actor.tags ?? [],
+        relationshipWithPlayable: actor.relationshipWithPlayable ?? null,
+        agenda: actor.agenda ?? null,
+        secrets: actor.secrets ?? [],
+        motivation: actor.motivation ?? null,
       },
       resources: actor.initialResources,
     })),
@@ -124,12 +124,12 @@ export function buildWorldbookSeedFromTemplate(template: WorldbookTemplate): Wor
       globalState: {
         worldTone: template.world.tone,
         worldBackground: template.world.background,
-        flags: template.initialState.flags,
-        coreConflict: template.world.coreConflict,
-        atmosphereDetails: template.world.atmosphereDetails,
-        keyEvents: template.world.keyEvents,
-        worldSecrets: template.world.worldSecrets,
-        taskContext: template.initialState.taskContext,
+        flags: template.initialState.flags ?? {},
+        coreConflict: template.world.coreConflict ?? null,
+        atmosphereDetails: template.world.atmosphereDetails ?? null,
+        keyEvents: template.world.keyEvents ?? [],
+        worldSecrets: template.world.worldSecrets ?? [],
+        taskContext: template.initialState.taskContext ?? null,
       },
       resourceState: template.initialState.resources,
       initialItems: template.initialState.initialItems,

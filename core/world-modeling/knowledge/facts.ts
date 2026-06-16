@@ -1,4 +1,4 @@
-import type { WorldbookCreationSeed } from "@/shared/world-modeling/seed";
+import type { WorldbookCreationSeed } from "@core/world-modeling/seed";
 
 export function extractWorldFactsFromSeed(seed: WorldbookCreationSeed): Array<{
   id: string;

@@ -3,12 +3,12 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
+    llm::normalize_optional_string,
     models::{
         CreateSkillTemplateInput, CreateSkillVersionInput, SkillSummaryDto, SkillTemplateDetailDto,
         SkillVersionDetailDto, UpdateSkillTemplateInput,
     },
-    security::normalize_optional_string,
-    support::validate_optional_json_text,
+    services::support::validate_optional_json_text,
 };
 
 #[tauri::command]

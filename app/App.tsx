@@ -1,7 +1,7 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { desktopApi } from "@desktop/api";
+import { desktopApi } from "@app/tauri/api";
 import type {
   AppSettings,
   AsyncTaskSummary,
@@ -37,18 +37,28 @@ import type {
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
-} from "@desktop/types";
+} from "@app/tauri/types";
 
-const sections: Array<{ key: SectionKey; label: string; description: string }> = [
+const workspaceSections: Array<{
+  key: SectionKey;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  description: string;
+}> = [
+  { key: "chat", label: "对话", shortLabel: "对话", icon: "聊", description: "默认主页面直接进入剧情对话与推进。" },
+  { key: "stateMachine", label: "状态机", shortLabel: "状态", icon: "态", description: "查看人物、地点、任务等交互节点图谱。" },
+  { key: "branches", label: "分支", shortLabel: "分支", icon: "枝", description: "查看快照、分支基线与派生结果。" },
+];
+
+const settingsSections: Array<{ key: SectionKey; label: string; description: string }> = [
   { key: "overview", label: "总览", description: "桌面主控台与环境状态" },
-  { key: "projects", label: "项目", description: "项目创建、归档与后续剧情入口" },
-  { key: "stateMachine", label: "状态机", description: "人物、地点、任务等交互节点图谱" },
+  { key: "projects", label: "项目与世界", description: "项目创建、世界观初始化与基础资料" },
   { key: "models", label: "模型", description: "本地模型配置的桌面 CRUD" },
   { key: "skills", label: "技能", description: "平台技能模板、版本与发布" },
   { key: "worldSkills", label: "世界技能", description: "世界版本运行模块矩阵" },
   { key: "runtime", label: "运行观测", description: "LLM 日志与本地任务队列" },
   { key: "evals", label: "Eval", description: "回归验收中心" },
-  { key: "branches", label: "剧情分支", description: "快照与叙事分支基线" },
   { key: "settings", label: "设置", description: "桌面路径与本地运行配置" },
 ];
 
@@ -219,7 +229,9 @@ const emptyEvalDraft: RunProjectEvalInput = {
 };
 
 export function App() {
-  const [activeSection, setActiveSection] = useState<SectionKey>("overview");
+  const [activeSection, setActiveSection] = useState<SectionKey>("chat");
+  const [activeSettingsSection, setActiveSettingsSection] = useState<SectionKey>("projects");
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [data, setData] = useState<AppData>(emptyData);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -291,8 +303,13 @@ export function App() {
   }, []);
 
   const activeMeta = useMemo(
-    () => sections.find((section) => section.key === activeSection) ?? sections[0],
+    () => workspaceSections.find((section) => section.key === activeSection) ?? workspaceSections[0],
     [activeSection],
+  );
+
+  const activeSettingsMeta = useMemo(
+    () => settingsSections.find((section) => section.key === activeSettingsSection) ?? settingsSections[0],
+    [activeSettingsSection],
   );
 
   async function handleSaveSettings() {
@@ -313,115 +330,80 @@ export function App() {
     }
   }
 
+  function openSettings(section: SectionKey = "projects") {
+    setActiveSettingsSection(section);
+    setIsSettingsOpen(true);
+  }
+
   return (
-    <div className="min-h-screen px-6 py-5 text-slate-900">
-      <div className="mx-auto grid max-w-[1600px] gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
-        <aside className="rounded-[28px] border border-white/70 bg-slate-950/95 p-5 text-white shadow-[0_30px_80px_rgba(15,23,42,0.26)] backdrop-blur">
-          <div className="rounded-[22px] border border-cyan-400/20 bg-gradient-to-br from-cyan-400/15 to-emerald-300/10 p-4">
-            <div className="text-xs uppercase tracking-[0.28em] text-cyan-200">Windows Native</div>
-            <div className="mt-3 text-3xl font-semibold">通用模拟器</div>
-            <p className="mt-3 text-sm leading-6 text-slate-300">
-              当前仓库已经以 Tauri 原生桌面端为唯一主线。后台写操作、流式生成、日志和本地任务都应统一收口到 Rust 命令层。
-            </p>
+    <div className="min-h-screen px-4 py-4 text-slate-900 lg:px-5">
+      <div className="mx-auto flex max-w-[1700px] gap-4">
+        <aside className="sticky top-4 flex h-[calc(100vh-2rem)] w-[92px] shrink-0 flex-col rounded-[30px] border border-white/70 bg-slate-950/95 p-3 text-white shadow-[0_30px_80px_rgba(15,23,42,0.26)] backdrop-blur">
+          <div className="flex h-14 items-center justify-center rounded-[22px] border border-cyan-400/20 bg-gradient-to-br from-cyan-400/20 to-emerald-300/10 text-xl font-semibold text-cyan-100">
+            GS
           </div>
 
-          <nav className="mt-6 space-y-2">
-            {sections.map((section) => (
+          <nav className="mt-4 space-y-2">
+            {workspaceSections.map((section) => (
               <button
                 key={section.key}
                 type="button"
                 onClick={() => setActiveSection(section.key)}
-                className={`w-full rounded-2xl px-4 py-3 text-left transition ${
+                className={`flex w-full flex-col items-center gap-2 rounded-[22px] px-2 py-3 text-center transition ${
                   section.key === activeSection
                     ? "bg-white text-slate-950 shadow-lg"
                     : "bg-white/5 text-slate-200 hover:bg-white/10"
                 }`}
+                title={section.label}
               >
-                <div className="text-sm font-medium">{section.label}</div>
-                <div className="mt-1 text-xs leading-5 text-inherit/70">{section.description}</div>
+                <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-black/10 text-base font-semibold">
+                  {section.icon}
+                </span>
+                <span className="text-xs leading-4">{section.shortLabel}</span>
               </button>
             ))}
           </nav>
+
+          <div className="mt-auto rounded-[22px] border border-white/10 bg-white/5 px-3 py-4 text-center">
+            <div className="text-[10px] uppercase tracking-[0.24em] text-cyan-200">桌面端</div>
+            <div className="mt-2 text-xs leading-5 text-slate-300">主界面优先服务剧情推进。</div>
+          </div>
         </aside>
 
-        <main className="space-y-5">
-          <section className="rounded-[28px] border border-white/70 bg-white/90 p-6 shadow-[0_24px_70px_rgba(148,163,184,0.22)] backdrop-blur">
-            <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+        <main className="min-w-0 flex-1 space-y-4">
+          <section className="rounded-[30px] border border-white/70 bg-white/88 px-5 py-5 shadow-[0_24px_70px_rgba(148,163,184,0.18)] backdrop-blur lg:px-6">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
               <div>
-                <div className="text-sm uppercase tracking-[0.22em] text-cyan-700">Desktop Control Room</div>
-                <h1 className="mt-2 text-4xl font-semibold tracking-tight">{activeMeta.label}</h1>
+                <div className="text-xs uppercase tracking-[0.24em] text-cyan-700">Skill Driven Desktop</div>
+                <h1 className="mt-2 text-3xl font-semibold tracking-tight lg:text-[2.1rem]">{activeMeta.label}</h1>
                 <p className="mt-3 max-w-3xl text-sm leading-6 text-slate-600">{activeMeta.description}</p>
               </div>
-              <button
-                type="button"
-                onClick={() => void loadDashboard()}
-                className="rounded-2xl bg-slate-950 px-5 py-3 text-sm font-medium text-white hover:bg-slate-800"
-              >
-                {isLoading ? "正在刷新..." : "刷新桌面数据"}
-              </button>
+              <div className="flex flex-wrap gap-3">
+                <SecondaryButton disabled={isLoading} onClick={() => void loadDashboard()}>
+                  {isLoading ? "正在刷新..." : "刷新"}
+                </SecondaryButton>
+                <PrimaryButton onClick={() => openSettings("projects")}>设置</PrimaryButton>
+              </div>
             </div>
             {errorMessage ? (
-              <div className="mt-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+              <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                 {errorMessage}
               </div>
             ) : null}
           </section>
 
-          {activeSection === "overview" ? (
-            <OverviewPanel overview={data.overview} systemState={data.systemState} isLoading={isLoading} />
-          ) : null}
-          {activeSection === "projects" ? (
-            <ProjectsPanel
+          {activeSection === "chat" ? (
+            <ChatHomePanel
               projects={data.projects}
               worldbookVersions={data.worldbookVersions}
               branches={data.branches}
               isLoading={isLoading}
               reloadDashboard={loadDashboard}
+              onOpenSettings={openSettings}
             />
           ) : null}
           {activeSection === "stateMachine" ? (
-            <StateMachinePanel
-              projects={data.projects}
-              branches={data.branches}
-              isLoading={isLoading}
-            />
-          ) : null}
-          {activeSection === "models" ? (
-            <ModelsPanel models={data.models} isLoading={isLoading} reloadDashboard={loadDashboard} />
-          ) : null}
-          {activeSection === "skills" ? (
-            <SkillsPanel
-              skills={data.skills}
-              models={data.models}
-              isLoading={isLoading}
-              reloadDashboard={loadDashboard}
-            />
-          ) : null}
-          {activeSection === "worldSkills" ? (
-            <WorldSkillsPanel
-              worldSkills={data.worldSkills}
-              worldbookVersions={data.worldbookVersions}
-              models={data.models}
-              isLoading={isLoading}
-              reloadDashboard={loadDashboard}
-            />
-          ) : null}
-          {activeSection === "runtime" ? (
-            <RuntimePanel
-              runtimeLogs={data.runtimeLogs}
-              asyncTasks={data.asyncTasks}
-              isLoading={isLoading}
-              reloadDashboard={loadDashboard}
-            />
-          ) : null}
-          {activeSection === "evals" ? (
-            <EvalPanel
-              evalRuns={data.evalRuns}
-              projects={data.projects}
-              branches={data.branches}
-              isLoading={isLoading}
-              reloadDashboard={loadDashboard}
-            />
+            <StateMachinePanel projects={data.projects} branches={data.branches} isLoading={isLoading} />
           ) : null}
           {activeSection === "branches" ? (
             <BranchesPanel
@@ -432,16 +414,437 @@ export function App() {
               reloadDashboard={loadDashboard}
             />
           ) : null}
-          {activeSection === "settings" ? (
-            <SettingsPanel
-              systemState={data.systemState}
-              settingsDraft={settingsDraft}
-              isSaving={isSavingSettings}
-              onChange={setSettingsDraft}
-              onSave={() => void handleSaveSettings()}
-            />
-          ) : null}
         </main>
+      </div>
+
+      {isSettingsOpen ? (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <button
+            type="button"
+            aria-label="关闭设置"
+            className="absolute inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+            onClick={() => setIsSettingsOpen(false)}
+          />
+          <div className="relative h-full w-full max-w-[1360px] p-3 lg:p-4">
+            <div className="grid h-full gap-4 rounded-[34px] border border-white/70 bg-white/94 p-4 shadow-[0_30px_80px_rgba(15,23,42,0.22)] backdrop-blur lg:grid-cols-[220px_minmax(0,1fr)] lg:p-5">
+              <aside className="flex flex-col rounded-[28px] border border-slate-200 bg-slate-50/80 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-xs uppercase tracking-[0.22em] text-cyan-700">设置中心</div>
+                    <div className="mt-2 text-xl font-semibold text-slate-900">配置与观测</div>
+                  </div>
+                  <SecondaryButton onClick={() => setIsSettingsOpen(false)}>关闭</SecondaryButton>
+                </div>
+                <nav className="mt-5 space-y-2">
+                  {settingsSections.map((section) => (
+                    <button
+                      key={section.key}
+                      type="button"
+                      onClick={() => setActiveSettingsSection(section.key)}
+                      className={`w-full rounded-2xl px-4 py-3 text-left transition ${
+                        section.key === activeSettingsSection
+                          ? "bg-slate-950 text-white shadow-lg"
+                          : "bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <div className="text-sm font-medium">{section.label}</div>
+                      <div className="mt-1 text-xs leading-5 text-inherit/70">{section.description}</div>
+                    </button>
+                  ))}
+                </nav>
+              </aside>
+
+              <div className="min-h-0 overflow-y-auto pr-1">
+                <div className="mb-4 rounded-[24px] border border-slate-200 bg-white px-5 py-4">
+                  <div className="text-lg font-semibold text-slate-900">{activeSettingsMeta.label}</div>
+                  <div className="mt-2 text-sm leading-6 text-slate-600">{activeSettingsMeta.description}</div>
+                </div>
+
+                {activeSettingsSection === "overview" ? (
+                  <OverviewPanel overview={data.overview} systemState={data.systemState} isLoading={isLoading} />
+                ) : null}
+                {activeSettingsSection === "projects" ? (
+                  <ProjectsPanel
+                    projects={data.projects}
+                    worldbookVersions={data.worldbookVersions}
+                    branches={data.branches}
+                    isLoading={isLoading}
+                    reloadDashboard={loadDashboard}
+                    hideNarrativeSection
+                  />
+                ) : null}
+                {activeSettingsSection === "models" ? (
+                  <ModelsPanel models={data.models} isLoading={isLoading} reloadDashboard={loadDashboard} />
+                ) : null}
+                {activeSettingsSection === "skills" ? (
+                  <SkillsPanel
+                    skills={data.skills}
+                    models={data.models}
+                    isLoading={isLoading}
+                    reloadDashboard={loadDashboard}
+                  />
+                ) : null}
+                {activeSettingsSection === "worldSkills" ? (
+                  <WorldSkillsPanel
+                    worldSkills={data.worldSkills}
+                    worldbookVersions={data.worldbookVersions}
+                    models={data.models}
+                    isLoading={isLoading}
+                    reloadDashboard={loadDashboard}
+                  />
+                ) : null}
+                {activeSettingsSection === "runtime" ? (
+                  <RuntimePanel
+                    runtimeLogs={data.runtimeLogs}
+                    asyncTasks={data.asyncTasks}
+                    isLoading={isLoading}
+                    reloadDashboard={loadDashboard}
+                  />
+                ) : null}
+                {activeSettingsSection === "evals" ? (
+                  <EvalPanel
+                    evalRuns={data.evalRuns}
+                    projects={data.projects}
+                    branches={data.branches}
+                    isLoading={isLoading}
+                    reloadDashboard={loadDashboard}
+                  />
+                ) : null}
+                {activeSettingsSection === "settings" ? (
+                  <SettingsPanel
+                    systemState={data.systemState}
+                    settingsDraft={settingsDraft}
+                    isSaving={isSavingSettings}
+                    onChange={setSettingsDraft}
+                    onSave={() => void handleSaveSettings()}
+                  />
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ChatHomePanel({
+  projects,
+  worldbookVersions,
+  branches,
+  isLoading,
+  reloadDashboard,
+  onOpenSettings,
+}: {
+  projects: ProjectSummary[];
+  worldbookVersions: WorldbookVersionSummary[];
+  branches: BranchSummary[];
+  isLoading: boolean;
+  reloadDashboard: () => Promise<void>;
+  onOpenSettings: (section?: SectionKey) => void;
+}) {
+  const [narrativeDraft, setNarrativeDraft] = useState<GenerateNarrativeTurnInput>(emptyNarrativeDraft);
+  const [narrativeResult, setNarrativeResult] = useState<NarrativeTurnResult | null>(null);
+  const [narrativeNodes, setNarrativeNodes] = useState<NarrativeNodeSummary[]>([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (projects.length > 0 && narrativeDraft.projectId === 0) {
+      setNarrativeDraft((current) => ({ ...current, projectId: projects[0]?.id ?? 0 }));
+    }
+  }, [narrativeDraft.projectId, projects]);
+
+  useEffect(() => {
+    async function loadNodes() {
+      if (!narrativeDraft.projectId) {
+        setNarrativeNodes([]);
+        return;
+      }
+
+      try {
+        const nodes = await desktopApi.listNarrativeNodes(
+          narrativeDraft.projectId,
+          narrativeDraft.branchId,
+          12,
+        );
+        setNarrativeNodes(nodes);
+      } catch {
+        setNarrativeNodes([]);
+      }
+    }
+
+    void loadNodes();
+  }, [narrativeDraft.branchId, narrativeDraft.projectId]);
+
+  const selectedProject = useMemo(
+    () => projects.find((project) => project.id === narrativeDraft.projectId) ?? null,
+    [narrativeDraft.projectId, projects],
+  );
+  const selectedWorldbook = useMemo(
+    () => worldbookVersions.find((worldbook) => worldbook.projectId === narrativeDraft.projectId) ?? null,
+    [narrativeDraft.projectId, worldbookVersions],
+  );
+  const timelineNodes = useMemo(() => [...narrativeNodes].reverse(), [narrativeNodes]);
+  const canEnterNarrative = projects.length > 0 && narrativeDraft.projectId !== 0 && selectedWorldbook !== null;
+  const quickChoices = narrativeResult?.choiceSet ?? [];
+
+  async function handleGenerateNarrative() {
+    setIsSubmitting(true);
+    setMessage(null);
+    try {
+      const result = await desktopApi.generateNarrativeTurn(narrativeDraft);
+      setNarrativeResult(result);
+      setNarrativeDraft((current) => ({
+        ...current,
+        branchId: result.branchId,
+        selectedChoice: null,
+        customInput: null,
+      }));
+      setMessage("剧情已推进，并写入状态、记忆与日志。");
+      await reloadDashboard();
+      const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.projectId, result.branchId, 12);
+      setNarrativeNodes(nodes);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "剧情推进失败");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]">
+      <div className="space-y-4">
+        <section className="rounded-[28px] border border-white/70 bg-white/90 p-5 shadow-sm">
+          <div className="text-lg font-semibold">当前舞台</div>
+          <div className="mt-4 space-y-4">
+            <FormSelect
+              label="项目"
+              value={narrativeDraft.projectId ? narrativeDraft.projectId.toString() : ""}
+              options={projects.map((project) => ({
+                value: project.id.toString(),
+                label: `${project.name} / ${project.genre}`,
+              }))}
+              onChange={(value) =>
+                setNarrativeDraft((current) => ({
+                  ...current,
+                  projectId: Number(value) || 0,
+                  branchId: null,
+                  selectedChoice: null,
+                  customInput: null,
+                }))
+              }
+            />
+            <FormSelect
+              label="分支"
+              value={narrativeDraft.branchId?.toString() ?? ""}
+              options={[
+                { value: "", label: "使用项目当前活动分支" },
+                ...branches
+                  .filter((branch) => branch.projectId === narrativeDraft.projectId)
+                  .map((branch) => ({
+                    value: branch.id.toString(),
+                    label: `${branch.key} / ${branch.name}`,
+                  })),
+              ]}
+              onChange={(value) =>
+                setNarrativeDraft((current) => ({
+                  ...current,
+                  branchId: value ? Number(value) : null,
+                }))
+              }
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setNarrativeDraft((current) => ({ ...current, mode: "CHOICE" }))}
+                className={`rounded-2xl px-4 py-3 text-sm transition ${
+                  narrativeDraft.mode === "CHOICE"
+                    ? "bg-slate-950 text-white"
+                    : "border border-slate-200 bg-slate-50 text-slate-700"
+                }`}
+              >
+                选项推进
+              </button>
+              <button
+                type="button"
+                onClick={() => setNarrativeDraft((current) => ({ ...current, mode: "DIALOGUE" }))}
+                className={`rounded-2xl px-4 py-3 text-sm transition ${
+                  narrativeDraft.mode === "DIALOGUE"
+                    ? "bg-slate-950 text-white"
+                    : "border border-slate-200 bg-slate-50 text-slate-700"
+                }`}
+              >
+                自由输入
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-[28px] border border-white/70 bg-white/90 p-5 shadow-sm">
+          <div className="text-lg font-semibold">世界上下文</div>
+          <div className="mt-4 space-y-3 text-sm leading-6 text-slate-600">
+            <div>
+              <div className="text-xs uppercase tracking-[0.18em] text-slate-400">项目</div>
+              <div className="mt-1 text-base font-medium text-slate-900">
+                {selectedProject?.name ?? "尚未选择项目"}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs uppercase tracking-[0.18em] text-slate-400">世界版本</div>
+              <div className="mt-1 text-base font-medium text-slate-900">
+                {selectedWorldbook
+                  ? `${selectedWorldbook.worldbookName} / ${selectedWorldbook.versionName}`
+                  : "还没有世界观"}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-4">
+              {selectedWorldbook?.summary ?? "先去右上角设置里创建项目和世界观，然后这里就会直接进入剧情。"}
+            </div>
+            <SecondaryButton onClick={() => onOpenSettings("projects")}>打开项目与世界配置</SecondaryButton>
+          </div>
+        </section>
+
+        {narrativeResult ? (
+          <section className="rounded-[28px] border border-cyan-100 bg-cyan-50/80 p-5 shadow-sm">
+            <div className="text-lg font-semibold text-slate-900">最新状态</div>
+            <div className="mt-3 space-y-2 text-sm leading-6 text-slate-700">
+              <div>场景：{narrativeResult.currentScene}</div>
+              <div>任务：{narrativeResult.currentTask}</div>
+              <div>时间：{narrativeResult.currentTime}</div>
+              <div>异步任务：{narrativeResult.taskIds.length}</div>
+            </div>
+          </section>
+        ) : null}
+      </div>
+
+      <div className="space-y-4">
+        <section className="rounded-[30px] border border-white/70 bg-white/92 p-5 shadow-sm lg:p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div>
+              <div className="text-lg font-semibold">剧情对话</div>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                打开应用先进入这里。配置、模型、技能、世界初始化都收进右上角设置，不再占据主工作区。
+              </p>
+            </div>
+            {message ? <Notice text={message} className="max-w-xl" /> : null}
+          </div>
+
+          {!canEnterNarrative ? (
+            <div className="mt-5 rounded-[26px] border border-dashed border-slate-200 bg-slate-50 p-8">
+              <div className="text-lg font-semibold text-slate-900">还不能开始剧情</div>
+              <div className="mt-3 text-sm leading-6 text-slate-600">
+                你需要至少有一个项目和一个世界观版本。创建入口已经移到右上角设置里的“项目与世界”。
+              </div>
+              <div className="mt-5">
+                <PrimaryButton onClick={() => onOpenSettings("projects")}>去设置里创建项目与世界</PrimaryButton>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="mt-5 rounded-[26px] border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap gap-2">
+                  {quickChoices.length === 0 ? (
+                    <span className="rounded-full bg-white px-3 py-2 text-xs text-slate-500">
+                      首轮开场可以直接点击“推进剧情”
+                    </span>
+                  ) : (
+                    quickChoices.map((choice) => (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        onClick={() =>
+                          setNarrativeDraft((current) => ({
+                            ...current,
+                            mode: "CHOICE",
+                            selectedChoice: choice.label,
+                            customInput: null,
+                          }))
+                        }
+                        className="rounded-full border border-slate-200 bg-white px-3 py-2 text-left text-xs text-slate-700 transition hover:border-cyan-300 hover:bg-cyan-50"
+                      >
+                        {choice.label}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-3 rounded-[28px] border border-slate-200 bg-slate-50/60 p-4">
+                {timelineNodes.length === 0 ? (
+                  <EmptyState text="当前还没有剧情节点。直接开始第一轮推进即可。" />
+                ) : (
+                  timelineNodes.map((node) => (
+                    <div key={node.id} className="rounded-[24px] bg-white px-4 py-4 shadow-sm">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                        <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700">#{node.id}</span>
+                        <span>{node.mode}</span>
+                        <span>{node.currentScene ?? "未标注场景"}</span>
+                        <span>{node.currentTask ?? "未标注任务"}</span>
+                        <span>{node.createdAt ?? "—"}</span>
+                      </div>
+                      {node.selectedChoice ? (
+                        <div className="mt-3 text-sm font-medium text-cyan-700">动作：{node.selectedChoice}</div>
+                      ) : null}
+                      {node.inputText ? (
+                        <div className="mt-2 text-sm text-slate-500">输入：{node.inputText}</div>
+                      ) : null}
+                      <div className="mt-3 whitespace-pre-wrap text-sm leading-7 text-slate-700">{node.prosePreview}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="mt-4 rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="text-sm font-medium text-slate-700">
+                  {narrativeDraft.mode === "CHOICE" ? "本轮动作 / 选项" : "自由输入"}
+                </div>
+                <textarea
+                  rows={6}
+                  value={
+                    narrativeDraft.mode === "CHOICE"
+                      ? (narrativeDraft.selectedChoice ?? "")
+                      : (narrativeDraft.customInput ?? "")
+                  }
+                  onChange={(event) => {
+                    const nextValue = emptyToNull(event.target.value);
+                    if (narrativeDraft.mode === "CHOICE") {
+                      setNarrativeDraft((current) => ({
+                        ...current,
+                        selectedChoice: nextValue,
+                        customInput: null,
+                      }));
+                      return;
+                    }
+
+                    setNarrativeDraft((current) => ({
+                      ...current,
+                      customInput: nextValue,
+                      selectedChoice: null,
+                    }));
+                  }}
+                  className="mt-3 w-full rounded-[24px] border border-slate-200 bg-slate-50 px-4 py-4 text-sm outline-none transition focus:border-cyan-400"
+                  placeholder={
+                    narrativeDraft.mode === "CHOICE"
+                      ? "例如：留在主场景继续观察，拆解当前最值得推进的冲突。"
+                      : "例如：我先跟关键人物确认谁在故意拖延这件事。"
+                  }
+                />
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs leading-5 text-slate-500">
+                    第一次开场允许留空；后续至少给一条动作或输入。
+                  </div>
+                  <PrimaryButton
+                    disabled={isSubmitting || isLoading || !canEnterNarrative}
+                    onClick={() => void handleGenerateNarrative()}
+                  >
+                    {isSubmitting ? "正在推进..." : "推进剧情"}
+                  </PrimaryButton>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
       </div>
     </div>
   );
@@ -501,12 +904,14 @@ function ProjectsPanel({
   branches,
   isLoading,
   reloadDashboard,
+  hideNarrativeSection = false,
 }: {
   projects: ProjectSummary[];
   worldbookVersions: WorldbookVersionSummary[];
   branches: BranchSummary[];
   isLoading: boolean;
   reloadDashboard: () => Promise<void>;
+  hideNarrativeSection?: boolean;
 }) {
   const [projectDraft, setProjectDraft] = useState<CreateProjectInput>(emptyProjectDraft);
   const [worldbookDraft, setWorldbookDraft] = useState<CreateWorldbookInput>(emptyWorldbookDraft);
@@ -954,97 +1359,99 @@ function ProjectsPanel({
           </div>
         </section>
 
-        <section className="rounded-[26px] border border-white/70 bg-white/90 p-6 shadow-sm">
-          <div className="text-lg font-semibold">剧情推进测试</div>
-          <p className="mt-2 text-sm leading-6 text-slate-600">
-            这部分已经迁到 Rust 命令层。当前先用确定性桌面 fallback 生成剧情，再把节点、状态、记忆、日志和压缩任务写入本地库。
-          </p>
-          <div className="mt-5 space-y-4">
-            <FormSelect
-              label="项目"
-              value={narrativeDraft.projectId ? narrativeDraft.projectId.toString() : ""}
-              options={projects.map((project) => ({
-                value: project.id.toString(),
-                label: `${project.name} / ${project.genre}`,
-              }))}
-              onChange={(value) =>
-                setNarrativeDraft((current) => ({
-                  ...current,
-                  projectId: Number(value) || 0,
-                  branchId: null,
-                }))
-              }
-            />
-            <FormSelect
-              label="分支"
-              value={narrativeDraft.branchId?.toString() ?? ""}
-              options={[
-                { value: "", label: "使用项目当前活动分支" },
-                ...branches
-                  .filter((branch) => branch.projectId === narrativeDraft.projectId)
-                  .map((branch) => ({
-                    value: branch.id.toString(),
-                    label: `${branch.key} / ${branch.name}`,
-                  })),
-              ]}
-              onChange={(value) =>
-                setNarrativeDraft((current) => ({
-                  ...current,
-                  branchId: value ? Number(value) : null,
-                }))
-              }
-            />
-            <FormSelect
-              label="推进模式"
-              value={narrativeDraft.mode}
-              options={[
-                { value: "CHOICE", label: "选项推进" },
-                { value: "DIALOGUE", label: "自由输入" },
-              ]}
-              onChange={(value) => setNarrativeDraft((current) => ({ ...current, mode: value }))}
-            />
-            <FormTextArea
-              label="选项文本"
-              rows={4}
-              value={narrativeDraft.selectedChoice ?? ""}
-              helper="第一次开场可以留空；后续推进至少填选项文本或自由输入其一。"
-              onChange={(value) =>
-                setNarrativeDraft((current) => ({ ...current, selectedChoice: emptyToNull(value) }))
-              }
-            />
-            <FormTextArea
-              label="自由输入"
-              rows={4}
-              value={narrativeDraft.customInput ?? ""}
-              onChange={(value) =>
-                setNarrativeDraft((current) => ({ ...current, customInput: emptyToNull(value) }))
-              }
-            />
-            <PrimaryButton
-              disabled={isSubmitting || projects.length === 0 || narrativeDraft.projectId === 0}
-              onClick={() => void handleGenerateNarrative()}
-            >
-              {isSubmitting ? "正在推进..." : "写入一轮剧情"}
-            </PrimaryButton>
-            {narrativeResult ? (
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <div className="text-sm font-medium text-slate-700">
-                  分支 #{narrativeResult.branchId} / 节点 #{narrativeResult.nodeId}
+        {hideNarrativeSection ? null : (
+          <section className="rounded-[26px] border border-white/70 bg-white/90 p-6 shadow-sm">
+            <div className="text-lg font-semibold">剧情推进测试</div>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              这部分已经迁到 Rust 命令层。当前先用确定性桌面 fallback 生成剧情，再把节点、状态、记忆、日志和压缩任务写入本地库。
+            </p>
+            <div className="mt-5 space-y-4">
+              <FormSelect
+                label="项目"
+                value={narrativeDraft.projectId ? narrativeDraft.projectId.toString() : ""}
+                options={projects.map((project) => ({
+                  value: project.id.toString(),
+                  label: `${project.name} / ${project.genre}`,
+                }))}
+                onChange={(value) =>
+                  setNarrativeDraft((current) => ({
+                    ...current,
+                    projectId: Number(value) || 0,
+                    branchId: null,
+                  }))
+                }
+              />
+              <FormSelect
+                label="分支"
+                value={narrativeDraft.branchId?.toString() ?? ""}
+                options={[
+                  { value: "", label: "使用项目当前活动分支" },
+                  ...branches
+                    .filter((branch) => branch.projectId === narrativeDraft.projectId)
+                    .map((branch) => ({
+                      value: branch.id.toString(),
+                      label: `${branch.key} / ${branch.name}`,
+                    })),
+                ]}
+                onChange={(value) =>
+                  setNarrativeDraft((current) => ({
+                    ...current,
+                    branchId: value ? Number(value) : null,
+                  }))
+                }
+              />
+              <FormSelect
+                label="推进模式"
+                value={narrativeDraft.mode}
+                options={[
+                  { value: "CHOICE", label: "选项推进" },
+                  { value: "DIALOGUE", label: "自由输入" },
+                ]}
+                onChange={(value) => setNarrativeDraft((current) => ({ ...current, mode: value }))}
+              />
+              <FormTextArea
+                label="选项文本"
+                rows={4}
+                value={narrativeDraft.selectedChoice ?? ""}
+                helper="第一次开场可以留空；后续推进至少填选项文本或自由输入其一。"
+                onChange={(value) =>
+                  setNarrativeDraft((current) => ({ ...current, selectedChoice: emptyToNull(value) }))
+                }
+              />
+              <FormTextArea
+                label="自由输入"
+                rows={4}
+                value={narrativeDraft.customInput ?? ""}
+                onChange={(value) =>
+                  setNarrativeDraft((current) => ({ ...current, customInput: emptyToNull(value) }))
+                }
+              />
+              <PrimaryButton
+                disabled={isSubmitting || projects.length === 0 || narrativeDraft.projectId === 0}
+                onClick={() => void handleGenerateNarrative()}
+              >
+                {isSubmitting ? "正在推进..." : "写入一轮剧情"}
+              </PrimaryButton>
+              {narrativeResult ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                  <div className="text-sm font-medium text-slate-700">
+                    分支 #{narrativeResult.branchId} / 节点 #{narrativeResult.nodeId}
+                  </div>
+                  <div className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
+                    {narrativeResult.prose}
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
+                    <span>场景：{narrativeResult.currentScene}</span>
+                    <span>任务：{narrativeResult.currentTask}</span>
+                    <span>时间：{narrativeResult.currentTime}</span>
+                    <span>异步任务：{narrativeResult.taskIds.length}</span>
+                  </div>
                 </div>
-                <div className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
-                  {narrativeResult.prose}
-                </div>
-                <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
-                  <span>场景：{narrativeResult.currentScene}</span>
-                  <span>任务：{narrativeResult.currentTask}</span>
-                  <span>时间：{narrativeResult.currentTime}</span>
-                  <span>异步任务：{narrativeResult.taskIds.length}</span>
-                </div>
-              </div>
-            ) : null}
-            {message ? <Notice text={message} /> : null}
-          </div>
-        </section>
+              ) : null}
+              {message ? <Notice text={message} /> : null}
+            </div>
+          </section>
+        )}
       </div>
 
       <div className="space-y-5">

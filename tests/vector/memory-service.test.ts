@@ -3,7 +3,7 @@ import {
   extractMemoryText,
   type SharedMemoryEntry,
   type SharedMemoryType,
-} from "@/shared/state-machine/memory/vector";
+} from "@core/state-machine/memory/vector";
 
 function makeMemory(
   overrides: Partial<SharedMemoryEntry> & { id: number; projectId: number; type: SharedMemoryType },

@@ -21,18 +21,19 @@
       "vite/client"
     ],
     "paths": {
-      "@desktop/*": [
-        "./desktop/*"
+      "@app/*": [
+        "./app/*"
       ],
-      "@/*": [
-        "./src/*"
+      "@core/*": [
+        "./core/*"
       ]
     },
     "incremental": true
   },
   "include": [
-    "desktop/**/*.ts",
-    "desktop/**/*.tsx",
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "core/**/*.ts",
     "vite.config.ts"
   ],
   "exclude": [

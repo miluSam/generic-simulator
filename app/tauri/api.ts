@@ -32,7 +32,7 @@ import type {
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
-} from "@desktop/types";
+} from "@app/tauri/types";
 
 async function desktopInvoke<T>(command: string, payload?: Record<string, unknown>) {
   return invoke<T>(command, payload);

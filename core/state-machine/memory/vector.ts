@@ -1,4 +1,4 @@
-import type { JsonValue } from "@/shared/state-machine/core/json";
+import type { JsonValue } from "@core/state-machine/core/json";
 
 export type SharedMemoryType =
   | "RECENT_CONTEXT"

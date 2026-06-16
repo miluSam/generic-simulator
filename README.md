@@ -73,7 +73,9 @@ LLM 的职责不是凭空替代系统逻辑，而是在状态机允许的边界�
 
 ## 目录说明
 
-- `desktop/`：桌面前端
+- `app/`：桌面前端，只负责 React UI 与交互编排
+- `app/tauri/`：前端到 Rust 的 `invoke / event` 封装层
+- `core/`：TypeScript 纯领域逻辑，只放状态机、世界建模、叙事 fallback、技能模板与检索常量
 - `src-tauri/src/commands/simulation/`：项目与主线模拟入口
 - `src-tauri/src/commands/world_modeling/`：世界观创建、世界技能生成与发布
 - `src-tauri/src/commands/state_machine/`：状态图谱、记忆压缩、快照与分支
@@ -81,13 +83,9 @@ LLM 的职责不是凭空替代系统逻辑，而是在状态机允许的边界�
 - `src-tauri/src/commands/runtime/`：运行观测、系统设置与 Eval
 - `src-tauri/src/models/`：按领域拆分的桌面命令 DTO
 - `src-tauri/src/app_state.rs`：应用数据目录、数据库路径与设置装配
-- `src-tauri/src/db.rs`：SQLite 初始化与迁移入口
-- `src-tauri/src/llm.rs`：OpenAI-compatible 模型调用与流式输出
-- `src/shared/state-machine/`：状态机核心、记忆策略与状态文本化逻辑
-- `src/shared/world-modeling/`：世界模板、种子构建、世界事实抽取与世界生成 fallback
-- `src/shared/narrative/fallback/`：纯叙事 fallback 引擎
-- `src/shared/skill/foundation/`：技能模板渲染等底层能力
-- `src/shared/retrieval/`：检索与 embedding 相关纯常量
+- `src-tauri/src/db/`：SQLite 初始化与迁移入口
+- `src-tauri/src/llm/`：OpenAI-compatible 模型调用与密钥处理
+- `src-tauri/src/services/`：Rust 业务服务与命令共用能力
 - `docs/`：桌面架构、状态机与迁移文档
 - `templates/`：世界模板与导入样例
 - `tests/`：当前自动化测试
@@ -109,4 +107,4 @@ pnpm test
 2. `docs/总开发计划与分块实施计划.md`
 3. `docs/桌面状态机与交互图谱设计.md`
 4. `src-tauri/src/commands/` 下的六个领域目录
-5. `desktop/App.tsx`
+5. `app/App.tsx`

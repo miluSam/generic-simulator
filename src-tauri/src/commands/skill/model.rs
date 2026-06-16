@@ -3,8 +3,8 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
+    llm::{encrypt_if_present, has_secret, normalize_optional_string},
     models::{ModelSummaryDto, SaveModelInput},
-    security::{encrypt_if_present, has_secret, normalize_optional_string},
 };
 
 #[tauri::command]

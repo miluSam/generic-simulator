@@ -4,7 +4,7 @@ use tauri::State;
 use crate::{
     app_state::AppState,
     models::{CreateProjectInput, ProjectSummaryDto},
-    support::slugify,
+    services::support::slugify,
 };
 
 #[tauri::command]

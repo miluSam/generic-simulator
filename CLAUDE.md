@@ -78,9 +78,9 @@ LLM 不直接拥有世界真相。世界真相应该体现在状态图谱与快�
 
 ### 桌面前端
 
-- `desktop/App.tsx`
-- `desktop/api.ts`
-- `desktop/types.ts`
+- `app/App.tsx`
+- `app/tauri/api.ts`
+- `app/tauri/types.ts`
 
 ### Rust 命令层
 
@@ -97,14 +97,15 @@ LLM 不直接拥有世界真相。世界真相应该体现在状态图谱与快�
 
 ### 数据与运行基础设施
 
-- `src/shared/state-machine/`
-- `src/shared/world-modeling/`
-- `src/shared/narrative/fallback/`
-- `src/shared/skill/foundation/`
+- `core/state-machine/`
+- `core/world-modeling/`
+- `core/narrative/fallback/`
+- `core/skill/foundation/`
 - `src-tauri/src/models/`
 - `src-tauri/src/app_state.rs`
-- `src-tauri/src/db.rs`
-- `src-tauri/src/llm.rs`
+- `src-tauri/src/db/`
+- `src-tauri/src/llm/`
+- `src-tauri/src/services/`
 
 ## 工作原则
 

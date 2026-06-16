@@ -11,8 +11,8 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "@desktop": path.resolve(__dirname, "./desktop"),
-      "@": path.resolve(__dirname, "./src"),
+      "@app": path.resolve(__dirname, "./app"),
+      "@core": path.resolve(__dirname, "./core"),
     },
   },
 });

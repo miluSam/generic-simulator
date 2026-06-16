@@ -34,7 +34,7 @@ pnpm typecheck        # TypeScript 类型检查（tsc --noEmit）
 pnpm test             # 运行 vitest 测试
 ```
 
-测试位于 `tests/` 目录。纯 TypeScript 的共享逻辑已经按领域收敛到 `src/shared/`，避免再回到旧的 Web/Prisma 目录结构。
+测试位于 `tests/` 目录。纯 TypeScript 的领域逻辑已经收敛到 `core/`，避免再回到旧的 Web/Prisma 目录结构。
 
 ## 环境变量
 
@@ -127,12 +127,13 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 ## 当前重点目录
 
-- `desktop/`：桌面前端
-- `src/shared/state-machine/`：状态机核心、记忆策略与状态文本化逻辑
-- `src/shared/world-modeling/`：世界模板、世界种子、世界事实抽取与世界生成 fallback
-- `src/shared/narrative/fallback/`：纯叙事 fallback 引擎
-- `src/shared/skill/foundation/`：技能模板与基础渲染能力
-- `src/shared/retrieval/`：embedding 与检索相关纯常量
+- `app/`：桌面前端
+- `app/tauri/`：前端对 Rust `invoke / event` 的调用封装
+- `core/state-machine/`：状态机核心、记忆策略与状态文本化逻辑
+- `core/world-modeling/`：世界模板、世界种子、世界事实抽取与世界生成 fallback
+- `core/narrative/fallback/`：纯叙事 fallback 引擎
+- `core/skill/foundation/`：技能模板与基础渲染能力
+- `core/retrieval/`：embedding 与检索相关纯常量
 - `src-tauri/src/commands/simulation/`：项目管理与主线模拟入口
 - `src-tauri/src/commands/world_modeling/`：世界观、世界技能与世界运行配置
 - `src-tauri/src/commands/state_machine/`：状态图谱、记忆、快照与分支
@@ -141,8 +142,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - `src-tauri/src/commands/skill/`：模型与平台技能中心
 - `src-tauri/src/models/`：按领域拆分的命令 DTO
 - `src-tauri/src/app_state.rs`：应用数据目录与运行路径装配
-- `src-tauri/src/db.rs`：SQLite 表结构初始化
-- `src-tauri/src/llm.rs`：OpenAI-compatible 模型调用层
+- `src-tauri/src/db/`：SQLite 表结构初始化
+- `src-tauri/src/llm/`：OpenAI-compatible 模型调用层
+- `src-tauri/src/services/`：Rust 业务服务与命令共用能力
 - `docs/桌面状态机与交互图谱设计.md`：状态机设计说明
 
 ## 架构原则
