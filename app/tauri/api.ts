@@ -3,6 +3,7 @@ import type {
   AppSettings,
   AsyncTaskSummary,
   BranchSummary,
+  CreatePermanentMemoryInput,
   CreateProjectInput,
   CreateBranchFromSnapshotInput,
   CreateSnapshotInput,
@@ -14,12 +15,14 @@ import type {
   EvalRunSummary,
   GenerateWorldSkillInput,
   GenerateNarrativeTurnInput,
+  MemoryEntrySummary,
   StreamWorldbookGenerationInput,
   MemoryCompressionInput,
   ModelSummary,
   NarrativeNodeSummary,
   NarrativeTurnResult,
   ProjectSummary,
+  PromoteToPermanentMemoryInput,
   RuntimeLogSummary,
   RunProjectEvalInput,
   SaveModelInput,
@@ -32,6 +35,8 @@ import type {
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
+  WorldStateSchema,
+  WorldStateSchemaInput,
 } from "@app/tauri/types";
 
 async function desktopInvoke<T>(command: string, payload?: Record<string, unknown>) {
@@ -97,4 +102,16 @@ export const desktopApi = {
     desktopInvoke<BranchSummary>("switch_active_branch", { projectId, branchId }),
   getSimulationStateGraph: (projectId: number, branchId?: number | null) =>
     desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { projectId, branchId }),
+  // 永久记忆
+  createPermanentMemory: (input: CreatePermanentMemoryInput) =>
+    desktopInvoke<MemoryEntrySummary>("create_permanent_memory", { input }),
+  promoteToPermanentMemory: (input: PromoteToPermanentMemoryInput) =>
+    desktopInvoke<MemoryEntrySummary>("promote_to_permanent_memory", { input }),
+  listPermanentMemories: (projectId: number, branchId?: number | null) =>
+    desktopInvoke<MemoryEntrySummary[]>("list_permanent_memories", { projectId, branchId }),
+  // 世界状态 Schema
+  saveWorldStateSchema: (input: WorldStateSchemaInput) =>
+    desktopInvoke<WorldStateSchema>("save_world_state_schema", { input }),
+  getWorldStateSchema: (worldbookVersionId: number) =>
+    desktopInvoke<WorldStateSchema>("get_world_state_schema_by_version", { worldbookVersionId }),
 };

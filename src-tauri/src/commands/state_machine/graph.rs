@@ -6,6 +6,7 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
+    commands::state_machine::schema::{validate_entity_type, validate_relation_type, validate_entity_status},
     models::{InteractiveEntitySummaryDto, InteractiveRelationDto, SimulationStateGraphDto},
 };
 
@@ -498,6 +499,242 @@ pub(crate) fn clone_state_graph_to_branch(
     }
 
     Ok(())
+}
+
+/// LLM 产出的状态变更提案。由 narrative 或 world runtime 生成，系统校验后落库。
+/// 提案包含：实体创建/更新、关系变更、状态转换。
+/// 所有提案需经过 WorldStateSchema 校验才能生效。
+pub(crate) fn apply_state_change_proposal(
+    connection: &Connection,
+    project_id: i64,
+    branch_id: i64,
+    node_id: i64,
+    worldbook_version_id: Option<i64>,
+    proposal: &Value,
+) -> Result<ApplyProposalResult, String> {
+    let mut result = ApplyProposalResult {
+        entities_created: 0,
+        entities_updated: 0,
+        relations_created: 0,
+        relations_removed: 0,
+        rejected: Vec::new(),
+    };
+
+    // 处理实体变更提案
+    if let Some(entities) = proposal.get("entities").and_then(Value::as_array) {
+        for entity_proposal in entities {
+            let entity_type = entity_proposal
+                .get("entityType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            let entity_key = entity_proposal
+                .get("entityKey")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let name = entity_proposal
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let status = entity_proposal
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("ACTIVE")
+                .trim()
+                .to_uppercase();
+
+            if entity_type.is_empty() || entity_key.is_empty() || name.is_empty() {
+                result
+                    .rejected
+                    .push("实体提案缺少必要字段 (entityType/entityKey/name)".to_string());
+                continue;
+            }
+
+            // 校验 entity type
+            if !validate_entity_type(connection, worldbook_version_id, &entity_type) {
+                result
+                    .rejected
+                    .push(format!("不合法的实体类型: {entity_type}"));
+                continue;
+            }
+
+            // 校验 status
+            if !validate_entity_status(connection, worldbook_version_id, &entity_type, &status) {
+                result
+                    .rejected
+                    .push(format!("不合法的实体状态: {entity_type}.{status}"));
+                continue;
+            }
+
+            let summary = entity_proposal
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string());
+            let payload = entity_proposal
+                .get("payload")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+
+            let existing = find_entity_id(
+                connection,
+                project_id,
+                branch_id,
+                &entity_type,
+                &entity_key,
+            )?;
+
+            let entity_id = upsert_entity(
+                connection,
+                project_id,
+                branch_id,
+                &entity_type,
+                entity_key,
+                name,
+                summary.clone(),
+                &status,
+                payload.clone(),
+                Some(node_id),
+            )?;
+
+            let state_kind = format!("{entity_type}_RUNTIME");
+            append_state_snapshot(
+                connection,
+                entity_id,
+                project_id,
+                branch_id,
+                Some(node_id),
+                &state_kind,
+                summary,
+                payload,
+                Some("llm_proposal".to_string()),
+            )?;
+
+            if existing.is_some() {
+                result.entities_updated += 1;
+            } else {
+                result.entities_created += 1;
+            }
+        }
+    }
+
+    // 处理关系变更提案
+    if let Some(relations) = proposal.get("relations").and_then(Value::as_array) {
+        for relation_proposal in relations {
+            let relation_type = relation_proposal
+                .get("relationType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            let from_key = relation_proposal
+                .get("fromEntityKey")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let from_type = relation_proposal
+                .get("fromEntityType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            let to_key = relation_proposal
+                .get("toEntityKey")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let to_type = relation_proposal
+                .get("toEntityType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            let status = relation_proposal
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("ACTIVE")
+                .trim()
+                .to_uppercase();
+
+            if relation_type.is_empty() || from_key.is_empty() || to_key.is_empty() {
+                result
+                    .rejected
+                    .push("关系提案缺少必要字段".to_string());
+                continue;
+            }
+
+            // 校验 relation type
+            if !validate_relation_type(connection, worldbook_version_id, &relation_type) {
+                result
+                    .rejected
+                    .push(format!("不合法的关系类型: {relation_type}"));
+                continue;
+            }
+
+            let from_entity_id =
+                find_entity_id(connection, project_id, branch_id, &from_type, &from_key)?;
+            let to_entity_id =
+                find_entity_id(connection, project_id, branch_id, &to_type, &to_key)?;
+
+            let (Some(from_id), Some(to_id)) = (from_entity_id, to_entity_id) else {
+                result.rejected.push(format!(
+                    "关系端点实体不存在: {from_type}:{from_key} -> {to_type}:{to_key}"
+                ));
+                continue;
+            };
+
+            let payload = relation_proposal
+                .get("payload")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+
+            if status == "REMOVED" || status == "INACTIVE" {
+                // 删除关系
+                connection
+                    .execute(
+                        r#"
+                        UPDATE SimulationRelation
+                        SET status = ?6, updatedAt = CURRENT_TIMESTAMP
+                        WHERE projectId = ?1 AND branchId = ?2
+                          AND fromEntityId = ?3 AND toEntityId = ?4 AND relationType = ?5
+                        "#,
+                        params![project_id, branch_id, from_id, to_id, relation_type, status],
+                    )
+                    .map_err(|error| format!("移除关系失败：{error}"))?;
+                result.relations_removed += 1;
+            } else {
+                upsert_relation(
+                    connection,
+                    project_id,
+                    branch_id,
+                    from_id,
+                    to_id,
+                    &relation_type,
+                    &status,
+                    payload,
+                    Some(node_id),
+                )?;
+                result.relations_created += 1;
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ApplyProposalResult {
+    pub entities_created: i64,
+    pub entities_updated: i64,
+    pub relations_created: i64,
+    pub relations_removed: i64,
+    pub rejected: Vec<String>,
 }
 
 fn load_entities(

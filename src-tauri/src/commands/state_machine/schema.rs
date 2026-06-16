@@ -1,0 +1,322 @@
+use rusqlite::{params, Connection, OptionalExtension};
+use tauri::State;
+
+use crate::{
+    app_state::AppState,
+    models::{
+        EntityTypeDefinition, RelationTypeDefinition, WorldStateSchemaDto, WorldStateSchemaInput,
+    },
+};
+
+/// 默认实体类型，所有世界共享的基础五元组。
+fn default_entity_types() -> Vec<EntityTypeDefinition> {
+    vec![
+        EntityTypeDefinition {
+            key: "WORLD".to_string(),
+            name: "世界".to_string(),
+            description: Some("顶层世界实体，承载世界观和全局状态".to_string()),
+            statuses: vec!["ACTIVE".to_string(), "DORMANT".to_string()],
+            payload_schema: None,
+        },
+        EntityTypeDefinition {
+            key: "ACTOR".to_string(),
+            name: "角色".to_string(),
+            description: Some("参与剧情的人物角色".to_string()),
+            statuses: vec![
+                "ACTIVE".to_string(),
+                "INJURED".to_string(),
+                "CAPTURED".to_string(),
+                "DEAD".to_string(),
+                "ABSENT".to_string(),
+            ],
+            payload_schema: None,
+        },
+        EntityTypeDefinition {
+            key: "LOCATION".to_string(),
+            name: "地点".to_string(),
+            description: Some("可到达的场景地点".to_string()),
+            statuses: vec![
+                "ACTIVE".to_string(),
+                "DESTROYED".to_string(),
+                "LOCKED".to_string(),
+                "HIDDEN".to_string(),
+            ],
+            payload_schema: None,
+        },
+        EntityTypeDefinition {
+            key: "TASK".to_string(),
+            name: "任务".to_string(),
+            description: Some("可推进的任务或目标".to_string()),
+            statuses: vec![
+                "ACTIVE".to_string(),
+                "COMPLETED".to_string(),
+                "FAILED".to_string(),
+                "SUSPENDED".to_string(),
+            ],
+            payload_schema: None,
+        },
+        EntityTypeDefinition {
+            key: "FACTION".to_string(),
+            name: "阵营".to_string(),
+            description: Some("世界中的组织或势力".to_string()),
+            statuses: vec![
+                "ACTIVE".to_string(),
+                "DISSOLVED".to_string(),
+                "HOSTILE".to_string(),
+            ],
+            payload_schema: None,
+        },
+    ]
+}
+
+/// 默认关系类型，所有世界共享的基础关系。
+fn default_relation_types() -> Vec<RelationTypeDefinition> {
+    vec![
+        RelationTypeDefinition {
+            key: "WORLD_CONTAINS".to_string(),
+            name: "世界包含".to_string(),
+            description: Some("世界包含某个实体".to_string()),
+            from_entity_type: Some("WORLD".to_string()),
+            to_entity_type: None,
+        },
+        RelationTypeDefinition {
+            key: "ACTOR_AT".to_string(),
+            name: "角色位于".to_string(),
+            description: Some("角色当前所在地点".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("LOCATION".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "ACTOR_FOCUS_ON".to_string(),
+            name: "角色关注".to_string(),
+            description: Some("角色当前关注的任务".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("TASK".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "LOCATION_HOSTS_TASK".to_string(),
+            name: "地点承载任务".to_string(),
+            description: Some("某地点当前承载的任务".to_string()),
+            from_entity_type: Some("LOCATION".to_string()),
+            to_entity_type: Some("TASK".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "ACTOR_BELONGS_TO".to_string(),
+            name: "角色隶属".to_string(),
+            description: Some("角色所属阵营".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("FACTION".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "FACTION_CONTROLS".to_string(),
+            name: "阵营控制".to_string(),
+            description: Some("阵营控制的地点".to_string()),
+            from_entity_type: Some("FACTION".to_string()),
+            to_entity_type: Some("LOCATION".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "ACTOR_RELATION".to_string(),
+            name: "人物关系".to_string(),
+            description: Some("角色之间的关系（盟友、敌对、从属等）".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("ACTOR".to_string()),
+        },
+    ]
+}
+
+#[tauri::command]
+pub fn save_world_state_schema(
+    state: State<'_, AppState>,
+    input: WorldStateSchemaInput,
+) -> Result<WorldStateSchemaDto, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let entity_types_json = serde_json::to_string_pretty(&input.entity_types)
+        .map_err(|error| format!("序列化实体类型失败：{error}"))?;
+    let relation_types_json = serde_json::to_string_pretty(&input.relation_types)
+        .map_err(|error| format!("序列化关系类型失败：{error}"))?;
+
+    connection
+        .execute(
+            r#"
+            INSERT INTO WorldStateSchema (worldbookVersionId, entityTypes, relationTypes, createdAt, updatedAt)
+            VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT(worldbookVersionId) DO UPDATE SET
+                entityTypes = excluded.entityTypes,
+                relationTypes = excluded.relationTypes,
+                updatedAt = CURRENT_TIMESTAMP
+            "#,
+            params![
+                input.worldbook_version_id,
+                entity_types_json,
+                relation_types_json,
+            ],
+        )
+        .map_err(|error| format!("写入世界状态 schema 失败：{error}"))?;
+
+    get_world_state_schema(&connection, input.worldbook_version_id)
+}
+
+#[tauri::command]
+pub fn get_world_state_schema_by_version(
+    state: State<'_, AppState>,
+    worldbook_version_id: i64,
+) -> Result<WorldStateSchemaDto, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    get_world_state_schema(&connection, worldbook_version_id)
+}
+
+pub(crate) fn get_world_state_schema(
+    connection: &Connection,
+    worldbook_version_id: i64,
+) -> Result<WorldStateSchemaDto, String> {
+    let row = connection
+        .query_row(
+            r#"
+            SELECT id, worldbookVersionId, entityTypes, relationTypes, createdAt
+            FROM WorldStateSchema
+            WHERE worldbookVersionId = ?1
+            LIMIT 1
+            "#,
+            [worldbook_version_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取世界状态 schema 失败：{error}"))?;
+
+    match row {
+        Some((id, version_id, entity_types_text, relation_types_text, created_at)) => {
+            let entity_types: Vec<EntityTypeDefinition> =
+                serde_json::from_str(&entity_types_text).unwrap_or_else(|_| default_entity_types());
+            let relation_types: Vec<RelationTypeDefinition> =
+                serde_json::from_str(&relation_types_text)
+                    .unwrap_or_else(|_| default_relation_types());
+
+            Ok(WorldStateSchemaDto {
+                id,
+                worldbook_version_id: version_id,
+                entity_types,
+                relation_types,
+                created_at,
+            })
+        }
+        None => Ok(WorldStateSchemaDto {
+            id: 0,
+            worldbook_version_id,
+            entity_types: default_entity_types(),
+            relation_types: default_relation_types(),
+            created_at: None,
+        }),
+    }
+}
+
+/// 加载世界 schema 中允许的实体类型 key 列表。
+pub(crate) fn load_allowed_entity_types(
+    connection: &Connection,
+    worldbook_version_id: Option<i64>,
+) -> Vec<String> {
+    let Some(version_id) = worldbook_version_id else {
+        return default_entity_types()
+            .into_iter()
+            .map(|entity| entity.key)
+            .collect();
+    };
+
+    let schema = get_world_state_schema(connection, version_id).ok();
+    schema
+        .map(|s| s.entity_types.into_iter().map(|e| e.key).collect())
+        .unwrap_or_else(|| {
+            default_entity_types()
+                .into_iter()
+                .map(|entity| entity.key)
+                .collect()
+        })
+}
+
+/// 加载世界 schema 中允许的关系类型 key 列表。
+pub(crate) fn load_allowed_relation_types(
+    connection: &Connection,
+    worldbook_version_id: Option<i64>,
+) -> Vec<String> {
+    let Some(version_id) = worldbook_version_id else {
+        return default_relation_types()
+            .into_iter()
+            .map(|relation| relation.key)
+            .collect();
+    };
+
+    let schema = get_world_state_schema(connection, version_id).ok();
+    schema
+        .map(|s| s.relation_types.into_iter().map(|r| r.key).collect())
+        .unwrap_or_else(|| {
+            default_relation_types()
+                .into_iter()
+                .map(|relation| relation.key)
+                .collect()
+        })
+}
+
+/// 验证实体类型是否在 schema 中合法。
+pub(crate) fn validate_entity_type(
+    connection: &Connection,
+    worldbook_version_id: Option<i64>,
+    entity_type: &str,
+) -> bool {
+    let allowed = load_allowed_entity_types(connection, worldbook_version_id);
+    allowed.iter().any(|key| key == entity_type)
+}
+
+/// 验证关系类型是否在 schema 中合法。
+pub(crate) fn validate_relation_type(
+    connection: &Connection,
+    worldbook_version_id: Option<i64>,
+    relation_type: &str,
+) -> bool {
+    let allowed = load_allowed_relation_types(connection, worldbook_version_id);
+    allowed.iter().any(|key| key == relation_type)
+}
+
+/// 验证实体状态是否在 schema 中该实体类型允许的状态列表内。
+pub(crate) fn validate_entity_status(
+    connection: &Connection,
+    worldbook_version_id: Option<i64>,
+    entity_type: &str,
+    status: &str,
+) -> bool {
+    let Some(version_id) = worldbook_version_id else {
+        return true;
+    };
+
+    let schema = get_world_state_schema(connection, version_id).ok();
+    let Some(schema) = schema else {
+        return true;
+    };
+
+    let entity_def = schema
+        .entity_types
+        .iter()
+        .find(|e| e.key == entity_type);
+
+    match entity_def {
+        Some(def) => {
+            if def.statuses.is_empty() {
+                return true;
+            }
+            def.statuses.iter().any(|s| s == status)
+        }
+        None => true,
+    }
+}

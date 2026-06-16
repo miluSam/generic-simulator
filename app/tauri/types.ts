@@ -453,3 +453,64 @@ export type StreamProgress = {
   content: string | null;
   error: string | null;
 };
+
+// ─── 永久记忆类型 ───
+
+export type CreatePermanentMemoryInput = {
+  projectId: number;
+  branchId: number | null;
+  title: string;
+  content: string;
+  actorId: number | null;
+  nodeId: number | null;
+};
+
+export type PromoteToPermanentMemoryInput = {
+  projectId: number;
+  memoryId: number;
+};
+
+export type MemoryEntrySummary = {
+  id: number;
+  projectId: number;
+  branchId: number | null;
+  memoryType: string;
+  memoryKey: string;
+  content: unknown;
+  importance: number;
+  isCompressed: boolean;
+  isPermanent: boolean;
+  createdAt: string | null;
+};
+
+// ─── 世界状态 Schema 类型 ───
+
+export type EntityTypeDefinition = {
+  key: string;
+  name: string;
+  description: string | null;
+  statuses: string[];
+  payloadSchema: unknown | null;
+};
+
+export type RelationTypeDefinition = {
+  key: string;
+  name: string;
+  description: string | null;
+  fromEntityType: string | null;
+  toEntityType: string | null;
+};
+
+export type WorldStateSchemaInput = {
+  worldbookVersionId: number;
+  entityTypes: EntityTypeDefinition[];
+  relationTypes: RelationTypeDefinition[];
+};
+
+export type WorldStateSchema = {
+  id: number;
+  worldbookVersionId: number;
+  entityTypes: EntityTypeDefinition[];
+  relationTypes: RelationTypeDefinition[];
+  createdAt: string | null;
+};

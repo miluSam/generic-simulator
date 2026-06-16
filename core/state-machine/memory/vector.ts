@@ -20,6 +20,7 @@ export type SharedMemoryEntry = {
   importance?: number;
   isCompressed?: boolean;
   isPermanent?: boolean;
+  compressionGeneration?: number;
   memoryKey?: string;
   createdAt?: Date;
   updatedAt?: Date;

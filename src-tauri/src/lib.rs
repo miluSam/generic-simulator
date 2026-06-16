@@ -54,6 +54,9 @@ pub fn run() {
             commands::narrative::generation::generate_narrative_turn,
             commands::state_machine::memory::enqueue_memory_compression_task,
             commands::state_machine::memory::process_async_tasks,
+            commands::state_machine::memory::create_permanent_memory,
+            commands::state_machine::memory::promote_to_permanent_memory,
+            commands::state_machine::memory::list_permanent_memories,
             commands::runtime::observability::list_runtime_logs,
             commands::runtime::observability::list_async_tasks,
             commands::runtime::eval::list_eval_runs,
@@ -63,7 +66,9 @@ pub fn run() {
             commands::state_machine::branch::list_snapshots,
             commands::state_machine::branch::create_snapshot,
             commands::state_machine::branch::create_branch_from_snapshot,
-            commands::state_machine::branch::switch_active_branch
+            commands::state_machine::branch::switch_active_branch,
+            commands::state_machine::schema::save_world_state_schema,
+            commands::state_machine::schema::get_world_state_schema_by_version
         ])
         .run(tauri::generate_context!())
         .expect("运行 Tauri 桌面应用失败");
