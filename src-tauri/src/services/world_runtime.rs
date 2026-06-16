@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use crate::{
     app_state::AppPaths,
     llm::{
-        call_openai_compatible_model_cached, extract_json_payload, render_template,
+        apply_anthropic_cache_control, call_openai_compatible_model_cached,
+        detect_prefix_cache_protocol, extract_json_payload, render_template, PrefixCacheProtocol,
         ResolvedModelConfig,
     },
 };
@@ -64,6 +65,64 @@ impl PreparedWorldRuntimeSkill {
         }));
         messages
     }
+}
+
+/// 用于前缀缓存的静态变量集合。
+/// 这些变量在同一世界的多轮对话中保持不变，
+/// 从而确保 system prompt 渲染结果稳定，最大化 API 前缀缓存命中率。
+pub const STATIC_TEMPLATE_VARIABLES: &[&str] = &[
+    "projectName",
+    "genre",
+    "worldName",
+    "worldSummary",
+    "worldTone",
+    "worldBackground",
+    "playableActorName",
+    "playableActorRole",
+    "playableActorBiography",
+    "actorTags",
+    "regions",
+    "factions",
+    "styleGuide",
+];
+
+/// 将 variables 拆分为静态部分和动态部分。
+/// 静态部分用于渲染 system prompt（利于前缀缓存），
+/// 动态部分放入 user prompt。
+pub fn split_static_dynamic_variables(
+    variables: &HashMap<String, Value>,
+) -> (HashMap<String, Value>, HashMap<String, Value>) {
+    let mut static_vars = HashMap::new();
+    let mut dynamic_vars = HashMap::new();
+
+    for (key, value) in variables {
+        if STATIC_TEMPLATE_VARIABLES.contains(&key.as_str()) {
+            static_vars.insert(key.clone(), value.clone());
+        } else {
+            dynamic_vars.insert(key.clone(), value.clone());
+        }
+    }
+
+    (static_vars, dynamic_vars)
+}
+
+/// 使用分离的静态/动态变量来渲染技能 prompt。
+/// system prompt 只用静态变量渲染（保证前缀稳定），
+/// user prompt 用所有变量渲染（包含完整上下文）。
+pub fn render_skill_with_prefix_cache(
+    system_template: &str,
+    user_template: &str,
+    variables: &HashMap<String, Value>,
+) -> (String, String) {
+    let (static_vars, _dynamic_vars) = split_static_dynamic_variables(variables);
+
+    // system prompt: 只用静态变量渲染，未匹配的 {{...}} 保留为空
+    let rendered_system = render_template(system_template, &static_vars);
+
+    // user prompt: 用全部变量渲染
+    let rendered_user = render_template(user_template, variables);
+
+    (rendered_system, rendered_user)
 }
 
 pub fn prepare_world_runtime_skill(
@@ -129,6 +188,16 @@ pub fn prepare_world_runtime_skill(
                     _ => None,
                 };
 
+                // 前缀缓存优化：system prompt 只用静态变量渲染（保证前缀稳定），
+                // user prompt 用全部变量渲染。
+                // 这样同一世界多轮对话的 system prompt 保持一致，
+                // LLM API 的前缀缓存可以命中。
+                let (rendered_system, rendered_user) = render_skill_with_prefix_cache(
+                    system_prompt.as_str(),
+                    user_prompt.as_str(),
+                    variables,
+                );
+
                 Ok(PreparedWorldRuntimeSkill {
                     world_skill_pack_id: row.get(0)?,
                     world_skill_module_key: row.get(1)?,
@@ -138,8 +207,8 @@ pub fn prepare_world_runtime_skill(
                         .unwrap_or_else(|| format!("world.module.{}", module_key.to_lowercase())),
                     skill_version: generated_from_meta_skill_version
                         .unwrap_or(row.get::<_, i64>(3)?),
-                    rendered_system_prompt: render_template(system_prompt.as_str(), variables),
-                    rendered_user_prompt: render_template(user_prompt.as_str(), variables),
+                    rendered_system_prompt: rendered_system,
+                    rendered_user_prompt: rendered_user,
                     params: params_text
                         .as_deref()
                         .and_then(|text| serde_json::from_str::<Value>(text).ok()),
@@ -213,7 +282,15 @@ pub async fn execute_prepared_world_runtime_skill(
         });
     };
 
-    let messages = prepared.build_messages();
+    let mut messages = prepared.build_messages();
+
+    // 根据模型提供商应用前缀缓存协议
+    let protocol = detect_prefix_cache_protocol(&model);
+    if protocol == PrefixCacheProtocol::Anthropic {
+        apply_anthropic_cache_control(&mut messages);
+    }
+    // OpenAI/DeepSeek 的前缀缓存是自动的，只需确保 system prompt 稳定在前
+
     match call_openai_compatible_model_cached(
         &model,
         messages,
