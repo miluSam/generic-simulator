@@ -604,25 +604,25 @@ fn build_world_skill_draft(
     };
 
     let system_prompt = format!(
-        "{}\n\n你现在负责为桌面模拟器生成“世界技能模块草案”。你必须只输出 JSON，不要输出任何额外说明。\n输出结构固定为：{{\"systemPrompt\":\"string\",\"userPrompt\":\"string\",\"inputParams\":null,\"params\":null,\"outputSchema\":null}}\n要求：\n1. systemPrompt 与 userPrompt 必须直接服务于运行期，不是解释文案。\n2. 允许参考 fallbackDraft，但必须根据当前世界事实重写得更贴合。\n3. 如果不确定 inputParams、params、outputSchema，就返回 null。",
-        meta_binding
+        "{meta_prompt}\n\n你现在负责为叙事模拟器生成「世界技能模块草案」。\n\n## 任务\n根据世界观和模块职责，生成该模块在运行期使用的 systemPrompt 和 userPrompt。\n生成的 prompt 将直接注入到每轮叙事推理的 LLM 调用中——它们必须是可执行的指令，不是说明文档。\n\n## 输出格式\n只输出 JSON，结构为：\n{{\"systemPrompt\":\"string\",\"userPrompt\":\"string\",\"inputParams\":null,\"params\":null,\"outputSchema\":null}}\n\n## 质量要求\n1. systemPrompt 必须明确模块在这个世界的角色、职责边界和输出约束。\n2. userPrompt 必须包含 {{{{variable}}}} 模板变量占位符——运行期会用实际值替换。\n3. 输出的 prompt 要贴合当前世界的题材、tone 和规则，不要写通用模板。\n4. 参考 fallbackDraft 的结构，但用当前世界的具体事实（角色名、地点名、势力名）重写。\n5. systemPrompt 中应包含该模块需要遵守的世界规则子集。\n6. 如果不确定 inputParams、params、outputSchema，返回 null。",
+        meta_prompt = meta_binding
             .system_prompt
             .as_deref()
             .unwrap_or("你是世界技能模块生成器。")
     );
     let user_prompt = format!(
-        "模块 Key：{module_key}\n模块职责参考：{}\n\n世界名称：{}\n世界摘要：{}\n主控角色：{} / {}\n角色背景：{}\n世界规则：{}\n\nfallbackDraft：{}\n\n请输出这个模块的最终 JSON 草案。",
-        meta_binding
+        "## 模块信息\n模块 Key：{module_key}\n模块职责参考：{duty}\n\n## 世界信息\n世界名称：{world_name}\n世界摘要：{world_summary}\n主控角色：{actor_name} / {actor_role}\n角色背景：{actor_bio}\n世界规则：{rules}\n\n## 参考草案（fallbackDraft）\n{fallback_json}\n\n请基于以上世界信息，输出该模块的最终 JSON 草案。\n要求 systemPrompt 和 userPrompt 贴合这个世界——直接使用世界中的角色名、地点名、势力名等具体信息。",
+        duty = meta_binding
             .user_prompt
             .as_deref()
             .unwrap_or("请生成适合该模块的运行期技能草案。"),
-        context.world_name,
-        context.world_summary,
-        context.playable_actor_name,
-        context.playable_actor_role.as_deref().unwrap_or("未知身份"),
-        context.playable_actor_biography.as_deref().unwrap_or("暂无背景"),
-        serde_json::to_string(&context.world_rules).unwrap_or_else(|_| "[]".to_string()),
-        serde_json::to_string_pretty(&json!({
+        world_name = context.world_name,
+        world_summary = context.world_summary,
+        actor_name = context.playable_actor_name,
+        actor_role = context.playable_actor_role.as_deref().unwrap_or("未知身份"),
+        actor_bio = context.playable_actor_biography.as_deref().unwrap_or("暂无背景"),
+        rules = serde_json::to_string(&context.world_rules).unwrap_or_else(|_| "[]".to_string()),
+        fallback_json = serde_json::to_string_pretty(&json!({
             "systemPrompt": fallback.system_prompt,
             "userPrompt": fallback.user_prompt,
             "inputParams": fallback.input_params,
@@ -853,9 +853,20 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
 
     let draft = match module_key {
         "WORLD_CONTEXT_NORMALIZER" => GeneratedDraft {
-            system_prompt: format!("你负责整理 {world_note} 的运行上下文，只输出 JSON。"),
+            system_prompt: format!(
+                "你负责将 {world_note} 的多来源信息归一化为结构稳定的运行上下文。\n\
+                输入包括当前状态快照、各类记忆。输出的上下文将直接被叙事规划器和生成器消费。\n\
+                归一化原则：字段名和结构在多轮间保持一致；冲突信息以最新状态快照为准；去除冗余。\n\
+                只输出 JSON。"
+            ),
             user_prompt: format!(
-                "请整理以下上下文为标准输入 JSON。\n\n主控角色：{playable_actor}\n当前状态：{{{{currentState}}}}\n结构化记忆：{{{{structuredMemories}}}}\n摘要记忆：{{{{summaryMemories}}}}\n永久记忆：{{{{permanentMemories}}}}"
+                "主控角色：{playable_actor}\n\
+                当前状态：{{{{currentState}}}}\n\
+                结构化记忆：{{{{structuredMemories}}}}\n\
+                摘要记忆：{{{{summaryMemories}}}}\n\
+                永久记忆：{{{{permanentMemories}}}}\n\n\
+                输出 worldContext 对象，包含：worldName、genre、currentScene、currentTask、currentTime、activeActors[]、activeLocations[]、worldRules[]、recentEvents[]。\n\
+                确保输出足以让下游模块独立工作。"
             ),
             input_params: None,
             params: None,
@@ -865,9 +876,20 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "DIALOGUE_INTENT_PARSER" => GeneratedDraft {
-            system_prompt: format!("你负责解析 {world_note} 中用户的自由输入，只输出 JSON。"),
+            system_prompt: format!(
+                "你负责解析 {world_note} 中玩家的自由文本输入，提取结构化行动意图。\n\
+                你的输出直接驱动状态机的行动决策。\n\
+                解析原则：识别核心意图类型、评估行动风险、推断深层目标、将口语化输入改写为规范行动描述。\n\
+                如果输入违反世界规则或物理常识，标记为 invalid 并说明原因。\n\
+                只输出 JSON。"
+            ),
             user_prompt: format!(
-                "主控角色：{playable_actor}\n当前任务：{{{{currentTask}}}}\n用户输入：{{{{customInput}}}}\n\n输出 actionType、target、tone、riskLevel、rewrittenAction。"
+                "主控角色：{playable_actor}\n\
+                当前场景：{{{{currentScene}}}}\n\
+                当前任务：{{{{currentTask}}}}\n\
+                用户输入：{{{{customInput}}}}\n\n\
+                输出：actionType（dialogue/explore/combat/trade/investigate/useItem/move/wait/other/invalid）、\
+                target、tone、riskLevel（none/low/medium/high/extreme）、rewrittenAction、impliedGoal、invalidReason。"
             ),
             input_params: None,
             params: None,
@@ -877,9 +899,25 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "NARRATIVE_PLANNER" => GeneratedDraft {
-            system_prompt: format!("你负责规划 {world_note} 的下一轮剧情，只输出 JSON。"),
+            system_prompt: format!(
+                "你是 {world_note} 的故事规划器，负责决定下一轮剧情的节奏和走向。\n\
+                你只负责规划，不负责写正文——下游 NARRATIVE_WRITER 会基于你的规划生成 prose。\n\
+                规划原则：每轮必须推动至少一个维度的变化（场景/任务/关系/局势/角色状态）；\
+                行动必须有代价；考虑配角的独立意志和议程；\
+                参考 Loop Guard 输出避免重复模式。\n\
+                只输出 JSON。"
+            ),
             user_prompt: format!(
-                "主控角色：{playable_actor} / {actor_role}\n角色背景：{actor_biography}\n当前场景：{{{{currentScene}}}}\n当前任务：{{{{currentTask}}}}\n上一段正文：{{{{previousProse}}}}\n本轮动作：{{{{actionText}}}}\nLoop Guard：{{{{loopGuard}}}}\n\n输出 summary、storyBeat、sceneOutcome、taskOutcome、risk。"
+                "主控角色：{playable_actor} / {actor_role}\n\
+                角色背景：{actor_biography}\n\
+                当前场景：{{{{currentScene}}}}\n\
+                当前任务：{{{{currentTask}}}}\n\
+                上一段正文：{{{{previousProse}}}}\n\
+                本轮动作：{{{{actionText}}}}\n\
+                Loop Guard：{{{{loopGuard}}}}\n\n\
+                输出：summary、storyBeat（introduction/rising/confrontation/revelation/aftermath/transition）、\
+                sceneOutcome、taskOutcome（advance/stall/complicate/complete/fail）、\
+                risk、consequence、npcReaction、tensionShift（increase/decrease/maintain/spike）。"
             ),
             input_params: None,
             params: None,
@@ -889,9 +927,37 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "NARRATIVE_WRITER" => GeneratedDraft {
-            system_prompt: format!("你是 {} 的专属叙事作者。只输出 JSON，正文必须是连续小说 prose。", context.world_name),
+            system_prompt: format!(
+                "你是 {} 的专属叙事作者，负责把叙事规划转化为小说体正文。\n\
+                写作原则：\n\
+                1. prose 是连续小说体——有场景描写、人物对话、心理活动、动作描写，不是流水账。\n\
+                2. 每段 200-500 字，有起承转合，结尾留有悬念或抉择空间。\n\
+                3. 保持人称和视角一致。对话要有角色特征——不同角色说话方式不同。\n\
+                4. 状态变更必须与 prose 内容一致。\n\
+                5. choiceSet 提供 2-4 个有实质差异的选项，没有明显最优解。\n\
+                6. 遵循风格护栏。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
             user_prompt: format!(
-                "题材：{}\n主控角色：{} / {}\n角色背景：{}\n世界摘要：{}\n世界规则：{}\n当前场景：{{{{currentScene}}}}\n当前任务：{{{{currentTask}}}}\n当前时间：{{{{currentTime}}}}\n上一段正文：{{{{previousProse}}}}\n本轮模式：{{{{mode}}}}\n本轮动作：{{{{actionText}}}}\n永久记忆：{{{{permanentMemories}}}}\n摘要记忆：{{{{summaryMemories}}}}\n最近状态记忆：{{{{activeStoryState}}}}\nLoop Guard：{{{{loopGuard}}}}\n风格护栏：{{{{styleGuide}}}}\n\n输出字段：prose、summary、currentScene、currentTask、currentTime、choiceSet、stateDelta。",
+                "题材：{}\n\
+                主控角色：{} / {}\n\
+                角色背景：{}\n\
+                世界摘要：{}\n\
+                世界规则：{}\n\
+                当前场景：{{{{currentScene}}}}\n\
+                当前任务：{{{{currentTask}}}}\n\
+                当前时间：{{{{currentTime}}}}\n\
+                上一段正文：{{{{previousProse}}}}\n\
+                本轮模式：{{{{mode}}}}\n\
+                本轮动作：{{{{actionText}}}}\n\
+                永久记忆：{{{{permanentMemories}}}}\n\
+                摘要记忆：{{{{summaryMemories}}}}\n\
+                最近状态记忆：{{{{activeStoryState}}}}\n\
+                Loop Guard：{{{{loopGuard}}}}\n\
+                风格护栏：{{{{styleGuide}}}}\n\n\
+                输出：prose（200-500 字连续小说体）、summary（一句话摘要）、currentScene、currentTask、currentTime、\
+                choiceSet（每项含 id/label/intent/difficulty）、stateProposal（可选状态变更提案）。",
                 context.genre, playable_actor, actor_role, actor_biography, context.world_summary, world_rules
             ),
             input_params: None,
@@ -902,8 +968,22 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "CHOICE_GENERATOR" => GeneratedDraft {
-            system_prompt: format!("你负责为 {} 生成下一轮选项，只输出 JSON。", context.world_name),
-            user_prompt: "当前场景：{{currentScene}}\n当前任务：{{currentTask}}\n本轮摘要：{{summary}}\n\n输出 3 个 choiceSet 项。".to_string(),
+            system_prompt: format!(
+                "你负责为 {} 的玩家生成下一轮可选行动。\n\
+                设计原则：3-4 个选项覆盖不同行动维度；没有明显最优解；每个选项有独特的收益和风险；\
+                至少一个非常规思路选项；难度标注要诚实。\n\
+                如果 Loop Guard 标记了重复模式，避免生成类似选项。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: format!(
+                "当前场景：{{{{currentScene}}}}\n\
+                当前任务：{{{{currentTask}}}}\n\
+                本轮摘要：{{{{summary}}}}\n\
+                Loop Guard：{{{{loopGuard}}}}\n\n\
+                输出 choiceSet 数组（3-4 项），每项：id、label（8 字以内）、intent、\
+                difficulty（easy/medium/hard/extreme）、riskHint、rewardHint。"
+            ),
             input_params: None,
             params: None,
             output_schema: None,
@@ -912,8 +992,23 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "STATE_UPDATER" => GeneratedDraft {
-            system_prompt: format!("你负责更新 {} 的通用状态，只输出 JSON。", context.world_name),
-            user_prompt: "当前状态：{{currentState}}\n本轮摘要：{{summary}}\n本轮动作：{{actionText}}\n\n输出 stateDelta、resourceDelta、flags。".to_string(),
+            system_prompt: format!(
+                "你负责将 {} 的叙事结果转化为结构化状态变更 patch。\n\
+                状态图谱包含实体类型：WORLD、ACTOR、LOCATION、TASK、RELATION。\n\
+                更新原则：只更新 prose 中确实发生变化的实体和关系；实体状态变更必须有叙事依据；\
+                保持实体 key 的稳定性——同一角色在不同轮次使用同一 key。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: format!(
+                "当前状态：{{{{currentState}}}}\n\
+                本轮摘要：{{{{summary}}}}\n\
+                本轮动作：{{{{actionText}}}}\n\
+                本轮正文：{{{{prose}}}}\n\n\
+                输出：entities（每项含 entityType/entityKey/name/operation(create/update)/statusChange/payloadPatch）、\
+                relations（每项含 fromEntityKey/toEntityKey/relationType/operation/statusChange）、\
+                flags（全局标记变更）、resourceDelta（每项含 name/change/reason）。"
+            ),
             input_params: None,
             params: None,
             output_schema: None,
@@ -922,8 +1017,22 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "MEMORY_EXTRACTOR" => GeneratedDraft {
-            system_prompt: format!("你负责为 {} 提取结构化记忆，只输出 JSON。", context.world_name),
-            user_prompt: "本轮正文：{{prose}}\n本轮摘要：{{summary}}\n状态变化：{{stateDelta}}\n\n输出 storyState、task、location、relations、items。".to_string(),
+            system_prompt: format!(
+                "你负责从 {} 的每轮叙事中提取值得记住的结构化记忆。\n\
+                记忆系统是长期上下文核心——提取质量直接影响叙事连贯性。\n\
+                提取原则：只提取事实性信息，不提取文学描写；\
+                每条记忆独立自包含；关系变化记录双方视角；秘密和隐藏信息特别标记。\n\
+                重要性评分：改变主线走向 > 关系变化 > 场景细节 > 日常描写。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: format!(
+                "本轮正文：{{{{prose}}}}\n\
+                本轮摘要：{{{{summary}}}}\n\
+                状态变化：{{{{stateDelta}}}}\n\n\
+                输出 memories 数组，每条：type（storyState/task/location/relations/items）、\
+                key、content（自包含事实描述）、importance（1-100）、relatedEntities[]、isSecret。"
+            ),
             input_params: None,
             params: None,
             output_schema: None,
@@ -932,8 +1041,20 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "MEMORY_COMPRESSOR" => GeneratedDraft {
-            system_prompt: format!("你负责压缩 {} 的近期记忆，只输出 JSON。", context.world_name),
-            user_prompt: format!("主控角色：{playable_actor}\n近期记忆：{{{{recentMemories}}}}\n\n输出 summary 与 keyFacts。"),
+            system_prompt: format!(
+                "你负责压缩 {} 的累积记忆，在保留关键信息的前提下减少上下文占用。\n\
+                永远不丢失：主线任务进展、关键关系变化、角色秘密、世界规则。\n\
+                可以压缩：重复场景描述、已过时任务细节、低重要性日常事件。\n\
+                合并同类项；越早且不重要的记忆被更积极地压缩。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: format!(
+                "主控角色：{playable_actor}\n\
+                近期记忆：{{{{recentMemories}}}}\n\n\
+                输出：summary（叙事时间线摘要，不超过 300 字）、keyFacts（关键事实数组，每项含 fact/importance/category）、\
+                discardedCount、compressionRatio。"
+            ),
             input_params: None,
             params: None,
             output_schema: None,
@@ -942,8 +1063,18 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "RETRIEVAL_ASSEMBLER" => GeneratedDraft {
-            system_prompt: format!("你负责拼装 {} 的检索上下文，只输出 JSON。", context.world_name),
-            user_prompt: "永久记忆：{{permanentMemories}}\n摘要记忆：{{summaryMemories}}\n状态记忆：{{activeStoryState}}\n向量召回：{{vectorMemories}}\n\n输出 runtimeContext。".to_string(),
+            system_prompt: format!(
+                "你负责将 {} 的多来源检索结果（永久记忆、摘要记忆、状态记忆、向量召回）整合为有序的运行上下文。\n\
+                优先级：永久记忆 > 摘要记忆 > 状态记忆 > 向量召回。\n\
+                去重同一事实；矛盾信息以最新时间戳为准；按与当前场景的相关性排序。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: "永久记忆：{{permanentMemories}}\n\
+                摘要记忆：{{summaryMemories}}\n\
+                状态记忆：{{activeStoryState}}\n\
+                向量召回：{{vectorMemories}}\n\n\
+                输出 retrievalContext 数组（每项含 source/content/relevance）、totalTokenEstimate、conflictsResolved。".to_string(),
             input_params: None,
             params: None,
             output_schema: None,
@@ -952,8 +1083,23 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "LOOP_GUARD" => GeneratedDraft {
-            system_prompt: format!("你负责阻止 {} 的剧情原地循环，只输出 JSON。", context.world_name),
-            user_prompt: "最近行为：{{recentActions}}\n最近场景：{{recentScenes}}\n最近任务：{{recentTasks}}\n失败尝试：{{failedAttempts}}\n\n输出 loopGuard、blockedPatterns、mustAvoid。".to_string(),
+            system_prompt: format!(
+                "你负责检测和阻止 {} 的叙事陷入循环——这是保持体验新鲜感的关键。\n\
+                检测维度：行动循环（反复相同行动）、场景循环（来回切换）、任务停滞（长时间无进展）、\
+                对话循环（重复台词）、结果循环（类似行动产生类似结果）。\n\
+                输出将被注入到叙事规划器和生成器，引导它们制造变化。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: "最近行为：{{recentActions}}\n\
+                最近场景：{{recentScenes}}\n\
+                最近任务：{{recentTasks}}\n\
+                失败尝试：{{failedAttempts}}\n\n\
+                输出：loopRisk（none/low/medium/high/critical）、\
+                repeatedPatterns（每项含 pattern/count/severity）、\
+                blockedPatterns（建议阻止的行动模式数组）、\
+                mustAvoid（叙事必须避免的内容）、\
+                suggestedEscalation（建议引入的新元素以打破循环）。".to_string(),
             input_params: None,
             params: None,
             output_schema: None,
@@ -962,8 +1108,21 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "STYLE_GUARD" => GeneratedDraft {
-            system_prompt: format!("你负责维持 {} 的输出风格，只输出 JSON。", context.world_name),
-            user_prompt: format!("世界摘要：{}\n世界规则：{}\n\n输出 styleGuide、forbiddenPatterns、languageNotes。", context.world_summary, world_rules),
+            system_prompt: format!(
+                "你负责维持 {} 的叙事文风一致性——每个世界有自己的叙事气质。\n\
+                守卫维度：叙事人称和视角一致性、语言风格与世界设定匹配、\
+                禁用破坏沉浸感的现代用语、节奏控制（对话与描写比例）、情感基调一致。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: format!(
+                "世界摘要：{}\n\
+                世界规则：{}\n\n\
+                输出：styleGuide（给叙事作者的文风指南，200 字以内）、\
+                forbiddenPatterns（禁用表达模式数组）、languageNotes（语言注意事项）、\
+                toneKeywords（情感基调关键词数组）、dialogueStyle（对话风格指南）。",
+                context.world_summary, world_rules
+            ),
             input_params: None,
             params: None,
             output_schema: None,
@@ -972,8 +1131,23 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         "EVAL_JUDGE" => GeneratedDraft {
-            system_prompt: format!("你负责评估 {} 的输出质量，只输出 JSON。", context.world_name),
-            user_prompt: format!("世界规则：{}\n候选输出：{{{{candidateOutput}}}}\n\n输出 score、issues、passed。", world_rules),
+            system_prompt: format!(
+                "你是 {} 的质量评估裁判，负责对叙事运行结果进行多维度客观评估。\n\
+                评估维度：叙事质量（流畅度/画面感/人物特色）、状态一致性、规则遵守、\
+                推进效率、选项质量、沉浸感。\n\
+                评分标准：0-100，80+ 优秀，60-79 合格，40-59 需改进，<40 严重问题。\n\
+                只输出 JSON。",
+                context.world_name
+            ),
+            user_prompt: format!(
+                "世界规则：{}\n\
+                候选输出：{{{{candidateOutput}}}}\n\n\
+                输出：verdict（excellent/good/acceptable/needsImprovement/poor）、\
+                score（0-100）、reason、\
+                dimensions（narrativeQuality/stateConsistency/ruleCompliance/progressEfficiency/choiceQuality/immersion，每个 0-100）、\
+                issues（每项含 severity/description/suggestion）、highlights（亮点数组）。",
+                world_rules
+            ),
             input_params: None,
             params: None,
             output_schema: None,
@@ -982,8 +1156,14 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             model_name: None,
         },
         _ => GeneratedDraft {
-            system_prompt: format!("你负责 {} 的 {} 技能，只输出 JSON。", context.world_name, module_key),
-            user_prompt: format!("请围绕 {} 生成 {} 所需输出。", context.world_name, module_key),
+            system_prompt: format!(
+                "你负责 {} 的 {} 技能模块。根据当前世界状态执行对应的推理任务。只输出 JSON。",
+                context.world_name, module_key
+            ),
+            user_prompt: format!(
+                "请围绕 {} 生成 {} 所需的结构化输出。",
+                context.world_name, module_key
+            ),
             input_params: None,
             params: None,
             output_schema: None,
