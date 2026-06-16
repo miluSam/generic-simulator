@@ -97,7 +97,6 @@ const navSections: Array<{
   icon: string;
   group: "main" | "config" | "system";
 }> = [
-  { key: "chat", label: "剧情", icon: "💬", group: "main" },
   { key: "projects", label: "世界", icon: "🌍", group: "main" },
   { key: "stateMachine", label: "状态", icon: "⚙️", group: "main" },
   { key: "branches", label: "分支", icon: "🌿", group: "main" },
@@ -271,7 +270,8 @@ const emptyEvalDraft: RunProjectEvalInput = {
 // ─── Root App ───
 
 export function App() {
-  const [activeSection, setActiveSection] = useState<SectionKey>("chat");
+  const [activeSection, setActiveSection] = useState<SectionKey>("projects");
+  const [activeWorldProjectId, setActiveWorldProjectId] = useState<number | null>(null);
   const [data, setData] = useState<AppData>(emptyData);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -425,6 +425,35 @@ export function App() {
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <NavGroup label="核心" items={mainGroup} active={activeSection} onSelect={setActiveSection} />
+          {/* 世界子菜单：已创建的世界显示为子项 */}
+          {data.worldbookVersions.length > 0 ? (
+            <div className="mb-5">
+              <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
+              <div className="space-y-0.5">
+                {data.worldbookVersions.map((wb) => {
+                  const isActive = activeSection === "worldPlay" && activeWorldProjectId === wb.projectId;
+                  return (
+                    <button
+                      key={wb.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveWorldProjectId(wb.projectId);
+                        setActiveSection("worldPlay");
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+                        isActive
+                          ? "bg-indigo-50 font-medium text-indigo-700"
+                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      }`}
+                    >
+                      <span className="text-base">📖</span>
+                      <span className="truncate">{wb.worldbookName}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
           <NavGroup label="配置" items={configGroup} active={activeSection} onSelect={setActiveSection} />
           <NavGroup label="系统" items={systemGroup} active={activeSection} onSelect={setActiveSection} />
         </nav>
@@ -455,7 +484,7 @@ export function App() {
             </div>
           ) : null}
 
-          {activeSection === "chat" ? (
+          {activeSection === "worldPlay" && activeWorldProjectId ? (
             <ChatPanel
               projects={data.projects}
               worldbookVersions={data.worldbookVersions}
@@ -463,6 +492,7 @@ export function App() {
               isLoading={isLoading}
               reloadDashboard={loadDashboard}
               onNavigate={setActiveSection}
+              activeProjectId={activeWorldProjectId}
             />
           ) : null}
           {activeSection === "projects" ? (
@@ -471,6 +501,10 @@ export function App() {
               worldbookVersions={data.worldbookVersions}
               reloadDashboard={loadDashboard}
               onNavigate={setActiveSection}
+              onEnterWorld={(projectId) => {
+                setActiveWorldProjectId(projectId);
+                setActiveSection("worldPlay");
+              }}
               worldChatMessages={worldChatMessages}
               setWorldChatMessages={setWorldChatMessages}
               worldChatDraft={worldChatDraft}
@@ -702,6 +736,7 @@ function ChatPanel({
   isLoading,
   reloadDashboard,
   onNavigate,
+  activeProjectId,
 }: {
   projects: ProjectSummary[];
   worldbookVersions: WorldbookVersionSummary[];
@@ -709,18 +744,24 @@ function ChatPanel({
   isLoading: boolean;
   reloadDashboard: () => Promise<void>;
   onNavigate: (section: SectionKey) => void;
+  activeProjectId: number;
 }) {
-  const [narrativeDraft, setNarrativeDraft] = useState<GenerateNarrativeTurnInput>(emptyNarrativeDraft);
+  const [narrativeDraft, setNarrativeDraft] = useState<GenerateNarrativeTurnInput>({
+    ...emptyNarrativeDraft,
+    projectId: activeProjectId,
+  });
   const [narrativeResult, setNarrativeResult] = useState<NarrativeTurnResult | null>(null);
   const [narrativeNodes, setNarrativeNodes] = useState<NarrativeNodeSummary[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (projects.length > 0 && narrativeDraft.projectId === 0) {
-      setNarrativeDraft((current) => ({ ...current, projectId: projects[0]?.id ?? 0 }));
+    if (activeProjectId && narrativeDraft.projectId !== activeProjectId) {
+      setNarrativeDraft((current) => ({ ...current, projectId: activeProjectId, branchId: null, selectedChoice: null, customInput: null }));
+      setNarrativeResult(null);
+      setNarrativeNodes([]);
     }
-  }, [narrativeDraft.projectId, projects]);
+  }, [activeProjectId, narrativeDraft.projectId]);
 
   useEffect(() => {
     async function loadNodes() {
@@ -790,7 +831,10 @@ function ChatPanel({
 
   return (
     <div>
-      <PageHeader title="剧情对话" description="在这里推进世界的叙事时间线。选择动作或自由输入来推动剧情发展。" />
+      <PageHeader
+        title={selectedWorldbook ? `${selectedWorldbook.worldbookName}` : "剧情对话"}
+        description="在这里推进世界的叙事时间线。选择动作或自由输入来推动剧情发展。"
+      />
 
       {!canEnterNarrative ? (
         <div className="mt-6 rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
@@ -816,23 +860,6 @@ function ChatPanel({
             <Card>
               <CardLabel>当前舞台</CardLabel>
               <div className="mt-3 space-y-3">
-                <FormSelect
-                  label="项目"
-                  value={narrativeDraft.projectId ? narrativeDraft.projectId.toString() : ""}
-                  options={projects.map((project) => ({
-                    value: project.id.toString(),
-                    label: `${project.name} / ${project.genre}`,
-                  }))}
-                  onChange={(value) =>
-                    setNarrativeDraft((current) => ({
-                      ...current,
-                      projectId: Number(value) || 0,
-                      branchId: null,
-                      selectedChoice: null,
-                      customInput: null,
-                    }))
-                  }
-                />
                 <FormSelect
                   label="分支"
                   value={narrativeDraft.branchId?.toString() ?? ""}
@@ -1026,6 +1053,7 @@ function ProjectsPanel({
   worldbookVersions,
   reloadDashboard,
   onNavigate,
+  onEnterWorld,
   worldChatMessages,
   setWorldChatMessages,
   worldChatDraft,
@@ -1039,6 +1067,7 @@ function ProjectsPanel({
   worldbookVersions: WorldbookVersionSummary[];
   reloadDashboard: () => Promise<void>;
   onNavigate: (section: SectionKey) => void;
+  onEnterWorld: (projectId: number) => void;
   worldChatMessages: WorldbuildingDialogueMessage[];
   setWorldChatMessages: Dispatch<SetStateAction<WorldbuildingDialogueMessage[]>>;
   worldChatDraft: string | null;
@@ -1231,7 +1260,7 @@ function ProjectsPanel({
         },
       ]);
 
-      setTimeout(() => onNavigate("chat"), 1500);
+      setTimeout(() => onEnterWorld(worldChatProjectId), 1500);
     } catch (error) {
       const msg = formatError("创建世界失败", error);
       setMessage(msg);
