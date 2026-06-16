@@ -18,6 +18,7 @@ import type {
   GenerateNarrativeTurnInput,
   MemoryEntrySummary,
   StreamWorldbookGenerationInput,
+  StreamWorldbuildingDialogueTurnInput,
   MemoryCompressionInput,
   ModelSummary,
   NarrativeNodeSummary,
@@ -60,6 +61,8 @@ export const desktopApi = {
     desktopInvoke<string>("stream_worldbook_generation", { input }),
   generateWorldbuildingDialogueTurn: (input: GenerateWorldbuildingDialogueTurnInput) =>
     desktopInvoke<WorldbuildingDialogueTurn>("generate_worldbuilding_dialogue_turn", { input }),
+  streamWorldbuildingDialogueTurn: (input: StreamWorldbuildingDialogueTurnInput) =>
+    desktopInvoke<string>("stream_worldbuilding_dialogue_turn", { input }),
   listModels: () => desktopInvoke<ModelSummary[]>("list_models"),
   saveModel: (input: SaveModelInput) => desktopInvoke<ModelSummary>("save_model", { input }),
   toggleModel: (modelId: number) => desktopInvoke<void>("toggle_model", { modelId }),

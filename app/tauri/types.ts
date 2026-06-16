@@ -117,6 +117,15 @@ export type GenerateWorldbuildingDialogueTurnInput = {
   currentDraftJson: string | null;
 };
 
+export type StreamWorldbuildingDialogueTurnInput = {
+  projectId: number;
+  history: WorldbuildingDialogueMessage[];
+  userMessage: string;
+  currentDraftJson: string | null;
+  requestId: string;
+  progressEventName: string;
+};
+
 export type WorldbuildingDialogueTurn = {
   assistantReply: string;
   readyToCreate: boolean;
