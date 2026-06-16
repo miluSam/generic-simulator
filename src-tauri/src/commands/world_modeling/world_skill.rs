@@ -558,7 +558,7 @@ fn load_meta_skill_binding(
                     selected_model_id: row.get::<_, Option<i64>>(1)?,
                     model_name: model_name
                         .clone()
-                        .unwrap_or_else(|| "desktop-fallback".to_string()),
+                        .unwrap_or_else(|| "未绑定模型".to_string()),
                     system_prompt: row.get(6)?,
                     user_prompt: row.get(7)?,
                     params: params_text
@@ -580,16 +580,11 @@ fn load_meta_skill_binding(
         .optional()
         .map_err(|error| format!("读取平台元技能绑定失败：{error}"))?;
 
-    Ok(binding.unwrap_or_else(|| MetaSkillBinding {
-        meta_skill_key: meta_skill_key.to_string(),
-        meta_skill_version: None,
-        selected_model_id: None,
-        model_name: "desktop-fallback".to_string(),
-        system_prompt: None,
-        user_prompt: None,
-        params: None,
-        model: None,
-    }))
+    binding.ok_or_else(|| {
+        format!(
+            "未找到元技能 {meta_skill_key}。请确认技能已初始化。"
+        )
+    })
 }
 
 fn build_world_skill_draft(
@@ -598,20 +593,51 @@ fn build_world_skill_draft(
     module_key: &str,
     context: &WorldContext,
 ) -> Result<GeneratedDraft, String> {
-    let fallback = build_world_skill_fallback_draft(module_key, context);
-    let Some(model) = meta_binding.model.as_ref() else {
-        return Ok(fallback);
-    };
+    let model = meta_binding.model.as_ref().ok_or_else(|| {
+        format!(
+            "世界技能模块 {} 对应的元技能（{}）未绑定模型。请先在「技能」页面为该元技能选择一个模型。",
+            module_key,
+            meta_binding.meta_skill_key
+        )
+    })?;
+
+    let reference_draft = build_reference_draft(module_key, context);
 
     let system_prompt = format!(
-        "{meta_prompt}\n\n你现在负责为叙事模拟器生成「世界技能模块草案」。\n\n## 任务\n根据世界观和模块职责，生成该模块在运行期使用的 systemPrompt 和 userPrompt。\n生成的 prompt 将直接注入到每轮叙事推理的 LLM 调用中——它们必须是可执行的指令，不是说明文档。\n\n## 输出格式\n只输出 JSON，结构为：\n{{\"systemPrompt\":\"string\",\"userPrompt\":\"string\",\"inputParams\":null,\"params\":null,\"outputSchema\":null}}\n\n## 质量要求\n1. systemPrompt 必须明确模块在这个世界的角色、职责边界和输出约束。\n2. userPrompt 必须包含 {{{{variable}}}} 模板变量占位符——运行期会用实际值替换。\n3. 输出的 prompt 要贴合当前世界的题材、tone 和规则，不要写通用模板。\n4. 参考 fallbackDraft 的结构，但用当前世界的具体事实（角色名、地点名、势力名）重写。\n5. systemPrompt 中应包含该模块需要遵守的世界规则子集。\n6. 如果不确定 inputParams、params、outputSchema，返回 null。",
+        "{meta_prompt}\n\n\
+你现在负责为叙事模拟器生成「世界技能模块草案」。\n\n\
+## 任务\n\
+根据世界观和模块职责，生成该模块在运行期使用的 systemPrompt 和 userPrompt。\n\
+生成的 prompt 将直接注入到每轮叙事推理的 LLM 调用中——它们必须是可执行的指令，不是说明文档。\n\n\
+## 输出格式\n\
+只输出 JSON，结构为：\n\
+{{\"systemPrompt\":\"string\",\"userPrompt\":\"string\",\"inputParams\":null,\"params\":null,\"outputSchema\":null}}\n\n\
+## 质量要求\n\
+1. systemPrompt 必须明确模块在这个世界的角色、职责边界和输出约束。\n\
+2. userPrompt 必须包含 {{{{variable}}}} 模板变量占位符——运行期会用实际值替换。\n\
+3. 输出的 prompt 要贴合当前世界的题材、tone 和规则，不要写通用模板。\n\
+4. 参考 referenceDraft 的结构，但用当前世界的具体事实（角色名、地点名、势力名）重写。\n\
+5. systemPrompt 中应包含该模块需要遵守的世界规则子集。\n\
+6. 如果不确定 inputParams、params、outputSchema，返回 null。",
         meta_prompt = meta_binding
             .system_prompt
             .as_deref()
             .unwrap_or("你是世界技能模块生成器。")
     );
     let user_prompt = format!(
-        "## 模块信息\n模块 Key：{module_key}\n模块职责参考：{duty}\n\n## 世界信息\n世界名称：{world_name}\n世界摘要：{world_summary}\n主控角色：{actor_name} / {actor_role}\n角色背景：{actor_bio}\n世界规则：{rules}\n\n## 参考草案（fallbackDraft）\n{fallback_json}\n\n请基于以上世界信息，输出该模块的最终 JSON 草案。\n要求 systemPrompt 和 userPrompt 贴合这个世界——直接使用世界中的角色名、地点名、势力名等具体信息。",
+        "## 模块信息\n\
+模块 Key：{module_key}\n\
+模块职责参考：{duty}\n\n\
+## 世界信息\n\
+世界名称：{world_name}\n\
+世界摘要：{world_summary}\n\
+主控角色：{actor_name} / {actor_role}\n\
+角色背景：{actor_bio}\n\
+世界规则：{rules}\n\n\
+## 参考草案（referenceDraft）\n\
+{reference_json}\n\n\
+请基于以上世界信息，输出该模块的最终 JSON 草案。\n\
+要求 systemPrompt 和 userPrompt 贴合这个世界——直接使用世界中的角色名、地点名、势力名等具体信息。",
         duty = meta_binding
             .user_prompt
             .as_deref()
@@ -622,17 +648,17 @@ fn build_world_skill_draft(
         actor_role = context.playable_actor_role.as_deref().unwrap_or("未知身份"),
         actor_bio = context.playable_actor_biography.as_deref().unwrap_or("暂无背景"),
         rules = serde_json::to_string(&context.world_rules).unwrap_or_else(|_| "[]".to_string()),
-        fallback_json = serde_json::to_string_pretty(&json!({
-            "systemPrompt": fallback.system_prompt,
-            "userPrompt": fallback.user_prompt,
-            "inputParams": fallback.input_params,
-            "params": fallback.params,
-            "outputSchema": fallback.output_schema,
+        reference_json = serde_json::to_string_pretty(&json!({
+            "systemPrompt": reference_draft.system_prompt,
+            "userPrompt": reference_draft.user_prompt,
+            "inputParams": reference_draft.input_params,
+            "params": reference_draft.params,
+            "outputSchema": reference_draft.output_schema,
         }))
         .unwrap_or_else(|_| "{}".to_string())
     );
 
-    let result = match tauri::async_runtime::block_on(call_openai_compatible_model(
+    let result = tauri::async_runtime::block_on(call_openai_compatible_model(
         model,
         vec![
             json!({"role": "system", "content": system_prompt}),
@@ -640,18 +666,15 @@ fn build_world_skill_draft(
         ],
         meta_binding.params.clone(),
         encryption_key_path,
-    )) {
-        Ok(result) => result,
-        Err(_) => return Ok(fallback),
-    };
-    let payload = match extract_json_payload(result.content.as_str()) {
-        Ok(payload) => payload,
-        Err(_) => return Ok(fallback),
-    };
+    ))
+    .map_err(|error| format!("世界技能模块 {module_key} 生成失败（模型调用错误）：{error}"))?;
+
+    let payload = extract_json_payload(result.content.as_str())
+        .map_err(|error| format!("世界技能模块 {module_key} 生成失败（JSON 解析错误）：{error}"))?;
 
     Ok(parse_generated_world_skill_draft(
         payload,
-        fallback,
+        reference_draft,
         meta_binding,
         Some(result),
     ))
@@ -659,7 +682,7 @@ fn build_world_skill_draft(
 
 fn parse_generated_world_skill_draft(
     payload: Value,
-    fallback: GeneratedDraft,
+    reference: GeneratedDraft,
     meta_binding: &MetaSkillBinding,
     model_result: Option<ModelCallResult>,
 ) -> GeneratedDraft {
@@ -687,17 +710,17 @@ fn parse_generated_world_skill_draft(
     };
 
     GeneratedDraft {
-        system_prompt: read_text("systemPrompt", fallback.system_prompt.as_str()),
-        user_prompt: read_text("userPrompt", fallback.user_prompt.as_str()),
-        input_params: read_optional_json_text("inputParams").or(fallback.input_params),
-        params: read_optional_json_text("params").or(fallback.params),
-        output_schema: read_optional_json_text("outputSchema").or(fallback.output_schema),
+        system_prompt: read_text("systemPrompt", reference.system_prompt.as_str()),
+        user_prompt: read_text("userPrompt", reference.user_prompt.as_str()),
+        input_params: read_optional_json_text("inputParams").or(reference.input_params),
+        params: read_optional_json_text("params").or(reference.params),
+        output_schema: read_optional_json_text("outputSchema").or(reference.output_schema),
         generated_by: "llm".to_string(),
         selected_model_id: meta_binding.selected_model_id,
         model_name: model_result
             .as_ref()
             .map(|_| meta_binding.model_name.clone())
-            .or(fallback.model_name),
+            .or(reference.model_name),
     }
 }
 
@@ -840,7 +863,7 @@ fn module_meta_key(module_key: &str) -> &'static str {
     }
 }
 
-fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) -> GeneratedDraft {
+fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedDraft {
     let world_note = format!("{}（{}）", context.world_name, context.genre);
     let playable_actor = context.playable_actor_name.as_str();
     let actor_role = context.playable_actor_role.as_deref().unwrap_or("未知身份");
@@ -871,7 +894,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -894,7 +917,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -922,7 +945,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -963,7 +986,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -987,7 +1010,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1012,7 +1035,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1036,7 +1059,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1058,7 +1081,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1078,7 +1101,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1103,7 +1126,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1126,7 +1149,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1151,7 +1174,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
@@ -1167,7 +1190,7 @@ fn build_world_skill_fallback_draft(module_key: &str, context: &WorldContext) ->
             input_params: None,
             params: None,
             output_schema: None,
-            generated_by: "desktop-fallback".to_string(),
+            generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
         },
