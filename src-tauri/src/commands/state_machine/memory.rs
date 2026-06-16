@@ -10,7 +10,10 @@ use crate::{
         AsyncTaskSummaryDto, CreatePermanentMemoryInput, MemoryCompressionInput,
         MemoryEntrySummaryDto, PromoteToPermanentMemoryInput,
     },
-    services::world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
+    services::world_runtime::{
+        execute_prepared_world_runtime_skill, load_default_chat_model,
+        prepare_world_runtime_skill, PreparedWorldRuntimeSkill,
+    },
 };
 
 #[tauri::command]
@@ -429,7 +432,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         .and_then(|id| load_actor_name(&connection, id).ok().flatten())
         .unwrap_or_else(|| "主控角色".to_string());
 
-    let runtime_result = if let Some(version_id) = worldbook_version_id {
+    let runtime_result = {
         let mut variables = std::collections::HashMap::new();
         variables.insert(
             "projectName".to_string(),
@@ -443,22 +446,24 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
             "recentMemories".to_string(),
             Value::Array(normalized.iter().cloned().map(Value::String).collect()),
         );
-        let prepared =
-            prepare_world_runtime_skill(&connection, version_id, "MEMORY_COMPRESSOR", &variables)?;
+        let prepared = if let Some(version_id) = worldbook_version_id {
+            prepare_world_runtime_skill(&connection, version_id, "MEMORY_COMPRESSOR", &variables)?
+        } else {
+            None
+        };
+        let prepared = prepared.or_else(|| {
+            build_default_compression_skill(
+                &connection,
+                project_name.as_str(),
+                actor_name.as_str(),
+                &normalized,
+            )
+            .ok()
+            .flatten()
+        });
         execute_prepared_world_runtime_skill(
             paths,
             prepared,
-            json!({
-              "summary": final_fallback_summary,
-              "keyFacts": key_facts,
-            }),
-            "memory.compression.desktop_fallback",
-        )
-        .await?
-    } else {
-        execute_prepared_world_runtime_skill(
-            paths,
-            None,
             json!({
               "summary": final_fallback_summary,
               "keyFacts": key_facts,
@@ -849,4 +854,45 @@ fn current_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or(0)
+}
+
+/// 当没有已发布的 MEMORY_COMPRESSOR 世界技能模块时，
+/// 使用默认对话模型 + 内置 prompt 构建临时 PreparedWorldRuntimeSkill，
+/// 保证记忆压缩走 LLM 调用而非本地确定性 fallback。
+fn build_default_compression_skill(
+    connection: &Connection,
+    project_name: &str,
+    actor_name: &str,
+    recent_memories: &[String],
+) -> Result<Option<PreparedWorldRuntimeSkill>, String> {
+    let model = load_default_chat_model(connection)?;
+    let Some(model) = model else {
+        return Ok(None);
+    };
+
+    let system_prompt = format!(
+        "你负责压缩「{project_name}」中 {actor_name} 的近期记忆。\n\
+         严格只输出 JSON，格式如下：\n\
+         {{\n\
+           \"summary\": \"压缩后的一段摘要文本（100-300字）\",\n\
+           \"keyFacts\": [\"关键事实1\", \"关键事实2\", ...]\n\
+         }}\n\
+         要求：保留关键人物、地点、任务进展、重要决策，删除冗余细节。"
+    );
+    let memories_text = recent_memories.join("\n---\n");
+    let user_prompt = format!("以下是需要压缩的近期记忆：\n\n{memories_text}\n\n请压缩为摘要，只输出 JSON。");
+
+    Ok(Some(PreparedWorldRuntimeSkill {
+        world_skill_pack_id: 0,
+        world_skill_module_key: "MEMORY_COMPRESSOR".to_string(),
+        world_skill_module_version_id: 0,
+        skill_key: "memory.compression.builtin_default".to_string(),
+        skill_version: 1,
+        rendered_system_prompt: system_prompt,
+        rendered_user_prompt: user_prompt,
+        params: None,
+        selected_model: Some(model),
+        generated_from_meta_skill_key: None,
+        generated_from_meta_skill_version: None,
+    }))
 }

@@ -28,7 +28,10 @@ use crate::{
             NarrativePatchValidationContext, RuntimeActionKind, RuntimeActionResolverContext,
             RuntimeResolvedAction,
         },
-        world_runtime::{execute_prepared_world_runtime_skill, prepare_world_runtime_skill},
+        world_runtime::{
+            execute_prepared_world_runtime_skill, load_default_chat_model,
+            prepare_world_runtime_skill, PreparedWorldRuntimeSkill,
+        },
     },
 };
 
@@ -245,7 +248,12 @@ fn generate_narrative_turn_inner(
             )
         })
         .transpose()?
-        .flatten();
+        .flatten()
+        .or_else(|| {
+            build_default_narrative_skill(&connection, &context, &narrative_variables)
+                .ok()
+                .flatten()
+        });
     let runtime_result = tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(
         &paths,
         prepared,
@@ -1904,4 +1912,103 @@ fn current_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or(0)
+}
+
+/// 当没有已发布的 NARRATIVE_WRITER 世界技能模块时，
+/// 使用默认对话模型 + 内置 prompt 模板构建一个临时 PreparedWorldRuntimeSkill，
+/// 保证剧情推进始终走 LLM 调用而非本地确定性 fallback。
+fn build_default_narrative_skill(
+    connection: &Connection,
+    context: &NarrativeContext,
+    variables: &HashMap<String, Value>,
+) -> Result<Option<PreparedWorldRuntimeSkill>, String> {
+    let model = load_default_chat_model(connection)?;
+    let Some(model) = model else {
+        return Ok(None);
+    };
+
+    let system_prompt = format!(
+        "你是「{}」世界中的叙事引擎。题材：{}。\n\
+         世界观：{}\n\
+         主控角色：{}（{}）\n\n\
+         你的任务是根据玩家的选择推进剧情，生成沉浸式第三人称小说文本。\n\
+         严格只输出 JSON，格式如下：\n\
+         {{\n\
+           \"prose\": \"至少 200 字的连续叙事\",\n\
+           \"summary\": \"一句话剧情摘要\",\n\
+           \"currentScene\": \"当前场景名\",\n\
+           \"currentTask\": \"当前任务名\",\n\
+           \"currentTime\": \"时间标签\"\n\
+         }}",
+        context.world_name,
+        context.genre,
+        context.world_summary,
+        context.playable_actor_name,
+        context.playable_actor_role.as_deref().unwrap_or("冒险者"),
+    );
+
+    let mut user_parts: Vec<String> = Vec::new();
+    if let Some(Value::String(scene)) = variables.get("currentScene") {
+        user_parts.push(format!("当前场景：{scene}"));
+    }
+    if let Some(Value::String(task)) = variables.get("currentTask") {
+        user_parts.push(format!("当前任务：{task}"));
+    }
+    if let Some(Value::String(time)) = variables.get("currentTime") {
+        user_parts.push(format!("当前时间：{time}"));
+    }
+    if let Some(Value::String(action)) = variables.get("actionText") {
+        user_parts.push(format!("玩家动作：{action}"));
+    }
+    if let Some(Value::String(prev)) = variables.get("previousProse") {
+        if !prev.is_empty() {
+            let truncated = if prev.len() > 600 { &prev[..600] } else { prev.as_str() };
+            user_parts.push(format!("上轮叙事：{truncated}"));
+        }
+    }
+    if let Some(Value::String(mode)) = variables.get("mode") {
+        user_parts.push(format!("推进模式：{mode}"));
+    }
+    if let Some(memories) = variables.get("permanentMemories") {
+        if let Some(arr) = memories.as_array() {
+            if !arr.is_empty() {
+                let text = arr.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("；");
+                if !text.is_empty() {
+                    user_parts.push(format!("永久记忆：{text}"));
+                }
+            }
+        }
+    }
+    if let Some(memories) = variables.get("summaryMemories") {
+        if let Some(arr) = memories.as_array() {
+            if !arr.is_empty() {
+                let text = arr.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("；");
+                if !text.is_empty() {
+                    user_parts.push(format!("历史记忆摘要：{text}"));
+                }
+            }
+        }
+    }
+    user_parts.push("请根据以上信息推进剧情，只输出 JSON。".to_string());
+    let user_prompt = user_parts.join("\n");
+
+    Ok(Some(PreparedWorldRuntimeSkill {
+        world_skill_pack_id: 0,
+        world_skill_module_key: "NARRATIVE_WRITER".to_string(),
+        world_skill_module_version_id: 0,
+        skill_key: "narrative.builtin_default".to_string(),
+        skill_version: 1,
+        rendered_system_prompt: system_prompt,
+        rendered_user_prompt: user_prompt,
+        params: None,
+        selected_model: Some(model),
+        generated_from_meta_skill_key: None,
+        generated_from_meta_skill_version: None,
+    }))
 }

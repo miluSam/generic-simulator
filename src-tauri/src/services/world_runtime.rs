@@ -229,7 +229,7 @@ pub fn prepare_world_runtime_skill(
     Ok(row)
 }
 
-fn load_default_chat_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
+pub fn load_default_chat_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
     connection
         .query_row(
             r#"
