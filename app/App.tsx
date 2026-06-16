@@ -7,7 +7,6 @@ import type {
   AsyncTaskSummary,
   BranchSummary,
   CreateBranchFromSnapshotInput,
-  CreateProjectInput,
   CreateSnapshotInput,
   CreateSkillTemplateInput,
   CreateSkillVersionInput,
@@ -179,13 +178,6 @@ const emptyData: AppData = {
 };
 
 // ─── Draft Defaults ───
-
-const emptyProjectDraft: CreateProjectInput = {
-  name: "",
-  genre: "",
-  description: null,
-  defaultMode: "MIXED",
-};
 
 const emptyModelDraft: SaveModelInput = {
   id: null,
@@ -425,35 +417,43 @@ export function App() {
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <NavGroup label="核心" items={mainGroup} active={activeSection} onSelect={setActiveSection} />
-          {/* 世界子菜单：已创建的世界显示为子项 */}
-          {data.worldbookVersions.length > 0 ? (
-            <div className="mb-5">
-              <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
-              <div className="space-y-0.5">
-                {data.worldbookVersions.map((wb) => {
-                  const isActive = activeSection === "worldPlay" && activeWorldProjectId === wb.projectId;
-                  return (
-                    <button
-                      key={wb.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveWorldProjectId(wb.projectId);
-                        setActiveSection("worldPlay");
-                      }}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
-                        isActive
-                          ? "bg-indigo-50 font-medium text-indigo-700"
-                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      }`}
-                    >
-                      <span className="text-base">📖</span>
-                      <span className="truncate">{wb.worldbookName}</span>
-                    </button>
-                  );
-                })}
+          {/* 世界子菜单：已创建的世界显示为子项（按 worldbookId 去重） */}
+          {(() => {
+            const seen = new Set<number>();
+            const uniqueWorlds = data.worldbookVersions.filter((wb) => {
+              if (seen.has(wb.worldbookId)) return false;
+              seen.add(wb.worldbookId);
+              return true;
+            });
+            return uniqueWorlds.length > 0 ? (
+              <div className="mb-5">
+                <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
+                <div className="space-y-0.5">
+                  {uniqueWorlds.map((wb) => {
+                    const isActive = activeSection === "worldPlay" && activeWorldProjectId === wb.projectId;
+                    return (
+                      <button
+                        key={wb.worldbookId}
+                        type="button"
+                        onClick={() => {
+                          setActiveWorldProjectId(wb.projectId);
+                          setActiveSection("worldPlay");
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+                          isActive
+                            ? "bg-indigo-50 font-medium text-indigo-700"
+                            : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                        }`}
+                      >
+                        <span className="text-base">📖</span>
+                        <span className="truncate">{wb.worldbookName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ) : null}
+            ) : null;
+          })()}
           <NavGroup label="配置" items={configGroup} active={activeSection} onSelect={setActiveSection} />
           <NavGroup label="系统" items={systemGroup} active={activeSection} onSelect={setActiveSection} />
         </nav>
@@ -498,9 +498,7 @@ export function App() {
           {activeSection === "projects" ? (
             <ProjectsPanel
               projects={data.projects}
-              worldbookVersions={data.worldbookVersions}
               reloadDashboard={loadDashboard}
-              onNavigate={setActiveSection}
               onEnterWorld={(projectId) => {
                 setActiveWorldProjectId(projectId);
                 setActiveSection("worldPlay");
@@ -1050,9 +1048,7 @@ function ChatPanel({
 
 function ProjectsPanel({
   projects,
-  worldbookVersions,
   reloadDashboard,
-  onNavigate,
   onEnterWorld,
   worldChatMessages,
   setWorldChatMessages,
@@ -1064,9 +1060,7 @@ function ProjectsPanel({
   setWorldChatProjectId,
 }: {
   projects: ProjectSummary[];
-  worldbookVersions: WorldbookVersionSummary[];
   reloadDashboard: () => Promise<void>;
-  onNavigate: (section: SectionKey) => void;
   onEnterWorld: (projectId: number) => void;
   worldChatMessages: WorldbuildingDialogueMessage[];
   setWorldChatMessages: Dispatch<SetStateAction<WorldbuildingDialogueMessage[]>>;
@@ -1077,27 +1071,17 @@ function ProjectsPanel({
   worldChatProjectId: number;
   setWorldChatProjectId: Dispatch<SetStateAction<number>>;
 }) {
-  const [projectDraft, setProjectDraft] = useState<CreateProjectInput>(emptyProjectDraft);
   const [chatInput, setChatInput] = useState("");
   const [streamingText, setStreamingText] = useState("");
   const [runtimeBootstrapStatus, setRuntimeBootstrapStatus] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [phase, setPhase] = useState<"pick-project" | "chat">(
-    projects.length > 0 ? "chat" : "pick-project",
-  );
   const chatEndRef = useRef<HTMLDivElement>(null);
   const rawStreamRef = useRef("");
-
-  const selectedProject = useMemo(
-    () => projects.find((project) => project.id === worldChatProjectId) ?? null,
-    [projects, worldChatProjectId],
-  );
 
   useEffect(() => {
     if (projects.length > 0 && worldChatProjectId === 0) {
       setWorldChatProjectId(projects[0]?.id ?? 0);
-      setPhase("chat");
     }
   }, [projects, worldChatProjectId, setWorldChatProjectId]);
 
@@ -1105,32 +1089,22 @@ function ProjectsPanel({
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [worldChatMessages, streamingText]);
 
-  async function handleCreateProject() {
-    if (!projectDraft.name.trim() || !projectDraft.genre.trim()) {
-      setMessage("请填写项目名称和题材。");
-      return;
-    }
-    setIsSubmitting(true);
-    setMessage(null);
-    try {
-      const created = await desktopApi.createProject(projectDraft);
-      setProjectDraft(emptyProjectDraft);
-      setWorldChatProjectId(created.id);
-      setWorldChatMessages([]);
-      setWorldChatDraft(null);
-      setWorldChatReady(false);
-      setPhase("chat");
-      await reloadDashboard();
-    } catch (error) {
-      setMessage(formatError("创建项目失败", error));
-    } finally {
-      setIsSubmitting(false);
-    }
+  async function ensureProject(): Promise<number> {
+    if (worldChatProjectId !== 0) return worldChatProjectId;
+    const created = await desktopApi.createProject({
+      name: `世界-${Date.now()}`,
+      genre: "自由",
+      description: null,
+      defaultMode: "MIXED",
+    });
+    setWorldChatProjectId(created.id);
+    await reloadDashboard();
+    return created.id;
   }
 
   async function handleSendChat() {
     const trimmed = chatInput.trim();
-    if (!trimmed || !worldChatProjectId) return;
+    if (!trimmed) return;
 
     setIsSubmitting(true);
     setMessage(null);
@@ -1147,6 +1121,8 @@ function ProjectsPanel({
     const eventName = `world-chat-progress-${requestId}`;
 
     try {
+      const projectId = await ensureProject();
+
       const unlisten = await listen<StreamProgress>(eventName, (event) => {
         const payload = event.payload;
         if (payload.stage === "chunk" && payload.chunk) {
@@ -1182,7 +1158,7 @@ function ProjectsPanel({
       });
 
       await desktopApi.streamWorldbuildingDialogueTurn({
-        projectId: worldChatProjectId,
+        projectId,
         history: worldChatMessages,
         userMessage: trimmed,
         currentDraftJson: worldChatDraft,
@@ -1221,8 +1197,9 @@ function ProjectsPanel({
     setIsSubmitting(true);
     setMessage(null);
     try {
+      const projectId = await ensureProject();
       const createdWorld = await desktopApi.createWorldbook({
-        projectId: worldChatProjectId,
+        projectId,
         mode: "TEMPLATE_JSON",
         templateJson: worldChatDraft,
         worldName: null,
@@ -1238,7 +1215,7 @@ function ProjectsPanel({
           .filter((m) => m.role === "user")
           .map((m) => m.content)
           .join("\n"),
-        genre: selectedProject?.genre ?? null,
+        genre: null,
         timeScale: null,
         geographyText: null,
         factionsText: null,
@@ -1260,7 +1237,7 @@ function ProjectsPanel({
         },
       ]);
 
-      setTimeout(() => onEnterWorld(worldChatProjectId), 1500);
+      setTimeout(() => onEnterWorld(projectId), 1500);
     } catch (error) {
       const msg = formatError("创建世界失败", error);
       setMessage(msg);
@@ -1277,75 +1254,8 @@ function ProjectsPanel({
     ? worldChatMessages
     : [{ role: "assistant", content: "你好！告诉我你想构建什么样的世界——题材、氛围、主角、冲突，随便聊。我会一步步帮你把世界搭起来，准备好了就可以直接开始游玩。" }];
 
-  if (phase === "pick-project") {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <div className="w-full max-w-md">
-          <Card>
-            <div className="text-center">
-              <div className="text-lg font-semibold text-slate-900">开始构建你的世界</div>
-              <p className="mt-2 text-sm text-slate-500">先创建一个项目容器，然后通过对话生成世界。</p>
-            </div>
-            {message ? <div className="mt-4"><Notice text={message} /></div> : null}
-            <div className="mt-6 space-y-4">
-              <FormInput
-                label="项目名称"
-                value={projectDraft.name}
-                onChange={(value) => setProjectDraft((current) => ({ ...current, name: value }))}
-              />
-              <FormInput
-                label="题材"
-                value={projectDraft.genre}
-                onChange={(value) => setProjectDraft((current) => ({ ...current, genre: value }))}
-              />
-              <PrimaryButton disabled={isSubmitting} onClick={() => void handleCreateProject()}>
-                {isSubmitting ? "创建中..." : "创建项目并开始对话"}
-              </PrimaryButton>
-            </div>
-            {projects.length > 0 ? (
-              <div className="mt-6 border-t border-slate-100 pt-4">
-                <p className="text-xs text-slate-400">或选择已有项目：</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {projects.map((project) => (
-                    <button
-                      key={project.id}
-                      type="button"
-                      className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
-                      onClick={() => { setWorldChatProjectId(project.id); setPhase("chat"); }}
-                    >
-                      {project.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </Card>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="flex h-full flex-col">
-
-      {/* 顶部栏 */}
-      <div className="flex items-center gap-3 border-b border-slate-100 px-4 py-3">
-        <div className="flex-1">
-          <span className="text-sm font-medium text-slate-900">
-            {selectedProject?.name ?? "世界构建"}
-          </span>
-          <span className="ml-2 text-xs text-slate-400">
-            {selectedProject?.genre ?? ""}
-          </span>
-        </div>
-        <button
-          type="button"
-          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-50"
-          onClick={() => setPhase("pick-project")}
-        >
-          切换项目
-        </button>
-      </div>
 
       {message ? <div className="px-4 pt-3"><Notice text={message} /></div> : null}
 
