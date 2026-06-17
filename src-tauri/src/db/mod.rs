@@ -423,7 +423,17 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
     seed_main_branches(&connection)?;
     seed_builtin_skills(&connection)?;
 
+    log::info!("数据库初始化完成：{}", database_path.display());
     Ok(())
+}
+
+/// 仅用于调试：临时删除旧数据库并重建（如果迁移失败可在桌面设置中调用）
+pub fn reset_database(database_path: &Path) -> Result<(), String> {
+    if database_path.exists() {
+        fs::remove_file(database_path)
+            .map_err(|error| format!("删除旧数据库失败：{error}"))?;
+    }
+    bootstrap_database(database_path)
 }
 
 fn ensure_column(

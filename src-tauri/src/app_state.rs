@@ -77,8 +77,10 @@ impl AppState {
             .map_err(|error| format!("复制遗留数据库失败：{error}"))?;
         }
 
-        ensure_bundled_vector_model(app, &settings.vector_model_key, &vector_model_dir)?;
-        db::bootstrap_database(&database_path)?;
+        ensure_bundled_vector_model(app, &settings.vector_model_key, &vector_model_dir)
+            .map_err(|e| { crate::write_crash_log(&format!("向量模型初始化失败：{e}")); e })?;
+        db::bootstrap_database(&database_path)
+            .map_err(|e| { crate::write_crash_log(&format!("数据库初始化失败：{e}")); e })?;
 
         Ok(Self {
             app: app.clone(),

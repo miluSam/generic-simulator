@@ -73,5 +73,32 @@ pub fn run() {
             commands::state_machine::schema::get_world_state_schema_by_version,
         ])
         .run(tauri::generate_context!())
-        .expect("运行 Tauri 桌面应用失败");
+        .unwrap_or_else(|error| {
+            let msg = format!("运行 Tauri 桌面应用失败：{error}");
+            eprintln!("{msg}");
+            write_crash_log(&msg);
+        });
+}
+
+pub fn write_crash_log(msg: &str) {
+    let crash_path = std::env::var("APPDATA")
+        .or_else(|_| std::env::var("HOME"))
+        .map(|base| {
+            std::path::PathBuf::from(base)
+                .join("com.generic.simulator.desktop")
+                .join("crash.log")
+        });
+    if let Ok(path) = crash_path {
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let entry = format!("[{timestamp}] {msg}\n");
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()));
+    }
 }
