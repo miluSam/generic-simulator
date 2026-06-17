@@ -278,7 +278,7 @@ fn evaluate_case(
         "worldbook_exists" => {
             let count = connection
                 .query_row(
-                    r#"SELECT COUNT(*) FROM Worldbook WHERE worldbookId = ?1"#,
+                    r#"SELECT COUNT(*) FROM Worldbook WHERE id = ?1"#,
                     [worldbook_id],
                     |row| row.get::<_, i64>(0),
                 )
