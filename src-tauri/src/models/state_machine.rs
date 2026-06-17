@@ -127,6 +127,8 @@ pub struct WorldStateSchemaInput {
     pub worldbook_version_id: i64,
     pub entity_types: Vec<EntityTypeDefinition>,
     pub relation_types: Vec<RelationTypeDefinition>,
+    #[serde(default)]
+    pub transition_rules: TransitionRules,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,5 +158,163 @@ pub struct WorldStateSchemaDto {
     pub worldbook_version_id: i64,
     pub entity_types: Vec<EntityTypeDefinition>,
     pub relation_types: Vec<RelationTypeDefinition>,
+    pub transition_rules: TransitionRules,
     pub created_at: Option<String>,
+}
+
+// ─── 动态状态机：属性体系 ───
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayloadSchema {
+    #[serde(default)]
+    pub attributes: Vec<PayloadSchemaAttribute>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub inventory_enabled: bool,
+    #[serde(default)]
+    pub inventory_slots: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayloadSchemaAttribute {
+    pub key: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub attr_type: PayloadAttributeType,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub default: Option<serde_json::Value>,
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PayloadAttributeType {
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "boolean")]
+    Boolean,
+}
+
+// ─── 动态状态机：动作模板体系 ───
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionRules {
+    #[serde(default)]
+    pub action_templates: Vec<ActionTemplate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionTemplate {
+    pub id: String,
+    pub name: String,
+    pub intent: String,
+    pub kind: ActionTemplateKind,
+    #[serde(default)]
+    pub preconditions: Vec<Precondition>,
+    pub label_template: String,
+    #[serde(default = "default_difficulty")]
+    pub difficulty: String,
+    #[serde(default)]
+    pub effects: Vec<ActionEffect>,
+    #[serde(default)]
+    pub is_dialogue_action: bool,
+    pub target_entity_type: Option<String>,
+}
+
+fn default_difficulty() -> String {
+    "中".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ActionTemplateKind {
+    #[serde(rename = "SELF")]
+    ActionSelf,
+    #[serde(rename = "INTERACT")]
+    Interact,
+    #[serde(rename = "LOCATION")]
+    Location,
+    #[serde(rename = "ITEM")]
+    Item,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Precondition {
+    #[serde(rename = "type")]
+    pub condition_type: PreconditionType,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
+    #[serde(default)]
+    pub value: Option<serde_json::Number>,
+    #[serde(default)]
+    pub attribute: Option<String>,
+    #[serde(default)]
+    pub item_key: Option<String>,
+    #[serde(default)]
+    pub desc: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PreconditionType {
+    #[serde(rename = "PLAYER_FREE")]
+    PlayerFree,
+    #[serde(rename = "PLAYER_STATUS_IS")]
+    PlayerStatusIs,
+    #[serde(rename = "PLAYER_STATUS_NOT")]
+    PlayerStatusNot,
+    #[serde(rename = "PLAYER_RESOURCE_GTE")]
+    PlayerResourceGte,
+    #[serde(rename = "PLAYER_ATTRIBUTE_IS")]
+    PlayerAttributeIs,
+    #[serde(rename = "PLAYER_HAS_ITEM")]
+    PlayerHasItem,
+    #[serde(rename = "SAME_LOCATION")]
+    SameLocation,
+    #[serde(rename = "TARGET_VISIBLE")]
+    TargetVisible,
+    #[serde(rename = "TARGET_STATUS_IS")]
+    TargetStatusIs,
+    #[serde(rename = "TARGET_STATUS_NOT")]
+    TargetStatusNot,
+    #[serde(rename = "TARGET_HAS_TAG")]
+    TargetHasTag,
+    #[serde(rename = "LOCATION_REACHABLE")]
+    LocationReachable,
+    #[serde(rename = "LOCATION_STATUS_IS")]
+    LocationStatusIs,
+    #[serde(rename = "LOCATION_STATUS_NOT")]
+    LocationStatusNot,
+    #[serde(rename = "LOCATION_HAS_TAG")]
+    LocationHasTag,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionEffect {
+    #[serde(rename = "type")]
+    pub effect_type: ActionEffectType,
+    pub resource: Option<String>,
+    pub amount: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ActionEffectType {
+    #[serde(rename = "CONSUME_RESOURCE")]
+    ConsumeResource,
+    #[serde(rename = "RESTORE_RESOURCE")]
+    RestoreResource,
 }
