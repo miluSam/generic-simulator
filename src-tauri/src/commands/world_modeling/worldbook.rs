@@ -1459,7 +1459,7 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
         ("initialState.taskContext", "任务上下文"),
     ];
 
-    let mut missing: Vec<String> = checks
+    checks
         .iter()
         .filter_map(|(path, label)| {
             let value = value_at_path(world_draft, path)
@@ -1472,19 +1472,7 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
                 Some((*label).to_string())
             }
         })
-        .collect();
-
-    // actionTemplates 必须存在且非空
-    let has_action_templates = world_draft
-        .get("actionTemplates")
-        .and_then(Value::as_array)
-        .map(|arr| !arr.is_empty())
-        .unwrap_or(false);
-    if !has_action_templates {
-        missing.push("动作模板(actionTemplates)".to_string());
-    }
-
-    missing
+        .collect()
 }
 
 fn value_at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
