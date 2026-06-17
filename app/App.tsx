@@ -2693,6 +2693,18 @@ function RuntimePanel({
   asyncTasks: AsyncTaskSummary[];
   isLoading: boolean;
 }) {
+  const formatRuntimeStatus = (log: RuntimeLogSummary) => {
+    if (!log.errorType) {
+      return "正常";
+    }
+    if (!log.errorMessage) {
+      return log.errorType;
+    }
+    const message =
+      log.errorMessage.length > 36 ? `${log.errorMessage.slice(0, 36)}...` : log.errorMessage;
+    return `${log.errorType}：${message}`;
+  };
+
   return (
     <div>
       <PageHeader title="运行观测" description="查看 Token 消耗、LLM 调用日志和后台任务状态。" />
@@ -2748,7 +2760,7 @@ function RuntimePanel({
             `${log.skillKey ?? "?"} v${log.skillVersion ?? "?"}`,
             log.latencyMs ? `${log.latencyMs}ms` : "—",
             `${log.inputTokens ?? 0}/${log.outputTokens ?? 0}`,
-            log.errorType ? `${log.errorType}` : "正常",
+            formatRuntimeStatus(log),
           ])}
         />
 

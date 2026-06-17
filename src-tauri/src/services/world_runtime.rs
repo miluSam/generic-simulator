@@ -7,8 +7,8 @@ use crate::{
     app_state::AppPaths,
     llm::{
         apply_anthropic_cache_control, call_openai_compatible_model, detect_prefix_cache_protocol,
-        extract_json_payload, render_template, stream_openai_compatible_model, PrefixCacheProtocol,
-        ResolvedModelConfig,
+        estimate_token_count, extract_json_payload, render_template, stream_openai_compatible_model,
+        PrefixCacheProtocol, ResolvedModelConfig,
     },
 };
 
@@ -341,7 +341,17 @@ where
     .await
     {
         Ok(full_text) => match extract_json_payload(full_text.as_str()) {
-            Ok(data) => Ok(RuntimeExecutionResult {
+            Ok(data) => {
+                let input_tokens = estimate_token_count(
+                    format!(
+                        "{}\n\n{}",
+                        prepared.rendered_system_prompt, prepared.rendered_user_prompt
+                    )
+                    .as_str(),
+                );
+                let output_tokens = estimate_token_count(full_text.as_str());
+
+                Ok(RuntimeExecutionResult {
                 data,
                 raw_content: full_text,
                 rendered_system_prompt: prepared.rendered_system_prompt,
@@ -350,8 +360,8 @@ where
                 skill_version: prepared.skill_version,
                 model_name: model.name,
                 provider_name: model.provider,
-                input_tokens: None,
-                output_tokens: None,
+                input_tokens: Some(input_tokens),
+                output_tokens: Some(output_tokens),
                 latency_ms: started_at.elapsed().as_millis() as i64,
                 error_type: None,
                 error_message: None,
@@ -360,7 +370,8 @@ where
                 world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
                 generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
                 generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
-            }),
+                })
+            }
             Err(error) => Err(format!("世界技能流式返回无效 JSON：{error}")),
         },
         Err(error) => Err(format!("世界技能流式调用失败：{error}")),

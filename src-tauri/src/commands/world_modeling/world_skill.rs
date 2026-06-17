@@ -5,7 +5,8 @@ use tauri::State;
 use crate::{
     app_state::AppState,
     llm::{
-        call_openai_compatible_model, extract_json_payload, ModelCallResult, ResolvedModelConfig,
+        call_openai_compatible_model, estimate_token_count, extract_json_payload, ModelCallResult,
+        ResolvedModelConfig,
     },
     models::{
         CreateWorldSkillVersionInput, GenerateWorldSkillInput, WorldSkillModuleDetailDto,
@@ -35,6 +36,13 @@ struct GeneratedDraft {
     generated_by: String,
     selected_model_id: Option<i64>,
     model_name: Option<String>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+}
+
+struct AlternativeModelBinding {
+    selected_model_id: i64,
+    model: ResolvedModelConfig,
 }
 
 const WORLD_SKILL_MODULE_KEYS: [&str; 12] = [
@@ -269,7 +277,7 @@ pub fn generate_world_skill_module(
         skillKey, skillVersion, modelName, providerName, skill, response,
         inputTokens, outputTokens, cost, latencyMs, errorType, errorMessage, branchId, createdAt
       )
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?6, ?7, ?8, 'generic-simulator-desktop', ?9, ?10, NULL, NULL, NULL, 0, NULL, NULL, NULL, CURRENT_TIMESTAMP)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?6, ?7, ?8, 'generic-simulator-desktop', ?9, ?10, ?11, ?12, NULL, 0, NULL, NULL, NULL, CURRENT_TIMESTAMP)
       "#,
       params![
         context.worldbook_id,
@@ -282,6 +290,8 @@ pub fn generate_world_skill_module(
         draft.model_name.as_deref().unwrap_or(generated_meta.model_name.as_str()),
         format!("{}\n\n{}", draft.system_prompt, draft.user_prompt),
         serde_json::to_string_pretty(&version_json).map_err(|error| format!("格式化世界技能日志失败：{error}"))?,
+        draft.input_tokens,
+        draft.output_tokens,
       ],
     )
     .map_err(|error| format!("写入世界技能生成日志失败：{error}"))?;
@@ -598,15 +608,20 @@ fn build_world_skill_draft(
     meta_binding: &MetaSkillBinding,
     module_key: &str,
     context: &WorldContext,
-    alternative_model: Option<&ResolvedModelConfig>,
+    alternative_model: Option<&AlternativeModelBinding>,
 ) -> Result<GeneratedDraft, String> {
-    let model = meta_binding.model.as_ref().or(alternative_model).ok_or_else(|| {
+    let fallback_model = alternative_model.map(|binding| &binding.model);
+    let model = meta_binding.model.as_ref().or(fallback_model).ok_or_else(|| {
         format!(
             "世界技能模块 {} 对应的元技能（{}）未绑定模型，且无可用的回退模型。请先在「技能」页面为该元技能选择一个模型，或确保至少有一个活跃的模型配置。",
             module_key,
             meta_binding.meta_skill_key
         )
     })?;
+    let selected_model_id = meta_binding
+        .selected_model_id
+        .or_else(|| alternative_model.map(|binding| binding.selected_model_id));
+    let selected_model_name = model.name.clone();
 
     let reference_draft = build_reference_draft(module_key, context);
 
@@ -682,19 +697,32 @@ fn build_world_skill_draft(
     let payload = extract_json_payload(result.content.as_str())
         .map_err(|error| format!("世界技能模块 {module_key} 生成失败（JSON 解析错误）：{error}"))?;
 
+    let input_tokens = result
+        .prompt_tokens
+        .or_else(|| Some(estimate_token_count(format!("{system_prompt}\n\n{user_prompt}").as_str())));
+    let output_tokens = result
+        .completion_tokens
+        .or_else(|| Some(estimate_token_count(result.content.as_str())));
+
     Ok(parse_generated_world_skill_draft(
         payload,
         reference_draft,
-        meta_binding,
         Some(result),
+        selected_model_id,
+        Some(selected_model_name),
+        input_tokens,
+        output_tokens,
     ))
 }
 
 fn parse_generated_world_skill_draft(
     payload: Value,
     reference: GeneratedDraft,
-    meta_binding: &MetaSkillBinding,
     model_result: Option<ModelCallResult>,
+    selected_model_id: Option<i64>,
+    selected_model_name: Option<String>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
 ) -> GeneratedDraft {
     let read_text = |field: &str, default_value: &str| {
         payload
@@ -726,11 +754,13 @@ fn parse_generated_world_skill_draft(
         params: read_optional_json_text("params").or(reference.params),
         output_schema: read_optional_json_text("outputSchema").or(reference.output_schema),
         generated_by: "llm".to_string(),
-        selected_model_id: meta_binding.selected_model_id,
+        selected_model_id,
         model_name: model_result
             .as_ref()
-            .map(|_| meta_binding.model_name.clone())
+            .and(selected_model_name)
             .or(reference.model_name),
+        input_tokens,
+        output_tokens,
     }
 }
 
@@ -857,24 +887,30 @@ struct MetaSkillBinding {
 
 fn resolve_alternative_model(
     connection: &Connection,
-) -> Result<Option<ResolvedModelConfig>, String> {
+) -> Result<Option<AlternativeModelBinding>, String> {
     // 1. 优先使用 world_generation_dialogue 技能绑定的模型
     let model = connection
         .query_row(
             r#"
-            SELECT mc.name, mc.provider, mc.apiUrl, mc.apiKey
+            SELECT mc.id, mc.name, mc.provider, mc.apiUrl, mc.apiKey
             FROM SkillTemplate st
             JOIN ModelConfig mc ON mc.id = st.selectedModelId
             WHERE st.key = 'world_generation_dialogue'
+              AND mc.isActive = 1
+              AND mc.modelType = 'CHAT'
+              AND TRIM(COALESCE(mc.apiUrl, '')) <> ''
             LIMIT 1
             "#,
             [],
             |row| {
-                Ok(ResolvedModelConfig {
-                    name: row.get(0)?,
-                    provider: row.get(1)?,
-                    api_url: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    api_key: row.get(3)?,
+                Ok(AlternativeModelBinding {
+                    selected_model_id: row.get(0)?,
+                    model: ResolvedModelConfig {
+                        name: row.get(1)?,
+                        provider: row.get(2)?,
+                        api_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        api_key: row.get(4)?,
+                    },
                 })
             },
         )
@@ -889,19 +925,24 @@ fn resolve_alternative_model(
     connection
         .query_row(
             r#"
-            SELECT name, provider, apiUrl, apiKey
+            SELECT id, name, provider, apiUrl, apiKey
             FROM ModelConfig
             WHERE isActive = 1
+              AND modelType = 'CHAT'
+              AND TRIM(COALESCE(apiUrl, '')) <> ''
             ORDER BY updatedAt DESC
             LIMIT 1
             "#,
             [],
             |row| {
-                Ok(ResolvedModelConfig {
-                    name: row.get(0)?,
-                    provider: row.get(1)?,
-                    api_url: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    api_key: row.get(3)?,
+                Ok(AlternativeModelBinding {
+                    selected_model_id: row.get(0)?,
+                    model: ResolvedModelConfig {
+                        name: row.get(1)?,
+                        provider: row.get(2)?,
+                        api_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        api_key: row.get(4)?,
+                    },
                 })
             },
         )
@@ -961,6 +1002,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "DIALOGUE_INTENT_PARSER" => GeneratedDraft {
             system_prompt: format!(
@@ -984,6 +1027,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "NARRATIVE_PLANNER" => GeneratedDraft {
             system_prompt: format!(
@@ -1012,6 +1057,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "NARRATIVE_WRITER" => GeneratedDraft {
             system_prompt: format!(
@@ -1055,6 +1102,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "CHOICE_GENERATOR" => GeneratedDraft {
             system_prompt: format!(
@@ -1079,6 +1128,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "STATE_UPDATER" => GeneratedDraft {
             system_prompt: format!(
@@ -1104,6 +1155,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "MEMORY_EXTRACTOR" => GeneratedDraft {
             system_prompt: format!(
@@ -1128,6 +1181,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "MEMORY_COMPRESSOR" => GeneratedDraft {
             system_prompt: format!(
@@ -1150,6 +1205,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "RETRIEVAL_ASSEMBLER" => GeneratedDraft {
             system_prompt: format!(
@@ -1170,6 +1227,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "LOOP_GUARD" => GeneratedDraft {
             system_prompt: format!(
@@ -1195,6 +1254,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "STYLE_GUARD" => GeneratedDraft {
             system_prompt: format!(
@@ -1218,6 +1279,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         "EVAL_JUDGE" => GeneratedDraft {
             system_prompt: format!(
@@ -1243,6 +1306,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
         _ => GeneratedDraft {
             system_prompt: format!(
@@ -1259,6 +1324,8 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
             generated_by: "reference-template".to_string(),
             selected_model_id: None,
             model_name: None,
+            input_tokens: None,
+            output_tokens: None,
         },
     };
     draft

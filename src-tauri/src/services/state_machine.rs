@@ -266,9 +266,10 @@ pub fn ensure_selected_action_allowed(
     actions: &[RuntimeResolvedAction],
 ) -> Result<Option<RuntimeResolvedAction>, String> {
     let normalized_mode = mode.trim().to_uppercase();
-    if normalized_mode == "DIALOGUE" {
+    let custom_text = custom_input.map(str::trim).unwrap_or_default();
+    if !custom_text.is_empty() || normalized_mode == "DIALOGUE" {
         let dialogue_allowed = actions.iter().find(|action| action.is_dialogue_action);
-        if custom_input.map(str::trim).unwrap_or_default().is_empty() {
+        if custom_text.is_empty() {
             return Err("自由输入模式下至少需要一段输入".to_string());
         }
         return dialogue_allowed
@@ -281,10 +282,23 @@ pub fn ensure_selected_action_allowed(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "选择行动模式下必须提供一个允许的动作".to_string())?;
-    Ok(actions
+    actions
         .iter()
         .find(|action| action.id == selected || action.label == selected)
-        .cloned())
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| {
+            let available = actions
+                .iter()
+                .map(|action| action.label.clone())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            if available.is_empty() {
+                format!("当前动作不在允许列表中：{selected}")
+            } else {
+                format!("当前动作不在允许列表中：{selected}。可用行动：{available}")
+            }
+        })
 }
 
 // ─── 前置条件评估 ───

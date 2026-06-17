@@ -68,6 +68,13 @@ pub struct ModelCallResult {
     pub completion_tokens: Option<i64>,
 }
 
+/// 在供应商没有返回 usage 时使用的保守估算。
+/// 中文场景下字符数通常比英文 token 更接近实际消耗，至少能让观测面板反映调用规模。
+pub fn estimate_token_count(text: &str) -> i64 {
+    let visible_chars = text.chars().filter(|char| !char.is_whitespace()).count() as i64;
+    visible_chars.max(1)
+}
+
 pub fn render_template(template: &str, variables: &HashMap<String, Value>) -> String {
     let mut rendered = template.to_string();
     for (key, value) in variables {

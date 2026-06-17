@@ -10,7 +10,7 @@ use crate::{
     commands::state_machine::graph::sync_world_state_entities,
     commands::state_machine::schema::default_entity_types_with_payload,
     llm::{
-        call_openai_compatible_model, extract_json_payload, render_template,
+        call_openai_compatible_model, estimate_token_count, extract_json_payload, render_template,
         stream_openai_compatible_model, ResolvedModelConfig,
     },
     models::{
@@ -683,6 +683,11 @@ pub async fn stream_worldbuilding_dialogue_turn(
             }));
 
             let params = skill.as_ref().and_then(|s| s.params.clone());
+            let rendered_prompt_for_log = messages
+                .iter()
+                .filter_map(|message| message.get("content").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n\n");
             let rid = request_id.clone();
             let streamed = stream_openai_compatible_model(
                 &model,
@@ -729,6 +734,8 @@ pub async fn stream_worldbuilding_dialogue_turn(
 
             let result_json = serde_json::to_string(&dialogue_result)
                 .map_err(|error| format!("格式化世界共创结果失败：{error}"))?;
+            let input_tokens = estimate_token_count(rendered_prompt_for_log.as_str());
+            let output_tokens = estimate_token_count(streamed.as_str());
 
             // 写日志
             let _ = connection.execute(
@@ -739,13 +746,15 @@ pub async fn stream_worldbuilding_dialogue_turn(
                     inputTokens, outputTokens, latencyMs, errorType, errorMessage,
                     generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
                 )
-                VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, 'stream', ?4, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
+                VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, 'stream', ?4, ?5, ?6, NULL, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
                 "#,
                 params![
                     rusqlite::types::Null,
                     model.name.as_str(),
                     model.provider.as_deref(),
                     &result_json,
+                    input_tokens,
+                    output_tokens,
                 ],
             );
 

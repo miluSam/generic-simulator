@@ -86,10 +86,10 @@ fn insert_runtime_error_log(
         .execute(
             r#"
       INSERT INTO LlmCallLog (
-        worldbookId, modelName, providerName, skill, response,
+        worldbookId, modelName, providerName, skillKey, skillVersion, skill, response,
         errorType, errorMessage, branchId, createdAt
       )
-      VALUES (?1, 'desktop-command', 'local', ?2, NULL, 'COMMAND_ERROR', ?3, ?4, CURRENT_TIMESTAMP)
+      VALUES (?1, 'desktop-command', 'local', ?2, 1, ?2, NULL, 'COMMAND_ERROR', ?3, ?4, CURRENT_TIMESTAMP)
       "#,
             params![worldbook_id, command, message, branch_id],
         )
