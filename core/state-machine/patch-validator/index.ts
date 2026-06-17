@@ -18,6 +18,12 @@ export type PatchValidationResult = {
 const VALID_EVENT_STATUS = new Set(["IDLE", "ACTIVE", "RESOLVED", "FAILED", "COOLDOWN"]);
 const VALID_VISIBILITY = new Set(["VISIBLE", "PUBLIC", "LOCAL_HIDDEN", "HIDDEN", "SECRET"]);
 
+const LOCATION_CHANGE_INTENTS = new Set(["travel", "force_travel", "risk"]);
+
+function allowsLocationChange(action: Action): boolean {
+  return LOCATION_CHANGE_INTENTS.has(action.intent);
+}
+
 export function validatePatch(context: PatchValidatorContext, patch: unknown): PatchValidationResult {
   const root = asRecord(patch);
   const errors: string[] = [];
@@ -66,16 +72,13 @@ export function validatePatch(context: PatchValidatorContext, patch: unknown): P
     ) {
       const allowedTargets = new Set(
         context.allowedActions
-          .filter((action) => action.kind === "TRAVEL" || action.kind === "RISK")
+          .filter((action) => allowsLocationChange(action))
           .map((action) => action.targetLocationKey)
           .filter((value): value is string => Boolean(value)),
       );
 
-      if (context.selectedAction?.kind === "OBSERVE" || context.selectedAction?.kind === "ENGAGE" || context.selectedAction?.kind === "DIALOGUE") {
-        const selectedTarget = context.selectedAction.targetLocationKey;
-        if (selectedTarget && selectedTarget !== toEntityKey) {
-          errors.push(`当前行动不允许把玩家移动到 ${toEntityKey}`);
-        }
+      if (context.selectedAction && !allowsLocationChange(context.selectedAction)) {
+        errors.push(`当前行动不允许把玩家移动到 ${toEntityKey}`);
       } else if (allowedTargets.size > 0 && !allowedTargets.has(toEntityKey)) {
         errors.push(`状态 patch 试图把玩家移动到未授权地点：${toEntityKey}`);
       }
@@ -86,7 +89,7 @@ export function validatePatch(context: PatchValidatorContext, patch: unknown): P
       const destinationStatus = typeof destination === "object" && destination !== null && "status" in destination
         ? String(destination.status).toUpperCase()
         : "ACTIVE";
-      if (destinationStatus === "LOCKED" && context.selectedAction?.kind !== "RISK") {
+      if (destinationStatus === "LOCKED" && context.selectedAction && !["risk", "force_travel"].includes(context.selectedAction.intent)) {
         errors.push(`未以高风险行动进入锁定地点：${toEntityKey}`);
       }
     }
@@ -97,4 +100,3 @@ export function validatePatch(context: PatchValidatorContext, patch: unknown): P
     errors,
   };
 }
-

@@ -20,11 +20,21 @@ export type StateMachineRelation = {
 export type ActionMode = "CHOICE" | "DIALOGUE";
 
 export type ActionPreconditionKind =
-  | "PLAYER_AT_LOCATION"
-  | "LOCATION_CONNECTED"
-  | "LOCATION_UNLOCKED"
-  | "EVENT_NOT_LOCKED"
-  | "TARGET_VISIBLE";
+  | "PLAYER_FREE"
+  | "PLAYER_STATUS_IS"
+  | "PLAYER_STATUS_NOT"
+  | "PLAYER_RESOURCE_GTE"
+  | "PLAYER_ATTRIBUTE_IS"
+  | "PLAYER_HAS_ITEM"
+  | "SAME_LOCATION"
+  | "TARGET_VISIBLE"
+  | "TARGET_STATUS_IS"
+  | "TARGET_STATUS_NOT"
+  | "TARGET_HAS_TAG"
+  | "LOCATION_REACHABLE"
+  | "LOCATION_STATUS_IS"
+  | "LOCATION_STATUS_NOT"
+  | "LOCATION_HAS_TAG";
 
 export type ActionPrecondition = {
   kind: ActionPreconditionKind;
@@ -43,14 +53,14 @@ export type Action = {
   label: string;
   intent: string;
   difficulty: string;
-  mode: ActionMode;
-  kind: "OBSERVE" | "ENGAGE" | "TRAVEL" | "RISK" | "DIALOGUE";
-  targetEntityKey?: string | null;
+  kind: "SELF" | "INTERACT" | "LOCATION" | "ITEM";
+  isDialogueAction: boolean;
   targetLocationKey?: string | null;
   targetLocationName?: string | null;
   targetActorKey?: string | null;
   targetActorName?: string | null;
-  metadata?: Record<string, unknown>;
+  targetItemKey?: string | null;
+  targetItemName?: string | null;
 };
 
 export type ResolvedAction = Action & {
@@ -79,4 +89,3 @@ export function readStringArray(value: unknown): string[] {
     })
     .filter((item) => item.length > 0);
 }
-

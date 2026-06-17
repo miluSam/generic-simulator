@@ -2,6 +2,59 @@ import { describe, expect, it } from "vitest";
 import { resolveActions, resolveAvailableActions } from "@core/state-machine/action-resolver";
 import { validatePatch } from "@core/state-machine/patch-validator";
 import type { StateMachineEntity, StateMachineRelation } from "@core/state-machine/types";
+import type { TransitionRules } from "../../app/tauri/types";
+
+function buildTransitionRules(): TransitionRules {
+  return {
+    actionTemplates: [
+      {
+        id: "observe",
+        name: "观察",
+        intent: "observe",
+        kind: "SELF",
+        preconditions: [{ type: "PLAYER_FREE" }],
+        labelTemplate: "留在当前位置继续观察",
+        difficulty: "低",
+        effects: [],
+        isDialogueAction: false,
+      },
+      {
+        id: "dialogue",
+        name: "自由对话",
+        intent: "dialogue",
+        kind: "SELF",
+        preconditions: [{ type: "PLAYER_FREE" }],
+        labelTemplate: "围绕当前情境自由输入",
+        difficulty: "中",
+        effects: [],
+        isDialogueAction: true,
+      },
+      {
+        id: "engage:{targetKey}",
+        name: "接触",
+        intent: "engage",
+        kind: "INTERACT",
+        preconditions: [{ type: "SAME_LOCATION" }, { type: "TARGET_VISIBLE" }],
+        labelTemplate: "主动接触{targetName}",
+        difficulty: "中",
+        effects: [],
+        isDialogueAction: false,
+        targetEntityType: "ACTOR",
+      },
+      {
+        id: "travel:{targetKey}",
+        name: "前往",
+        intent: "travel",
+        kind: "LOCATION",
+        preconditions: [{ type: "PLAYER_FREE" }, { type: "LOCATION_REACHABLE" }],
+        labelTemplate: "前往{targetName}",
+        difficulty: "中",
+        effects: [],
+        isDialogueAction: false,
+      },
+    ],
+  };
+}
 
 function buildFixture() {
   const entities: StateMachineEntity[] = [
@@ -112,36 +165,51 @@ function buildFixture() {
   return {
     entities,
     relations,
+    transitionRules: buildTransitionRules(),
   };
 }
 
-describe("resolveActions", () => {
-  it("根据当前位置、连接、锁定状态和可见角色生成动作", () => {
-    const { entities, relations } = buildFixture();
+describe("resolveActions (动态模板)", () => {
+  it("根据 actionTemplates 动态生成动作", () => {
+    const { entities, relations, transitionRules } = buildFixture();
     const actions = resolveAvailableActions({
       entities,
       relations,
       playerEntityKey: "actor-1",
       currentScene: "大厅",
       currentTask: "确认失窃线索",
+      transitionRules,
     });
 
-    expect(actions.some((action) => action.id === "observe")).toBe(true);
-    expect(actions.some((action) => action.id === "dialogue.free-input")).toBe(true);
-    expect(actions.some((action) => action.id === "engage:actor-guard")).toBe(true);
-    expect(actions.some((action) => action.id === "travel:location-lounge")).toBe(true);
-    expect(actions.some((action) => action.id === "risk:location-vault")).toBe(true);
-    expect(actions.some((action) => action.id === "travel:location-vault")).toBe(false);
+    expect(actions.some((a) => a.id === "observe")).toBe(true);
+    expect(actions.some((a) => a.isDialogueAction)).toBe(true);
+    expect(actions.some((a) => a.id === "engage:actor-guard")).toBe(true);
+    expect(actions.some((a) => a.id === "travel:location-lounge")).toBe(true);
+    // location-vault 应该也被展开（模板无 LocationStatusNot 条件）
+    expect(actions.some((a) => a.id === "travel:location-vault")).toBe(true);
+  });
+
+  it("无 actionTemplates 时返回空动作列表", () => {
+    const { entities, relations } = buildFixture();
+    const actions = resolveActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules: { actionTemplates: [] },
+    });
+    expect(actions).toHaveLength(0);
   });
 
   it("事件锁可以禁用指定行动", () => {
-    const { entities, relations } = buildFixture();
+    const { entities, relations, transitionRules } = buildFixture();
     entities[5] = {
       ...entities[5],
       payload: {
         eventLifecycle: {
           status: "ACTIVE",
-          lockedActionIds: ["observe", "dialogue.free-input"],
+          lockedActionIds: ["observe", "dialogue"],
         },
       },
     };
@@ -152,24 +220,106 @@ describe("resolveActions", () => {
       playerEntityKey: "actor-1",
       currentScene: "大厅",
       currentTask: "确认失窃线索",
+      transitionRules,
     });
 
-    expect(actions.find((action) => action.id === "observe")?.availability.available).toBe(false);
-    expect(actions.find((action) => action.id === "dialogue.free-input")?.availability.available).toBe(false);
+    expect(actions.find((a) => a.id === "observe")?.availability.available).toBe(false);
+    expect(actions.find((a) => a.intent === "dialogue")?.availability.available).toBe(false);
   });
-});
 
-describe("validatePatch", () => {
-  it("拒绝用普通行动把玩家移动到锁定地点", () => {
-    const { entities, relations } = buildFixture();
+  it("PLAYER_FREE 条件在玩家 CAPTURED 时失败", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    entities[0] = { ...entities[0], status: "CAPTURED" };
+
+    const actions = resolveActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules,
+    });
+
+    expect(actions.find((a) => a.id === "observe")?.availability.available).toBe(false);
+  });
+
+  it("TARGET_VISIBLE 条件在目标不可见时失败", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    // 将守卫设置为隐藏
+    entities[1] = { ...entities[1], status: "HIDDEN" };
+
+    const actions = resolveActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules,
+    });
+
+    // engage:actor-guard 应该不可用
+    const engageGuard = actions.find((a) => a.id === "engage:actor-guard");
+    expect(engageGuard?.availability.available).toBe(false);
+  });
+
+  it("ITEM kind 按玩家持有物品展开", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    // 添加物品
+    entities.push({
+      id: 10,
+      entityType: "ITEM",
+      entityKey: "item-potion",
+      name: "治疗药水",
+      status: "AVAILABLE",
+      payload: {},
+    });
+    relations.push({
+      id: 20,
+      relationType: "ACTOR_OWNS_ITEM",
+      fromEntityId: 1,
+      toEntityId: 10,
+      status: "ACTIVE",
+      payload: {},
+    });
+    // 添加物品使用模板
+    transitionRules.actionTemplates.push({
+      id: "use:{itemKey}",
+      name: "使用物品",
+      intent: "use_item",
+      kind: "ITEM",
+      preconditions: [{ type: "PLAYER_FREE" }],
+      labelTemplate: "使用{itemName}",
+      difficulty: "低",
+      effects: [],
+      isDialogueAction: false,
+    });
+
     const actions = resolveAvailableActions({
       entities,
       relations,
       playerEntityKey: "actor-1",
       currentScene: "大厅",
       currentTask: "确认失窃线索",
+      transitionRules,
     });
-    const selectedAction = actions.find((action) => action.id === "travel:location-lounge") ?? null;
+
+    expect(actions.some((a) => a.id === "use:item-potion")).toBe(true);
+    expect(actions.find((a) => a.id === "use:item-potion")?.label).toBe("使用治疗药水");
+  });
+});
+
+describe("validatePatch", () => {
+  it("拒绝用非移动行动把玩家移动到未授权地点", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    const actions = resolveAvailableActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules,
+    });
+    const selectedAction = actions.find((a) => a.id === "observe") ?? null;
 
     const result = validatePatch(
       {
@@ -195,6 +345,6 @@ describe("validatePatch", () => {
     );
 
     expect(result.accepted).toBe(false);
-    expect(result.errors.some((error) => error.includes("未授权地点") || error.includes("锁定地点"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("不允许") || e.includes("未授权"))).toBe(true);
   });
 });

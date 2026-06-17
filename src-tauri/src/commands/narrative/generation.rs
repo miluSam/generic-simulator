@@ -16,6 +16,7 @@ use crate::{
         auto_promote_important_memories, branch_memory_prefix,
         enqueue_memory_compression_task_internal, process_pending_async_tasks_internal,
     },
+    commands::state_machine::schema::get_world_state_schema,
     models::{
         GenerateNarrativeTurnInput, NarrativeChoiceDto, NarrativeNodeSummaryDto,
         NarrativeTurnResultDto,
@@ -25,7 +26,7 @@ use crate::{
         state_machine::{
             build_choice_set_from_actions, derive_event_lifecycle, ensure_selected_action_allowed,
             resolve_available_actions, validate_narrative_state_patch,
-            NarrativePatchValidationContext, RuntimeActionKind, RuntimeActionResolverContext,
+            NarrativePatchValidationContext, RuntimeActionResolverContext,
             RuntimeResolvedAction,
         },
         world_runtime::{
@@ -164,6 +165,11 @@ fn generate_narrative_turn_inner(
     };
     let state_entities = load_entities(&connection, input.worldbook_id, branch.id)?;
     let state_relations = load_relations(&connection, input.worldbook_id, branch.id)?;
+    let transition_rules = latest_state
+        .worldbook_version_id
+        .and_then(|vid| get_world_state_schema(&connection, vid).ok())
+        .map(|schema| schema.transition_rules)
+        .unwrap_or_default();
     let available_actions = resolve_available_actions(&RuntimeActionResolverContext {
         entities: state_entities.clone(),
         relations: state_relations.clone(),
@@ -171,6 +177,7 @@ fn generate_narrative_turn_inner(
         current_scene: context.current_scene.clone(),
         current_task: context.current_task.clone(),
         known_regions: context.regions.clone(),
+        transition_rules: transition_rules.clone(),
     });
     let selected_action = if latest_node.is_none() {
         None
@@ -267,6 +274,7 @@ fn generate_narrative_turn_inner(
         current_scene: guarded_draft.current_scene.clone(),
         current_task: guarded_draft.current_task.clone(),
         known_regions: context.regions.clone(),
+        transition_rules: transition_rules.clone(),
     });
     let final_choice_set = if guarded_draft.choice_set.is_empty() {
         let mut actions = build_choice_set_from_actions(&next_actions);
@@ -1585,19 +1593,14 @@ fn enforce_draft_action_guardrails(
         return draft;
     };
 
-    match action.kind {
-        RuntimeActionKind::Observe
-        | RuntimeActionKind::Engage
-        | RuntimeActionKind::Dialogue => {
-            draft.current_scene = context.current_scene.clone();
-            draft.state_delta.scene_changed = false;
+    if action.allows_location_change() {
+        if let Some(target_location_name) = action.target_location_name.clone() {
+            draft.current_scene = target_location_name.clone();
+            draft.state_delta.scene_changed = target_location_name != context.current_scene;
         }
-        RuntimeActionKind::Travel | RuntimeActionKind::Risk => {
-            if let Some(target_location_name) = action.target_location_name.clone() {
-                draft.current_scene = target_location_name.clone();
-                draft.state_delta.scene_changed = target_location_name != context.current_scene;
-            }
-        }
+    } else {
+        draft.current_scene = context.current_scene.clone();
+        draft.state_delta.scene_changed = false;
     }
 
     draft
