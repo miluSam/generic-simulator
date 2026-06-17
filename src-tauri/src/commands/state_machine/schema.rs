@@ -11,7 +11,6 @@ use crate::{
     },
 };
 
-
 /// 默认实体类型，所有世界共享的基础五元组。
 fn default_entity_types() -> Vec<EntityTypeDefinition> {
     vec![
@@ -179,13 +178,19 @@ pub fn default_relation_types() -> Vec<RelationTypeDefinition> {
 /// payloadSchema 格式: { "ACTOR": { "attributes": [...] }, "ITEM": { "attributes": [...] } }
 pub fn default_entity_types_with_payload(raw_definition: &Value) -> Vec<EntityTypeDefinition> {
     let mut types = default_entity_types();
-    if let Some(schema_obj) = raw_definition.get("payloadSchema").and_then(Value::as_object) {
+    if let Some(schema_obj) = raw_definition
+        .get("payloadSchema")
+        .and_then(Value::as_object)
+    {
         for entity_type in types.iter_mut() {
             if let Some(type_schema) = schema_obj.get(&entity_type.key) {
                 // 尝试解析为 PayloadSchema 结构
-                if let Ok(payload_schema) = serde_json::from_value::<PayloadSchema>(type_schema.clone()) {
+                if let Ok(payload_schema) =
+                    serde_json::from_value::<PayloadSchema>(type_schema.clone())
+                {
                     if !payload_schema.attributes.is_empty() {
-                        entity_type.payload_schema = Some(serde_json::to_value(&payload_schema).unwrap_or_default());
+                        entity_type.payload_schema =
+                            Some(serde_json::to_value(&payload_schema).unwrap_or_default());
                     }
                 } else {
                     // 如果结构不严格匹配，直接存为 JSON
@@ -276,7 +281,14 @@ pub(crate) fn get_world_state_schema(
         .map_err(|error| format!("读取世界状态 schema 失败：{error}"))?;
 
     match row {
-        Some((id, version_id, entity_types_text, relation_types_text, transition_rules_text, created_at)) => {
+        Some((
+            id,
+            version_id,
+            entity_types_text,
+            relation_types_text,
+            transition_rules_text,
+            created_at,
+        )) => {
             let entity_types: Vec<EntityTypeDefinition> =
                 serde_json::from_str(&entity_types_text).unwrap_or_else(|_| default_entity_types());
             let relation_types: Vec<RelationTypeDefinition> =
@@ -387,10 +399,7 @@ pub(crate) fn validate_entity_status(
         return true;
     };
 
-    let entity_def = schema
-        .entity_types
-        .iter()
-        .find(|e| e.key == entity_type);
+    let entity_def = schema.entity_types.iter().find(|e| e.key == entity_type);
 
     match entity_def {
         Some(def) => {

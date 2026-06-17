@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -125,8 +125,7 @@ fn try_parse_json(text: &str) -> Result<Value, String> {
         return Ok(value);
     }
     let cleaned = sanitize_llm_json(trimmed);
-    serde_json::from_str::<Value>(&cleaned)
-        .map_err(|error| format!("解析 JSON 输出失败：{error}"))
+    serde_json::from_str::<Value>(&cleaned).map_err(|error| format!("解析 JSON 输出失败：{error}"))
 }
 
 fn sanitize_llm_json(raw: &str) -> String {
@@ -208,18 +207,18 @@ pub async fn call_openai_compatible_model(
         request = request.bearer_auth(key);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                format!("模型请求超时（{}秒），请检查网络连接或尝试更换模型", LLM_REQUEST_TIMEOUT.as_secs())
-            } else if error.is_connect() {
-                format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
-            } else {
-                format!("发送模型请求失败：{error}")
-            }
-        })?;
+    let response = request.send().await.map_err(|error| {
+        if error.is_timeout() {
+            format!(
+                "模型请求超时（{}秒），请检查网络连接或尝试更换模型",
+                LLM_REQUEST_TIMEOUT.as_secs()
+            )
+        } else if error.is_connect() {
+            format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
+        } else {
+            format!("发送模型请求失败：{error}")
+        }
+    })?;
 
     if !response.status().is_success() {
         let status = response.status();
@@ -281,6 +280,7 @@ where
     );
     let client = Client::builder()
         .connect_timeout(LLM_CONNECT_TIMEOUT)
+        .timeout(LLM_REQUEST_TIMEOUT)
         .build()
         .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
 
@@ -289,18 +289,18 @@ where
         request = request.bearer_auth(key);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                format!("模型连接超时（{}秒），请检查网络连接或尝试更换模型", LLM_CONNECT_TIMEOUT.as_secs())
-            } else if error.is_connect() {
-                format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
-            } else {
-                format!("发送模型流式请求失败：{error}")
-            }
-        })?;
+    let response = request.send().await.map_err(|error| {
+        if error.is_timeout() {
+            format!(
+                "模型连接超时（{}秒），请检查网络连接或尝试更换模型",
+                LLM_CONNECT_TIMEOUT.as_secs()
+            )
+        } else if error.is_connect() {
+            format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
+        } else {
+            format!("发送模型流式请求失败：{error}")
+        }
+    })?;
 
     if !response.status().is_success() {
         let status = response.status();
@@ -314,10 +314,21 @@ where
 
     let mut full_text = String::new();
     let mut buffer = String::new();
+    let mut chunk_buffer = String::new();
+    let mut last_emit_at = Instant::now();
     let mut stream = response.bytes_stream();
 
     while let Some(item) = stream.next().await {
-        let bytes = item.map_err(|error| format!("读取模型流式响应失败：{error}"))?;
+        let bytes = item.map_err(|error| {
+            if error.is_timeout() {
+                format!(
+                    "模型流式响应超时（{}秒），请检查网络连接或尝试更换模型",
+                    LLM_REQUEST_TIMEOUT.as_secs()
+                )
+            } else {
+                format!("读取模型流式响应失败：{error}")
+            }
+        })?;
         buffer.push_str(&String::from_utf8_lossy(&bytes));
 
         while let Some(pos) = buffer.find('\n') {
@@ -330,6 +341,9 @@ where
 
             let data = line.trim_start_matches("data:").trim();
             if data == "[DONE]" {
+                if !chunk_buffer.is_empty() {
+                    on_chunk(std::mem::take(&mut chunk_buffer));
+                }
                 return Ok(full_text);
             }
 
@@ -348,9 +362,19 @@ where
 
             if !delta.is_empty() {
                 full_text.push_str(delta);
-                on_chunk(delta.to_string());
+                chunk_buffer.push_str(delta);
+                if chunk_buffer.chars().count() >= 24
+                    || last_emit_at.elapsed() >= Duration::from_millis(40)
+                {
+                    on_chunk(std::mem::take(&mut chunk_buffer));
+                    last_emit_at = Instant::now();
+                }
             }
         }
+    }
+
+    if !chunk_buffer.is_empty() {
+        on_chunk(chunk_buffer);
     }
 
     Ok(full_text)
@@ -447,10 +471,7 @@ pub fn apply_anthropic_cache_control(messages: &mut [Value]) {
                     let mut new_blocks = blocks;
                     if let Some(last) = new_blocks.last_mut() {
                         if let Some(obj) = last.as_object_mut() {
-                            obj.insert(
-                                "cache_control".to_string(),
-                                json!({ "type": "ephemeral" }),
-                            );
+                            obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
                         }
                     }
                     message

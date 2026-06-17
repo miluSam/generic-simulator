@@ -80,8 +80,8 @@ fn insert_runtime_error_log(
     branch_id: Option<i64>,
     message: &str,
 ) -> Result<(), String> {
-    let connection =
-        Connection::open(&paths.database_path).map_err(|error| format!("打开数据库失败：{error}"))?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
     connection
         .execute(
             r#"

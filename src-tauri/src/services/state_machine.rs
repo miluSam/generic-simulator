@@ -98,7 +98,9 @@ pub struct NarrativePatchValidationContext {
 
 // ─── 动态动作解析器 ───
 
-pub fn resolve_dynamic_actions(context: &RuntimeActionResolverContext) -> Vec<RuntimeResolvedAction> {
+pub fn resolve_dynamic_actions(
+    context: &RuntimeActionResolverContext,
+) -> Vec<RuntimeResolvedAction> {
     let entity_by_id: HashMap<i64, InteractiveEntitySummaryDto> = context
         .entities
         .iter()
@@ -112,8 +114,10 @@ pub fn resolve_dynamic_actions(context: &RuntimeActionResolverContext) -> Vec<Ru
         .cloned();
     let current_location = resolve_current_location(context, &entity_by_id, player.as_ref());
     let current_task_entity = resolve_current_task_entity(context, &entity_by_id, player.as_ref());
-    let event_lifecycle = derive_event_lifecycle(current_task_entity.as_ref().map(|entity| &entity.payload));
-    let visible_actor_keys = resolve_visible_actor_keys(context, &entity_by_id, current_location.as_ref());
+    let event_lifecycle =
+        derive_event_lifecycle(current_task_entity.as_ref().map(|entity| &entity.payload));
+    let visible_actor_keys =
+        resolve_visible_actor_keys(context, &entity_by_id, current_location.as_ref());
     let connected_locations = resolve_connected_locations(context, current_location.as_ref());
 
     let templates = &context.transition_rules.action_templates;
@@ -136,10 +140,7 @@ pub fn resolve_dynamic_actions(context: &RuntimeActionResolverContext) -> Vec<Ru
                 actions.push(build_dynamic_action(template, None, availability));
             }
             ActionTemplateKind::Interact => {
-                let target_type = template
-                    .target_entity_type
-                    .as_deref()
-                    .unwrap_or("ACTOR");
+                let target_type = template.target_entity_type.as_deref().unwrap_or("ACTOR");
                 for entity in &context.entities {
                     if entity.entity_type != target_type {
                         continue;
@@ -223,7 +224,10 @@ pub fn resolve_dynamic_actions(context: &RuntimeActionResolverContext) -> Vec<Ru
                     || locked_ids.contains(&kind_lower)
                 {
                     action.availability.available = false;
-                    action.availability.reasons.push("当前事件暂时锁定了这类行动".to_string());
+                    action
+                        .availability
+                        .reasons
+                        .push("当前事件暂时锁定了这类行动".to_string());
                 }
             }
             action
@@ -240,9 +244,7 @@ pub fn resolve_available_actions(
         .collect()
 }
 
-pub fn build_choice_set_from_actions(
-    actions: &[RuntimeResolvedAction],
-) -> Vec<NarrativeChoiceDto> {
+pub fn build_choice_set_from_actions(actions: &[RuntimeResolvedAction]) -> Vec<NarrativeChoiceDto> {
     actions
         .iter()
         .filter(|action| !action.is_dialogue_action)
@@ -265,9 +267,7 @@ pub fn ensure_selected_action_allowed(
 ) -> Result<Option<RuntimeResolvedAction>, String> {
     let normalized_mode = mode.trim().to_uppercase();
     if normalized_mode == "DIALOGUE" {
-        let dialogue_allowed = actions
-            .iter()
-            .find(|action| action.is_dialogue_action);
+        let dialogue_allowed = actions.iter().find(|action| action.is_dialogue_action);
         if custom_input.map(str::trim).unwrap_or_default().is_empty() {
             return Err("自由输入模式下至少需要一段输入".to_string());
         }
@@ -306,9 +306,7 @@ fn evaluate_preconditions(
         let desc = precondition.desc.clone();
         let failed = match precondition.condition_type {
             PreconditionType::PlayerFree => {
-                let status = player
-                    .map(|p| p.status.as_str())
-                    .unwrap_or("ACTIVE");
+                let status = player.map(|p| p.status.as_str()).unwrap_or("ACTIVE");
                 matches!(status, "CAPTURED" | "DEAD" | "ABSENT")
             }
             PreconditionType::PlayerStatusIs => {
@@ -347,17 +345,19 @@ fn evaluate_preconditions(
             }
             PreconditionType::PlayerHasItem => {
                 if let Some(item_key) = precondition.item_key.as_deref() {
-                    let has = player.map(|p| {
-                        relations.iter().any(|r| {
-                            r.relation_type == "ACTOR_OWNS_ITEM"
-                                && r.status == "ACTIVE"
-                                && r.from_entity_id == p.id
-                                && entity_by_id
-                                    .get(&r.to_entity_id)
-                                    .map(|e| e.entity_key == item_key)
-                                    .unwrap_or(false)
+                    let has = player
+                        .map(|p| {
+                            relations.iter().any(|r| {
+                                r.relation_type == "ACTOR_OWNS_ITEM"
+                                    && r.status == "ACTIVE"
+                                    && r.from_entity_id == p.id
+                                    && entity_by_id
+                                        .get(&r.to_entity_id)
+                                        .map(|e| e.entity_key == item_key)
+                                        .unwrap_or(false)
+                            })
                         })
-                    }).unwrap_or(false);
+                        .unwrap_or(false);
                     !has
                 } else {
                     false // ITEM kind auto-binds, no explicit check needed
@@ -381,11 +381,9 @@ fn evaluate_preconditions(
                     _ => true,
                 }
             }
-            PreconditionType::TargetVisible => {
-                target
-                    .map(|t| !visible_actor_keys.contains(&t.entity_key))
-                    .unwrap_or(true)
-            }
+            PreconditionType::TargetVisible => target
+                .map(|t| !visible_actor_keys.contains(&t.entity_key))
+                .unwrap_or(true),
             PreconditionType::TargetStatusIs => {
                 let required = precondition.status.as_deref().unwrap_or("");
                 target
@@ -402,7 +400,9 @@ fn evaluate_preconditions(
                 let required_tag = precondition.tag.as_deref().unwrap_or("");
                 target
                     .map(|t| {
-                        let tags = t.payload.get("tags")
+                        let tags = t
+                            .payload
+                            .get("tags")
                             .and_then(|v| v.as_array())
                             .map(|arr| {
                                 arr.iter()
@@ -414,13 +414,13 @@ fn evaluate_preconditions(
                     })
                     .unwrap_or(true)
             }
-            PreconditionType::LocationReachable => {
-                target
-                    .map(|t| {
-                        !connected_locations.iter().any(|loc| loc.key == t.entity_key)
-                    })
-                    .unwrap_or(true)
-            }
+            PreconditionType::LocationReachable => target
+                .map(|t| {
+                    !connected_locations
+                        .iter()
+                        .any(|loc| loc.key == t.entity_key)
+                })
+                .unwrap_or(true),
             PreconditionType::LocationStatusIs => {
                 let required = precondition.status.as_deref().unwrap_or("");
                 let loc = target.or(current_location);
@@ -437,7 +437,9 @@ fn evaluate_preconditions(
                 let required_tag = precondition.tag.as_deref().unwrap_or("");
                 let loc = current_location;
                 loc.map(|l| {
-                    let tags = l.payload.get("tags")
+                    let tags = l
+                        .payload
+                        .get("tags")
                         .and_then(|v| v.as_array())
                         .map(|arr| {
                             arr.iter()
@@ -452,7 +454,9 @@ fn evaluate_preconditions(
         };
 
         if failed {
-            reasons.push(desc.unwrap_or_else(|| format!("{:?} 条件不满足", precondition.condition_type)));
+            reasons.push(
+                desc.unwrap_or_else(|| format!("{:?} 条件不满足", precondition.condition_type)),
+            );
         }
     }
 
@@ -733,7 +737,9 @@ pub fn validate_narrative_state_patch(
                 }
 
                 if !allowed_targets.is_empty() && !allowed_targets.contains(to_entity_key) {
-                    errors.push(format!("状态 patch 试图把玩家移动到未授权地点：{to_entity_key}"));
+                    errors.push(format!(
+                        "状态 patch 试图把玩家移动到未授权地点：{to_entity_key}"
+                    ));
                 }
 
                 let destination_status = context
@@ -781,9 +787,12 @@ pub fn validate_narrative_state_patch(
 
                 let destination_declared = context.entities.iter().any(|entity| {
                     entity.entity_type == "LOCATION" && entity.entity_key == to_entity_key
-                }) || proposed_keys.contains(format!("LOCATION:{to_entity_key}").as_str());
+                }) || proposed_keys
+                    .contains(format!("LOCATION:{to_entity_key}").as_str());
                 if !destination_declared {
-                    errors.push(format!("状态 patch 引用了不存在的地点实体：{to_entity_key}"));
+                    errors.push(format!(
+                        "状态 patch 引用了不存在的地点实体：{to_entity_key}"
+                    ));
                 }
             }
         }
@@ -826,8 +835,7 @@ fn resolve_current_location(
         .entities
         .iter()
         .find(|entity| {
-            entity.entity_type == "LOCATION"
-                && entity.name.trim() == context.current_scene.trim()
+            entity.entity_type == "LOCATION" && entity.name.trim() == context.current_scene.trim()
         })
         .cloned()
 }
@@ -952,7 +960,9 @@ fn resolve_connected_locations(
                     key.clone(),
                     ResolvedLocation {
                         key: key.clone(),
-                        name: target.map(|entity| entity.name.clone()).unwrap_or_else(|| key.clone()),
+                        name: target
+                            .map(|entity| entity.name.clone())
+                            .unwrap_or_else(|| key.clone()),
                         unlocked: target.map(is_location_unlocked).unwrap_or(true),
                         connected: true,
                     },
@@ -989,7 +999,9 @@ fn resolve_connected_locations(
             if trimmed.is_empty() || trimmed == context.current_scene.trim() {
                 continue;
             }
-            let target = location_entities.iter().find(|entity| entity.name == trimmed);
+            let target = location_entities
+                .iter()
+                .find(|entity| entity.name == trimmed);
             let key = target
                 .map(|entity| entity.entity_key.clone())
                 .unwrap_or_else(|| stable_text_key("location", trimmed));
@@ -1080,5 +1092,3 @@ fn stable_text_key(prefix: &str, value: &str) -> String {
     normalized.hash(&mut hasher);
     format!("{prefix}-{:x}", hasher.finish())
 }
-
-

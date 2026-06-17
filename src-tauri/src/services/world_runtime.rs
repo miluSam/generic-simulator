@@ -7,8 +7,8 @@ use crate::{
     app_state::AppPaths,
     llm::{
         apply_anthropic_cache_control, call_openai_compatible_model, detect_prefix_cache_protocol,
-        extract_json_payload, render_template, stream_openai_compatible_model,
-        PrefixCacheProtocol, ResolvedModelConfig,
+        extract_json_payload, render_template, stream_openai_compatible_model, PrefixCacheProtocol,
+        ResolvedModelConfig,
     },
 };
 
@@ -229,7 +229,9 @@ pub fn prepare_world_runtime_skill(
     Ok(row)
 }
 
-pub fn load_default_chat_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
+pub fn load_default_chat_model(
+    connection: &Connection,
+) -> Result<Option<ResolvedModelConfig>, String> {
     connection
         .query_row(
             r#"
@@ -273,8 +275,13 @@ pub async fn execute_prepared_world_runtime_skill(
         apply_anthropic_cache_control(&mut messages);
     }
 
-    match call_openai_compatible_model(&model, messages, prepared.params.clone(), &paths.encryption_key_path)
-        .await
+    match call_openai_compatible_model(
+        &model,
+        messages,
+        prepared.params.clone(),
+        &paths.encryption_key_path,
+    )
+    .await
     {
         Ok(result) => match extract_json_payload(result.content.as_str()) {
             Ok(data) => Ok(RuntimeExecutionResult {

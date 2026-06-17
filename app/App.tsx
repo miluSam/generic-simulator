@@ -23,6 +23,7 @@ import type {
   RunWorldbookEvalInput,
   ModelSummary,
   RuntimeLogSummary,
+  TokenUsageSummary,
   SaveModelInput,
   SectionKey,
   SkillSummary,
@@ -61,89 +62,60 @@ function toLocalTime(utcString: string | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-function extractAssistantReplyFromStream(rawText: string): { text: string; complete: boolean } {
-  const patterns = ['"assistantReply":"', '"assistantReply": "'];
-  let startIndex = -1;
-  for (const pattern of patterns) {
-    const idx = rawText.indexOf(pattern);
-    if (idx !== -1) {
-      startIndex = idx + pattern.length;
+function extractJsonStringFieldFromStream(rawText: string, fieldName: string): { text: string; complete: boolean; found: boolean } {
+  const fieldPattern = new RegExp(`"${fieldName}"\\s*:\\s*"`);
+  const match = fieldPattern.exec(rawText);
+  if (!match) return { text: "", complete: false, found: false };
+
+  let result = "";
+  let i = match.index + match[0].length;
+  let foundEnd = false;
+  while (i < rawText.length) {
+    if (rawText[i] === "\\") {
+      if (i + 1 < rawText.length) {
+        const next = rawText[i + 1];
+        if (next === '"') { result += '"'; i += 2; }
+        else if (next === "\\") { result += "\\"; i += 2; }
+        else if (next === "n") { result += "\n"; i += 2; }
+        else if (next === "r") { result += "\r"; i += 2; }
+        else if (next === "t") { result += "\t"; i += 2; }
+        else if (next === "u" && i + 5 < rawText.length) {
+          const hex = rawText.slice(i + 2, i + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            result += String.fromCharCode(parseInt(hex, 16));
+            i += 6;
+          } else {
+            result += "\\" + next;
+            i += 2;
+          }
+        }
+        else { result += "\\" + next; i += 2; }
+      } else {
+        break;
+      }
+    } else if (rawText[i] === '"') {
+      foundEnd = true;
       break;
+    } else {
+      result += rawText[i];
+      i++;
     }
   }
+  return { text: result, complete: foundEnd, found: true };
+}
 
-  if (startIndex === -1) {
+function extractAssistantReplyFromStream(rawText: string): { text: string; complete: boolean } {
+  const result = extractJsonStringFieldFromStream(rawText, "assistantReply");
+  if (!result.found) {
     if (rawText.trimStart().startsWith("{")) return { text: "", complete: false };
     return { text: rawText, complete: false };
   }
-
-  let result = "";
-  let i = startIndex;
-  let foundEnd = false;
-  while (i < rawText.length) {
-    if (rawText[i] === "\\") {
-      if (i + 1 < rawText.length) {
-        const next = rawText[i + 1];
-        if (next === '"') { result += '"'; i += 2; }
-        else if (next === "\\") { result += "\\"; i += 2; }
-        else if (next === "n") { result += "\n"; i += 2; }
-        else if (next === "r") { result += "\r"; i += 2; }
-        else if (next === "t") { result += "\t"; i += 2; }
-        else { result += "\\" + next; i += 2; }
-      } else {
-        break;
-      }
-    } else if (rawText[i] === '"') {
-      foundEnd = true;
-      break;
-    } else {
-      result += rawText[i];
-      i++;
-    }
-  }
-  return { text: result, complete: foundEnd };
+  return { text: result.text, complete: result.complete };
 }
 
 function extractProseFromStream(rawText: string): { text: string; complete: boolean } {
-  const patterns = ['"prose":"', '"prose": "'];
-  let startIndex = -1;
-  for (const pattern of patterns) {
-    const idx = rawText.indexOf(pattern);
-    if (idx !== -1) {
-      startIndex = idx + pattern.length;
-      break;
-    }
-  }
-
-  if (startIndex === -1) {
-    return { text: "", complete: false };
-  }
-
-  let result = "";
-  let i = startIndex;
-  let foundEnd = false;
-  while (i < rawText.length) {
-    if (rawText[i] === "\\") {
-      if (i + 1 < rawText.length) {
-        const next = rawText[i + 1];
-        if (next === '"') { result += '"'; i += 2; }
-        else if (next === "\\") { result += "\\"; i += 2; }
-        else if (next === "n") { result += "\n"; i += 2; }
-        else if (next === "r") { result += "\r"; i += 2; }
-        else if (next === "t") { result += "\t"; i += 2; }
-        else { result += "\\" + next; i += 2; }
-      } else {
-        break;
-      }
-    } else if (rawText[i] === '"') {
-      foundEnd = true;
-      break;
-    } else {
-      result += rawText[i];
-      i++;
-    }
-  }
-  return { text: result, complete: foundEnd };
+  const result = extractJsonStringFieldFromStream(rawText, "prose");
+  return { text: result.text, complete: result.complete };
 }
 
 // ─── Navigation Structure ───
@@ -213,6 +185,7 @@ type AppData = {
   skills: SkillSummary[];
   worldSkills: WorldSkillSummary[];
   runtimeLogs: RuntimeLogSummary[];
+  tokenUsage: TokenUsageSummary | null;
   asyncTasks: AsyncTaskSummary[];
   evalRuns: EvalRunSummary[];
   branches: BranchSummary[];
@@ -229,6 +202,7 @@ const emptyData: AppData = {
   skills: [],
   worldSkills: [],
   runtimeLogs: [],
+  tokenUsage: null,
   asyncTasks: [],
   evalRuns: [],
   branches: [],
@@ -347,6 +321,7 @@ export function App() {
         skills,
         worldSkills,
         runtimeLogs,
+        tokenUsage,
         asyncTasks,
         evalRuns,
         branches,
@@ -360,6 +335,7 @@ export function App() {
         desktopApi.listSkillTemplates(),
         desktopApi.listWorldSkillModules(),
         desktopApi.listRuntimeLogs(),
+        desktopApi.getTokenUsageSummary(),
         desktopApi.listAsyncTasks(),
         desktopApi.listEvalRuns(),
         desktopApi.listBranches(),
@@ -377,6 +353,7 @@ export function App() {
           skills,
           worldSkills,
           runtimeLogs,
+          tokenUsage,
           asyncTasks,
           evalRuns,
           branches,
@@ -642,9 +619,9 @@ export function App() {
           {activeSection === "runtime" ? (
             <RuntimePanel
               runtimeLogs={data.runtimeLogs}
+              tokenUsage={data.tokenUsage}
               asyncTasks={data.asyncTasks}
               isLoading={isLoading}
-              reloadDashboard={loadDashboard}
             />
           ) : null}
           {activeSection === "evals" ? (
@@ -816,18 +793,41 @@ function SetupStat({ label, value }: { label: string; value: string }) {
 
 // ─── Actor Status Sidebar ───
 
+function ActorStatusPlaceholder({ message }: { message: string }) {
+  return (
+    <div className="flex w-56 shrink-0 flex-col gap-3 border-r border-slate-100 bg-slate-50/60 px-4 py-4">
+      <div className="text-sm font-semibold text-slate-700">角色状态</div>
+      <div className="rounded-xl border border-dashed border-slate-200 bg-white px-3 py-4 text-xs leading-5 text-slate-400">
+        {message || "暂无角色状态"}
+      </div>
+    </div>
+  );
+}
+
 function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
   const name = String(status.name ?? "");
   const role = String(status.role ?? "");
+  const biography = String(status.biography ?? "");
+  const profile = status.profile as Record<string, unknown> | null;
   const stats = status.stats as Record<string, unknown> | null;
   const resources = status.resources as Array<Record<string, unknown>> | null;
   const resourceState = status.resourceState as Record<string, unknown> | null;
   const entityPayload = status.entityPayload as Record<string, unknown> | null;
   const ownedItems = status.ownedItems as Array<Record<string, unknown>> | null;
 
-  // 合并属性：优先显示实体 payload 中的属性（来自动态状态机），回退到旧的 stats
-  const payloadEntries = entityPayload && typeof entityPayload === "object" && !Array.isArray(entityPayload)
-    ? Object.entries(entityPayload).filter(([k, v]) => v !== null && v !== undefined && k !== "visibility" && k !== "eventStatus")
+  const entityStats = entityPayload && typeof entityPayload === "object" && !Array.isArray(entityPayload)
+    ? (entityPayload.stats ?? entityPayload.attributes)
+    : null;
+  // 合并属性：优先显示动态状态机中的属性字段，回退到旧的 stats。
+  const payloadSource = entityStats && typeof entityStats === "object" && !Array.isArray(entityStats)
+    ? entityStats as Record<string, unknown>
+    : entityPayload;
+  const payloadEntries = payloadSource && typeof payloadSource === "object" && !Array.isArray(payloadSource)
+    ? Object.entries(payloadSource).filter(([k, v]) => (
+      v !== null
+      && v !== undefined
+      && !["actorId", "role", "biography", "isPlayable", "visibility", "eventStatus", "stats", "attributes"].includes(k)
+    ))
     : [];
   const statEntries = stats && typeof stats === "object" && !Array.isArray(stats)
     ? Object.entries(stats).filter(([, v]) => v !== null && v !== undefined)
@@ -839,8 +839,12 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
   const resourceStateEntries = resourceState && typeof resourceState === "object" && !Array.isArray(resourceState)
     ? Object.entries(resourceState).filter(([, v]) => v !== null && v !== undefined && v !== "" && JSON.stringify(v) !== "{}" && JSON.stringify(v) !== "[]")
     : [];
-
-  if (!name && displayAttributes.length === 0 && resourceItems.length === 0 && ownedItemsList.length === 0 && resourceStateEntries.length === 0) return null;
+  const identityKeys = ["species", "race", "bodyForm", "currentForm", "desiredForm", "selfConcept", "initialStatus"];
+  const identityEntries = profile && typeof profile === "object" && !Array.isArray(profile)
+    ? identityKeys
+      .map((key) => [key, profile[key]] as const)
+      .filter(([, value]) => value !== null && value !== undefined && value !== "" && JSON.stringify(value) !== "{}" && JSON.stringify(value) !== "[]")
+    : [];
 
   return (
     <div className="flex w-56 shrink-0 flex-col gap-4 overflow-y-auto border-r border-slate-100 bg-slate-50/60 px-4 py-4">
@@ -848,10 +852,24 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
       <div className="space-y-1">
         <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-800">
           <span>🧑</span>
-          <span>{name}</span>
+          <span>{name || "主控角色"}</span>
         </div>
         {role ? <p className="text-xs text-slate-500">{role}</p> : null}
+        {biography ? <p className="line-clamp-4 text-[11px] leading-5 text-slate-400">{biography}</p> : null}
       </div>
+
+      {/* 身份状态 */}
+      {identityEntries.length > 0 ? (
+        <div className="space-y-1.5">
+          <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">身份状态</h4>
+          {identityEntries.map(([key, val]) => (
+            <div key={key} className="rounded-md bg-sky-50 px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-sky-200/60">
+              <div className="text-[10px] uppercase text-sky-500">{key}</div>
+              <div className="mt-0.5 font-semibold text-sky-800">{typeof val === "object" ? JSON.stringify(val) : String(val)}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       {/* 属性（动态 payload 或旧 stats） */}
       {displayAttributes.length > 0 ? (
@@ -959,14 +977,17 @@ function ChatPanel({
   const [nodesLoaded, setNodesLoaded] = useState(false);
   const autoStartedRef = useRef(false);
   const [actorStatus, setActorStatus] = useState<Record<string, unknown> | null>(null);
+  const [actorStatusMessage, setActorStatusMessage] = useState("角色状态加载中...");
   const [narrativeStreamText, setNarrativeStreamText] = useState("");
   const narrativeRawStreamRef = useRef("");
+  const narrativeStreamFlushTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
       autoStartedRef.current = false;
       setNodesLoaded(false);
       setActorStatus(null);
+      setActorStatusMessage("角色状态加载中...");
       setNarrativeDraft((current) => ({ ...current, worldbookId: activeWorldbookId, branchId: null, selectedChoice: null, customInput: null }));
       setNarrativeResult(null);
       setNarrativeNodes([]);
@@ -975,9 +996,16 @@ function ChatPanel({
 
   useEffect(() => {
     if (!narrativeDraft.worldbookId) return;
+    setActorStatusMessage("角色状态加载中...");
     desktopApi.getPlayableActorStatus(narrativeDraft.worldbookId)
-      .then(setActorStatus)
-      .catch(() => setActorStatus(null));
+      .then((status) => {
+        setActorStatus(status);
+        setActorStatusMessage("");
+      })
+      .catch((error) => {
+        setActorStatus(null);
+        setActorStatusMessage(formatError("角色状态加载失败", error));
+      });
   }, [narrativeDraft.worldbookId, narrativeNodes.length]);
 
   useEffect(() => {
@@ -1042,6 +1070,7 @@ function ChatPanel({
     setMessage(null);
     setNarrativeStreamText("");
     narrativeRawStreamRef.current = "";
+    clearStreamingTimer(narrativeStreamFlushTimerRef);
 
     const requestId = `narrative-${Date.now()}`;
     const eventName = `narrative-progress-${requestId}`;
@@ -1051,8 +1080,10 @@ function ChatPanel({
         const payload = event.payload;
         if (payload.stage === "chunk" && payload.chunk) {
           narrativeRawStreamRef.current += payload.chunk;
-          const { text } = extractProseFromStream(narrativeRawStreamRef.current);
-          setNarrativeStreamText(text);
+          scheduleStreamingUpdate(narrativeStreamFlushTimerRef, () => {
+            const { text } = extractProseFromStream(narrativeRawStreamRef.current);
+            setNarrativeStreamText(text);
+          });
         } else if (payload.stage === "done" && payload.content) {
           try {
             const result: NarrativeTurnResult = JSON.parse(payload.content);
@@ -1071,17 +1102,25 @@ function ChatPanel({
             desktopApi.listNarrativeNodes(narrativeDraft.worldbookId, result.branchId, 50)
               .then(setNarrativeNodes);
             desktopApi.getPlayableActorStatus(narrativeDraft.worldbookId)
-              .then(setActorStatus)
-              .catch(() => setActorStatus(null));
+              .then((status) => {
+                setActorStatus(status);
+                setActorStatusMessage("");
+              })
+              .catch((error) => {
+                setActorStatus(null);
+                setActorStatusMessage(formatError("角色状态加载失败", error));
+              });
           } catch {
             setMessage("剧情结果解析失败");
           }
+          clearStreamingTimer(narrativeStreamFlushTimerRef);
           narrativeRawStreamRef.current = "";
           setNarrativeStreamText("");
           setIsSubmitting(false);
           unlisten();
         } else if (payload.stage === "error") {
           setMessage(payload.error ?? "剧情推进失败");
+          clearStreamingTimer(narrativeStreamFlushTimerRef);
           narrativeRawStreamRef.current = "";
           setNarrativeStreamText("");
           setIsSubmitting(false);
@@ -1100,6 +1139,7 @@ function ChatPanel({
       });
     } catch (error) {
       setMessage(formatError("剧情推进失败", error));
+      clearStreamingTimer(narrativeStreamFlushTimerRef);
       narrativeRawStreamRef.current = "";
       setNarrativeStreamText("");
       setIsSubmitting(false);
@@ -1142,7 +1182,9 @@ function ChatPanel({
           {/* 左侧角色状态面板 */}
           {actorStatus ? (
             <ActorStatusSidebar status={actorStatus} />
-          ) : null}
+          ) : (
+            <ActorStatusPlaceholder message={actorStatusMessage} />
+          )}
 
           {/* 右侧聊天区域 */}
           <div className="flex flex-1 flex-col overflow-hidden">
@@ -1291,6 +1333,7 @@ function WorldCreationPanel({
   const [message, setMessage] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const rawStreamRef = useRef("");
+  const worldStreamFlushTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -1304,6 +1347,7 @@ function WorldCreationPanel({
     setMessage(null);
     setStreamingText("");
     rawStreamRef.current = "";
+    clearStreamingTimer(worldStreamFlushTimerRef);
     setChatInput("");
 
     setWorldChatMessages((current) => [
@@ -1320,19 +1364,22 @@ function WorldCreationPanel({
         const payload = event.payload;
         if (payload.stage === "chunk" && payload.chunk) {
           rawStreamRef.current += payload.chunk;
-          const { text, complete } = extractAssistantReplyFromStream(rawStreamRef.current);
-          setStreamingText(text);
-          // assistantReply 部分流式完成后，立即解锁输入框
-          if (complete && !replyUnlocked) {
-            replyUnlocked = true;
-            setIsSubmitting(false);
-            setWorldChatMessages((current) => [
-              ...current,
-              { role: "assistant", content: text },
-            ]);
-            setStreamingText("");
-          }
+          scheduleStreamingUpdate(worldStreamFlushTimerRef, () => {
+            const { text, complete } = extractAssistantReplyFromStream(rawStreamRef.current);
+            setStreamingText(text);
+            // assistantReply 部分流式完成后，立即解锁输入框
+            if (complete && !replyUnlocked) {
+              replyUnlocked = true;
+              setIsSubmitting(false);
+              setWorldChatMessages((current) => [
+                ...current,
+                { role: "assistant", content: text },
+              ]);
+              setStreamingText("");
+            }
+          });
         } else if (payload.stage === "done" && payload.content) {
+          clearStreamingTimer(worldStreamFlushTimerRef);
           try {
             const turn: WorldbuildingDialogueTurn = JSON.parse(payload.content);
             if (!replyUnlocked) {
@@ -1357,6 +1404,7 @@ function WorldCreationPanel({
           unlisten();
         } else if (payload.stage === "error") {
           setMessage(payload.error ?? "世界共创失败");
+          clearStreamingTimer(worldStreamFlushTimerRef);
           rawStreamRef.current = "";
           setStreamingText("");
           setIsSubmitting(false);
@@ -1373,6 +1421,7 @@ function WorldCreationPanel({
       });
     } catch (error) {
       setMessage(formatError("世界共创失败", error));
+      clearStreamingTimer(worldStreamFlushTimerRef);
       rawStreamRef.current = "";
       setStreamingText("");
       setIsSubmitting(false);
@@ -1385,10 +1434,11 @@ function WorldCreationPanel({
 
     const updateProgress = () => {
       completed++;
-      setRuntimeBootstrapStatus(`⏳ 正在并行生成世界技能（${completed}/${total}），请耐心等待...`);
+      setRuntimeBootstrapStatus(`⏳ 正在生成世界技能（${completed}/${total}），请耐心等待...`);
     };
 
-    setRuntimeBootstrapStatus(`⏳ 正在并行生成 ${total} 个世界技能，请耐心等待...`);
+    const concurrency = 2;
+    setRuntimeBootstrapStatus(`⏳ 正在生成 ${total} 个世界技能（并发 ${concurrency}），请耐心等待...`);
 
     async function generateWithRetry(moduleKey: string) {
       try {
@@ -1409,15 +1459,12 @@ function WorldCreationPanel({
       }
     }
 
-    const results = await Promise.allSettled(
-      defaultWorldRuntimeModuleKeys.map((moduleKey) => generateWithRetry(moduleKey)),
-    );
-
     const generatedModules: string[] = [];
     const failedModules: string[] = [];
     const failedErrors: string[] = [];
-    for (const result of results) {
-      const value = result.status === "fulfilled" ? result.value : { moduleKey: "unknown", ok: false as const, error: String(result.reason) };
+
+    const results = await runLimited(defaultWorldRuntimeModuleKeys, concurrency, generateWithRetry);
+    for (const value of results) {
       if (value.ok) {
         generatedModules.push(value.moduleKey);
       } else {
@@ -2554,46 +2601,57 @@ function WorldSkillsPanel({
 
 function RuntimePanel({
   runtimeLogs,
+  tokenUsage,
   asyncTasks,
   isLoading,
-  reloadDashboard,
 }: {
   runtimeLogs: RuntimeLogSummary[];
+  tokenUsage: TokenUsageSummary | null;
   asyncTasks: AsyncTaskSummary[];
   isLoading: boolean;
-  reloadDashboard: () => Promise<void>;
 }) {
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-
-  async function handleProcessTasks() {
-    setIsSubmitting(true);
-    setMessage(null);
-    try {
-      const result = await desktopApi.processAsyncTasks();
-      setMessage(`处理完成，${result} 个任务已执行。`);
-      await reloadDashboard();
-    } catch (error) {
-      setMessage(formatError("处理任务失败", error));
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
-
   return (
     <div>
-      <PageHeader title="运行观测" description="查看 LLM 调用日志和本地异步任务队列。" />
+      <PageHeader title="运行观测" description="查看 Token 消耗、LLM 调用日志和后台任务状态。" />
 
       <div className="mt-6 space-y-6">
         <Card>
-          <div className="flex items-center justify-between">
-            <CardLabel>异步任务执行器</CardLabel>
-            <PrimaryButton disabled={isSubmitting} onClick={() => void handleProcessTasks()}>
-              {isSubmitting ? "处理中..." : "处理任务"}
-            </PrimaryButton>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <CardLabel>Token 消耗</CardLabel>
+              <p className="mt-1 text-xs leading-5 text-slate-400">
+                异步任务已改为后台自动运行；这里主要观察模型调用量、Token 用量和失败比例。
+              </p>
+            </div>
+            <Tag tone={asyncTasks.some((task) => task.status === "FAILED") ? "danger" : "success"}>
+              后台任务自动运行
+            </Tag>
           </div>
-          {message ? <div className="mt-3"><Notice text={message} /></div> : null}
+          <div className="mt-4 grid gap-3 md:grid-cols-4">
+            <TokenMetric label="总 Tokens" value={formatNumber(tokenUsage?.totalTokens ?? 0)} />
+            <TokenMetric label="输入 / 输出" value={`${formatNumber(tokenUsage?.inputTokens ?? 0)} / ${formatNumber(tokenUsage?.outputTokens ?? 0)}`} />
+            <TokenMetric label="调用成功 / 失败" value={`${formatNumber(tokenUsage?.successCount ?? 0)} / ${formatNumber(tokenUsage?.errorCount ?? 0)}`} />
+            <TokenMetric label="平均延迟" value={tokenUsage?.avgLatencyMs ? `${tokenUsage.avgLatencyMs}ms` : "—"} />
+          </div>
+          <div className="mt-4 text-xs text-slate-400">
+            最近调用：{toLocalTime(tokenUsage?.lastCallAt) || "暂无"}
+          </div>
         </Card>
+
+        <DataPanel
+          title="模型 Token 分布"
+          description="按模型聚合的消耗统计"
+          isLoading={isLoading}
+          emptyText="暂无 Token 统计"
+          headers={["模型", "调用", "输入", "输出", "总量"]}
+          rows={(tokenUsage?.byModel ?? []).map((item) => [
+            item.providerName ? `${item.modelName} / ${item.providerName}` : item.modelName,
+            item.callCount.toString(),
+            formatNumber(item.inputTokens),
+            formatNumber(item.outputTokens),
+            formatNumber(item.totalTokens),
+          ])}
+        />
 
         <DataPanel
           title="运行日志"
@@ -2613,7 +2671,7 @@ function RuntimePanel({
 
         <DataPanel
           title="任务队列"
-          description="本地异步任务"
+          description="后台自动任务，仅用于调试状态和错误"
           isLoading={isLoading}
           emptyText="暂无任务"
           headers={["类型", "状态", "世界/分支", "重试", "错误"]}
@@ -3097,6 +3155,54 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   );
 }
 
+function TokenMetric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3">
+      <div className="text-[11px] uppercase tracking-wider text-slate-400">{label}</div>
+      <div className="mt-2 text-lg font-semibold text-slate-800">{value}</div>
+    </div>
+  );
+}
+
+function formatNumber(value: number) {
+  return new Intl.NumberFormat("zh-CN").format(value);
+}
+
+function scheduleStreamingUpdate(timerRef: { current: number | null }, update: () => void) {
+  if (timerRef.current !== null) return;
+  timerRef.current = window.setTimeout(() => {
+    timerRef.current = null;
+    update();
+  }, 50);
+}
+
+function clearStreamingTimer(timerRef: { current: number | null }) {
+  if (timerRef.current === null) return;
+  window.clearTimeout(timerRef.current);
+  timerRef.current = null;
+}
+
+async function runLimited<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = [];
+  let nextIndex = 0;
+
+  async function runWorker() {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await worker(items[index]);
+    }
+  }
+
+  const workerCount = Math.min(Math.max(limit, 1), items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
 function StatusLine({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg bg-slate-50 px-3 py-2">
@@ -3269,8 +3375,12 @@ function DangerButton({ children, disabled, onClick }: { children: ReactNode; di
   );
 }
 
-function Tag({ children, tone }: { children: ReactNode; tone: "success" | "neutral" }) {
-  const cls = tone === "success" ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600";
+function Tag({ children, tone }: { children: ReactNode; tone: "success" | "neutral" | "danger" }) {
+  const cls = tone === "success"
+    ? "bg-emerald-100 text-emerald-700"
+    : tone === "danger"
+      ? "bg-rose-100 text-rose-700"
+      : "bg-slate-200 text-slate-600";
   return <span className={`rounded px-2 py-0.5 text-[11px] font-medium ${cls}`}>{children}</span>;
 }
 

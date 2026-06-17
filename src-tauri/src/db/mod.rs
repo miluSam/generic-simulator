@@ -1,6 +1,7 @@
 use std::{fs, path::Path};
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
 
 const CORE_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS ModelConfig (
@@ -407,7 +408,12 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
 
     // --- 从 Project 概念迁移到 Worldbook 概念 ---
     ensure_column(&connection, "Worldbook", "genre", "TEXT")?;
-    ensure_column(&connection, "Worldbook", "status", "TEXT NOT NULL DEFAULT 'DRAFT'")?;
+    ensure_column(
+        &connection,
+        "Worldbook",
+        "status",
+        "TEXT NOT NULL DEFAULT 'DRAFT'",
+    )?;
     ensure_column(&connection, "Worldbook", "activeBranchId", "INTEGER")?;
     migrate_project_id_to_worldbook_id(&connection)?;
     migrate_project_snapshot_to_worldbook_snapshot(&connection)?;
@@ -422,6 +428,7 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
 
     seed_main_branches(&connection)?;
     seed_builtin_skills(&connection)?;
+    backfill_placeholder_world_names(&connection)?;
 
     log::info!("数据库初始化完成：{}", database_path.display());
     Ok(())
@@ -430,8 +437,7 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
 /// 仅用于调试：临时删除旧数据库并重建（如果迁移失败可在桌面设置中调用）
 pub fn reset_database(database_path: &Path) -> Result<(), String> {
     if database_path.exists() {
-        fs::remove_file(database_path)
-            .map_err(|error| format!("删除旧数据库失败：{error}"))?;
+        fs::remove_file(database_path).map_err(|error| format!("删除旧数据库失败：{error}"))?;
     }
     bootstrap_database(database_path)
 }
@@ -534,11 +540,17 @@ fn migrate_project_snapshot_to_worldbook_snapshot(connection: &Connection) -> Re
     }
     if table_exists(connection, "WorldbookSnapshot")? {
         let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM WorldbookSnapshot", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM WorldbookSnapshot", [], |row| {
+                row.get(0)
+            })
             .unwrap_or(0);
         if count == 0 {
             let has_worldbook_id = column_exists(connection, "ProjectSnapshot", "worldbookId")?;
-            let source_col = if has_worldbook_id { "worldbookId" } else { "projectId" };
+            let source_col = if has_worldbook_id {
+                "worldbookId"
+            } else {
+                "projectId"
+            };
             connection
                 .execute_batch(&format!(
                     "INSERT INTO WorldbookSnapshot (id, worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt) \
@@ -668,6 +680,107 @@ fn update_branch_backfill(
     Ok(())
 }
 
+fn backfill_placeholder_world_names(connection: &Connection) -> Result<(), String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT id, name, summary, rawDefinition
+            FROM Worldbook
+            WHERE TRIM(COALESCE(name, '')) IN ('', '新世界', '未命名世界', '无名世界', '互动世界', '默认世界')
+            "#,
+        )
+        .map_err(|error| format!("准备占位世界名查询失败：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|error| format!("执行占位世界名查询失败：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取占位世界名失败：{error}"))?;
+
+    for (worldbook_id, _name, summary, raw_definition) in rows {
+        let parsed = serde_json::from_str::<Value>(&raw_definition).unwrap_or(Value::Null);
+        let source = first_world_name_source(&parsed)
+            .or(summary)
+            .unwrap_or_else(|| "互动冒险".to_string());
+        let new_name = derive_world_name_from_text(source.as_str());
+        connection
+            .execute(
+                r#"
+                UPDATE Worldbook
+                SET name = ?2, updatedAt = CURRENT_TIMESTAMP
+                WHERE id = ?1
+                "#,
+                params![worldbook_id, new_name.as_str()],
+            )
+            .map_err(|error| format!("回填世界名称失败：{error}"))?;
+        connection
+            .execute(
+                r#"
+                UPDATE WorldbookVersion
+                SET name = ?2, updatedAt = CURRENT_TIMESTAMP
+                WHERE worldbookId = ?1
+                  AND TRIM(COALESCE(name, '')) IN ('', '新世界', '未命名世界', '无名世界', '互动世界', '默认世界')
+                "#,
+                params![worldbook_id, new_name.as_str()],
+            )
+            .map_err(|error| format!("回填世界版本名称失败：{error}"))?;
+    }
+
+    Ok(())
+}
+
+fn first_world_name_source(value: &Value) -> Option<String> {
+    for path in [
+        &["world", "name"][..],
+        &["world", "summary"][..],
+        &["world", "background"][..],
+        &["sourceBrief"][..],
+        &["summary"][..],
+    ] {
+        if let Some(text) = value_at(value, path) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn value_at(value: &Value, path: &[&str]) -> Option<String> {
+    let mut current = value;
+    for key in path {
+        current = current.get(*key)?;
+    }
+    current
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn derive_world_name_from_text(text: &str) -> String {
+    let first = text
+        .split(['\n', '。', '！', '？', '.', '!', '?'])
+        .map(str::trim)
+        .find(|part| !part.is_empty())
+        .unwrap_or("互动冒险");
+    let cleaned = first
+        .trim_matches(['「', '」', '《', '》', '"', '\'', '“', '”', ' '])
+        .chars()
+        .filter(|ch| !matches!(ch, ':' | '：' | ',' | '，' | ';' | '；'))
+        .take(14)
+        .collect::<String>();
+    if cleaned.is_empty() {
+        "互动冒险".to_string()
+    } else {
+        cleaned
+    }
+}
+
 #[derive(Clone, Copy)]
 struct BuiltinSkillSeed {
     key: &'static str,
@@ -726,8 +839,7 @@ fn seed_builtin_skills(connection: &Connection) -> Result<(), String> {
                 |row| row.get::<_, i64>(0),
             )
             .optional()
-            .map_err(|error| format!("检查内置技能版本失败：{error}"))?
-            ;
+            .map_err(|error| format!("检查内置技能版本失败：{error}"))?;
 
         if let Some(version_id) = existing_version_id {
             connection
@@ -979,14 +1091,16 @@ fn builtin_skill_seeds() -> &'static [BuiltinSkillSeed] {
                 "2. 每段 prose 200-500 字，有起承转合，结尾留有悬念或抉择空间。\n",
                 "3. 保持人称和视角一致（通常是第二人称或第三人称限制视角）。\n",
                 "4. 对话要有角色特征——不同角色说话方式不同，有各自的口癖和信息差。\n",
-                "5. 状态变更必须与 prose 内容一致——正文里发生了什么，状态就怎么变。\n",
-                "6. choiceSet 必须提供 2-3 个有实质差异的选项，每个选项用简短自然的语言描述（如「潜入下水道」「正面闯入」「向路人打听」），不要写成系统描述。\n",
-                "7. 选项不能有明显的\"最优解\"——每个选项都应该有独特的收益和风险。\n",
-                "8. 遵循风格护栏（如果提供了 styleGuide）——文风、禁用词汇、语言风格。\n",
+                "5. 必须严格遵守 playableActorIdentity。不要把非人类、变身态、拟态、宠物态、妖物、AI、幽灵等主控角色默认写成人类；如果身份目标是“成为某种存在”，正文必须围绕该身份冲突推进。\n",
+                "6. 状态变更必须与 prose 内容一致——正文里发生了什么，状态就怎么变。\n",
+                "7. choiceSet 必须提供 2-3 个有实质差异的选项，每个选项用简短自然的语言描述（如「潜入下水道」「正面闯入」「向路人打听」），不要写成系统描述。\n",
+                "8. 选项不能有明显的\"最优解\"——每个选项都应该有独特的收益和风险。\n",
+                "9. 遵循风格护栏（如果提供了 styleGuide）——文风、禁用词汇、语言风格。\n",
                 "只输出 JSON。",
             ),
             user_prompt: concat!(
                 "基于提供的状态和规划，生成本轮叙事输出。\n",
+                "重要输入：playableActorIdentity 是主控角色身份硬约束，必须优先于通用题材惯性。\n",
                 "输出字段：\n",
                 "- prose: 连续小说体正文（200-500 字中文）\n",
                 "- summary: 本轮一句话摘要（供记忆系统消费）\n",

@@ -25,6 +25,7 @@ import type {
   NarrativeTurnResult,
   PromoteToPermanentMemoryInput,
   RuntimeLogSummary,
+  TokenUsageSummary,
   RunWorldbookEvalInput,
   SaveModelInput,
   SkillSummary,
@@ -97,6 +98,7 @@ export const desktopApi = {
     desktopInvoke<AsyncTaskSummary | null>("enqueue_memory_compression_task", { input }),
   processAsyncTasks: (limit = 10) => desktopInvoke<number>("process_async_tasks", { limit }),
   listRuntimeLogs: (limit = 30) => desktopInvoke<RuntimeLogSummary[]>("list_runtime_logs", { limit }),
+  getTokenUsageSummary: () => desktopInvoke<TokenUsageSummary>("get_token_usage_summary"),
   listAsyncTasks: (limit = 30) => desktopInvoke<AsyncTaskSummary[]>("list_async_tasks", { limit }),
   listEvalRuns: (limit = 20) => desktopInvoke<EvalRunSummary[]>("list_eval_runs", { limit }),
   runWorldbookEval: (input: RunWorldbookEvalInput) =>

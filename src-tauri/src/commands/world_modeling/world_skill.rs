@@ -166,7 +166,13 @@ pub fn generate_world_skill_module(
     } else {
         None
     };
-    let draft = build_world_skill_draft(&paths.encryption_key_path, &generated_meta, &module_key, &context, alternative_model.as_ref())?;
+    let draft = build_world_skill_draft(
+        &paths.encryption_key_path,
+        &generated_meta,
+        &module_key,
+        &context,
+        alternative_model.as_ref(),
+    )?;
     let version_json = json!({
       "systemPrompt": draft.system_prompt,
       "userPrompt": draft.user_prompt,
@@ -584,11 +590,7 @@ fn load_meta_skill_binding(
         .optional()
         .map_err(|error| format!("读取平台元技能绑定失败：{error}"))?;
 
-    binding.ok_or_else(|| {
-        format!(
-            "未找到元技能 {meta_skill_key}。请确认技能已初始化。"
-        )
-    })
+    binding.ok_or_else(|| format!("未找到元技能 {meta_skill_key}。请确认技能已初始化。"))
 }
 
 fn build_world_skill_draft(
@@ -651,7 +653,10 @@ fn build_world_skill_draft(
         world_summary = context.world_summary,
         actor_name = context.playable_actor_name,
         actor_role = context.playable_actor_role.as_deref().unwrap_or("未知身份"),
-        actor_bio = context.playable_actor_biography.as_deref().unwrap_or("暂无背景"),
+        actor_bio = context
+            .playable_actor_biography
+            .as_deref()
+            .unwrap_or("暂无背景"),
         rules = serde_json::to_string(&context.world_rules).unwrap_or_else(|_| "[]".to_string()),
         reference_json = serde_json::to_string_pretty(&json!({
             "systemPrompt": reference_draft.system_prompt,
@@ -850,7 +855,9 @@ struct MetaSkillBinding {
     model: Option<ResolvedModelConfig>,
 }
 
-fn resolve_alternative_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
+fn resolve_alternative_model(
+    connection: &Connection,
+) -> Result<Option<ResolvedModelConfig>, String> {
     // 1. 优先使用 world_generation_dialogue 技能绑定的模型
     let model = connection
         .query_row(
@@ -1013,9 +1020,10 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
                 1. prose 是连续小说体——有场景描写、人物对话、心理活动、动作描写，不是流水账。\n\
                 2. 每段 200-500 字，有起承转合，结尾留有悬念或抉择空间。\n\
                 3. 保持人称和视角一致。对话要有角色特征——不同角色说话方式不同。\n\
-                4. 状态变更必须与 prose 内容一致。\n\
-                5. choiceSet 提供 2-4 个有实质差异的选项，没有明显最优解。\n\
-                6. 遵循风格护栏。\n\
+                4. 必须严格遵守 playableActorIdentity。不要把非人类、变身态、拟态、宠物态、妖物、AI、幽灵等主控角色默认写成人类；如果身份目标是“成为某种存在”，正文必须围绕该身份冲突推进。\n\
+                5. 状态变更必须与 prose 内容一致。\n\
+                6. choiceSet 提供 2-4 个有实质差异的选项，没有明显最优解。\n\
+                7. 遵循风格护栏。\n\
                 只输出 JSON。",
                 context.world_name
             ),
@@ -1023,6 +1031,7 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
                 "题材：{}\n\
                 主控角色：{} / {}\n\
                 角色背景：{}\n\
+                主控角色身份约束：{{{{playableActorIdentity}}}}\n\
                 世界摘要：{}\n\
                 世界规则：{}\n\
                 当前场景：{{{{currentScene}}}}\n\

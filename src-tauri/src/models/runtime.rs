@@ -53,6 +53,31 @@ pub struct RuntimeLogSummaryDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TokenUsageByModelDto {
+    pub model_name: String,
+    pub provider_name: Option<String>,
+    pub call_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageSummaryDto {
+    pub call_count: i64,
+    pub success_count: i64,
+    pub error_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub total_tokens: i64,
+    pub avg_latency_ms: Option<i64>,
+    pub last_call_at: Option<String>,
+    pub by_model: Vec<TokenUsageByModelDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AsyncTaskSummaryDto {
     pub id: i64,
     pub task_type: String,

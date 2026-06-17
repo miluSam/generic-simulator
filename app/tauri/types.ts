@@ -291,6 +291,27 @@ export type RuntimeLogSummary = {
   branchId: number | null;
 };
 
+export type TokenUsageByModel = {
+  modelName: string;
+  providerName: string | null;
+  callCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+};
+
+export type TokenUsageSummary = {
+  callCount: number;
+  successCount: number;
+  errorCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  avgLatencyMs: number | null;
+  lastCallAt: string | null;
+  byModel: TokenUsageByModel[];
+};
+
 export type AsyncTaskSummary = {
   id: number;
   taskType: string;

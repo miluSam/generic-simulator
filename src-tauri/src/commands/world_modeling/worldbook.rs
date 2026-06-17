@@ -15,9 +15,8 @@ use crate::{
     },
     models::{
         CreateWorldbookInput, GenerateWorldbuildingDialogueTurnInput, StreamProgressDto,
-        StreamWorldbookGenerationInput, StreamWorldbuildingDialogueTurnInput,
-        TransitionRules, WorldbookVersionSummaryDto, WorldbuildingDialogueMessageDto,
-        WorldbuildingDialogueTurnDto,
+        StreamWorldbookGenerationInput, StreamWorldbuildingDialogueTurnInput, TransitionRules,
+        WorldbookVersionSummaryDto, WorldbuildingDialogueMessageDto, WorldbuildingDialogueTurnDto,
     },
     services::world_runtime::load_default_chat_model,
 };
@@ -185,44 +184,44 @@ pub fn create_worldbook(
     .map_err(|error| format!("更新世界观发布版本失败：{error}"))?;
 
     transaction
-    .execute(
-      r#"
+        .execute(
+            r#"
       INSERT INTO Actor (
         worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
-      params![
-        worldbook_id,
-        payload.playable_actor.name.as_str(),
-        payload.playable_actor.role.as_str(),
-        payload.playable_actor.biography.as_str(),
-        to_pretty_json(&payload.playable_actor.profile)?,
-        to_pretty_json(&payload.playable_actor.resources)?,
-      ],
-    )
-    .map_err(|error| format!("创建主控角色失败：{error}"))?;
+            params![
+                worldbook_id,
+                payload.playable_actor.name.as_str(),
+                payload.playable_actor.role.as_str(),
+                payload.playable_actor.biography.as_str(),
+                to_pretty_json(&payload.playable_actor.profile)?,
+                to_pretty_json(&payload.playable_actor.resources)?,
+            ],
+        )
+        .map_err(|error| format!("创建主控角色失败：{error}"))?;
     let playable_actor_id = transaction.last_insert_rowid();
 
     for actor in payload.supporting_actors {
         transaction
-      .execute(
-        r#"
+            .execute(
+                r#"
         INSERT INTO Actor (
           worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
         )
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         "#,
-        params![
-          worldbook_id,
-          actor.name.as_str(),
-          actor.role.as_str(),
-          actor.biography.as_str(),
-          to_pretty_json(&actor.profile)?,
-          to_pretty_json(&actor.resources)?,
-        ],
-      )
-      .map_err(|error| format!("创建配角失败：{error}"))?;
+                params![
+                    worldbook_id,
+                    actor.name.as_str(),
+                    actor.role.as_str(),
+                    actor.biography.as_str(),
+                    to_pretty_json(&actor.profile)?,
+                    to_pretty_json(&actor.resources)?,
+                ],
+            )
+            .map_err(|error| format!("创建配角失败：{error}"))?;
     }
 
     transaction
@@ -290,8 +289,10 @@ pub fn create_worldbook(
     let entity_types = default_entity_types_with_payload(&payload.raw_definition);
     let entity_types_json = serde_json::to_string_pretty(&entity_types)
         .map_err(|error| format!("序列化实体类型失败：{error}"))?;
-    let relation_types_json = serde_json::to_string_pretty(&crate::commands::state_machine::schema::default_relation_types())
-        .map_err(|error| format!("序列化关系类型失败：{error}"))?;
+    let relation_types_json = serde_json::to_string_pretty(
+        &crate::commands::state_machine::schema::default_relation_types(),
+    )
+    .map_err(|error| format!("序列化关系类型失败：{error}"))?;
     let transition_rules_json = serde_json::to_string_pretty(&transition_rules)
         .map_err(|error| format!("序列化转换规则失败：{error}"))?;
 
@@ -350,12 +351,11 @@ pub async fn stream_worldbook_generation(
             let paths = app_state.current_paths()?;
             let connection = Connection::open(&paths.database_path)
                 .map_err(|error| format!("打开数据库失败：{error}"))?;
-            let world_defaults = ("新世界".to_string(), "自由".to_string());
-
             let brief = input.brief.trim().to_string();
             if brief.is_empty() {
                 return Err("世界观设定不能为空".to_string());
             }
+            let world_defaults = (derive_world_name_from_brief(brief.as_str()), "自由".to_string());
 
             let skill = load_world_generation_skill(&connection)?;
             let resolved_model = skill
@@ -467,11 +467,13 @@ pub async fn generate_worldbuilding_dialogue_turn(
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let world_defaults = ("新世界".to_string(), "自由".to_string());
-
     let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
-    let mut working_draft =
-        build_worldbook_draft_template(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
+    let world_defaults = (derive_world_name_from_brief(brief.as_str()), "自由".to_string());
+    let mut working_draft = build_worldbook_draft_template(
+        world_defaults.0.as_str(),
+        world_defaults.1.as_str(),
+        brief.as_str(),
+    );
     let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
     if let Some(existing_draft) = current_draft.as_ref() {
         merge_json_value(&mut working_draft, existing_draft);
@@ -557,7 +559,9 @@ pub async fn generate_worldbuilding_dialogue_turn(
             },
         }
     } else {
-        return Err("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string());
+        return Err(
+            "未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string(),
+        );
     };
 
     if let Some((result, latency_ms, model)) = model_result {
@@ -985,11 +989,31 @@ fn prepare_template_worldbook(
     let parsed: Value = serde_json::from_str(&template_text)
         .map_err(|error| format!("模板 JSON 解析失败：{error}"))?;
 
-    let world_name = optional_string_at(&parsed, &["world", "name"])
-        .or_else(|| optional_string_at(&parsed, &["worldName"]))
-        .unwrap_or_else(|| "未命名世界".to_string());
-    let world_summary = optional_string_at(&parsed, &["world", "summary"])
-        .unwrap_or_else(|| "由对话共创生成的世界。".to_string());
+    let raw_world_name = first_optional_string_at(
+        &parsed,
+        &[
+            &["world", "name"],
+            &["world", "title"],
+            &["meta", "name"],
+            &["meta", "worldName"],
+            &["meta", "title"],
+            &["worldName"],
+            &["name"],
+            &["title"],
+        ],
+    )
+    .unwrap_or_else(|| "未命名世界".to_string());
+    let world_name = sanitize_world_name(raw_world_name.as_str(), &parsed);
+    let world_summary = first_optional_string_at(
+        &parsed,
+        &[
+            &["world", "summary"],
+            &["world", "description"],
+            &["meta", "summary"],
+            &["summary"],
+        ],
+    )
+    .unwrap_or_else(|| "由对话共创生成的世界。".to_string());
     let current_scene = optional_string_at(&parsed, &["initialState", "location"])
         .unwrap_or_else(|| "主场景".to_string());
     let current_task = optional_string_at(&parsed, &["initialState", "task"])
@@ -1023,8 +1047,8 @@ fn prepare_template_worldbook(
                 .iter()
                 .filter_map(|actor| {
                     let name = optional_string_at(actor, &["name"])?;
-                    let role = optional_string_at(actor, &["role"])
-                        .unwrap_or_else(|| "配角".to_string());
+                    let role =
+                        optional_string_at(actor, &["role"]).unwrap_or_else(|| "配角".to_string());
                     let biography = optional_string_at(actor, &["biography"])
                         .unwrap_or_else(|| "暂无详细背景。".to_string());
                     Some(PreparedActor {
@@ -1092,6 +1116,55 @@ fn optional_text(value: Option<String>) -> Option<String> {
     })
 }
 
+fn sanitize_world_name(candidate: &str, parsed: &Value) -> String {
+    let trimmed = candidate.trim();
+    if !is_placeholder_world_name(trimmed) {
+        return trimmed.to_string();
+    }
+
+    let source = first_optional_string_at(
+        parsed,
+        &[
+            &["world", "summary"],
+            &["world", "background"],
+            &["sourceBrief"],
+            &["summary"],
+        ],
+    )
+    .unwrap_or_else(|| "互动世界".to_string());
+    derive_world_name_from_brief(source.as_str())
+}
+
+fn is_placeholder_world_name(name: &str) -> bool {
+    let normalized = name.trim();
+    normalized.is_empty()
+        || matches!(
+            normalized,
+            "新世界" | "未命名世界" | "无名世界" | "互动世界" | "默认世界"
+        )
+}
+
+fn derive_world_name_from_brief(brief: &str) -> String {
+    let first_line = brief
+        .split(['\n', '。', '！', '？', '.', '!', '?'])
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .unwrap_or("未知设定");
+    let cleaned = first_line
+        .trim_matches(['「', '」', '《', '》', '"', '\'', '“', '”', ' '])
+        .chars()
+        .filter(|ch| !matches!(ch, ':' | '：' | ',' | '，' | ';' | '；'))
+        .take(14)
+        .collect::<String>();
+    if cleaned.is_empty() {
+        "未命名冒险".to_string()
+    } else if cleaned.chars().count() <= 6 {
+        format!("{cleaned}之梦")
+    } else {
+        cleaned
+    }
+}
+
 fn split_line_or_comma(value: &str) -> Vec<String> {
     value
         .split(['\n', ',', '，'])
@@ -1119,6 +1192,12 @@ fn optional_string_at(value: &Value, path: &[&str]) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn first_optional_string_at(value: &Value, paths: &[&[&str]]) -> Option<String> {
+    paths
+        .iter()
+        .find_map(|path| optional_string_at(value, path))
 }
 
 fn required_string_at(value: &Value, path: &[&str], label: &str) -> Result<String, String> {
@@ -1361,7 +1440,7 @@ assistantReply 中只告诉用户他作为玩家「该知道」的信息：\n\
 7. initialState 必须包含：location、task、taskContext、resources、flags。\n\
 8. world.name 必须是一个有辨识度的世界名称（如「灵虚大陆」「阿尔法城」「深渊裂隙」），绝对不能用「新世界」「未命名世界」等占位名。world 必须包含：name、summary、tone、background、timeScale、coreConflict。\n\
    coreConflict 需要包含：description、history、stakes、keyFactions[]。\n\
-9. playableActor 必须包含：name、role、biography、motivation、stats。stats 是一个对象，包含该世界体系下的关键属性（如修仙世界：{{修为: \"炼气九层\", 灵根: \"风雷双灵根\", 体力: 100}}；都市世界：{{体力: 100, 金钱: 500, 声望: 0}}）。initialResources 是角色随身物品数组 [{{name, quantity, description}}]。\n\
+9. playableActor 必须包含：name、role、biography、motivation、stats、species、bodyForm、currentForm、desiredForm、selfConcept、tags、initialStatus。stats 是一个对象，包含该世界体系下的关键属性（如修仙世界：{{修为: \"炼气九层\", 灵根: \"风雷双灵根\", 体力: 100}}；都市世界：{{体力: 100, 金钱: 500, 声望: 0}}）。如果用户表达“想成为狗/猫/龙/AI/幽灵/非人类”等身份愿望，必须把它写入 species/currentForm/desiredForm/selfConcept，而不是只写进 biography。initialResources 是角色随身物品数组 [{{name, quantity, description}}]。\n\
 10. supportingActors 至少 1 个，每个必须有 name、role、biography、agenda。\n\
 \n\
 ## 完成度判定\n\
@@ -1532,10 +1611,7 @@ fn build_worldbuilding_log_prompt(
 }
 
 #[tauri::command]
-pub fn delete_worldbook(
-    state: State<'_, AppState>,
-    worldbook_id: i64,
-) -> Result<(), String> {
+pub fn delete_worldbook(state: State<'_, AppState>, worldbook_id: i64) -> Result<(), String> {
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
@@ -1553,47 +1629,57 @@ pub fn delete_worldbook(
     }
 
     // 先删除世界技能（通过 WorldbookVersion → WorldSkillPack → WorldSkillModule 关联）
-    connection.execute(
-        r#"DELETE FROM WorldSkillModuleVersion WHERE moduleId IN (
+    connection
+        .execute(
+            r#"DELETE FROM WorldSkillModuleVersion WHERE moduleId IN (
             SELECT wsm.id FROM WorldSkillModule wsm
             JOIN WorldSkillPack wsp ON wsp.id = wsm.packId
             JOIN WorldbookVersion wbv ON wbv.id = wsp.worldbookVersionId
             WHERE wbv.worldbookId = ?1
         )"#,
-        [worldbook_id],
-    ).map_err(|error| format!("删除世界技能版本失败：{error}"))?;
+            [worldbook_id],
+        )
+        .map_err(|error| format!("删除世界技能版本失败：{error}"))?;
 
-    connection.execute(
-        r#"DELETE FROM WorldSkillModule WHERE packId IN (
+    connection
+        .execute(
+            r#"DELETE FROM WorldSkillModule WHERE packId IN (
             SELECT wsp.id FROM WorldSkillPack wsp
             JOIN WorldbookVersion wbv ON wbv.id = wsp.worldbookVersionId
             WHERE wbv.worldbookId = ?1
         )"#,
-        [worldbook_id],
-    ).map_err(|error| format!("删除世界技能模块失败：{error}"))?;
+            [worldbook_id],
+        )
+        .map_err(|error| format!("删除世界技能模块失败：{error}"))?;
 
-    connection.execute(
-        r#"DELETE FROM WorldSkillPack WHERE worldbookVersionId IN (
+    connection
+        .execute(
+            r#"DELETE FROM WorldSkillPack WHERE worldbookVersionId IN (
             SELECT id FROM WorldbookVersion WHERE worldbookId = ?1
         )"#,
-        [worldbook_id],
-    ).map_err(|error| format!("删除世界技能包失败：{error}"))?;
+            [worldbook_id],
+        )
+        .map_err(|error| format!("删除世界技能包失败：{error}"))?;
 
     // NarrativeSegment 通过 nodeId 关联到 NarrativeNode
-    connection.execute(
-        r#"DELETE FROM NarrativeSegment WHERE nodeId IN (
+    connection
+        .execute(
+            r#"DELETE FROM NarrativeSegment WHERE nodeId IN (
             SELECT id FROM NarrativeNode WHERE worldbookId = ?1
         )"#,
-        [worldbook_id],
-    ).map_err(|error| format!("删除 NarrativeSegment 数据失败：{error}"))?;
+            [worldbook_id],
+        )
+        .map_err(|error| format!("删除 NarrativeSegment 数据失败：{error}"))?;
 
     // WorldStateSchema 通过 worldbookVersionId 关联
-    connection.execute(
-        r#"DELETE FROM WorldStateSchema WHERE worldbookVersionId IN (
+    connection
+        .execute(
+            r#"DELETE FROM WorldStateSchema WHERE worldbookVersionId IN (
             SELECT id FROM WorldbookVersion WHERE worldbookId = ?1
         )"#,
-        [worldbook_id],
-    ).map_err(|error| format!("删除 WorldStateSchema 数据失败：{error}"))?;
+            [worldbook_id],
+        )
+        .map_err(|error| format!("删除 WorldStateSchema 数据失败：{error}"))?;
 
     // 删除直接包含 worldbookId 的表
     let tables_with_worldbook_id = [

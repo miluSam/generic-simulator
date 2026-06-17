@@ -6,7 +6,9 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
-    commands::state_machine::schema::{validate_entity_type, validate_relation_type, validate_entity_status},
+    commands::state_machine::schema::{
+        validate_entity_status, validate_entity_type, validate_relation_type,
+    },
     models::{InteractiveEntitySummaryDto, InteractiveRelationDto, SimulationStateGraphDto},
 };
 
@@ -662,9 +664,7 @@ pub(crate) fn apply_state_change_proposal(
                 .to_uppercase();
 
             if relation_type.is_empty() || from_key.is_empty() || to_key.is_empty() {
-                result
-                    .rejected
-                    .push("关系提案缺少必要字段".to_string());
+                result.rejected.push("关系提案缺少必要字段".to_string());
                 continue;
             }
 
@@ -703,7 +703,14 @@ pub(crate) fn apply_state_change_proposal(
                         WHERE worldbookId = ?1 AND branchId = ?2
                           AND fromEntityId = ?3 AND toEntityId = ?4 AND relationType = ?5
                         "#,
-                        params![worldbook_id, branch_id, from_id, to_id, relation_type, status],
+                        params![
+                            worldbook_id,
+                            branch_id,
+                            from_id,
+                            to_id,
+                            relation_type,
+                            status
+                        ],
                     )
                     .map_err(|error| format!("移除关系失败：{error}"))?;
                 result.relations_removed += 1;

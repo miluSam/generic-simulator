@@ -3,7 +3,7 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
-    models::{AsyncTaskSummaryDto, RuntimeLogSummaryDto},
+    models::{AsyncTaskSummaryDto, RuntimeLogSummaryDto, TokenUsageByModelDto, TokenUsageSummaryDto},
 };
 
 #[tauri::command]
@@ -62,6 +62,87 @@ pub fn list_runtime_logs(
 
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("读取运行日志失败：{error}"))
+}
+
+#[tauri::command]
+pub fn get_token_usage_summary(state: State<'_, AppState>) -> Result<TokenUsageSummaryDto, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let total = connection
+        .query_row(
+            r#"
+      SELECT
+        COUNT(*),
+        SUM(CASE WHEN errorType IS NULL THEN 1 ELSE 0 END),
+        SUM(CASE WHEN errorType IS NOT NULL THEN 1 ELSE 0 END),
+        COALESCE(SUM(inputTokens), 0),
+        COALESCE(SUM(outputTokens), 0),
+        AVG(latencyMs),
+        MAX(createdAt)
+      FROM LlmCallLog
+      "#,
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<f64>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            },
+        )
+        .map_err(|error| format!("统计 Token 消耗失败：{error}"))?;
+
+    let mut statement = connection
+        .prepare(
+            r#"
+      SELECT
+        modelName,
+        providerName,
+        COUNT(*),
+        COALESCE(SUM(inputTokens), 0),
+        COALESCE(SUM(outputTokens), 0)
+      FROM LlmCallLog
+      GROUP BY modelName, providerName
+      ORDER BY COALESCE(SUM(inputTokens), 0) + COALESCE(SUM(outputTokens), 0) DESC, COUNT(*) DESC
+      LIMIT 8
+      "#,
+        )
+        .map_err(|error| format!("准备模型 Token 统计失败：{error}"))?;
+
+    let by_model = statement
+        .query_map([], |row| {
+            let input_tokens = row.get::<_, i64>(3)?;
+            let output_tokens = row.get::<_, i64>(4)?;
+            Ok(TokenUsageByModelDto {
+                model_name: row.get(0)?,
+                provider_name: row.get(1)?,
+                call_count: row.get(2)?,
+                input_tokens,
+                output_tokens,
+                total_tokens: input_tokens + output_tokens,
+            })
+        })
+        .map_err(|error| format!("执行模型 Token 统计失败：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取模型 Token 统计失败：{error}"))?;
+
+    Ok(TokenUsageSummaryDto {
+        call_count: total.0,
+        success_count: total.1,
+        error_count: total.2,
+        input_tokens: total.3,
+        output_tokens: total.4,
+        total_tokens: total.3 + total.4,
+        avg_latency_ms: total.5.map(|value| value.round() as i64),
+        last_call_at: total.6,
+        by_model,
+    })
 }
 
 #[tauri::command]

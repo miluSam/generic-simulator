@@ -7,6 +7,7 @@ mod services;
 
 use app_state::AppState;
 use tauri::Manager;
+use std::time::Duration;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -24,6 +25,7 @@ pub fn run() {
             )?;
 
             let state = AppState::bootstrap(app.handle())?;
+            spawn_async_task_worker(state.clone());
             app.manage(state);
             Ok(())
         })
@@ -63,6 +65,7 @@ pub fn run() {
             commands::state_machine::memory::promote_to_permanent_memory,
             commands::state_machine::memory::list_permanent_memories,
             commands::runtime::observability::list_runtime_logs,
+            commands::runtime::observability::get_token_usage_summary,
             commands::runtime::observability::list_async_tasks,
             commands::runtime::eval::list_eval_runs,
             commands::runtime::eval::run_worldbook_eval,
@@ -81,6 +84,35 @@ pub fn run() {
             eprintln!("{msg}");
             write_crash_log(&msg);
         });
+}
+
+fn spawn_async_task_worker(state: AppState) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        loop {
+            match state.current_paths() {
+                Ok(paths) => {
+                    match commands::state_machine::memory::process_pending_async_tasks_internal(
+                        &paths, 5,
+                    )
+                    .await
+                    {
+                        Ok(processed) if processed > 0 => {
+                            log::info!("后台异步任务已自动处理：{processed}");
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            log::error!("后台异步任务自动处理失败：{error}");
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::error!("后台异步任务读取路径失败：{error}");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
 }
 
 pub fn write_crash_log(msg: &str) {

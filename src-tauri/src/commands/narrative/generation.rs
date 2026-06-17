@@ -28,8 +28,7 @@ use crate::{
         state_machine::{
             build_choice_set_from_actions, derive_event_lifecycle, ensure_selected_action_allowed,
             resolve_available_actions, resolve_dynamic_actions, validate_narrative_state_patch,
-            NarrativePatchValidationContext, RuntimeActionResolverContext,
-            RuntimeResolvedAction,
+            NarrativePatchValidationContext, RuntimeActionResolverContext, RuntimeResolvedAction,
         },
         world_runtime::{
             execute_prepared_world_runtime_skill, execute_prepared_world_runtime_skill_streaming,
@@ -37,8 +36,6 @@ use crate::{
         },
     },
 };
-
-
 
 #[tauri::command]
 pub fn list_narrative_nodes(
@@ -334,95 +331,91 @@ where
                 .ok()
                 .flatten()
         });
-    let prepared = prepared.ok_or_else(|| {
-        "无可用叙事技能：未发布世界技能且无可用对话模型".to_string()
-    })?;
+    let prepared = prepared
+        .map(|prepared| append_identity_guard(prepared, &context))
+        .ok_or_else(|| "无可用叙事技能：未发布世界技能且无可用对话模型".to_string())?;
 
     // 释放数据库连接，以便跨 await 点
     drop(connection);
 
-    let runtime_result = execute_prepared_world_runtime_skill_streaming(
-        &paths,
-        prepared,
-        on_chunk,
-    )
-    .await?;
+    let runtime_result =
+        execute_prepared_world_runtime_skill_streaming(&paths, prepared, on_chunk).await?;
 
     // 在作用域块内完成所有 DB 写入，确保连接在 await 前释放
     let (draft, node_id, task_ids) = {
-    let mut connection = Connection::open(&paths.database_path)
-        .map_err(|error| format!("打开数据库失败：{error}"))?;
+        let mut connection = Connection::open(&paths.database_path)
+            .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context);
-    let guarded_draft =
-        enforce_draft_action_guardrails(parsed_draft, &context, selected_action.as_ref());
-    let next_actions = resolve_dynamic_actions(&RuntimeActionResolverContext {
-        entities: state_entities.clone(),
-        relations: state_relations.clone(),
-        player_entity_key: format!("actor-{}", actor.id),
-        current_scene: guarded_draft.current_scene.clone(),
-        current_task: guarded_draft.current_task.clone(),
-        known_regions: context.regions.clone(),
-        transition_rules: transition_rules.clone(),
-    });
-    let final_choice_set = if guarded_draft.choice_set.is_empty() {
-        let mut actions = build_choice_set_from_actions(&next_actions);
-        actions.truncate(5);
-        actions
-    } else {
-        let mut choices = guarded_draft.choice_set.clone();
-        choices.truncate(3);
-        choices
-    };
-    let draft = NarrativeDraft {
-        choice_set: final_choice_set,
-        ..guarded_draft
-    };
-    let patch_validation_errors = runtime_result
-        .data
-        .get("stateProposal")
-        .map(|proposal| {
-            validate_narrative_state_patch(
-                &NarrativePatchValidationContext {
-                    entities: state_entities.clone(),
-                    player_entity_key: format!("actor-{}", actor.id),
-                    allowed_actions: available_actions.clone(),
-                    selected_action: selected_action.clone(),
-                },
-                proposal,
-            )
-        })
-        .unwrap_or_default();
+        let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context);
+        let guarded_draft =
+            enforce_draft_action_guardrails(parsed_draft, &context, selected_action.as_ref());
+        let next_actions = resolve_dynamic_actions(&RuntimeActionResolverContext {
+            entities: state_entities.clone(),
+            relations: state_relations.clone(),
+            player_entity_key: format!("actor-{}", actor.id),
+            current_scene: guarded_draft.current_scene.clone(),
+            current_task: guarded_draft.current_task.clone(),
+            known_regions: context.regions.clone(),
+            transition_rules: transition_rules.clone(),
+        });
+        let final_choice_set = if guarded_draft.choice_set.is_empty() {
+            let mut actions = build_choice_set_from_actions(&next_actions);
+            actions.truncate(5);
+            actions
+        } else {
+            let mut choices = guarded_draft.choice_set.clone();
+            choices.truncate(3);
+            choices
+        };
+        let draft = NarrativeDraft {
+            choice_set: final_choice_set,
+            ..guarded_draft
+        };
+        let patch_validation_errors = runtime_result
+            .data
+            .get("stateProposal")
+            .map(|proposal| {
+                validate_narrative_state_patch(
+                    &NarrativePatchValidationContext {
+                        entities: state_entities.clone(),
+                        player_entity_key: format!("actor-{}", actor.id),
+                        allowed_actions: available_actions.clone(),
+                        selected_action: selected_action.clone(),
+                    },
+                    proposal,
+                )
+            })
+            .unwrap_or_default();
 
-    let node_mode = current_mode.to_string();
-    let node_type = if latest_node.is_none() {
-        "START".to_string()
-    } else if current_mode == "CHOICE" {
-        "CHOICE".to_string()
-    } else {
-        "DIALOGUE".to_string()
-    };
-    let idempotency_key = format!(
-        "desktop:{}:{}:{}:{}",
-        input.worldbook_id,
-        branch.id,
-        node_mode,
-        current_millis()
-    );
-    let canonical_selected_choice = if current_mode == "CHOICE" {
-        selected_action
-            .as_ref()
-            .map(|action| action.label.clone())
-            .or_else(|| trim_optional_string(input.selected_choice.clone()))
-    } else {
-        None
-    };
+        let node_mode = current_mode.to_string();
+        let node_type = if latest_node.is_none() {
+            "START".to_string()
+        } else if current_mode == "CHOICE" {
+            "CHOICE".to_string()
+        } else {
+            "DIALOGUE".to_string()
+        };
+        let idempotency_key = format!(
+            "desktop:{}:{}:{}:{}",
+            input.worldbook_id,
+            branch.id,
+            node_mode,
+            current_millis()
+        );
+        let canonical_selected_choice = if current_mode == "CHOICE" {
+            selected_action
+                .as_ref()
+                .map(|action| action.label.clone())
+                .or_else(|| trim_optional_string(input.selected_choice.clone()))
+        } else {
+            None
+        };
 
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("开启剧情推进事务失败：{error}"))?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("开启剧情推进事务失败：{error}"))?;
 
-    transaction
+        transaction
     .execute(
       r#"
       INSERT INTO NarrativeNode (
@@ -460,33 +453,33 @@ where
       ],
     )
     .map_err(|error| format!("写入叙事节点失败：{error}"))?;
-    let node_id = transaction.last_insert_rowid();
+        let node_id = transaction.last_insert_rowid();
 
-    transaction
-        .execute(
-            r#"
+        transaction
+            .execute(
+                r#"
       INSERT INTO NarrativeSegment (nodeId, prose, structured, createdAt, updatedAt)
       VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
-            params![
-                node_id,
-                draft.prose.as_str(),
-                serde_json::to_string_pretty(&json!({
-                  "summary": draft.summary,
-                  "currentScene": draft.current_scene,
-                  "currentTask": draft.current_task,
-                }))
-                .map_err(|error| format!("序列化叙事结构失败：{error}"))?,
-            ],
-        )
-        .map_err(|error| format!("写入叙事正文失败：{error}"))?;
+                params![
+                    node_id,
+                    draft.prose.as_str(),
+                    serde_json::to_string_pretty(&json!({
+                      "summary": draft.summary,
+                      "currentScene": draft.current_scene,
+                      "currentTask": draft.current_task,
+                    }))
+                    .map_err(|error| format!("序列化叙事结构失败：{error}"))?,
+                ],
+            )
+            .map_err(|error| format!("写入叙事正文失败：{error}"))?;
 
-    let mut next_global_state = latest_state.global_state.clone();
-    if let Value::Object(ref mut global_state) = next_global_state {
-        global_state.insert("lastAction".to_string(), Value::String(action_text.clone()));
-    }
+        let mut next_global_state = latest_state.global_state.clone();
+        if let Value::Object(ref mut global_state) = next_global_state {
+            global_state.insert("lastAction".to_string(), Value::String(action_text.clone()));
+        }
 
-    transaction
+        transaction
     .execute(
       r#"
       INSERT INTO SimulationState (
@@ -508,118 +501,118 @@ where
     )
     .map_err(|error| format!("写入模拟状态失败：{error}"))?;
 
-    let memory_prefix = branch_memory_prefix(branch.id);
-    upsert_branch_memory(
-        &transaction,
-        input.worldbook_id,
-        branch.id,
-        actor.id,
-        node_id,
-        "STORY_STATE",
-        format!("{memory_prefix}active-story-state"),
-        json!({
-          "latestChoice": trim_optional_string(input.selected_choice.clone()),
-          "latestInput": trim_optional_string(input.custom_input.clone()),
-          "currentScene": draft.current_scene,
-          "currentTask": draft.current_task,
-          "sourceNodeId": node_id,
-        }),
-        95,
-    )?;
-    upsert_branch_memory(
-        &transaction,
-        input.worldbook_id,
-        branch.id,
-        actor.id,
-        node_id,
-        "TASK",
-        format!("{memory_prefix}active-task"),
-        json!({
-          "currentTask": draft.current_task,
-          "sourceNodeId": node_id,
-          "latestChoice": trim_optional_string(input.selected_choice.clone()),
-        }),
-        90,
-    )?;
-    upsert_branch_memory(
-        &transaction,
-        input.worldbook_id,
-        branch.id,
-        actor.id,
-        node_id,
-        "LOCATION",
-        format!("{memory_prefix}active-location"),
-        json!({
-          "currentScene": draft.current_scene,
-          "sourceNodeId": node_id,
-        }),
-        88,
-    )?;
-    upsert_branch_memory(
-        &transaction,
-        input.worldbook_id,
-        branch.id,
-        actor.id,
-        node_id,
-        "RECENT_CONTEXT",
-        format!("{memory_prefix}node-{node_id}"),
-        json!({
-          "summary": draft.summary,
-          "currentScene": draft.current_scene,
-          "currentTask": draft.current_task,
-        }),
-        72,
-    )?;
+        let memory_prefix = branch_memory_prefix(branch.id);
+        upsert_branch_memory(
+            &transaction,
+            input.worldbook_id,
+            branch.id,
+            actor.id,
+            node_id,
+            "STORY_STATE",
+            format!("{memory_prefix}active-story-state"),
+            json!({
+              "latestChoice": trim_optional_string(input.selected_choice.clone()),
+              "latestInput": trim_optional_string(input.custom_input.clone()),
+              "currentScene": draft.current_scene,
+              "currentTask": draft.current_task,
+              "sourceNodeId": node_id,
+            }),
+            95,
+        )?;
+        upsert_branch_memory(
+            &transaction,
+            input.worldbook_id,
+            branch.id,
+            actor.id,
+            node_id,
+            "TASK",
+            format!("{memory_prefix}active-task"),
+            json!({
+              "currentTask": draft.current_task,
+              "sourceNodeId": node_id,
+              "latestChoice": trim_optional_string(input.selected_choice.clone()),
+            }),
+            90,
+        )?;
+        upsert_branch_memory(
+            &transaction,
+            input.worldbook_id,
+            branch.id,
+            actor.id,
+            node_id,
+            "LOCATION",
+            format!("{memory_prefix}active-location"),
+            json!({
+              "currentScene": draft.current_scene,
+              "sourceNodeId": node_id,
+            }),
+            88,
+        )?;
+        upsert_branch_memory(
+            &transaction,
+            input.worldbook_id,
+            branch.id,
+            actor.id,
+            node_id,
+            "RECENT_CONTEXT",
+            format!("{memory_prefix}node-{node_id}"),
+            json!({
+              "summary": draft.summary,
+              "currentScene": draft.current_scene,
+              "currentTask": draft.current_task,
+            }),
+            72,
+        )?;
 
-    sync_narrative_state_entities(
-        &transaction,
-        input.worldbook_id,
-        branch.id,
-        node_id,
-        actor.id,
-        actor.name.as_str(),
-        draft.current_scene.as_str(),
-        draft.current_task.as_str(),
-        action_text.as_str(),
-        draft.summary.as_str(),
-    )?;
+        sync_narrative_state_entities(
+            &transaction,
+            input.worldbook_id,
+            branch.id,
+            node_id,
+            actor.id,
+            actor.name.as_str(),
+            draft.current_scene.as_str(),
+            draft.current_task.as_str(),
+            action_text.as_str(),
+            draft.summary.as_str(),
+        )?;
 
-    if patch_validation_errors.is_empty() {
-        if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
-            let _ = apply_state_change_proposal(
-                &transaction,
-                input.worldbook_id,
-                branch.id,
-                node_id,
-                latest_state.worldbook_version_id,
-                state_proposal,
-            );
+        if patch_validation_errors.is_empty() {
+            if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
+                let _ = apply_state_change_proposal(
+                    &transaction,
+                    input.worldbook_id,
+                    branch.id,
+                    node_id,
+                    latest_state.worldbook_version_id,
+                    state_proposal,
+                );
+            }
         }
-    }
 
-    transaction
-        .execute(
-            r#"
+        transaction
+            .execute(
+                r#"
       UPDATE NarrativeBranch
       SET headNodeId = ?2, updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?1
       "#,
-            params![branch.id, node_id],
-        )
-        .map_err(|error| format!("更新分支头节点失败：{error}"))?;
+                params![branch.id, node_id],
+            )
+            .map_err(|error| format!("更新分支头节点失败：{error}"))?;
 
-    transaction
-        .execute(
-            r#"
+        transaction
+            .execute(
+                r#"
       UPDATE Worldbook
       SET status = 'ACTIVE', activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?1
       "#,
-            params![input.worldbook_id, branch.id],
-        )
-        .map_err(|error| format!("更新世界活动分支失败：{error}"))?;
+                params![input.worldbook_id, branch.id],
+            )
+            .map_err(|error| format!("更新世界活动分支失败：{error}"))?;
 
-    transaction
+        transaction
     .execute(
       r#"
       INSERT INTO LlmCallLog (
@@ -657,20 +650,22 @@ where
     )
     .map_err(|error| format!("写入叙事运行日志失败：{error}"))?;
 
-    transaction
-        .commit()
-        .map_err(|error| format!("提交剧情推进事务失败：{error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("提交剧情推进事务失败：{error}"))?;
 
-    let mut task_ids = Vec::new();
-    if let Some(task_id) =
-        enqueue_memory_compression_task_internal(&connection, input.worldbook_id, Some(branch.id))?
-    {
-        task_ids.push(task_id);
-    }
+        let mut task_ids = Vec::new();
+        if let Some(task_id) = enqueue_memory_compression_task_internal(
+            &connection,
+            input.worldbook_id,
+            Some(branch.id),
+        )? {
+            task_ids.push(task_id);
+        }
 
-    let _ = auto_promote_important_memories(&connection, input.worldbook_id, branch.id);
+        let _ = auto_promote_important_memories(&connection, input.worldbook_id, branch.id);
 
-    (draft, node_id, task_ids)
+        (draft, node_id, task_ids)
     }; // connection 和 transaction 在此作用域结束时释放
 
     Ok(NarrativeTurnResultDto {
@@ -758,7 +753,6 @@ fn generate_narrative_turn_inner(
         .or_else(|| trim_optional_string(input.custom_input.clone()))
         .unwrap_or_else(|| "开场生成".to_string());
 
-
     let memory_context = load_narrative_memory_context(
         &connection,
         input.worldbook_id,
@@ -820,13 +814,11 @@ fn generate_narrative_turn_inner(
                 .ok()
                 .flatten()
         });
-    let prepared = prepared.ok_or_else(|| {
-        "无可用叙事技能：未发布世界技能且无可用对话模型".to_string()
-    })?;
-    let runtime_result = tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(
-        &paths,
-        prepared,
-    ))?;
+    let prepared = prepared
+        .map(|prepared| append_identity_guard(prepared, &context))
+        .ok_or_else(|| "无可用叙事技能：未发布世界技能且无可用对话模型".to_string())?;
+    let runtime_result =
+        tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(&paths, prepared))?;
     let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context);
     let guarded_draft =
         enforce_draft_action_guardrails(parsed_draft, &context, selected_action.as_ref());
@@ -1232,6 +1224,7 @@ struct NarrativeContext {
     playable_actor_name: String,
     playable_actor_role: Option<String>,
     playable_actor_biography: Option<String>,
+    playable_actor_identity: Value,
     actor_tags: Vec<String>,
     regions: Vec<String>,
     factions: Vec<String>,
@@ -1535,6 +1528,7 @@ fn build_narrative_context(
         .get("tags")
         .map(value_to_string_array)
         .unwrap_or_default();
+    let playable_actor_identity = build_playable_actor_identity(actor);
 
     NarrativeContext {
         worldbook_name: wb_ctx.name.clone(),
@@ -1565,6 +1559,7 @@ fn build_narrative_context(
         playable_actor_name: actor.name.clone(),
         playable_actor_role: actor.role.clone(),
         playable_actor_biography: actor.biography.clone(),
+        playable_actor_identity,
         actor_tags,
         regions: world
             .regions
@@ -1577,6 +1572,114 @@ fn build_narrative_context(
             .map(value_to_string_array)
             .unwrap_or_default(),
     }
+}
+
+fn build_playable_actor_identity(actor: &ActorContext) -> Value {
+    let mut identity = serde_json::Map::new();
+    identity.insert("name".to_string(), Value::String(actor.name.clone()));
+    identity.insert(
+        "role".to_string(),
+        actor
+            .role
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
+    identity.insert(
+        "biography".to_string(),
+        actor
+            .biography
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
+
+    const IDENTITY_KEYS: &[&str] = &[
+        "species",
+        "race",
+        "bodyForm",
+        "currentForm",
+        "desiredForm",
+        "selfConcept",
+        "identity",
+        "motivation",
+        "stats",
+        "initialStatus",
+        "tags",
+        "relationshipHints",
+        "secrets",
+    ];
+
+    for key in IDENTITY_KEYS {
+        if let Some(value) = actor.profile.get(*key) {
+            identity.insert((*key).to_string(), value.clone());
+        }
+    }
+
+    let combined_text = [
+        actor.role.as_deref().unwrap_or_default(),
+        actor.biography.as_deref().unwrap_or_default(),
+        actor.profile.to_string().as_str(),
+    ]
+    .join("\n");
+    if !identity.contains_key("desiredForm") {
+        if let Some(form) = infer_desired_form(combined_text.as_str()) {
+            identity.insert("desiredForm".to_string(), Value::String(form));
+        }
+    }
+    if !identity.contains_key("selfConcept") && combined_text.contains("成为") {
+        identity.insert("selfConcept".to_string(), Value::String(combined_text));
+    }
+
+    identity.insert("rawProfile".to_string(), actor.profile.clone());
+    Value::Object(identity)
+}
+
+fn append_identity_guard(
+    mut prepared: PreparedWorldRuntimeSkill,
+    context: &NarrativeContext,
+) -> PreparedWorldRuntimeSkill {
+    let identity_text = serde_json::to_string_pretty(&context.playable_actor_identity)
+        .unwrap_or_else(|_| "{}".to_string());
+    let guard = format!(
+        "\n\n## 主控角色身份硬约束\n\
+        playableActorIdentity = {identity_text}\n\
+        必须严格遵守该身份，不得把非人类、变身态、拟态、宠物态、妖物、AI、幽灵等主控角色默认写成人类。\
+        如果 desiredForm 或 selfConcept 表示“想成为某种存在”，本轮叙事必须围绕这个身份冲突推进，而不是把它降级成普通人类怪癖。"
+    );
+
+    if !prepared.rendered_system_prompt.contains("playableActorIdentity") {
+        prepared.rendered_system_prompt.push_str(guard.as_str());
+    }
+    if !prepared.rendered_user_prompt.contains("playableActorIdentity") {
+        prepared.rendered_user_prompt.push_str(guard.as_str());
+    }
+
+    prepared
+}
+
+fn infer_desired_form(text: &str) -> Option<String> {
+    const FORM_HINTS: &[(&str, &str)] = &[
+        ("成为一只狗", "狗"),
+        ("成为狗", "狗"),
+        ("当狗", "狗"),
+        ("做狗", "狗"),
+        ("变成狗", "狗"),
+        ("变狗", "狗"),
+        ("成为一只猫", "猫"),
+        ("成为猫", "猫"),
+        ("变成猫", "猫"),
+        ("成为龙", "龙"),
+        ("变成龙", "龙"),
+        ("成为ai", "AI"),
+        ("成为 AI", "AI"),
+        ("成为幽灵", "幽灵"),
+    ];
+    let lowered = text.to_lowercase();
+    FORM_HINTS
+        .iter()
+        .find(|(hint, _)| lowered.contains(&hint.to_lowercase()))
+        .map(|(_, form)| (*form).to_string())
 }
 
 fn load_narrative_memory_context(
@@ -1627,7 +1730,9 @@ fn load_narrative_memory_context(
         .map_err(|error| format!("读取永久记忆失败：{error}"))?;
 
     // 加载普通记忆（按重要性排序，动态容量：总上限 200 条减去永久记忆占用）
-    let remaining_capacity = 200_i64.saturating_sub(permanent_entries.len() as i64).max(20);
+    let remaining_capacity = 200_i64
+        .saturating_sub(permanent_entries.len() as i64)
+        .max(20);
 
     let mut statement = connection
         .prepare(
@@ -1734,10 +1839,8 @@ fn resolve_style_guide(
     let Some(prepared) = prepared else {
         return Ok(default_text);
     };
-    let result = tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(
-        paths,
-        prepared,
-    ))?;
+    let result =
+        tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(paths, prepared))?;
 
     Ok(result
         .data
@@ -1763,7 +1866,8 @@ fn resolve_loop_guard(
         return Ok(default_text);
     };
 
-    let recent_nodes = load_recent_node_actions(connection, worldbook_id, branch_id, include_legacy)?;
+    let recent_nodes =
+        load_recent_node_actions(connection, worldbook_id, branch_id, include_legacy)?;
     let mut variables = HashMap::new();
     variables.insert(
         "recentActions".to_string(),
@@ -1797,10 +1901,8 @@ fn resolve_loop_guard(
     let Some(prepared) = prepared else {
         return Ok(default_text);
     };
-    let result = tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(
-        paths,
-        prepared,
-    ))?;
+    let result =
+        tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(paths, prepared))?;
 
     Ok(result
         .data
@@ -1919,6 +2021,10 @@ fn build_narrative_variables(
             .unwrap_or(Value::Null),
     );
     variables.insert(
+        "playableActorIdentity".to_string(),
+        context.playable_actor_identity.clone(),
+    );
+    variables.insert(
         "actorTags".to_string(),
         Value::Array(
             context
@@ -1970,7 +2076,10 @@ fn build_narrative_variables(
             .map(RuntimeResolvedAction::to_prompt_value)
             .unwrap_or(Value::Null),
     );
-    variables.insert("eventLifecycle".to_string(), event_lifecycle.to_prompt_value());
+    variables.insert(
+        "eventLifecycle".to_string(),
+        event_lifecycle.to_prompt_value(),
+    );
     variables.insert(
         "permanentMemories".to_string(),
         Value::Array(memory_context.permanent_memories.clone()),
@@ -1998,8 +2107,9 @@ fn build_narrative_variables(
     // ── Phase 5: 注入动态状态机上下文 ──
     if let Some(schema) = world_schema {
         // actionTemplates: 让叙事 LLM 知道此世界存在哪些动作类型
-        let action_templates_value = serde_json::to_value(&schema.transition_rules.action_templates)
-            .unwrap_or(Value::Array(Vec::new()));
+        let action_templates_value =
+            serde_json::to_value(&schema.transition_rules.action_templates)
+                .unwrap_or(Value::Array(Vec::new()));
         variables.insert("actionTemplates".to_string(), action_templates_value);
 
         // payloadSchema: 让叙事 LLM 知道可以变更哪些动态属性
@@ -2007,7 +2117,9 @@ fn build_narrative_variables(
             .entity_types
             .iter()
             .filter_map(|et| {
-                et.payload_schema.as_ref().map(|ps| (et.key.clone(), ps.clone()))
+                et.payload_schema
+                    .as_ref()
+                    .map(|ps| (et.key.clone(), ps.clone()))
             })
             .collect();
         variables.insert(
@@ -2022,10 +2134,7 @@ fn build_narrative_variables(
     variables
 }
 
-fn parse_narrative_draft(
-    value: Value,
-    context: &NarrativeContext,
-) -> NarrativeDraft {
+fn parse_narrative_draft(value: Value, context: &NarrativeContext) -> NarrativeDraft {
     let prose = value
         .get("prose")
         .and_then(Value::as_str)
@@ -2088,9 +2197,7 @@ fn parse_narrative_draft(
     }
 }
 
-fn parse_choice_set(
-    value: Option<&Value>,
-) -> Vec<NarrativeChoiceDto> {
+fn parse_choice_set(value: Option<&Value>) -> Vec<NarrativeChoiceDto> {
     let Some(Value::Array(items)) = value else {
         return Vec::new();
     };
@@ -2122,8 +2229,6 @@ fn parse_choice_set(
 
     parsed
 }
-
-
 
 fn upsert_branch_memory(
     connection: &Connection,
@@ -2245,6 +2350,8 @@ fn build_default_narrative_skill(
         "你是「{}」世界中的叙事引擎。题材：{}。\n\
          世界观：{}\n\
          主控角色：{}（{}）\n\n\
+         主控角色身份约束：{}\n\
+         你必须严格遵守该身份约束，不能把非人类、变身态、拟态、宠物态或目标形态擅自改写成人类。\n\n\
          你的任务是根据玩家的选择推进剧情，生成沉浸式第三人称小说文本。\n\
          严格只输出 JSON，格式如下：\n\
          {{\n\
@@ -2259,6 +2366,8 @@ fn build_default_narrative_skill(
         context.world_summary,
         context.playable_actor_name,
         context.playable_actor_role.as_deref().unwrap_or("冒险者"),
+        serde_json::to_string_pretty(&context.playable_actor_identity)
+            .unwrap_or_else(|_| "{}".to_string()),
     );
 
     let mut user_parts: Vec<String> = Vec::new();
@@ -2274,9 +2383,19 @@ fn build_default_narrative_skill(
     if let Some(Value::String(action)) = variables.get("actionText") {
         user_parts.push(format!("玩家动作：{action}"));
     }
+    if let Some(identity) = variables.get("playableActorIdentity") {
+        user_parts.push(format!(
+            "主控角色身份约束：{}",
+            serde_json::to_string_pretty(identity).unwrap_or_else(|_| "{}".to_string())
+        ));
+    }
     if let Some(Value::String(prev)) = variables.get("previousProse") {
         if !prev.is_empty() {
-            let truncated = if prev.len() > 600 { &prev[..600] } else { prev.as_str() };
+            let truncated = if prev.len() > 600 {
+                &prev[..600]
+            } else {
+                prev.as_str()
+            };
             user_parts.push(format!("上轮叙事：{truncated}"));
         }
     }
@@ -2286,7 +2405,8 @@ fn build_default_narrative_skill(
     if let Some(memories) = variables.get("permanentMemories") {
         if let Some(arr) = memories.as_array() {
             if !arr.is_empty() {
-                let text = arr.iter()
+                let text = arr
+                    .iter()
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join("；");
@@ -2299,7 +2419,8 @@ fn build_default_narrative_skill(
     if let Some(memories) = variables.get("summaryMemories") {
         if let Some(arr) = memories.as_array() {
             if !arr.is_empty() {
-                let text = arr.iter()
+                let text = arr
+                    .iter()
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join("；");
@@ -2313,7 +2434,8 @@ fn build_default_narrative_skill(
     if let Some(templates) = variables.get("actionTemplates") {
         if let Some(arr) = templates.as_array() {
             if !arr.is_empty() {
-                let names: Vec<&str> = arr.iter()
+                let names: Vec<&str> = arr
+                    .iter()
                     .filter_map(|t| t.get("name").and_then(Value::as_str))
                     .collect();
                 user_parts.push(format!("世界可用动作类型：{}", names.join("、")));
@@ -2411,19 +2533,36 @@ pub fn get_playable_actor_status(
         .unwrap_or_else(|| json!({}));
 
     // 从 worldDraft 提取角色属性
-    let actor_stats = profile.get("stats").cloned()
+    let actor_stats = profile
+        .get("stats")
+        .cloned()
         .or_else(|| profile.get("attributes").cloned())
-        .or_else(|| raw_def.get("playableActor").and_then(|a| a.get("stats").or(a.get("attributes"))).cloned())
+        .or_else(|| {
+            raw_def
+                .get("playableActor")
+                .and_then(|a| a.get("stats").or(a.get("attributes")))
+                .cloned()
+        })
         .unwrap_or_else(|| json!(null));
-    let initial_resources = raw_def.get("initialState")
+    let initial_resources = raw_def
+        .get("initialState")
         .and_then(|s| s.get("resources").or(s.get("initialItems")))
         .cloned()
         .unwrap_or_else(|| json!([]));
 
-    // 获取当前分支
+    // 获取当前活动分支，避免剧情推进后仍读取创建时的旧分支。
     let branch_id: Option<i64> = connection
         .query_row(
-            r#"SELECT id FROM NarrativeBranch WHERE worldbookId = ?1 ORDER BY createdAt ASC LIMIT 1"#,
+            r#"
+            SELECT COALESCE(
+              activeBranchId,
+              (SELECT id FROM NarrativeBranch WHERE worldbookId = ?1 AND key = 'main' LIMIT 1),
+              (SELECT id FROM NarrativeBranch WHERE worldbookId = ?1 ORDER BY createdAt DESC, id DESC LIMIT 1)
+            )
+            FROM Worldbook
+            WHERE id = ?1
+            LIMIT 1
+            "#,
             [worldbook_id],
             |row| row.get(0),
         )
@@ -2449,6 +2588,14 @@ pub fn get_playable_actor_status(
     } else {
         json!({})
     };
+    let display_entity_payload = if entity_payload
+        .as_object()
+        .is_some_and(|object| object.is_empty())
+    {
+        profile.clone()
+    } else {
+        entity_payload
+    };
 
     // 从 ACTOR_OWNS_ITEM 关系读取玩家物品
     let owned_items: Vec<Value> = if let Some(bid) = branch_id {
@@ -2456,12 +2603,19 @@ pub fn get_playable_actor_status(
             .prepare(
                 r#"SELECT e.entityKey, e.name, e.status, e.payload
                   FROM SimulationRelation r
-                  JOIN SimulationEntity e ON e.worldbookId = r.worldbookId AND e.branchId = r.branchId
-                    AND e.entityType = r.toEntityType AND e.entityKey = r.toEntityKey
+                  JOIN SimulationEntity e ON e.id = r.toEntityId
                   WHERE r.worldbookId = ?1 AND r.branchId = ?2
                     AND r.relationType = 'ACTOR_OWNS_ITEM'
-                    AND r.fromEntityType = 'ACTOR'
-                    AND r.fromEntityKey = (SELECT 'actor-' || id FROM Actor WHERE worldbookId = ?1 AND isPlayable = 1 LIMIT 1)
+                    AND r.status = 'ACTIVE'
+                    AND r.fromEntityId = (
+                      SELECT se.id
+                      FROM SimulationEntity se
+                      WHERE se.worldbookId = ?1
+                        AND se.branchId = ?2
+                        AND se.entityType = 'ACTOR'
+                        AND se.entityKey = (SELECT 'actor-' || id FROM Actor WHERE worldbookId = ?1 AND isPlayable = 1 LIMIT 1)
+                      LIMIT 1
+                    )
                     AND e.status != 'CONSUMED'"#,
             )
             .map_err(|error| format!("准备物品查询失败：{error}"))?;
@@ -2492,10 +2646,11 @@ pub fn get_playable_actor_status(
         "name": name,
         "role": role.unwrap_or_default(),
         "biography": biography.unwrap_or_default(),
+        "profile": profile,
         "resources": if resources != json!([]) { resources } else { initial_resources },
         "stats": actor_stats,
         "resourceState": latest_resource_state,
-        "entityPayload": entity_payload,
+        "entityPayload": display_entity_payload,
         "ownedItems": owned_items,
     }))
 }

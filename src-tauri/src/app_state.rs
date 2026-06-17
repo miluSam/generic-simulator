@@ -37,10 +37,8 @@ impl AppState {
             .map_err(|error| format!("创建桌面数据目录失败：{error}"))?;
 
         let settings_path = app_data_dir.join("settings.json");
-        let clean_uninstall_script_path = resolve_resource_file(
-            app,
-            &["uninstall", "windows-clean-uninstall.ps1"],
-        );
+        let clean_uninstall_script_path =
+            resolve_resource_file(app, &["uninstall", "windows-clean-uninstall.ps1"]);
         let encryption_key_path = app_data_dir.join("secrets").join("encryption.key");
         let legacy_database_path = find_legacy_database();
         let settings = load_or_create_settings(
@@ -77,10 +75,16 @@ impl AppState {
             .map_err(|error| format!("复制遗留数据库失败：{error}"))?;
         }
 
-        ensure_bundled_vector_model(app, &settings.vector_model_key, &vector_model_dir)
-            .map_err(|e| { crate::write_crash_log(&format!("向量模型初始化失败：{e}")); e })?;
-        db::bootstrap_database(&database_path)
-            .map_err(|e| { crate::write_crash_log(&format!("数据库初始化失败：{e}")); e })?;
+        ensure_bundled_vector_model(app, &settings.vector_model_key, &vector_model_dir).map_err(
+            |e| {
+                crate::write_crash_log(&format!("向量模型初始化失败：{e}"));
+                e
+            },
+        )?;
+        db::bootstrap_database(&database_path).map_err(|e| {
+            crate::write_crash_log(&format!("数据库初始化失败：{e}"));
+            e
+        })?;
 
         Ok(Self {
             app: app.clone(),
@@ -107,8 +111,8 @@ impl AppState {
 
     pub fn get_settings(&self) -> Result<AppSettingsDto, String> {
         let paths = self.current_paths()?;
-        let content =
-            fs::read_to_string(&paths.settings_path).map_err(|error| format!("读取设置失败：{error}"))?;
+        let content = fs::read_to_string(&paths.settings_path)
+            .map_err(|error| format!("读取设置失败：{error}"))?;
         serde_json::from_str(&content).map_err(|error| format!("解析设置失败：{error}"))
     }
 
@@ -131,7 +135,11 @@ impl AppState {
         fs::create_dir_all(&vector_model_dir)
             .map_err(|error| format!("创建向量模型目录失败：{error}"))?;
         fs::create_dir_all(&log_dir).map_err(|error| format!("创建日志目录失败：{error}"))?;
-        ensure_bundled_vector_model(&self.app, &normalized_settings.vector_model_key, &vector_model_dir)?;
+        ensure_bundled_vector_model(
+            &self.app,
+            &normalized_settings.vector_model_key,
+            &vector_model_dir,
+        )?;
 
         let settings_json = serde_json::to_string_pretty(&normalized_settings)
             .map_err(|error| format!("序列化设置失败：{error}"))?;
@@ -153,12 +161,13 @@ fn load_or_create_settings(
     legacy_database_path: Option<&Path>,
 ) -> Result<AppSettingsDto, String> {
     if settings_path.exists() {
-        let content =
-            fs::read_to_string(settings_path).map_err(|error| format!("读取设置文件失败：{error}"))?;
+        let content = fs::read_to_string(settings_path)
+            .map_err(|error| format!("读取设置文件失败：{error}"))?;
         let raw: serde_json::Value =
             serde_json::from_str(&content).map_err(|error| format!("解析设置文件失败：{error}"))?;
         let mut settings = normalize_settings(
-            serde_json::from_value(raw.clone()).map_err(|error| format!("解析设置文件失败：{error}"))?,
+            serde_json::from_value(raw.clone())
+                .map_err(|error| format!("解析设置文件失败：{error}"))?,
         )?;
 
         if raw.get("hasCompletedOnboarding").is_none() {
@@ -213,8 +222,10 @@ fn ensure_bundled_vector_model(
         return Ok(());
     }
 
-    let source_dir = resolve_bundled_vector_model_source(app, vector_model_key)?
-        .ok_or_else(|| "未找到内置向量模型资源，请确认安装包已包含 embedding-models 目录".to_string())?;
+    let source_dir =
+        resolve_bundled_vector_model_source(app, vector_model_key)?.ok_or_else(|| {
+            "未找到内置向量模型资源，请确认安装包已包含 embedding-models 目录".to_string()
+        })?;
 
     copy_dir_recursive(source_dir.as_path(), target_dir)?;
     Ok(())
@@ -227,11 +238,7 @@ fn resolve_bundled_vector_model_source(
     let mut candidates = Vec::new();
 
     if let Ok(resource_dir) = app.path().resource_dir() {
-        candidates.push(
-            resource_dir
-                .join("embedding-models")
-                .join(vector_model_key),
-        );
+        candidates.push(resource_dir.join("embedding-models").join(vector_model_key));
         candidates.push(
             resource_dir
                 .join("resources")
@@ -261,10 +268,11 @@ fn resolve_resource_file(app: &AppHandle, relative_segments: &[&str]) -> PathBuf
             return direct;
         }
 
-        let nested = relative_segments.iter().fold(
-            resource_dir.join("resources"),
-            |path, segment| path.join(segment),
-        );
+        let nested = relative_segments
+            .iter()
+            .fold(resource_dir.join("resources"), |path, segment| {
+                path.join(segment)
+            });
         if nested.exists() {
             return nested;
         }
@@ -300,10 +308,10 @@ fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), String> {
         return Err(format!("资源目录不存在：{}", source.display()));
     }
 
-    fs::create_dir_all(target)
-        .map_err(|error| format!("创建目标资源目录失败：{error}"))?;
+    fs::create_dir_all(target).map_err(|error| format!("创建目标资源目录失败：{error}"))?;
 
-    for entry in fs::read_dir(source).map_err(|error| format!("读取资源目录失败：{error}"))? {
+    for entry in fs::read_dir(source).map_err(|error| format!("读取资源目录失败：{error}"))?
+    {
         let entry = entry.map_err(|error| format!("遍历资源目录失败：{error}"))?;
         let source_path = entry.path();
         let target_path = target.join(entry.file_name());

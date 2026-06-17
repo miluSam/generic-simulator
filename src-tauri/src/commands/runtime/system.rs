@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use tauri::State;
 
 use crate::{
-    app_state::{AppState, bundled_vector_model_ready},
+    app_state::{bundled_vector_model_ready, AppState},
     models::{AppSettingsDto, DashboardOverviewDto, SystemStateDto},
 };
 

@@ -11,8 +11,8 @@ use crate::{
         MemoryEntrySummaryDto, PromoteToPermanentMemoryInput,
     },
     services::world_runtime::{
-        execute_prepared_world_runtime_skill, load_default_chat_model,
-        prepare_world_runtime_skill, PreparedWorldRuntimeSkill,
+        execute_prepared_world_runtime_skill, load_default_chat_model, prepare_world_runtime_skill,
+        PreparedWorldRuntimeSkill,
     },
 };
 
@@ -241,7 +241,8 @@ pub(crate) fn enqueue_memory_compression_task_internal(
 ) -> Result<Option<i64>, String> {
     let branch = resolve_branch_context(connection, worldbook_id, branch_id)?;
     let actor_id = load_playable_actor_id(connection, worldbook_id)?;
-    let worldbook_version_id = load_latest_worldbook_version_id(connection, worldbook_id, branch.id)?;
+    let worldbook_version_id =
+        load_latest_worldbook_version_id(connection, worldbook_id, branch.id)?;
 
     let recent_entries =
         load_recent_context_entries(connection, worldbook_id, branch.id, branch.include_legacy)?;
@@ -304,41 +305,34 @@ pub(crate) async fn process_pending_async_tasks_internal(
     paths: &AppPaths,
     limit: i64,
 ) -> Result<i64, String> {
-    let connection = Connection::open(&paths.database_path)
-        .map_err(|error| format!("打开数据库失败：{error}"))?;
-    let mut statement = connection
-        .prepare(
-            r#"
-      SELECT id
-      FROM AsyncTask
-      WHERE status = 'PENDING'
-      ORDER BY createdAt ASC, id ASC
-      LIMIT ?1
-      "#,
-        )
-        .map_err(|error| format!("准备待处理任务查询失败：{error}"))?;
+    let tasks = {
+        let connection = Connection::open(&paths.database_path)
+            .map_err(|error| format!("打开数据库失败：{error}"))?;
+        let mut statement = connection
+            .prepare(
+                r#"
+        SELECT id, taskType
+        FROM AsyncTask
+        WHERE status = 'PENDING'
+        ORDER BY createdAt ASC, id ASC
+        LIMIT ?1
+        "#,
+            )
+            .map_err(|error| format!("准备待处理任务查询失败：{error}"))?;
 
-    let task_ids = statement
-        .query_map([limit], |row| row.get::<_, i64>(0))
-        .map_err(|error| format!("查询待处理任务失败：{error}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("读取待处理任务 ID 失败：{error}"))?;
+        let rows = statement
+            .query_map([limit], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|error| format!("查询待处理任务失败：{error}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("读取待处理任务失败：{error}"))?;
+        rows
+    };
 
     let mut processed = 0_i64;
-    for task_id in task_ids {
-        let task_type = connection
-            .query_row(
-                r#"SELECT taskType FROM AsyncTask WHERE id = ?1 LIMIT 1"#,
-                [task_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| format!("读取任务类型失败：{error}"))?;
-
-        let result = match task_type.as_deref() {
-            Some("memory_compression") => process_memory_compression_task(paths, task_id).await,
-            Some(_) => Err("暂不支持的任务类型".to_string()),
-            None => Ok(()),
+    for (task_id, task_type) in tasks {
+        let result = match task_type.as_str() {
+            "memory_compression" => process_memory_compression_task(paths, task_id).await,
+            _ => Err("暂不支持的任务类型".to_string()),
         };
 
         match result {
@@ -420,8 +414,8 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         .collect::<Vec<_>>();
     let key_facts = normalized.iter().take(4).cloned().collect::<Vec<_>>();
 
-    let worldbook_name =
-        load_worldbook_name(&connection, worldbook_id)?.unwrap_or_else(|| "通用模拟器世界".to_string());
+    let worldbook_name = load_worldbook_name(&connection, worldbook_id)?
+        .unwrap_or_else(|| "通用模拟器世界".to_string());
     let actor_name = actor_id
         .and_then(|id| load_actor_name(&connection, id).ok().flatten())
         .unwrap_or_else(|| "主控角色".to_string());
@@ -455,14 +449,9 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
             .ok()
             .flatten()
         });
-        let prepared = prepared.ok_or_else(|| {
-            "无可用记忆压缩技能：未发布世界技能且无可用对话模型".to_string()
-        })?;
-        execute_prepared_world_runtime_skill(
-            paths,
-            prepared,
-        )
-        .await?
+        let prepared = prepared
+            .ok_or_else(|| "无可用记忆压缩技能：未发布世界技能且无可用对话模型".to_string())?;
+        execute_prepared_world_runtime_skill(paths, prepared).await?
     };
 
     let summary_text = runtime_result
@@ -693,7 +682,10 @@ fn resolve_branch_context(
     })
 }
 
-fn load_playable_actor_id(connection: &Connection, worldbook_id: i64) -> Result<Option<i64>, String> {
+fn load_playable_actor_id(
+    connection: &Connection,
+    worldbook_id: i64,
+) -> Result<Option<i64>, String> {
     connection
         .query_row(
             r#"
@@ -803,7 +795,10 @@ fn load_recent_context_entries(
         .map_err(|error| format!("读取近期记忆失败：{error}"))
 }
 
-fn load_worldbook_name(connection: &Connection, worldbook_id: i64) -> Result<Option<String>, String> {
+fn load_worldbook_name(
+    connection: &Connection,
+    worldbook_id: i64,
+) -> Result<Option<String>, String> {
     connection
         .query_row(
             r#"SELECT name FROM Worldbook WHERE id = ?1 LIMIT 1"#,
@@ -871,7 +866,8 @@ fn build_default_compression_skill(
          要求：保留关键人物、地点、任务进展、重要决策，删除冗余细节。"
     );
     let memories_text = recent_memories.join("\n---\n");
-    let user_prompt = format!("以下是需要压缩的近期记忆：\n\n{memories_text}\n\n请压缩为摘要，只输出 JSON。");
+    let user_prompt =
+        format!("以下是需要压缩的近期记忆：\n\n{memories_text}\n\n请压缩为摘要，只输出 JSON。");
 
     Ok(Some(PreparedWorldRuntimeSkill {
         world_skill_pack_id: 0,
