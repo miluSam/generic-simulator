@@ -25,7 +25,7 @@ use crate::{
         desktop_logging::record_command_error,
         state_machine::{
             build_choice_set_from_actions, derive_event_lifecycle, ensure_selected_action_allowed,
-            resolve_available_actions, validate_narrative_state_patch,
+            resolve_available_actions, resolve_dynamic_actions, validate_narrative_state_patch,
             NarrativePatchValidationContext, RuntimeActionResolverContext,
             RuntimeResolvedAction,
         },
@@ -267,7 +267,7 @@ fn generate_narrative_turn_inner(
     let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context);
     let guarded_draft =
         enforce_draft_action_guardrails(parsed_draft, &context, selected_action.as_ref());
-    let next_actions = resolve_available_actions(&RuntimeActionResolverContext {
+    let next_actions = resolve_dynamic_actions(&RuntimeActionResolverContext {
         entities: state_entities.clone(),
         relations: state_relations.clone(),
         player_entity_key: format!("actor-{}", actor.id),
@@ -278,7 +278,7 @@ fn generate_narrative_turn_inner(
     });
     let final_choice_set = if guarded_draft.choice_set.is_empty() {
         let mut actions = build_choice_set_from_actions(&next_actions);
-        actions.truncate(3);
+        actions.truncate(5);
         actions
     } else {
         let mut choices = guarded_draft.choice_set.clone();
@@ -1524,6 +1524,8 @@ fn parse_choice_set(
                     .unwrap_or("中")
                     .trim()
                     .to_string(),
+                available: true,
+                reasons: vec![],
             })
         })
         .filter(|choice| !choice.id.is_empty() && !choice.label.is_empty())
@@ -1813,6 +1815,74 @@ pub fn get_playable_actor_status(
         .cloned()
         .unwrap_or_else(|| json!([]));
 
+    // 获取当前分支
+    let branch_id: Option<i64> = connection
+        .query_row(
+            r#"SELECT id FROM NarrativeBranch WHERE worldbookId = ?1 ORDER BY createdAt ASC LIMIT 1"#,
+            [worldbook_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取分支失败：{error}"))?;
+
+    // 从 SimulationEntity 读取玩家实体 payload（动态属性）
+    let entity_payload: Value = if let Some(bid) = branch_id {
+        connection
+            .query_row(
+                r#"SELECT payload FROM SimulationEntity
+                  WHERE worldbookId = ?1 AND branchId = ?2 AND entityType = 'ACTOR' AND entityKey LIKE 'actor-%'
+                  AND entityKey = (SELECT 'actor-' || id FROM Actor WHERE worldbookId = ?1 AND isPlayable = 1 LIMIT 1)
+                  LIMIT 1"#,
+                params![worldbook_id, bid],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|error| format!("读取玩家实体 payload 失败：{error}"))?
+            .flatten()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| json!({}))
+    } else {
+        json!({})
+    };
+
+    // 从 ACTOR_OWNS_ITEM 关系读取玩家物品
+    let owned_items: Vec<Value> = if let Some(bid) = branch_id {
+        let mut stmt = connection
+            .prepare(
+                r#"SELECT e.entityKey, e.name, e.status, e.payload
+                  FROM SimulationRelation r
+                  JOIN SimulationEntity e ON e.worldbookId = r.worldbookId AND e.branchId = r.branchId
+                    AND e.entityType = r.toEntityType AND e.entityKey = r.toEntityKey
+                  WHERE r.worldbookId = ?1 AND r.branchId = ?2
+                    AND r.relationType = 'ACTOR_OWNS_ITEM'
+                    AND r.fromEntityType = 'ACTOR'
+                    AND r.fromEntityKey = (SELECT 'actor-' || id FROM Actor WHERE worldbookId = ?1 AND isPlayable = 1 LIMIT 1)
+                    AND e.status != 'CONSUMED'"#,
+            )
+            .map_err(|error| format!("准备物品查询失败：{error}"))?;
+        let rows = stmt
+            .query_map(params![worldbook_id, bid], |row| {
+                let key: String = row.get(0)?;
+                let item_name: Option<String> = row.get(1)?;
+                let status: Option<String> = row.get(2)?;
+                let payload_str: Option<String> = row.get(3)?;
+                let payload: Value = payload_str
+                    .as_deref()
+                    .and_then(|t| serde_json::from_str(t).ok())
+                    .unwrap_or_else(|| json!({}));
+                Ok(json!({
+                    "key": key,
+                    "name": item_name.unwrap_or_else(|| key.clone()),
+                    "status": status.unwrap_or_else(|| "AVAILABLE".to_string()),
+                    "payload": payload,
+                }))
+            })
+            .map_err(|error| format!("查询物品失败：{error}"))?;
+        rows.filter_map(|r| r.ok()).collect()
+    } else {
+        vec![]
+    };
+
     Ok(json!({
         "name": name,
         "role": role.unwrap_or_default(),
@@ -1820,5 +1890,7 @@ pub fn get_playable_actor_status(
         "resources": if resources != json!([]) { resources } else { initial_resources },
         "stats": actor_stats,
         "resourceState": latest_resource_state,
+        "entityPayload": entity_payload,
+        "ownedItems": owned_items,
     }))
 }

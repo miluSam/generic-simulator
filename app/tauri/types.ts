@@ -389,6 +389,8 @@ export type NarrativeChoice = {
   label: string;
   intent: string;
   difficulty: string;
+  available: boolean;
+  reasons: string[];
 };
 
 export type NarrativeNodeSummary = {

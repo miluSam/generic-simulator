@@ -251,6 +251,8 @@ pub fn build_choice_set_from_actions(
             label: action.label.clone(),
             intent: action.intent.clone(),
             difficulty: action.difficulty.clone(),
+            available: action.availability.available,
+            reasons: action.availability.reasons.clone(),
         })
         .collect()
 }
