@@ -33,7 +33,6 @@ pub(crate) fn sync_world_state_entities(
     connection: &Connection,
     worldbook_id: i64,
     branch_id: i64,
-    worldbook_id: i64,
     playable_actor_id: i64,
     world_name: &str,
     world_summary: &str,
