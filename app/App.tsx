@@ -428,22 +428,43 @@ export function App() {
                   {uniqueWorlds.map((wb) => {
                     const isActive = activeSection === "worldPlay" && activeWorldbookId === wb.worldbookId;
                     return (
-                      <button
-                        key={wb.worldbookId}
-                        type="button"
-                        onClick={() => {
-                          setActiveWorldbookId(wb.worldbookId);
-                          setActiveSection("worldPlay");
-                        }}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
-                          isActive
-                            ? "bg-indigo-50 font-medium text-indigo-700"
-                            : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                        }`}
-                      >
-                        <span className="text-base">📖</span>
-                        <span className="truncate">{wb.worldbookName}</span>
-                      </button>
+                      <div key={wb.worldbookId} className="group relative flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveWorldbookId(wb.worldbookId);
+                            setActiveSection("worldPlay");
+                          }}
+                          className={`flex flex-1 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+                            isActive
+                              ? "bg-indigo-50 font-medium text-indigo-700"
+                              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                          }`}
+                        >
+                          <span className="text-base">📖</span>
+                          <span className="truncate">{wb.worldbookName}</span>
+                        </button>
+                        <button
+                          type="button"
+                          title="删除世界"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            if (!confirm(`确定要删除「${wb.worldbookName}」吗？所有关联的技能、记忆、剧情数据都会被删除，此操作不可撤销。`)) return;
+                            try {
+                              await desktopApi.deleteWorldbook(wb.worldbookId);
+                              if (activeWorldbookId === wb.worldbookId) {
+                                setActiveWorldbookId(null);
+                              }
+                              await loadDashboard();
+                            } catch (error) {
+                              alert(`删除失败：${error instanceof Error ? error.message : String(error)}`);
+                            }
+                          }}
+                          className="absolute right-1 hidden rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 group-hover:block"
+                        >
+                          <span className="text-xs">✕</span>
+                        </button>
+                      </div>
                     );
                   })}
                   <button
