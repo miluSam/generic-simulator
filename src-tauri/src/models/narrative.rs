@@ -61,3 +61,15 @@ pub struct GenerateNarrativeTurnInput {
     pub selected_choice: Option<String>,
     pub custom_input: Option<String>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamNarrativeTurnInput {
+    pub worldbook_id: i64,
+    pub branch_id: Option<i64>,
+    pub mode: String,
+    pub selected_choice: Option<String>,
+    pub custom_input: Option<String>,
+    pub request_id: String,
+    pub progress_event_name: String,
+}

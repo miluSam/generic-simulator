@@ -61,7 +61,7 @@ function toLocalTime(utcString: string | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-function extractAssistantReplyFromStream(rawText: string): string {
+function extractAssistantReplyFromStream(rawText: string): { text: string; complete: boolean } {
   const patterns = ['"assistantReply":"', '"assistantReply": "'];
   let startIndex = -1;
   for (const pattern of patterns) {
@@ -73,12 +73,13 @@ function extractAssistantReplyFromStream(rawText: string): string {
   }
 
   if (startIndex === -1) {
-    if (rawText.trimStart().startsWith("{")) return "";
-    return rawText;
+    if (rawText.trimStart().startsWith("{")) return { text: "", complete: false };
+    return { text: rawText, complete: false };
   }
 
   let result = "";
   let i = startIndex;
+  let foundEnd = false;
   while (i < rawText.length) {
     if (rawText[i] === "\\") {
       if (i + 1 < rawText.length) {
@@ -93,13 +94,56 @@ function extractAssistantReplyFromStream(rawText: string): string {
         break;
       }
     } else if (rawText[i] === '"') {
+      foundEnd = true;
       break;
     } else {
       result += rawText[i];
       i++;
     }
   }
-  return result;
+  return { text: result, complete: foundEnd };
+}
+
+function extractProseFromStream(rawText: string): { text: string; complete: boolean } {
+  const patterns = ['"prose":"', '"prose": "'];
+  let startIndex = -1;
+  for (const pattern of patterns) {
+    const idx = rawText.indexOf(pattern);
+    if (idx !== -1) {
+      startIndex = idx + pattern.length;
+      break;
+    }
+  }
+
+  if (startIndex === -1) {
+    return { text: "", complete: false };
+  }
+
+  let result = "";
+  let i = startIndex;
+  let foundEnd = false;
+  while (i < rawText.length) {
+    if (rawText[i] === "\\") {
+      if (i + 1 < rawText.length) {
+        const next = rawText[i + 1];
+        if (next === '"') { result += '"'; i += 2; }
+        else if (next === "\\") { result += "\\"; i += 2; }
+        else if (next === "n") { result += "\n"; i += 2; }
+        else if (next === "r") { result += "\r"; i += 2; }
+        else if (next === "t") { result += "\t"; i += 2; }
+        else { result += "\\" + next; i += 2; }
+      } else {
+        break;
+      }
+    } else if (rawText[i] === '"') {
+      foundEnd = true;
+      break;
+    } else {
+      result += rawText[i];
+      i++;
+    }
+  }
+  return { text: result, complete: foundEnd };
 }
 
 // ─── Navigation Structure ───
@@ -915,6 +959,8 @@ function ChatPanel({
   const [nodesLoaded, setNodesLoaded] = useState(false);
   const autoStartedRef = useRef(false);
   const [actorStatus, setActorStatus] = useState<Record<string, unknown> | null>(null);
+  const [narrativeStreamText, setNarrativeStreamText] = useState("");
+  const narrativeRawStreamRef = useRef("");
 
   useEffect(() => {
     if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
@@ -994,33 +1040,68 @@ function ChatPanel({
 
     setIsSubmitting(true);
     setMessage(null);
+    setNarrativeStreamText("");
+    narrativeRawStreamRef.current = "";
+
+    const requestId = `narrative-${Date.now()}`;
+    const eventName = `narrative-progress-${requestId}`;
 
     try {
-      const input: GenerateNarrativeTurnInput = {
+      const unlisten = await listen<StreamProgress>(eventName, (event) => {
+        const payload = event.payload;
+        if (payload.stage === "chunk" && payload.chunk) {
+          narrativeRawStreamRef.current += payload.chunk;
+          const { text } = extractProseFromStream(narrativeRawStreamRef.current);
+          setNarrativeStreamText(text);
+        } else if (payload.stage === "done" && payload.content) {
+          try {
+            const result: NarrativeTurnResult = JSON.parse(payload.content);
+            setNarrativeResult(result);
+            setNarrativeDraft((current) => ({
+              ...current,
+              branchId: result.branchId,
+              selectedChoice: null,
+              customInput: null,
+            }));
+            setChatInput("");
+            if (result.errorMessage) {
+              setMessage(result.errorMessage);
+            }
+            reloadDashboard();
+            desktopApi.listNarrativeNodes(narrativeDraft.worldbookId, result.branchId, 50)
+              .then(setNarrativeNodes);
+            desktopApi.getPlayableActorStatus(narrativeDraft.worldbookId)
+              .then(setActorStatus)
+              .catch(() => setActorStatus(null));
+          } catch {
+            setMessage("剧情结果解析失败");
+          }
+          narrativeRawStreamRef.current = "";
+          setNarrativeStreamText("");
+          setIsSubmitting(false);
+          unlisten();
+        } else if (payload.stage === "error") {
+          setMessage(payload.error ?? "剧情推进失败");
+          narrativeRawStreamRef.current = "";
+          setNarrativeStreamText("");
+          setIsSubmitting(false);
+          unlisten();
+        }
+      });
+
+      await desktopApi.streamNarrativeTurn({
         worldbookId: narrativeDraft.worldbookId,
         branchId: narrativeDraft.branchId,
         mode: choiceLabel ? "CHOICE" : "DIALOGUE",
         selectedChoice: choiceLabel ?? null,
         customInput: choiceLabel ? null : (inputText || null),
-      };
-      const result = await desktopApi.generateNarrativeTurn(input);
-      setNarrativeResult(result);
-      setNarrativeDraft((current) => ({
-        ...current,
-        branchId: result.branchId,
-        selectedChoice: null,
-        customInput: null,
-      }));
-      setChatInput("");
-      if (result.errorMessage) {
-        setMessage(result.errorMessage);
-      }
-      await reloadDashboard();
-      const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.worldbookId, result.branchId, 50);
-      setNarrativeNodes(nodes);
+        requestId,
+        progressEventName: eventName,
+      });
     } catch (error) {
       setMessage(formatError("剧情推进失败", error));
-    } finally {
+      narrativeRawStreamRef.current = "";
+      setNarrativeStreamText("");
       setIsSubmitting(false);
     }
   }
@@ -1098,10 +1179,16 @@ function ChatPanel({
                   </div>
                 ))}
 
-                {isSubmitting ? (
+                {narrativeStreamText ? (
+                  <div className="flex justify-start">
+                    <div className="max-w-[85%] rounded-lg bg-white p-3 shadow-sm">
+                      <div className="whitespace-pre-wrap text-sm text-slate-800">{narrativeStreamText}</div>
+                    </div>
+                  </div>
+                ) : isSubmitting ? (
                   <div className="flex justify-start">
                     <div className="max-w-[85%]">
-                      <LoadingBanner text="⏳ 正在推进剧情，请耐心等待..." />
+                      <LoadingBanner text="⏳ 正在推进剧情..." />
                     </div>
                   </div>
                 ) : null}
@@ -1228,26 +1315,41 @@ function WorldCreationPanel({
     const eventName = `world-chat-progress-${requestId}`;
 
     try {
+      let replyUnlocked = false;
       const unlisten = await listen<StreamProgress>(eventName, (event) => {
         const payload = event.payload;
         if (payload.stage === "chunk" && payload.chunk) {
           rawStreamRef.current += payload.chunk;
-          const extracted = extractAssistantReplyFromStream(rawStreamRef.current);
-          setStreamingText(extracted);
+          const { text, complete } = extractAssistantReplyFromStream(rawStreamRef.current);
+          setStreamingText(text);
+          // assistantReply 部分流式完成后，立即解锁输入框
+          if (complete && !replyUnlocked) {
+            replyUnlocked = true;
+            setIsSubmitting(false);
+            setWorldChatMessages((current) => [
+              ...current,
+              { role: "assistant", content: text },
+            ]);
+            setStreamingText("");
+          }
         } else if (payload.stage === "done" && payload.content) {
           try {
             const turn: WorldbuildingDialogueTurn = JSON.parse(payload.content);
-            setWorldChatMessages((current) => [
-              ...current,
-              { role: "assistant", content: turn.assistantReply },
-            ]);
+            if (!replyUnlocked) {
+              setWorldChatMessages((current) => [
+                ...current,
+                { role: "assistant", content: turn.assistantReply },
+              ]);
+            }
             setWorldChatDraft(JSON.stringify(turn.worldDraft, null, 2));
             setWorldChatReady(turn.readyToCreate);
           } catch {
-            setWorldChatMessages((current) => [
-              ...current,
-              { role: "assistant", content: payload.content ?? "" },
-            ]);
+            if (!replyUnlocked) {
+              setWorldChatMessages((current) => [
+                ...current,
+                { role: "assistant", content: payload.content ?? "" },
+              ]);
+            }
           }
           rawStreamRef.current = "";
           setStreamingText("");

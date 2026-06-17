@@ -16,6 +16,7 @@ import type {
   GenerateWorldSkillInput,
   GenerateNarrativeTurnInput,
   MemoryEntrySummary,
+  StreamNarrativeGenerationInput,
   StreamWorldbookGenerationInput,
   StreamWorldbuildingDialogueTurnInput,
   MemoryCompressionInput,
@@ -88,6 +89,8 @@ export const desktopApi = {
     desktopInvoke<NarrativeNodeSummary[]>("list_narrative_nodes", { worldbookId, branchId, limit }),
   generateNarrativeTurn: (input: GenerateNarrativeTurnInput) =>
     desktopInvoke<NarrativeTurnResult>("generate_narrative_turn", { input }),
+  streamNarrativeTurn: (input: StreamNarrativeGenerationInput) =>
+    desktopInvoke<string>("stream_narrative_turn", { input }),
   getPlayableActorStatus: (worldbookId: number) =>
     desktopInvoke<Record<string, unknown>>("get_playable_actor_status", { worldbookId }),
   enqueueMemoryCompressionTask: (input: MemoryCompressionInput) =>
