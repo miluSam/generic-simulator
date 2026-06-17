@@ -426,8 +426,8 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         fallback_summary
     };
 
-    let project_name =
-        load_project_name(&connection, worldbook_id)?.unwrap_or_else(|| "通用模拟器项目".to_string());
+    let worldbook_name =
+        load_worldbook_name(&connection, worldbook_id)?.unwrap_or_else(|| "通用模拟器世界".to_string());
     let actor_name = actor_id
         .and_then(|id| load_actor_name(&connection, id).ok().flatten())
         .unwrap_or_else(|| "主控角色".to_string());
@@ -435,8 +435,8 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     let runtime_result = {
         let mut variables = std::collections::HashMap::new();
         variables.insert(
-            "projectName".to_string(),
-            Value::String(project_name.clone()),
+            "worldbookName".to_string(),
+            Value::String(worldbook_name.clone()),
         );
         variables.insert(
             "playableActorName".to_string(),
@@ -454,7 +454,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         let prepared = prepared.or_else(|| {
             build_default_compression_skill(
                 &connection,
-                project_name.as_str(),
+                worldbook_name.as_str(),
                 actor_name.as_str(),
                 &normalized,
             )
@@ -690,9 +690,9 @@ fn resolve_branch_context(
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
-            .map_err(|error| format!("读取项目活动分支失败：{error}"))?,
+            .map_err(|error| format!("读取世界活动分支失败：{error}"))?,
     }
-    .ok_or_else(|| "项目分支不存在".to_string())?;
+    .ok_or_else(|| "世界分支不存在".to_string())?;
 
     Ok(BranchContext {
         id: branch.0,
@@ -756,7 +756,7 @@ fn load_latest_worldbook_version_id(
             |row| row.get::<_, Option<i64>>(0),
         )
         .optional()
-        .map_err(|error| format!("读取项目已发布世界版本失败：{error}"))
+        .map_err(|error| format!("读取世界已发布版本失败：{error}"))
         .map(|value| value.flatten())
 }
 
@@ -811,7 +811,7 @@ fn load_recent_context_entries(
         .map_err(|error| format!("读取近期记忆失败：{error}"))
 }
 
-fn load_project_name(connection: &Connection, worldbook_id: i64) -> Result<Option<String>, String> {
+fn load_worldbook_name(connection: &Connection, worldbook_id: i64) -> Result<Option<String>, String> {
     connection
         .query_row(
             r#"SELECT name FROM Worldbook WHERE id = ?1 LIMIT 1"#,
@@ -819,7 +819,7 @@ fn load_project_name(connection: &Connection, worldbook_id: i64) -> Result<Optio
             |row| row.get::<_, String>(0),
         )
         .optional()
-        .map_err(|error| format!("读取项目名称失败：{error}"))
+        .map_err(|error| format!("读取世界名称失败：{error}"))
 }
 
 fn load_actor_name(connection: &Connection, actor_id: i64) -> Result<Option<String>, String> {
@@ -861,7 +861,7 @@ fn current_millis() -> u128 {
 /// 保证记忆压缩走 LLM 调用而非本地确定性 fallback。
 fn build_default_compression_skill(
     connection: &Connection,
-    project_name: &str,
+    worldbook_name: &str,
     actor_name: &str,
     recent_memories: &[String],
 ) -> Result<Option<PreparedWorldRuntimeSkill>, String> {
@@ -871,7 +871,7 @@ fn build_default_compression_skill(
     };
 
     let system_prompt = format!(
-        "你负责压缩「{project_name}」中 {actor_name} 的近期记忆。\n\
+        "你负责压缩「{worldbook_name}」中 {actor_name} 的近期记忆。\n\
          严格只输出 JSON，格式如下：\n\
          {{\n\
            \"summary\": \"压缩后的一段摘要文本（100-300字）\",\n\

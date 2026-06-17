@@ -84,7 +84,6 @@ LLM 不直接拥有世界真相。世界真相应该体现在状态图谱与快�
 
 ### Rust 命令层
 
-- `src-tauri/src/commands/simulation/project.rs`
 - `src-tauri/src/commands/world_modeling/worldbook.rs`
 - `src-tauri/src/commands/world_modeling/world_skill.rs`
 - `src-tauri/src/commands/narrative/generation.rs`

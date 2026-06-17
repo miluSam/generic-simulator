@@ -92,8 +92,8 @@ export const desktopApi = {
   listRuntimeLogs: (limit = 30) => desktopInvoke<RuntimeLogSummary[]>("list_runtime_logs", { limit }),
   listAsyncTasks: (limit = 30) => desktopInvoke<AsyncTaskSummary[]>("list_async_tasks", { limit }),
   listEvalRuns: (limit = 20) => desktopInvoke<EvalRunSummary[]>("list_eval_runs", { limit }),
-  runProjectEval: (input: RunWorldbookEvalInput) =>
-    desktopInvoke<EvalRunSummary>("run_project_eval", { input }),
+  runWorldbookEval: (input: RunWorldbookEvalInput) =>
+    desktopInvoke<EvalRunSummary>("run_worldbook_eval", { input }),
   listBranches: () => desktopInvoke<BranchSummary[]>("list_branches"),
   listSnapshots: () => desktopInvoke<SnapshotSummary[]>("list_snapshots"),
   createSnapshot: (input: CreateSnapshotInput) =>

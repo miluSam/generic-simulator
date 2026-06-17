@@ -70,7 +70,7 @@ impl PreparedWorldRuntimeSkill {
 /// 这些变量在同一世界的多轮对话中保持不变，
 /// 从而确保 system prompt 渲染结果稳定，最大化 API 前缀缓存命中率。
 pub const STATIC_TEMPLATE_VARIABLES: &[&str] = &[
-    "projectName",
+    "worldbookName",
     "genre",
     "worldName",
     "worldSummary",

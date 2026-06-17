@@ -282,7 +282,7 @@ CREATE TABLE IF NOT EXISTS SimulationRelation (
   UNIQUE(worldbookId, branchId, fromEntityId, toEntityId, relationType)
 );
 
-CREATE TABLE IF NOT EXISTS ProjectSnapshot (
+CREATE TABLE IF NOT EXISTS WorldbookSnapshot (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   worldbookId INTEGER NOT NULL,
   branchId INTEGER NOT NULL,
@@ -365,13 +365,13 @@ CREATE TABLE IF NOT EXISTS WorldStateSchema (
 CREATE INDEX IF NOT EXISTS idx_skill_version_published ON SkillVersion(templateId, isPublished);
 CREATE INDEX IF NOT EXISTS idx_world_skill_pack_status ON WorldSkillPack(worldbookVersionId, status);
 CREATE INDEX IF NOT EXISTS idx_world_skill_module_status ON WorldSkillModule(packId, status);
-CREATE INDEX IF NOT EXISTS idx_memory_project_type ON MemoryEntry(worldbookId, type, importance);
-CREATE INDEX IF NOT EXISTS idx_runtime_project_time ON LlmCallLog(worldbookId, createdAt);
+CREATE INDEX IF NOT EXISTS idx_memory_worldbook_type ON MemoryEntry(worldbookId, type, importance);
+CREATE INDEX IF NOT EXISTS idx_runtime_worldbook_time ON LlmCallLog(worldbookId, createdAt);
 CREATE INDEX IF NOT EXISTS idx_runtime_skill_version ON LlmCallLog(skillKey, skillVersion);
-CREATE INDEX IF NOT EXISTS idx_branch_project_key ON NarrativeBranch(worldbookId, key);
-CREATE INDEX IF NOT EXISTS idx_state_entity_project_branch ON SimulationEntity(worldbookId, branchId, entityType);
+CREATE INDEX IF NOT EXISTS idx_branch_worldbook_key ON NarrativeBranch(worldbookId, key);
+CREATE INDEX IF NOT EXISTS idx_state_entity_worldbook_branch ON SimulationEntity(worldbookId, branchId, entityType);
 CREATE INDEX IF NOT EXISTS idx_state_snapshot_entity ON SimulationEntityState(entityId, createdAt);
-CREATE INDEX IF NOT EXISTS idx_state_relation_project_branch ON SimulationRelation(worldbookId, branchId, relationType);
+CREATE INDEX IF NOT EXISTS idx_state_relation_worldbook_branch ON SimulationRelation(worldbookId, branchId, relationType);
 CREATE INDEX IF NOT EXISTS idx_async_task_status ON AsyncTask(status, createdAt);
 CREATE INDEX IF NOT EXISTS idx_world_state_schema_version ON WorldStateSchema(worldbookVersionId);
 CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(worldbookId, isPermanent, branchId);
@@ -455,9 +455,9 @@ fn seed_main_branches(connection: &Connection) -> Result<(), String> {
         .map_err(|error| format!("读取世界列表失败：{error}"))?;
     let worldbook_ids = statement
         .query_map([], |row| row.get::<_, i64>(0))
-        .map_err(|error| format!("查询项目 ID 失败：{error}"))?
+        .map_err(|error| format!("查询世界 ID 失败：{error}"))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("收集项目 ID 失败：{error}"))?;
+        .map_err(|error| format!("收集世界 ID 失败：{error}"))?;
 
     for worldbook_id in worldbook_ids {
         let branch_id = connection
@@ -491,7 +491,7 @@ fn seed_main_branches(connection: &Connection) -> Result<(), String> {
            WHERE id = ?1"#,
                 params![worldbook_id, resolved_branch_id],
             )
-            .map_err(|error| format!("回填项目活动分支失败：{error}"))?;
+            .map_err(|error| format!("回填世界活动分支失败：{error}"))?;
 
         update_branch_backfill(
             connection,

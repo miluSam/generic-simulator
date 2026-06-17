@@ -320,7 +320,7 @@ pub async fn stream_worldbook_generation(
             let paths = app_state.current_paths()?;
             let connection = Connection::open(&paths.database_path)
                 .map_err(|error| format!("打开数据库失败：{error}"))?;
-            let project = ("新世界".to_string(), "自由".to_string());
+            let world_defaults = ("新世界".to_string(), "自由".to_string());
 
             let brief = input.brief.trim().to_string();
             if brief.is_empty() {
@@ -335,8 +335,8 @@ pub async fn stream_worldbook_generation(
 
             let rendered = if let Some(model) = resolved_model {
                 let mut vars = HashMap::new();
-                vars.insert("worldName".to_string(), Value::String(project.0.clone()));
-                vars.insert("genre".to_string(), Value::String(project.1.clone()));
+                vars.insert("worldName".to_string(), Value::String(world_defaults.0.clone()));
+                vars.insert("genre".to_string(), Value::String(world_defaults.1.clone()));
                 vars.insert("brief".to_string(), Value::String(brief.clone()));
 
                 let system_prompt = skill
@@ -346,7 +346,7 @@ pub async fn stream_worldbook_generation(
                 let user_template = skill
                     .as_ref()
                     .map(|s| s.user_prompt.as_str())
-                    .unwrap_or("项目名：{{worldName}}\n题材：{{genre}}\n世界设定：{{brief}}\n\n请根据以上信息生成完整的世界观 JSON。");
+                    .unwrap_or("世界名：{{worldName}}\n题材：{{genre}}\n世界设定：{{brief}}\n\n请根据以上信息生成完整的世界观 JSON。");
                 let user_prompt = render_template(user_template, &vars);
                 let messages = vec![
                     json!({ "role": "system", "content": system_prompt }),
@@ -379,8 +379,8 @@ pub async fn stream_worldbook_generation(
             } else {
                 (
                     serde_json::to_string_pretty(&build_worldbook_fallback_json(
-                        project.0.as_str(),
-                        project.1.as_str(),
+                        world_defaults.0.as_str(),
+                        world_defaults.1.as_str(),
                         brief.as_str(),
                     ))
                     .map_err(|error| format!("格式化 fallback 世界模板失败：{error}"))?,
@@ -437,11 +437,11 @@ pub async fn generate_worldbuilding_dialogue_turn(
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let project = ("新世界".to_string(), "自由".to_string());
+    let world_defaults = ("新世界".to_string(), "自由".to_string());
 
     let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
     let mut fallback_draft =
-        build_worldbook_fallback_json(project.0.as_str(), project.1.as_str(), brief.as_str());
+        build_worldbook_fallback_json(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
     let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
     if let Some(existing_draft) = current_draft.as_ref() {
         merge_json_value(&mut fallback_draft, existing_draft);
@@ -494,8 +494,8 @@ pub async fn generate_worldbuilding_dialogue_turn(
         messages.push(json!({
             "role": "user",
             "content": build_worldbuilding_dialogue_user_prompt(
-                project.0.as_str(),
-                project.1.as_str(),
+                world_defaults.0.as_str(),
+                world_defaults.1.as_str(),
                 current_draft.as_ref(),
                 input.user_message.as_str(),
             ),
@@ -554,8 +554,8 @@ pub async fn generate_worldbuilding_dialogue_turn(
                     model.name.as_str(),
                     model.provider.as_deref(),
                     build_worldbuilding_log_prompt(
-                        project.0.as_str(),
-                        project.1.as_str(),
+                        world_defaults.0.as_str(),
+                        world_defaults.1.as_str(),
                         &input.history,
                         input.user_message.as_str(),
                     ),
@@ -600,11 +600,11 @@ pub async fn stream_worldbuilding_dialogue_turn(
             let connection = Connection::open(&paths.database_path)
                 .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-            let project = ("新世界".to_string(), "自由".to_string());
+            let world_defaults = ("新世界".to_string(), "自由".to_string());
 
             let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
             let mut fallback_draft =
-                build_worldbook_fallback_json(project.0.as_str(), project.1.as_str(), brief.as_str());
+                build_worldbook_fallback_json(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
             let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
             if let Some(existing_draft) = current_draft.as_ref() {
                 merge_json_value(&mut fallback_draft, existing_draft);
@@ -646,8 +646,8 @@ pub async fn stream_worldbuilding_dialogue_turn(
             messages.push(json!({
                 "role": "user",
                 "content": build_worldbuilding_dialogue_user_prompt(
-                    project.0.as_str(),
-                    project.1.as_str(),
+                    world_defaults.0.as_str(),
+                    world_defaults.1.as_str(),
                     current_draft.as_ref(),
                     input.user_message.as_str(),
                 ),
@@ -766,7 +766,7 @@ fn ensure_worldbook_branch(
       "#,
             [worldbook_id],
         )
-        .map_err(|error| format!("创建项目主分支失败：{error}"))?;
+        .map_err(|error| format!("创建世界主分支失败：{error}"))?;
 
     let branch_id = connection
         .query_row(
@@ -775,15 +775,15 @@ fn ensure_worldbook_branch(
             |row| row.get::<_, i64>(0),
         )
         .optional()
-        .map_err(|error| format!("读取项目主分支失败：{error}"))?
-        .ok_or_else(|| "项目主分支不存在".to_string())?;
+        .map_err(|error| format!("读取世界主分支失败：{error}"))?
+        .ok_or_else(|| "世界主分支不存在".to_string())?;
 
     connection
     .execute(
       r#"UPDATE Worldbook SET activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
       params![worldbook_id, branch_id],
     )
-    .map_err(|error| format!("回填项目活动分支失败：{error}"))?;
+    .map_err(|error| format!("回填世界活动分支失败：{error}"))?;
 
     Ok(branch_id)
 }
@@ -1155,7 +1155,7 @@ fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedS
     Ok(row)
 }
 
-fn build_worldbook_fallback_json(project_name: &str, genre: &str, brief: &str) -> Value {
+fn build_worldbook_fallback_json(world_name: &str, genre: &str, brief: &str) -> Value {
     let headline = brief
         .split(['\n', '。', '！', '？'])
         .map(str::trim)
@@ -1169,7 +1169,7 @@ fn build_worldbook_fallback_json(project_name: &str, genre: &str, brief: &str) -
         "language": "zh-CN"
       },
       "world": {
-        "name": format!("{project_name}世界"),
+        "name": format!("{world_name}世界"),
         "summary": headline,
         "tone": "紧张、悬念、充满张力",
         "background": format!("{genre}题材下的叙事世界。{brief}"),
@@ -1340,7 +1340,7 @@ worldDraft 将被系统用于：初始化状态图谱（WORLD/ACTOR/LOCATION/TAS
 }
 
 fn build_worldbuilding_dialogue_user_prompt(
-    project_name: &str,
+    world_name: &str,
     genre: &str,
     current_draft: Option<&Value>,
     user_message: &str,
@@ -1349,7 +1349,7 @@ fn build_worldbuilding_dialogue_user_prompt(
         .map(|value| value.to_string())
         .unwrap_or_else(|| "null".to_string());
     format!(
-        "项目名：{project_name}\n题材：{genre}\n当前世界草案：{draft_text}\n\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
+        "世界名：{world_name}\n题材：{genre}\n当前世界草案：{draft_text}\n\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
         user_message.trim()
     )
 }
@@ -1472,7 +1472,7 @@ fn merge_json_value(target: &mut Value, source: &Value) {
 }
 
 fn build_worldbuilding_log_prompt(
-    project_name: &str,
+    world_name: &str,
     genre: &str,
     history: &[WorldbuildingDialogueMessageDto],
     user_message: &str,
@@ -1483,7 +1483,7 @@ fn build_worldbuilding_log_prompt(
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "项目名：{project_name}\n题材：{genre}\n历史对话：\n{history_text}\n\n本轮用户输入：{}",
+        "世界名：{world_name}\n题材：{genre}\n历史对话：\n{history_text}\n\n本轮用户输入：{}",
         user_message.trim()
     )
 }

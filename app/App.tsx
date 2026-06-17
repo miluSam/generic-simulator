@@ -492,7 +492,7 @@ export function App() {
             />
           ) : null}
           {activeSection === "worldPlay" ? (
-            <ProjectsPanel
+            <WorldCreationPanel
               worldbooks={data.worldbooks}
               reloadDashboard={loadDashboard}
               onEnterWorld={(worldbookId) => {
@@ -1033,9 +1033,9 @@ function ChatPanel({
   );
 }
 
-// ─── Projects & Worldbook Panel ───
+// ─── World Creation Panel ───
 
-function ProjectsPanel({
+function WorldCreationPanel({
   worldbooks,
   reloadDashboard,
   onEnterWorld,
@@ -1317,7 +1317,7 @@ function StateMachinePanel({
 
   async function handleLoadGraph() {
     if (!worldbookId) {
-      setMessage("请先选择项目。");
+      setMessage("请先选择世界。");
       return;
     }
 
@@ -2155,7 +2155,7 @@ function RuntimePanel({
           description="本地异步任务"
           isLoading={isLoading}
           emptyText="暂无任务"
-          headers={["类型", "状态", "项目/分支", "重试", "错误"]}
+          headers={["类型", "状态", "世界/分支", "重试", "错误"]}
           rows={asyncTasks.map((task) => [
             task.taskType,
             task.status,
@@ -2198,7 +2198,7 @@ function EvalPanel({
     setIsSubmitting(true);
     setMessage(null);
     try {
-      await desktopApi.runProjectEval(draft);
+      await desktopApi.runWorldbookEval(draft);
       setMessage("回归验收已执行。");
       await reloadDashboard();
     } catch (error) {
@@ -2217,7 +2217,7 @@ function EvalPanel({
           <CardLabel>执行验收</CardLabel>
           <div className="mt-3 grid gap-3 md:grid-cols-2">
             <FormSelect
-              label="项目"
+              label="世界"
               value={draft.worldbookId ? draft.worldbookId.toString() : ""}
               options={worldbooks.map((wb) => ({ value: wb.id.toString(), label: wb.worldbookName }))}
               onChange={(value) => setDraft((c) => ({ ...c, worldbookId: Number(value) || 0, branchId: null }))}
@@ -2347,7 +2347,7 @@ function BranchesPanel({
           <CardLabel>创建快照</CardLabel>
           <div className="mt-3 space-y-3">
             <FormSelect
-              label="项目"
+              label="世界"
               value={snapshotDraft.worldbookId ? snapshotDraft.worldbookId.toString() : ""}
               options={worldbooks.map((wb) => ({ value: wb.id.toString(), label: wb.worldbookName }))}
               onChange={(value) => setSnapshotDraft((c) => ({ ...c, worldbookId: Number(value) || 0, branchId: null }))}
@@ -2581,7 +2581,7 @@ function SettingsPanel({
           <CardLabel>干净卸载</CardLabel>
           <div className="mt-4 space-y-3">
             <Notice
-              text="如果你要完全卸载，可以先关闭应用，再运行安装包内置的 Windows 清理脚本。它会先调用卸载器，然后只删除当前项目自己的数据库文件、内置向量模型目录、向量索引目录、项目日志目录和应用数据目录，不会直接整段抹掉你自定义的整个向量目录或日志目录。"
+              text="如果你要完全卸载，可以先关闭应用，再运行安装包内置的 Windows 清理脚本。它会先调用卸载器，然后只删除当前应用自己的数据库文件、内置向量模型目录、向量索引目录、日志目录和应用数据目录，不会直接整段抹掉你自定义的整个向量目录或日志目录。"
             />
             <StatusLine
               label="卸载脚本路径"
