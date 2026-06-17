@@ -55,6 +55,7 @@ pub fn run() {
             commands::world_modeling::world_skill::publish_world_skill_version,
             commands::narrative::generation::list_narrative_nodes,
             commands::narrative::generation::generate_narrative_turn,
+            commands::narrative::generation::get_playable_actor_status,
             commands::state_machine::memory::enqueue_memory_compression_task,
             commands::state_machine::memory::process_async_tasks,
             commands::state_machine::memory::create_permanent_memory,

@@ -755,6 +755,67 @@ function SetupStat({ label, value }: { label: string; value: string }) {
   );
 }
 
+// ─── Actor Status Bar ───
+
+function ActorStatusBar({ status }: { status: Record<string, unknown> }) {
+  const name = String(status.name ?? "");
+  const role = String(status.role ?? "");
+  const stats = status.stats as Record<string, unknown> | null;
+  const resources = status.resources as Array<Record<string, unknown>> | null;
+  const resourceState = status.resourceState as Record<string, unknown> | null;
+
+  const statEntries = stats && typeof stats === "object" && !Array.isArray(stats)
+    ? Object.entries(stats).filter(([, v]) => v !== null && v !== undefined)
+    : [];
+  const resourceItems = Array.isArray(resources) ? resources : [];
+  const resourceStateEntries = resourceState && typeof resourceState === "object" && !Array.isArray(resourceState)
+    ? Object.entries(resourceState).filter(([, v]) => v !== null && v !== undefined && v !== "" && JSON.stringify(v) !== "{}" && JSON.stringify(v) !== "[]")
+    : [];
+
+  if (!name && statEntries.length === 0 && resourceItems.length === 0 && resourceStateEntries.length === 0) return null;
+
+  return (
+    <div className="border-b border-slate-100 bg-gradient-to-r from-slate-50 to-indigo-50/30 px-6 py-2">
+      <div className="flex flex-wrap items-center gap-4 text-xs">
+        {/* 角色名 + 身份 */}
+        <div className="flex items-center gap-1.5 font-medium text-slate-700">
+          <span className="text-sm">🧑</span>
+          <span>{name}</span>
+          {role ? <span className="text-slate-400">/ {role}</span> : null}
+        </div>
+
+        {/* 属性 */}
+        {statEntries.map(([key, val]) => (
+          <div key={key} className="flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-slate-600 shadow-sm ring-1 ring-slate-200/60">
+            <span className="text-slate-400">{key}</span>
+            <span className="font-medium">{String(val)}</span>
+          </div>
+        ))}
+
+        {/* 资源/物品 */}
+        {resourceItems.map((item, i) => {
+          const itemName = String(item.name ?? item.item ?? `物品${i + 1}`);
+          const qty = item.quantity ?? item.count;
+          return (
+            <div key={`res-${i}`} className="flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-amber-700 shadow-sm ring-1 ring-amber-200/60">
+              <span>{itemName}</span>
+              {qty != null ? <span className="font-medium">×{String(qty)}</span> : null}
+            </div>
+          );
+        })}
+
+        {/* 资源状态（如货币等） */}
+        {resourceStateEntries.map(([key, val]) => (
+          <div key={`rs-${key}`} className="flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 shadow-sm ring-1 ring-emerald-200/60">
+            <span className="text-emerald-500">{key}</span>
+            <span className="font-medium">{typeof val === "object" ? JSON.stringify(val) : String(val)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ─── Chat / Narrative Panel ───
 
 function ChatPanel({
@@ -786,16 +847,25 @@ function ChatPanel({
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [nodesLoaded, setNodesLoaded] = useState(false);
   const autoStartedRef = useRef(false);
+  const [actorStatus, setActorStatus] = useState<Record<string, unknown> | null>(null);
 
   useEffect(() => {
     if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
       autoStartedRef.current = false;
       setNodesLoaded(false);
+      setActorStatus(null);
       setNarrativeDraft((current) => ({ ...current, worldbookId: activeWorldbookId, branchId: null, selectedChoice: null, customInput: null }));
       setNarrativeResult(null);
       setNarrativeNodes([]);
     }
   }, [activeWorldbookId, narrativeDraft.worldbookId]);
+
+  useEffect(() => {
+    if (!narrativeDraft.worldbookId) return;
+    desktopApi.getPlayableActorStatus(narrativeDraft.worldbookId)
+      .then(setActorStatus)
+      .catch(() => setActorStatus(null));
+  }, [narrativeDraft.worldbookId, narrativeNodes.length]);
 
   useEffect(() => {
     async function loadNodes() {
@@ -907,6 +977,11 @@ function ChatPanel({
           </div>
         ) : null}
       </div>
+
+      {/* 角色状态栏 */}
+      {actorStatus ? (
+        <ActorStatusBar status={actorStatus} />
+      ) : null}
 
       {!canEnterNarrative ? (
         <div className="flex flex-1 items-center justify-center">
@@ -1313,6 +1388,230 @@ function WorldCreationPanel({
 }
 
 
+// ─── Graph Visualization ───
+
+const ENTITY_ICON: Record<string, string> = {
+  WORLD: "🌍",
+  ACTOR: "🧑",
+  LOCATION: "📍",
+  TASK: "📋",
+};
+const ENTITY_COLOR: Record<string, { bg: string; border: string; text: string }> = {
+  WORLD: { bg: "bg-purple-50", border: "border-purple-300", text: "text-purple-700" },
+  ACTOR: { bg: "bg-blue-50", border: "border-blue-300", text: "text-blue-700" },
+  LOCATION: { bg: "bg-emerald-50", border: "border-emerald-300", text: "text-emerald-700" },
+  TASK: { bg: "bg-amber-50", border: "border-amber-300", text: "text-amber-700" },
+};
+const DEFAULT_COLOR = { bg: "bg-slate-50", border: "border-slate-300", text: "text-slate-700" };
+
+function GraphVisualization({ graph }: { graph: SimulationStateGraph }) {
+  const entities = graph.entities;
+  const relations = graph.relations;
+
+  // 按类型分组
+  const grouped = useMemo(() => {
+    const groups: Record<string, InteractiveEntitySummary[]> = {};
+    for (const entity of entities) {
+      const type = entity.entityType;
+      if (!groups[type]) groups[type] = [];
+      groups[type].push(entity);
+    }
+    return groups;
+  }, [entities]);
+
+  const typeOrder = ["WORLD", "ACTOR", "LOCATION", "TASK"];
+  const orderedTypes = useMemo(() => {
+    const known = typeOrder.filter((t) => grouped[t]);
+    const unknown = Object.keys(grouped).filter((t) => !typeOrder.includes(t));
+    return [...known, ...unknown];
+  }, [grouped]);
+
+  // 分配位置用于 SVG 连线
+  const nodePositions = useMemo(() => {
+    const positions: Record<number, { x: number; y: number }> = {};
+    let yOffset = 0;
+    for (const type of orderedTypes) {
+      const items = grouped[type] ?? [];
+      const colWidth = 200;
+      const totalWidth = items.length * colWidth;
+      const startX = Math.max(0, (800 - totalWidth) / 2);
+      for (let i = 0; i < items.length; i++) {
+        positions[items[i].id] = { x: startX + i * colWidth + colWidth / 2, y: yOffset + 40 };
+      }
+      yOffset += 100;
+    }
+    return { positions, totalHeight: yOffset };
+  }, [orderedTypes, grouped]);
+
+  const [hoveredEntity, setHoveredEntity] = useState<number | null>(null);
+
+  // 高亮关联的 entity
+  const relatedEntityIds = useMemo(() => {
+    if (hoveredEntity === null) return new Set<number>();
+    const ids = new Set<number>();
+    for (const r of relations) {
+      if (r.fromEntityId === hoveredEntity) ids.add(r.toEntityId);
+      if (r.toEntityId === hoveredEntity) ids.add(r.fromEntityId);
+    }
+    return ids;
+  }, [hoveredEntity, relations]);
+
+  return (
+    <div className="space-y-4">
+      {/* SVG 连线图 */}
+      <Card>
+        <CardLabel>图谱视图</CardLabel>
+        <div className="relative mt-3 overflow-x-auto">
+          <svg
+            width="100%"
+            viewBox={`0 0 800 ${nodePositions.totalHeight || 100}`}
+            className="min-h-[120px]"
+            style={{ maxHeight: 400 }}
+          >
+            {relations.map((rel) => {
+              const from = nodePositions.positions[rel.fromEntityId];
+              const to = nodePositions.positions[rel.toEntityId];
+              if (!from || !to) return null;
+              const isHighlighted = hoveredEntity !== null &&
+                (rel.fromEntityId === hoveredEntity || rel.toEntityId === hoveredEntity);
+              const isActive = rel.status === "ACTIVE";
+              return (
+                <g key={rel.id}>
+                  <line
+                    x1={from.x} y1={from.y}
+                    x2={to.x} y2={to.y}
+                    stroke={isHighlighted ? "#6366f1" : isActive ? "#94a3b8" : "#e2e8f0"}
+                    strokeWidth={isHighlighted ? 2.5 : 1.5}
+                    strokeDasharray={isActive ? undefined : "4 4"}
+                    markerEnd="url(#arrowhead)"
+                  />
+                  <text
+                    x={(from.x + to.x) / 2}
+                    y={(from.y + to.y) / 2 - 6}
+                    textAnchor="middle"
+                    fill={isHighlighted ? "#4f46e5" : "#94a3b8"}
+                    fontSize={9}
+                  >
+                    {rel.relationType.replace(/_/g, " ")}
+                  </text>
+                </g>
+              );
+            })}
+            <defs>
+              <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+                <polygon points="0 0, 8 3, 0 6" fill="#94a3b8" />
+              </marker>
+            </defs>
+            {entities.map((entity) => {
+              const pos = nodePositions.positions[entity.id];
+              if (!pos) return null;
+              const isHovered = hoveredEntity === entity.id;
+              const isRelated = relatedEntityIds.has(entity.id);
+              const icon = ENTITY_ICON[entity.entityType] ?? "📦";
+              return (
+                <g
+                  key={entity.id}
+                  onMouseEnter={() => setHoveredEntity(entity.id)}
+                  onMouseLeave={() => setHoveredEntity(null)}
+                  style={{ cursor: "pointer" }}
+                >
+                  <circle
+                    cx={pos.x} cy={pos.y} r={isHovered ? 22 : 18}
+                    fill={isHovered ? "#e0e7ff" : isRelated ? "#f0f4ff" : "#f8fafc"}
+                    stroke={isHovered ? "#6366f1" : isRelated ? "#a5b4fc" : "#cbd5e1"}
+                    strokeWidth={isHovered ? 2.5 : 1.5}
+                  />
+                  <text x={pos.x} y={pos.y + 4} textAnchor="middle" fontSize={14}>{icon}</text>
+                  <text
+                    x={pos.x} y={pos.y + 34}
+                    textAnchor="middle" fontSize={10}
+                    fill={isHovered ? "#312e81" : "#475569"}
+                    fontWeight={isHovered ? "bold" : "normal"}
+                  >
+                    {entity.name.length > 12 ? `${entity.name.slice(0, 12)}…` : entity.name}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </Card>
+
+      {/* 按类型分组的实体列表 */}
+      {orderedTypes.map((type) => {
+        const items = grouped[type] ?? [];
+        const color = ENTITY_COLOR[type] ?? DEFAULT_COLOR;
+        const icon = ENTITY_ICON[type] ?? "📦";
+        return (
+          <Card key={type}>
+            <CardLabel>{icon} {type}</CardLabel>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {items.map((entity) => {
+                const isActive = entity.status === "ACTIVE";
+                return (
+                  <div
+                    key={entity.id}
+                    className={`rounded-lg border p-3 ${color.bg} ${color.border} ${isActive ? "opacity-100" : "opacity-60"}`}
+                  >
+                    <div className={`text-sm font-medium ${color.text}`}>
+                      {entity.name}
+                    </div>
+                    <div className="mt-1 text-[10px] text-slate-400">{entity.entityKey}</div>
+                    {entity.status !== "ACTIVE" ? (
+                      <span className="mt-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-[10px] text-slate-500">{entity.status}</span>
+                    ) : null}
+                    {entity.summary ? (
+                      <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{entity.summary}</p>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        );
+      })}
+
+      {/* 关系列表 */}
+      {relations.length > 0 ? (
+        <Card>
+          <CardLabel>关系连线</CardLabel>
+          <div className="mt-3">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-slate-100 text-left text-slate-400">
+                  <th className="pb-2 font-medium">起点</th>
+                  <th className="pb-2 font-medium">关系</th>
+                  <th className="pb-2 font-medium">终点</th>
+                  <th className="pb-2 font-medium">状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {relations.map((rel) => {
+                  const fromEntity = entities.find((e) => e.id === rel.fromEntityId);
+                  const toEntity = entities.find((e) => e.id === rel.toEntityId);
+                  const isActive = rel.status === "ACTIVE";
+                  return (
+                    <tr key={rel.id} className={`border-b border-slate-50 ${isActive ? "" : "opacity-50"}`}>
+                      <td className="py-1.5 text-slate-700">{fromEntity?.name ?? `#${rel.fromEntityId}`}</td>
+                      <td className="py-1.5 font-mono text-indigo-600">{rel.relationType.replace(/_/g, " ")}</td>
+                      <td className="py-1.5 text-slate-700">{toEntity?.name ?? `#${rel.toEntityId}`}</td>
+                      <td className="py-1.5">
+                        <span className={`rounded px-1.5 py-0.5 ${isActive ? "bg-green-50 text-green-600" : "bg-slate-100 text-slate-400"}`}>
+                          {rel.status}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
 // ─── State Machine Panel ───
 
 function StateMachinePanel({
@@ -1396,49 +1695,13 @@ function StateMachinePanel({
         </Card>
 
         <div className="space-y-4">
-          <Card>
-            <CardLabel>交互实体</CardLabel>
-            {isLoading || isFetching ? (
-              <EmptyState text="正在加载..." />
-            ) : !graph || graph.entities.length === 0 ? (
-              <EmptyState text="当前分支还没有交互实体。先推进剧情一轮。" />
-            ) : (
-              <div className="mt-3 space-y-2">
-                {graph.entities.map((entity) => (
-                  <div key={entity.id} className="rounded-xl border border-slate-100 bg-slate-50 p-4">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <div className="font-medium text-slate-900">
-                          {entity.name}{" "}
-                          <span className="text-xs font-normal text-slate-400">({entity.entityType})</span>
-                        </div>
-                        <div className="mt-1 text-xs text-slate-500">
-                          {entity.entityKey} / {entity.status}
-                        </div>
-                      </div>
-                      <Tag tone="neutral">{entity.lastStateLabel || "追踪中"}</Tag>
-                    </div>
-                    {entity.summary ? (
-                      <p className="mt-2 text-sm leading-6 text-slate-600">{entity.summary}</p>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          <Card>
-            <CardLabel>关系边</CardLabel>
-            {!graph || graph.relations.length === 0 ? (
-              <EmptyState text="当前分支还没有关系边。" />
-            ) : (
-              <div className="mt-3 space-y-2">
-                {graph.relations.map((relation) => (
-                  <RelationCard key={relation.id} relation={relation} entities={graph.entities} />
-                ))}
-              </div>
-            )}
-          </Card>
+          {isLoading || isFetching ? (
+            <Card><EmptyState text="正在加载..." /></Card>
+          ) : !graph || graph.entities.length === 0 ? (
+            <Card><EmptyState text="当前分支还没有交互实体。先推进剧情一轮。" /></Card>
+          ) : (
+            <GraphVisualization graph={graph} />
+          )}
         </div>
       </div>
     </div>

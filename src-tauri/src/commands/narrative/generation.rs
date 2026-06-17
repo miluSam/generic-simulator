@@ -271,8 +271,17 @@ fn generate_narrative_turn_inner(
         current_task: guarded_draft.current_task.clone(),
         known_regions: context.regions.clone(),
     });
+    let final_choice_set = if guarded_draft.choice_set.is_empty() {
+        let mut actions = build_choice_set_from_actions(&next_actions);
+        actions.truncate(3);
+        actions
+    } else {
+        let mut choices = guarded_draft.choice_set.clone();
+        choices.truncate(3);
+        choices
+    };
     let draft = NarrativeDraft {
-        choice_set: build_choice_set_from_actions(&next_actions),
+        choice_set: final_choice_set,
         ..guarded_draft
     };
     let patch_validation_errors = runtime_result
@@ -2010,5 +2019,92 @@ fn build_default_narrative_skill(
         selected_model: Some(model),
         generated_from_meta_skill_key: None,
         generated_from_meta_skill_version: None,
+    }))
+}
+
+#[tauri::command]
+pub fn get_playable_actor_status(
+    state: State<'_, AppState>,
+    worldbook_id: i64,
+) -> Result<Value, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let actor = connection
+        .query_row(
+            r#"
+      SELECT a.name, a.role, a.biography, a.resources, a.profile,
+             wb.rawDefinition
+      FROM Actor a
+      JOIN Worldbook wb ON wb.id = a.worldbookId
+      WHERE a.worldbookId = ?1 AND a.isPlayable = 1
+      ORDER BY a.updatedAt DESC, a.id DESC
+      LIMIT 1
+      "#,
+            [worldbook_id],
+            |row| {
+                let resources_text: Option<String> = row.get(3)?;
+                let profile_text: Option<String> = row.get(4)?;
+                let raw_def_text: Option<String> = row.get(5)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    resources_text,
+                    profile_text,
+                    raw_def_text,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取主控角色失败：{error}"))?
+        .ok_or_else(|| "世界缺少主控角色".to_string())?;
+
+    let (name, role, biography, resources_text, profile_text, raw_def_text) = actor;
+    let resources: Value = resources_text
+        .as_deref()
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_else(|| json!([]));
+    let profile: Value = profile_text
+        .as_deref()
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_else(|| json!({}));
+    let raw_def: Value = raw_def_text
+        .as_deref()
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_else(|| json!({}));
+
+    // 从 SimulationState 获取最新资源状态
+    let latest_resource_state: Value = connection
+        .query_row(
+            r#"SELECT resourceState FROM SimulationState
+      WHERE worldbookId = ?1 ORDER BY createdAt DESC, id DESC LIMIT 1"#,
+            [worldbook_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取状态失败：{error}"))?
+        .flatten()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+
+    // 从 worldDraft 提取角色属性
+    let actor_stats = profile.get("stats").cloned()
+        .or_else(|| profile.get("attributes").cloned())
+        .or_else(|| raw_def.get("playableActor").and_then(|a| a.get("stats").or(a.get("attributes"))).cloned())
+        .unwrap_or_else(|| json!(null));
+    let initial_resources = raw_def.get("initialState")
+        .and_then(|s| s.get("resources").or(s.get("initialItems")))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
+    Ok(json!({
+        "name": name,
+        "role": role.unwrap_or_default(),
+        "biography": biography.unwrap_or_default(),
+        "resources": if resources != json!([]) { resources } else { initial_resources },
+        "stats": actor_stats,
+        "resourceState": latest_resource_state,
     }))
 }

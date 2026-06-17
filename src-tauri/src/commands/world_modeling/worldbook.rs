@@ -1329,7 +1329,7 @@ assistantReply 中只告诉用户他作为玩家「该知道」的信息：\n\
 7. initialState 必须包含：location、task、taskContext、resources、flags。\n\
 8. world.name 必须是一个有辨识度的世界名称（如「灵虚大陆」「阿尔法城」「深渊裂隙」），绝对不能用「新世界」「未命名世界」等占位名。world 必须包含：name、summary、tone、background、timeScale、coreConflict。\n\
    coreConflict 需要包含：description、history、stakes、keyFactions[]。\n\
-9. playableActor 必须包含：name、role、biography、motivation。\n\
+9. playableActor 必须包含：name、role、biography、motivation、stats。stats 是一个对象，包含该世界体系下的关键属性（如修仙世界：{修为: \"炼气九层\", 灵根: \"风雷双灵根\", 体力: 100}；都市世界：{体力: 100, 金钱: 500, 声望: 0}）。initialResources 是角色随身物品数组 [{name, quantity, description}]。\n\
 10. supportingActors 至少 1 个，每个必须有 name、role、biography、agenda。\n\
 \n\
 ## 完成度判定\n\
