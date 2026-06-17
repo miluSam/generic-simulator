@@ -362,6 +362,9 @@ CREATE TABLE IF NOT EXISTS WorldStateSchema (
   UNIQUE(worldbookVersionId)
 );
 
+"#;
+
+const INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_skill_version_published ON SkillVersion(templateId, isPublished);
 CREATE INDEX IF NOT EXISTS idx_world_skill_pack_status ON WorldSkillPack(worldbookVersionId, status);
 CREATE INDEX IF NOT EXISTS idx_world_skill_module_status ON WorldSkillModule(packId, status);
@@ -385,10 +388,12 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
     let connection = Connection::open(database_path)
         .map_err(|error| format!("打开 SQLite 数据库失败：{error}"))?;
 
+    // 1. 创建表结构（不含索引）
     connection
         .execute_batch(CORE_SCHEMA_SQL)
         .map_err(|error| format!("初始化桌面数据库结构失败：{error}"))?;
 
+    // 2. 列迁移（必须在索引创建之前，因为索引引用 worldbookId 列）
     ensure_column(&connection, "NarrativeNode", "branchId", "INTEGER")?;
     ensure_column(&connection, "SimulationState", "branchId", "INTEGER")?;
     ensure_column(&connection, "MemoryEntry", "branchId", "INTEGER")?;
@@ -399,6 +404,21 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
         "INTEGER NOT NULL DEFAULT 0",
     )?;
     ensure_column(&connection, "LlmCallLog", "branchId", "INTEGER")?;
+
+    // --- 从 Project 概念迁移到 Worldbook 概念 ---
+    ensure_column(&connection, "Worldbook", "genre", "TEXT")?;
+    ensure_column(&connection, "Worldbook", "status", "TEXT NOT NULL DEFAULT 'DRAFT'")?;
+    ensure_column(&connection, "Worldbook", "activeBranchId", "INTEGER")?;
+    migrate_project_id_to_worldbook_id(&connection)?;
+    migrate_project_snapshot_to_worldbook_snapshot(&connection)?;
+    connection
+        .execute_batch("DROP TABLE IF EXISTS SimulationProject")
+        .map_err(|error| format!("删除旧 SimulationProject 表失败：{error}"))?;
+
+    // 3. 创建索引（worldbookId 列已就位）
+    connection
+        .execute_batch(INDEX_SQL)
+        .map_err(|error| format!("创建数据库索引失败：{error}"))?;
 
     seed_main_branches(&connection)?;
     seed_builtin_skills(&connection)?;
@@ -447,6 +467,80 @@ fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<b
     }
 
     Ok(false)
+}
+
+fn table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count > 0)
+        .map_err(|error| format!("检查表 {table} 是否存在失败：{error}"))
+}
+
+fn migrate_project_id_to_worldbook_id(connection: &Connection) -> Result<(), String> {
+    let tables = [
+        ("Actor", "INTEGER NOT NULL DEFAULT 0"),
+        ("SimulationState", "INTEGER NOT NULL DEFAULT 0"),
+        ("NarrativeNode", "INTEGER NOT NULL DEFAULT 0"),
+        ("MemoryEntry", "INTEGER NOT NULL DEFAULT 0"),
+        ("LlmCallLog", "INTEGER"),
+        ("NarrativeBranch", "INTEGER NOT NULL DEFAULT 0"),
+        ("SimulationEntity", "INTEGER NOT NULL DEFAULT 0"),
+        ("SimulationRelation", "INTEGER NOT NULL DEFAULT 0"),
+        ("SimulationEntityState", "INTEGER NOT NULL DEFAULT 0"),
+        ("EvalSuite", "INTEGER"),
+        ("EvalRun", "INTEGER"),
+    ];
+
+    for (table, sql_type) in &tables {
+        if !column_exists(connection, table, "projectId")? {
+            continue;
+        }
+        if !column_exists(connection, table, "worldbookId")? {
+            connection
+                .execute(
+                    &format!("ALTER TABLE \"{table}\" ADD COLUMN worldbookId {sql_type}"),
+                    [],
+                )
+                .map_err(|error| format!("为 {table} 添加 worldbookId 字段失败：{error}"))?;
+        }
+        connection
+            .execute(
+                &format!("UPDATE \"{table}\" SET worldbookId = projectId WHERE worldbookId IS NULL OR worldbookId = 0"),
+                [],
+            )
+            .map_err(|error| format!("迁移 {table}.projectId 到 worldbookId 失败：{error}"))?;
+    }
+
+    Ok(())
+}
+
+fn migrate_project_snapshot_to_worldbook_snapshot(connection: &Connection) -> Result<(), String> {
+    if !table_exists(connection, "ProjectSnapshot")? {
+        return Ok(());
+    }
+    if table_exists(connection, "WorldbookSnapshot")? {
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM WorldbookSnapshot", [], |row| row.get(0))
+            .unwrap_or(0);
+        if count == 0 {
+            let has_worldbook_id = column_exists(connection, "ProjectSnapshot", "worldbookId")?;
+            let source_col = if has_worldbook_id { "worldbookId" } else { "projectId" };
+            connection
+                .execute_batch(&format!(
+                    "INSERT INTO WorldbookSnapshot (id, worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt) \
+                     SELECT id, {source_col}, branchId, sourceNodeId, sourceStateId, title, description, createdAt FROM ProjectSnapshot"
+                ))
+                .map_err(|error| format!("迁移 ProjectSnapshot 数据到 WorldbookSnapshot 失败：{error}"))?;
+        }
+    }
+    connection
+        .execute_batch("DROP TABLE IF EXISTS ProjectSnapshot")
+        .map_err(|error| format!("删除旧 ProjectSnapshot 表失败：{error}"))?;
+    Ok(())
 }
 
 fn seed_main_branches(connection: &Connection) -> Result<(), String> {
