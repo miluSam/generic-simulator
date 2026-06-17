@@ -38,7 +38,6 @@ pub struct NarrativeTurnResultDto {
     pub current_time: String,
     pub choice_set: Vec<NarrativeChoiceDto>,
     pub task_ids: Vec<i64>,
-    pub used_fallback: bool,
     pub model_name: String,
     pub provider_name: Option<String>,
     pub error_type: Option<String>,

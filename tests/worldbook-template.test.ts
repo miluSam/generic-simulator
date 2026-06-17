@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildCompressedMemoryFallback } from "@core/state-machine/memory/fallback";
 import { resolveMemoryCompressionPolicy } from "@core/state-machine/memory/policy";
-import { buildAdvancedNarrative, buildOpeningNarrative } from "@core/narrative/fallback/engine";
 import { renderSkillTemplate } from "@core/skill/foundation/template";
-import { buildWorldbookDialogueFallback } from "@core/world-modeling/dialogue/fallback";
 import { buildWorldbookSeedFromBrief, buildWorldbookSeedFromTemplate } from "@core/world-modeling/seed";
 import { parseWorldbookTemplate } from "@core/world-modeling/template/schema";
 
@@ -124,59 +121,6 @@ describe("worldbook template", () => {
     });
   });
 
-  it("可以生成开场正文和首组选项", () => {
-    const draft = buildOpeningNarrative({
-      projectName: "雾港调查局",
-      genre: "现代悬疑",
-      worldName: "雾港财团城",
-      worldSummary: "一座由资本与官僚共同治理的海港都市。",
-      worldTone: "冷峻、现实、悬疑",
-      worldBackground: "近未来巨型都市",
-      currentScene: "审计署档案室",
-      currentTask: "追查失踪账本",
-      currentTime: "第一幕",
-      playableActorName: "沈砚",
-      playableActorRole: "监察官",
-      playableActorBiography: "出身普通，却被卷入高层财务黑洞。",
-      actorTags: ["理性", "克制"],
-      regions: ["审计署档案室", "旧码头", "地下黑市"],
-      factions: ["审计署", "财团董事会"],
-    });
-
-    expect(draft.prose).toContain("沈砚");
-    expect(draft.choiceSet).toHaveLength(3);
-    expect(draft.memory.latestChoice).toBeNull();
-  });
-
-  it("推进剧情后会更新场景和任务摘要", () => {
-    const draft = buildAdvancedNarrative(
-      {
-        projectName: "雾港调查局",
-        genre: "现代悬疑",
-        worldName: "雾港财团城",
-        worldSummary: "一座由资本与官僚共同治理的海港都市。",
-        worldTone: "冷峻、现实、悬疑",
-        worldBackground: "近未来巨型都市",
-        currentScene: "审计署档案室",
-        currentTask: "追查失踪账本",
-        currentTime: "第一幕",
-        playableActorName: "沈砚",
-        playableActorRole: "监察官",
-        playableActorBiography: "出身普通，却被卷入高层财务黑洞。",
-        actorTags: ["理性", "克制"],
-        regions: ["审计署档案室", "旧码头", "地下黑市"],
-        factions: ["审计署", "财团董事会"],
-      },
-      {
-        mode: "CHOICE",
-        selectedChoice: "前往旧码头冒险推进，以更激烈的方式逼近“追查失踪账本”",
-      },
-    );
-
-    expect(draft.currentScene).toBe("旧码头");
-    expect(draft.currentTask).toContain("追查");
-    expect(draft.memory.latestChoice).toContain("旧码头");
-  });
 
   it("提示词模板会正确插值", () => {
     const rendered = renderSkillTemplate("你好，{{ name }}，当前任务是 {{ task }}。", {
@@ -188,26 +132,4 @@ describe("worldbook template", () => {
     expect(rendered).toContain("追查失踪账本");
   });
 
-  it("世界观对话 fallback 可以生成合法模板", () => {
-    const template = buildWorldbookDialogueFallback({
-      projectName: "雾港调查局",
-      genre: "现代悬疑",
-      brief: "主角是一名监察官，被迫调查港口黑市与财团账本往来。",
-    });
-
-    expect(template.world.name).toContain("雾港调查局");
-    expect(template.initialState.task.length).toBeGreaterThan(0);
-    expect(template.playableActor.biography).toContain("监察官");
-  });
-
-  it("记忆压缩 fallback 会把多条上下文汇总成摘要", () => {
-    const compressed = buildCompressedMemoryFallback([
-      { summary: "第一轮到达审计署档案室" },
-      { summary: "第二轮前往旧码头找线人" },
-      { summary: "第三轮发现账本可能被黑市中介转手" },
-    ]);
-
-    expect(compressed.summary.length).toBeGreaterThan(0);
-    expect(compressed.keyFacts.length).toBeGreaterThan(0);
-  });
 });

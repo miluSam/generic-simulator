@@ -92,14 +92,6 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 世界技能是发布到具体世界版本上的运行模块。运行期应读取已发布世界技能，而不是临时拼接旧式提示词。
 
-### 3. Fallback 原则
-
-所有 AI 主链路必须有清晰 fallback：
-
-- 模型不可用时仍能运行
-- 世界生成失败时仍能给出结构化可落库结果
-- 剧情推进失败时仍能维持状态图谱推进
-
 ## 交互状态机
 
 这个项目的核心难点不是“生成文字”，而是让 **剧情、任务、人物、地点、关系、世界局势** 都具备连续状态。
@@ -131,8 +123,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - `app/`：桌面前端
 - `app/tauri/`：前端对 Rust `invoke / event` 的调用封装
 - `core/state-machine/`：状态机核心、记忆策略与状态文本化逻辑
-- `core/world-modeling/`：世界模板、世界种子、世界事实抽取与世界生成 fallback
-- `core/narrative/fallback/`：纯叙事 fallback 引擎
+- `core/world-modeling/`：世界模板、世界种子、世界事实抽取
 - `core/skill/foundation/`：技能模板与基础渲染能力
 - `core/retrieval/`：embedding 与检索相关纯常量
 - `src-tauri/src/commands/simulation/`：世界管理与主线模拟入口

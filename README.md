@@ -75,7 +75,7 @@ LLM 的职责不是凭空替代系统逻辑，而是在状态机允许的边界�
 
 - `app/`：桌面前端，只负责 React UI 与交互编排
 - `app/tauri/`：前端到 Rust 的 `invoke / event` 封装层
-- `core/`：TypeScript 纯领域逻辑，只放状态机、世界建模、叙事 fallback、技能模板与检索常量
+- `core/`：TypeScript 纯领域逻辑，只放状态机、世界建模、技能模板与检索常量
 - `src-tauri/src/commands/simulation/`：项目与主线模拟入口
 - `src-tauri/src/commands/world_modeling/`：世界观创建、世界技能生成与发布
 - `src-tauri/src/commands/state_machine/`：状态图谱、记忆压缩、快照与分支

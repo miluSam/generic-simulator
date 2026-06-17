@@ -35,7 +35,7 @@ use crate::{
     },
 };
 
-const BLOCKER_SUFFIX: &str = "并确认下一步真正的阻力来自谁";
+
 
 #[tauri::command]
 pub fn list_narrative_nodes(
@@ -188,11 +188,7 @@ fn generate_narrative_turn_inner(
         .or_else(|| trim_optional_string(input.selected_choice.clone()))
         .or_else(|| trim_optional_string(input.custom_input.clone()))
         .unwrap_or_else(|| "开场生成".to_string());
-    let fallback_draft = if latest_node.is_none() {
-        build_opening_narrative(&context, &available_actions)
-    } else {
-        build_advanced_narrative(&context, current_mode, action_text.as_str(), selected_action.as_ref())
-    };
+
 
     let memory_context = load_narrative_memory_context(
         &connection,
@@ -254,13 +250,14 @@ fn generate_narrative_turn_inner(
                 .ok()
                 .flatten()
         });
+    let prepared = prepared.ok_or_else(|| {
+        "无可用叙事技能：未发布世界技能且无可用对话模型".to_string()
+    })?;
     let runtime_result = tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(
         &paths,
         prepared,
-        narrative_draft_to_value(&fallback_draft),
-        "narrative.desktop_fallback",
     ))?;
-    let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context, &fallback_draft);
+    let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context);
     let guarded_draft =
         enforce_draft_action_guardrails(parsed_draft, &context, selected_action.as_ref());
     let next_actions = resolve_available_actions(&RuntimeActionResolverContext {
@@ -354,7 +351,6 @@ fn generate_narrative_turn_inner(
           "selectedActionId": selected_action.as_ref().map(|action| action.id.clone()),
           "allowedActionIds": available_actions.iter().map(|action| action.id.clone()).collect::<Vec<_>>(),
           "patchValidationErrors": patch_validation_errors.clone(),
-          "usedFallback": runtime_result.used_fallback,
         }))
         .map_err(|error| format!("序列化规划数据失败：{error}"))?,
         serde_json::to_string_pretty(&json!({
@@ -589,7 +585,6 @@ fn generate_narrative_turn_inner(
         current_time: draft.current_time,
         choice_set: draft.choice_set,
         task_ids,
-        used_fallback: runtime_result.used_fallback,
         model_name: runtime_result.model_name,
         provider_name: runtime_result.provider_name,
         error_type: runtime_result.error_type,
@@ -1145,9 +1140,9 @@ fn resolve_style_guide(
     world: &WorldContext,
     context: &NarrativeContext,
 ) -> Result<String, String> {
-    let fallback_text = "保持连续小说 prose，避免标题、列表和结构化字段。".to_string();
+    let default_text = "保持连续小说 prose，避免标题、列表和结构化字段。".to_string();
     let Some(worldbook_version_id) = worldbook_version_id else {
-        return Ok(fallback_text);
+        return Ok(default_text);
     };
 
     let mut variables = HashMap::new();
@@ -1165,15 +1160,12 @@ fn resolve_style_guide(
     );
     let prepared =
         prepare_world_runtime_skill(connection, worldbook_version_id, "STYLE_GUARD", &variables)?;
+    let Some(prepared) = prepared else {
+        return Ok(default_text);
+    };
     let result = tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(
         paths,
         prepared,
-        json!({
-          "styleGuide": fallback_text,
-          "forbiddenPatterns": [],
-          "languageNotes": [],
-        }),
-        "world.module.style_guard",
     ))?;
 
     Ok(result
@@ -1181,7 +1173,7 @@ fn resolve_style_guide(
         .get("styleGuide")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
-        .unwrap_or(fallback_text))
+        .unwrap_or(default_text))
 }
 
 fn resolve_loop_guard(
@@ -1195,9 +1187,9 @@ fn resolve_loop_guard(
     current_scene: Option<&str>,
     current_task: Option<&str>,
 ) -> Result<String, String> {
-    let fallback_text = "避免重复最近两轮已经尝试过的动作、场景和任务结论。".to_string();
+    let default_text = "避免重复最近两轮已经尝试过的动作、场景和任务结论。".to_string();
     let Some(worldbook_version_id) = worldbook_version_id else {
-        return Ok(fallback_text);
+        return Ok(default_text);
     };
 
     let recent_nodes = load_recent_node_actions(connection, worldbook_id, branch_id, include_legacy)?;
@@ -1231,15 +1223,12 @@ fn resolve_loop_guard(
 
     let prepared =
         prepare_world_runtime_skill(connection, worldbook_version_id, "LOOP_GUARD", &variables)?;
+    let Some(prepared) = prepared else {
+        return Ok(default_text);
+    };
     let result = tauri::async_runtime::block_on(execute_prepared_world_runtime_skill(
         paths,
         prepared,
-        json!({
-          "loopGuard": fallback_text,
-          "blockedPatterns": [],
-          "mustAvoid": [],
-        }),
-        "world.module.loop_guard",
     ))?;
 
     Ok(result
@@ -1247,7 +1236,7 @@ fn resolve_loop_guard(
         .get("loopGuard")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
-        .unwrap_or(fallback_text))
+        .unwrap_or(default_text))
 }
 
 fn load_recent_node_actions(
@@ -1439,7 +1428,6 @@ fn build_narrative_variables(
 fn parse_narrative_draft(
     value: Value,
     context: &NarrativeContext,
-    fallback: &NarrativeDraft,
 ) -> NarrativeDraft {
     let prose = value
         .get("prose")
@@ -1447,36 +1435,36 @@ fn parse_narrative_draft(
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| fallback.prose.clone());
+        .unwrap_or_else(|| "（叙事生成内容为空）".to_string());
     let summary = value
         .get("summary")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| fallback.summary.clone());
+        .unwrap_or_else(|| "剧情推进中".to_string());
     let current_scene = value
         .get("currentScene")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| fallback.current_scene.clone());
+        .unwrap_or_else(|| context.current_scene.clone());
     let current_task = value
         .get("currentTask")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| fallback.current_task.clone());
+        .unwrap_or_else(|| context.current_task.clone());
     let current_time = value
         .get("currentTime")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| fallback.current_time.clone());
-    let choice_set = parse_choice_set(value.get("choiceSet"), fallback.choice_set.clone());
+        .unwrap_or_else(|| context.current_time.clone());
+    let choice_set = parse_choice_set(value.get("choiceSet"));
     let state_delta_value = value.get("stateDelta");
 
     NarrativeDraft {
@@ -1505,10 +1493,9 @@ fn parse_narrative_draft(
 
 fn parse_choice_set(
     value: Option<&Value>,
-    fallback: Vec<NarrativeChoiceDto>,
 ) -> Vec<NarrativeChoiceDto> {
     let Some(Value::Array(items)) = value else {
-        return fallback;
+        return Vec::new();
     };
 
     let parsed = items
@@ -1534,28 +1521,10 @@ fn parse_choice_set(
         .filter(|choice| !choice.id.is_empty() && !choice.label.is_empty())
         .collect::<Vec<_>>();
 
-    if parsed.is_empty() {
-        fallback
-    } else {
-        parsed
-    }
+    parsed
 }
 
-fn narrative_draft_to_value(draft: &NarrativeDraft) -> Value {
-    json!({
-      "prose": draft.prose,
-      "summary": draft.summary,
-      "currentScene": draft.current_scene,
-      "currentTask": draft.current_task,
-      "currentTime": draft.current_time,
-      "choiceSet": draft.choice_set,
-      "stateDelta": {
-        "sceneChanged": draft.state_delta.scene_changed,
-        "taskChanged": draft.state_delta.task_changed,
-        "roundAdvanced": draft.state_delta.round_advanced,
-      }
-    })
-}
+
 
 fn upsert_branch_memory(
     connection: &Connection,
@@ -1607,136 +1576,6 @@ fn normalize_mode(mode: &str) -> &str {
     }
 }
 
-fn build_opening_narrative(
-    context: &NarrativeContext,
-    available_actions: &[RuntimeResolvedAction],
-) -> NarrativeDraft {
-    let normalized_task = normalize_task_text(context.current_task.as_str());
-    let prose = [
-        format!(
-            "{}{}站在{}，",
-            context.playable_actor_name,
-            context
-                .playable_actor_role
-                .as_deref()
-                .map(|role| format!("以{role}的身份"))
-                .unwrap_or_default(),
-            context.current_scene
-        ),
-        format!("眼前展开的是{}最真实的一角。", context.world_name),
-        context.world_summary.clone(),
-        context
-            .playable_actor_biography
-            .as_deref()
-            .map(|biography| {
-                format!(
-                    "对{}来说，这一切并不抽象，{biography}",
-                    context.playable_actor_name
-                )
-            })
-            .unwrap_or_default(),
-        context
-            .world_background
-            .as_deref()
-            .map(|background| format!("此刻的时代背景是{background}。"))
-            .unwrap_or_default(),
-        format!("当前最紧迫的事情，是{normalized_task}。"),
-        context
-            .world_tone
-            .as_deref()
-            .map(|tone| format!("整个局面带着明显的{tone}气息，任何迟疑都可能让线索从指缝间滑走。"))
-            .unwrap_or_default(),
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<String>();
-
-    NarrativeDraft {
-        prose,
-        summary: format!(
-            "{}在{}面对开场任务：{normalized_task}",
-            context.playable_actor_name, context.current_scene
-        ),
-        current_scene: context.current_scene.clone(),
-        current_task: normalized_task.clone(),
-        current_time: context.current_time.clone(),
-        choice_set: build_choice_set_from_actions(available_actions),
-        state_delta: NarrativeStateDelta {
-            scene_changed: false,
-            task_changed: false,
-            round_advanced: true,
-        },
-    }
-}
-
-fn build_advanced_narrative(
-    context: &NarrativeContext,
-    mode: &str,
-    action_text: &str,
-    selected_action: Option<&RuntimeResolvedAction>,
-) -> NarrativeDraft {
-    let normalized = action_text.to_lowercase();
-    let stable_current_task = normalize_task_text(context.current_task.as_str());
-    let scene_changed = matches!(
-        selected_action.map(|action| &action.kind),
-        Some(RuntimeActionKind::Travel) | Some(RuntimeActionKind::Risk)
-    ) || normalized.contains("前往")
-        || normalized.contains("去")
-        || normalized.contains("转移");
-    let next_scene = selected_action
-        .and_then(|action| action.target_location_name.clone())
-        .unwrap_or_else(|| pick_next_scene(context, action_text, scene_changed));
-    let task_changed = matches!(
-        selected_action.map(|action| &action.kind),
-        Some(RuntimeActionKind::Engage) | Some(RuntimeActionKind::Travel) | Some(RuntimeActionKind::Risk)
-    ) || normalized.contains("调查")
-        || normalized.contains("追查")
-        || normalized.contains("谈判")
-        || normalized.contains("说服")
-        || normalized.contains("潜入");
-    let next_task = pick_next_task(
-        stable_current_task.as_str(),
-        action_text,
-        task_changed,
-        selected_action,
-    );
-    let current_time = advance_time_label(context.current_time.as_str());
-    let consequence = describe_consequence(
-        context,
-        mode,
-        action_text,
-        next_scene.as_str(),
-        next_task.as_str(),
-        scene_changed,
-    );
-    let mode_text = if mode == "CHOICE" {
-        "做出了决定"
-    } else {
-        "主动开口试探局势"
-    };
-    let prose = format!(
-    "{}{}：{}。{}新的落点回到{}，而眼下最明确的目标已经收束为{}。局势没有真正变轻，只是从模糊的不安，变成了更具体的压力。",
-    context.playable_actor_name, mode_text, action_text, consequence, next_scene, next_task
-  );
-
-    NarrativeDraft {
-        prose,
-        summary: format!(
-            "{}执行“{}”后，当前任务变为：{}",
-            context.playable_actor_name, action_text, next_task
-        ),
-        current_scene: next_scene.clone(),
-        current_task: next_task.clone(),
-        current_time: current_time.clone(),
-        choice_set: Vec::new(),
-        state_delta: NarrativeStateDelta {
-            scene_changed,
-            task_changed,
-            round_advanced: true,
-        },
-    }
-}
-
 fn enforce_draft_action_guardrails(
     mut draft: NarrativeDraft,
     context: &NarrativeContext,
@@ -1762,134 +1601,6 @@ fn enforce_draft_action_guardrails(
     }
 
     draft
-}
-
-fn pick_next_scene(context: &NarrativeContext, action_text: &str, scene_changed: bool) -> String {
-    if !scene_changed {
-        return context.current_scene.clone();
-    }
-
-    if let Some(matched) = context
-        .regions
-        .iter()
-        .find(|region| action_text.contains(region.as_str()))
-    {
-        return matched.clone();
-    }
-
-    context
-        .regions
-        .iter()
-        .find(|region| region.as_str() != context.current_scene.as_str())
-        .cloned()
-        .unwrap_or_else(|| context.current_scene.clone())
-}
-
-fn pick_next_task(
-    current_task: &str,
-    action_text: &str,
-    task_changed: bool,
-    selected_action: Option<&RuntimeResolvedAction>,
-) -> String {
-    if !task_changed {
-        if current_task.contains(BLOCKER_SUFFIX) {
-            return current_task.to_string();
-        }
-        return format!("{}，{}", trim_task_ending(current_task), BLOCKER_SUFFIX);
-    }
-
-    match selected_action.map(|action| &action.kind) {
-        Some(RuntimeActionKind::Observe) => {
-            return format!("{}，{}", trim_task_ending(current_task), BLOCKER_SUFFIX)
-        }
-        Some(RuntimeActionKind::Engage) => {
-            let actor_name = selected_action
-                .and_then(|action| action.target_actor_name.clone())
-                .unwrap_or_else(|| "关键人物".to_string());
-            return format!("说服{actor_name}配合，并为“{current_task}”换取时间");
-        }
-        Some(RuntimeActionKind::Travel) => {
-            let location_name = selected_action
-                .and_then(|action| action.target_location_name.clone())
-                .unwrap_or_else(|| "新地点".to_string());
-            return format!("在{location_name}确认能够真正推进“{current_task}”的线索");
-        }
-        Some(RuntimeActionKind::Risk) => {
-            let location_name = selected_action
-                .and_then(|action| action.target_location_name.clone())
-                .unwrap_or_else(|| "高压区域".to_string());
-            return format!("压着风险深入{location_name}，争取直接撬开“{current_task}”的核心真相");
-        }
-        Some(RuntimeActionKind::Dialogue) | None => {}
-    }
-
-    if action_text.contains("谈判") || action_text.contains("说服") {
-        return format!("说服关键人物配合，并为“{current_task}”换取时间");
-    }
-    if action_text.contains("调查") || action_text.contains("追查") {
-        return format!("追查新暴露的线索，并验证它是否会改写“{current_task}”");
-    }
-    if action_text.contains("潜入") || action_text.contains("冒险") {
-        return format!("压着风险继续深入，争取直接撬开“{current_task}”的核心真相");
-    }
-
-    format!("{current_task}，但现在需要先处理“{action_text}”带来的连锁反应")
-}
-
-fn describe_consequence(
-    context: &NarrativeContext,
-    mode: &str,
-    action_text: &str,
-    next_scene: &str,
-    next_task: &str,
-    scene_changed: bool,
-) -> String {
-    let mode_text = if mode == "CHOICE" {
-        "这个决定让原本悬而未决的局势终于开始收束"
-    } else {
-        "这段对话没有白费，局面在试探与回应之间悄悄偏转"
-    };
-    let move_text = if scene_changed {
-        format!("行动很快把你从{}推向{next_scene}。", context.current_scene)
-    } else {
-        format!(
-            "你仍然停留在{}，但局势已经不再和刚才一样。",
-            context.current_scene
-        )
-    };
-
-    format!(
-    "{mode_text}。围绕“{action_text}”展开的反馈逐渐显形，{move_text}你意识到，真正需要处理的重心已经变成“{next_task}”。"
-  )
-}
-
-fn advance_time_label(current_time: &str) -> String {
-    if current_time.starts_with('第') && current_time.ends_with('幕') {
-        let middle = current_time.trim_start_matches('第').trim_end_matches('幕');
-        if let Ok(number) = middle.parse::<i64>() {
-            return format!("第{}幕", number + 1);
-        }
-    }
-    if current_time.trim().is_empty() {
-        "第二幕".to_string()
-    } else {
-        format!("{current_time}之后")
-    }
-}
-
-fn normalize_task_text(task: &str) -> String {
-    let normalized = trim_task_ending(task);
-    let duplicated_suffix = format!("，{BLOCKER_SUFFIX}");
-    if normalized.ends_with(duplicated_suffix.as_str()) || normalized.ends_with(BLOCKER_SUFFIX) {
-        return normalized;
-    }
-    normalized
-}
-
-fn trim_task_ending(task: &str) -> String {
-    task.trim()
-        .trim_end_matches(['，', '。', '；', '、', ' '])
-        .to_string()
 }
 
 fn value_to_string_array(value: &Value) -> Vec<String> {
@@ -1924,8 +1635,8 @@ fn current_millis() -> u128 {
 }
 
 /// 当没有已发布的 NARRATIVE_WRITER 世界技能模块时，
-/// 使用默认对话模型 + 内置 prompt 模板构建一个临时 PreparedWorldRuntimeSkill，
-/// 保证剧情推进始终走 LLM 调用而非本地确定性 fallback。
+/// 使用默认对话模型 + 内置 prompt 模板构建一个临时 PreparedWorldRuntimeSkill。
+/// 当世界未发布 NARRATIVE_WRITER 模块时，用默认对话模型 + 内置格式完成叙事生成。
 fn build_default_narrative_skill(
     connection: &Connection,
     context: &NarrativeContext,

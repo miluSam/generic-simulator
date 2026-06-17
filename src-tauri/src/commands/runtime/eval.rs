@@ -143,7 +143,7 @@ pub fn run_worldbook_eval(
         INSERT INTO LlmCallLog (
           worldbookId, skillKey, skillVersion, modelName, providerName, skill, response, latencyMs, branchId, createdAt
         )
-        VALUES (?1, 'eval.desktop_fallback', 1, 'deterministic-fallback', 'generic-simulator-desktop', ?2, ?3, 0, ?4, CURRENT_TIMESTAMP)
+        VALUES (?1, 'eval.deterministic', 1, 'deterministic-local', 'generic-simulator-desktop', ?2, ?3, 0, ?4, CURRENT_TIMESTAMP)
         "#,
         params![
           input.worldbook_id,

@@ -434,7 +434,6 @@ export type NarrativeTurnResult = {
   currentTime: string;
   choiceSet: NarrativeChoice[];
   taskIds: number[];
-  usedFallback: boolean;
   modelName: string;
   providerName: string | null;
   errorType: string | null;
