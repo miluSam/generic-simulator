@@ -1,7 +1,8 @@
-import type { Dispatch, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppSettings,
   AsyncTaskSummary,
@@ -126,9 +127,9 @@ const navSections: Array<{
   icon: string;
   group: "main" | "config" | "system";
 }> = [
-  { key: "worldPlay", label: "世界", icon: "🌍", group: "main" },
-  { key: "stateMachine", label: "状态", icon: "⚙️", group: "main" },
-  { key: "branches", label: "分支", icon: "🌿", group: "main" },
+  { key: "worldPlay", label: "对话", icon: "◐", group: "main" },
+  { key: "stateMachine", label: "状态", icon: "◎", group: "main" },
+  { key: "branches", label: "分支", icon: "⌁", group: "main" },
   { key: "models", label: "模型", icon: "🤖", group: "config" },
   { key: "skills", label: "技能", icon: "✨", group: "config" },
   { key: "worldSkills", label: "世界技能", icon: "🎯", group: "config" },
@@ -291,14 +292,16 @@ const emptyEvalDraft: RunWorldbookEvalInput = {
   branchId: null,
 };
 
+type ThemeMode = "system" | "light" | "dark";
+type ResolvedTheme = "light" | "dark";
+
 // ─── Root App ───
 
 export function App() {
   const [activeSection, setActiveSection] = useState<SectionKey>("worldPlay");
   const [activeWorldbookId, setActiveWorldbookId] = useState<number | null>(null);
-  const [sidebarDock, setSidebarDock] = useState<"left" | "right">("left");
-  const [sidebarHidden, setSidebarHidden] = useState(false);
-  const [sidebarWidth, setSidebarWidth] = useState(220);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => (localStorage.getItem("theme-mode") as ThemeMode | null) ?? "system");
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("light");
   const [data, setData] = useState<AppData>(emptyData);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -375,6 +378,20 @@ export function App() {
     void loadDashboard();
   }, []);
 
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const resolve = () => {
+      const nextTheme = themeMode === "system" ? (media.matches ? "dark" : "light") : themeMode;
+      setResolvedTheme(nextTheme);
+      document.documentElement.dataset.theme = nextTheme;
+      document.documentElement.style.colorScheme = nextTheme;
+      localStorage.setItem("theme-mode", themeMode);
+    };
+    resolve();
+    media.addEventListener("change", resolve);
+    return () => media.removeEventListener("change", resolve);
+  }, [themeMode]);
+
   async function handleSaveSettings() {
     if (!settingsDraft) {
       return;
@@ -420,37 +437,7 @@ export function App() {
   const needsOnboarding = !isLoading && Boolean(settingsDraft && !settingsDraft.hasCompletedOnboarding);
 
   const mainGroup = navSections.filter((s) => s.group === "main");
-  const configGroup = navSections.filter((s) => s.group === "config");
-  const systemGroup = navSections.filter((s) => s.group === "system");
-  const sidebarCollapsed = sidebarWidth <= 112;
-
-  function startSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = sidebarWidth;
-    let latestWidth = startWidth;
-
-    const handleMove = (moveEvent: PointerEvent) => {
-      const delta = sidebarDock === "left"
-        ? moveEvent.clientX - startX
-        : startX - moveEvent.clientX;
-      const nextWidth = Math.max(64, Math.min(360, startWidth + delta));
-      latestWidth = nextWidth;
-      setSidebarWidth(nextWidth);
-    };
-
-    const handleUp = () => {
-      window.removeEventListener("pointermove", handleMove);
-      window.removeEventListener("pointerup", handleUp);
-      if (latestWidth <= 68) {
-        setSidebarHidden(true);
-        setSidebarWidth(76);
-      }
-    };
-
-    window.addEventListener("pointermove", handleMove);
-    window.addEventListener("pointerup", handleUp);
-  }
+  const isDialogueSection = activeSection === "worldPlay";
 
   if (needsOnboarding) {
     return (
@@ -466,44 +453,21 @@ export function App() {
   }
 
   return (
-    <div className={`flex h-screen overflow-hidden bg-gradient-to-br from-slate-50 via-white to-slate-100 text-slate-900 ${sidebarDock === "right" ? "flex-row-reverse" : ""}`}>
-      {sidebarHidden ? (
-        <button
-          type="button"
-          onClick={() => setSidebarHidden(false)}
-          title="展开菜单"
-          className={`fixed top-0 z-50 h-full w-2 bg-transparent transition hover:bg-indigo-400/40 ${
-            sidebarDock === "right" ? "right-0" : "left-0"
-          }`}
-        />
-      ) : null}
-
+    <div className={`theme-${resolvedTheme} flex h-screen overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)] transition-colors duration-300`}>
       {/* ─── Sidebar ─── */}
-      {!sidebarHidden ? (
-      <aside
-        className={`flex h-full shrink-0 flex-col bg-white/80 backdrop-blur-sm ${
-          sidebarCollapsed ? "" : ""
-        } ${
-          sidebarDock === "right"
-            ? "border-l border-slate-200/80"
-            : "border-r border-slate-200/80"
-        }`}
-        style={{ width: sidebarWidth }}
-      >
-        <div className={`flex h-16 items-center gap-3 border-b border-slate-100 ${sidebarCollapsed ? "justify-center px-3" : "px-5"}`}>
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 text-sm font-bold text-white shadow-sm">
+      <aside className="flex h-full w-[258px] shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[0_24px_80px_rgba(15,23,42,0.10)] backdrop-blur-2xl transition-all duration-300 ease-out">
+        <div className="flex h-14 items-center gap-3 border-b border-[var(--glass-border)] px-5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--brand)] text-xs font-bold text-white shadow-sm">
             GS
           </div>
-          {!sidebarCollapsed ? (
-          <div>
-            <div className="text-sm font-semibold text-slate-900">通用模拟器</div>
-            <div className="text-[11px] text-slate-400">Skill-Driven Desktop</div>
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold text-[var(--text-primary)]">通用模拟器</div>
+            <div className="text-[11px] text-[var(--text-muted)]">Narrative Desktop</div>
           </div>
-          ) : null}
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
-          <NavGroup label="核心" items={mainGroup} active={activeSection} onSelect={setActiveSection} collapsed={sidebarCollapsed} />
+          <NavGroup label="工作区" items={mainGroup} active={activeSection} onSelect={setActiveSection} />
           {/* 世界子菜单：已创建的世界显示为子项（按 worldbookId 去重） */}
           {(() => {
             const seen = new Set<number>();
@@ -514,9 +478,7 @@ export function App() {
             });
             return (
               <div className="mb-5">
-                {!sidebarCollapsed ? (
-                  <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
-                ) : null}
+                <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-[var(--text-faint)]">已创建世界</div>
                 <div className="space-y-0.5">
                   {uniqueWorlds.map((wb) => {
                     const isActive = activeSection === "worldPlay" && activeWorldbookId === wb.worldbookId;
@@ -531,14 +493,13 @@ export function App() {
                           }}
                           className={`flex flex-1 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
                             isActive
-                              ? "bg-indigo-50 font-medium text-indigo-700"
-                              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                              ? "bg-[var(--nav-active-bg)] font-medium text-[var(--nav-active-text)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
                           }`}
                         >
-                          <span className="text-base">📖</span>
-                          {!sidebarCollapsed ? <span className="max-w-[9.5rem] truncate">{wb.worldbookName}</span> : null}
+                          <span className="text-base">◌</span>
+                          <span className="max-w-[9.5rem] truncate">{wb.worldbookName}</span>
                         </button>
-                        {!sidebarCollapsed ? (
                         <button
                           type="button"
                           title="删除世界"
@@ -555,11 +516,10 @@ export function App() {
                               alert(`删除失败：${error instanceof Error ? error.message : String(error)}`);
                             }
                           }}
-                          className="absolute right-1 hidden rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 group-hover:block"
+                          className="absolute right-1 hidden rounded p-1 text-[var(--text-faint)] transition hover:bg-rose-50 hover:text-rose-500 group-hover:block"
                         >
                           <span className="text-xs">✕</span>
                         </button>
-                        ) : null}
                       </div>
                     );
                   })}
@@ -572,53 +532,40 @@ export function App() {
                     }}
                     className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
                       activeSection === "worldPlay" && !activeWorldbookId
-                        ? "bg-emerald-50 font-medium text-emerald-700"
-                        : "text-slate-400 hover:bg-slate-50 hover:text-slate-600"
+                        ? "bg-[var(--nav-active-bg)] font-medium text-[var(--nav-active-text)]"
+                        : "text-[var(--text-faint)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-secondary)]"
                     }`}
                   >
                     <span className="text-base">＋</span>
-                    {!sidebarCollapsed ? <span className="truncate">新建世界</span> : null}
+                    <span className="truncate">新建世界</span>
                   </button>
                 </div>
               </div>
             );
           })()}
-          <NavGroup label="配置" items={configGroup} active={activeSection} onSelect={setActiveSection} collapsed={sidebarCollapsed} />
-          <NavGroup label="系统" items={systemGroup} active={activeSection} onSelect={setActiveSection} collapsed={sidebarCollapsed} />
         </nav>
 
-        <div className="border-t border-slate-100 px-4 py-3">
+        <div className="border-t border-[var(--glass-border)] px-3 py-3">
           <button
             type="button"
-            title="刷新数据"
-            disabled={isLoading}
-            onClick={() => void loadDashboard()}
-            className="w-full rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-200 disabled:opacity-50"
+            onClick={() => setActiveSection("settings")}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
           >
-            {sidebarCollapsed ? "刷新" : isLoading ? "加载中..." : "刷新数据"}
+            <span>⚙</span>
+            <span>设置与外观</span>
           </button>
         </div>
       </aside>
-      ) : null}
-
-      {!sidebarHidden ? (
-        <div
-          role="separator"
-          aria-label="调整菜单宽度"
-          title="拖动调整菜单宽度，拖到边缘收纳，双击切换左右"
-          onPointerDown={startSidebarResize}
-          onDoubleClick={() => setSidebarDock((dock) => (dock === "left" ? "right" : "left"))}
-          className={`group relative z-20 h-full w-1 shrink-0 cursor-col-resize ${
-            sidebarDock === "right" ? "-ml-0.5" : "-mr-0.5"
-          }`}
-        >
-          <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-slate-200 transition group-hover:w-1 group-hover:bg-indigo-400" />
-        </div>
-      ) : null}
 
       {/* ─── Main Content ─── */}
-      <main className="flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[1400px] px-6 py-6">
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <DesktopTitleBar themeMode={themeMode} resolvedTheme={resolvedTheme} onThemeModeChange={setThemeMode} />
+        <div className={`min-h-0 flex-1 transition-all duration-300 ease-out ${
+          isDialogueSection ? "overflow-hidden p-0" : "overflow-y-auto px-6 py-6"
+        }`}>
+        <div className={`animate-[page-in_220ms_ease-out] ${
+          isDialogueSection ? "h-full min-h-0" : "mx-auto max-w-[1400px]"
+        }`}>
           {startupNotice ? (
             <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
               {startupNotice}
@@ -720,8 +667,13 @@ export function App() {
               onChange={setSettingsDraft}
               onSave={() => void handleSaveSettings()}
               isLoading={isLoading}
+              onNavigate={setActiveSection}
+              themeMode={themeMode}
+              resolvedTheme={resolvedTheme}
+              onThemeModeChange={setThemeMode}
             />
           ) : null}
+        </div>
         </div>
       </main>
     </div>
@@ -729,6 +681,130 @@ export function App() {
 }
 
 // ─── Navigation Group ───
+
+function DesktopTitleBar({
+  themeMode,
+  resolvedTheme,
+  onThemeModeChange,
+}: {
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  onThemeModeChange: (mode: ThemeMode) => void;
+}) {
+  const appWindow = getCurrentWindow();
+  const handleStartDragging = () => {
+    void appWindow.startDragging().catch((error) => {
+      console.error("启动窗口拖动失败", error);
+    });
+  };
+  const handleMinimize = () => {
+    void appWindow.minimize().catch((error) => {
+      console.error("最小化窗口失败", error);
+    });
+  };
+  const handleToggleMaximize = () => {
+    void appWindow.toggleMaximize().catch((error) => {
+      console.error("最大化/还原窗口失败", error);
+    });
+  };
+  const handleClose = () => {
+    void appWindow.close().catch((error) => {
+      console.error("关闭窗口失败", error);
+    });
+  };
+
+  return (
+    <div className="flex h-11 shrink-0 items-center border-b border-[var(--glass-border)] bg-[var(--topbar-bg)] backdrop-blur-xl">
+      <div
+        className="flex h-full flex-1 cursor-default select-none items-center px-4 text-xs font-medium text-[var(--text-muted)]"
+        onPointerDown={handleStartDragging}
+      >
+        <span>通用模拟器</span>
+      </div>
+      <div className="relative z-10 flex h-full items-center gap-2 px-3">
+        <ThemeCoin themeMode={themeMode} resolvedTheme={resolvedTheme} onThemeModeChange={onThemeModeChange} />
+        <WindowButton kind="minimize" title="最小化" onClick={handleMinimize} />
+        <WindowButton kind="maximize" title="最大化/还原" onClick={handleToggleMaximize} />
+        <WindowButton kind="close" title="关闭" danger onClick={handleClose} />
+      </div>
+    </div>
+  );
+}
+
+function ThemeCoin({
+  themeMode,
+  resolvedTheme,
+  onThemeModeChange,
+}: {
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  onThemeModeChange: (mode: ThemeMode) => void;
+}) {
+  const modes: ThemeMode[] = ["system", "light", "dark"];
+  const nextMode = modes[(modes.indexOf(themeMode) + 1) % modes.length];
+  const icon = themeMode === "system" ? "◐" : themeMode === "light" ? "☀" : "☾";
+  const title = themeMode === "system"
+    ? `跟随系统，当前${resolvedTheme === "dark" ? "夜间" : "白天"}。点击切换到白天模式`
+    : themeMode === "light"
+      ? "白天模式。点击切换到夜间模式"
+      : "夜间模式。点击切换到跟随系统";
+  return (
+    <button
+      type="button"
+      title={title}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={() => onThemeModeChange(nextMode)}
+      className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] text-sm text-[var(--text-primary)] shadow-sm transition hover:scale-105 hover:bg-[var(--nav-hover-bg)]"
+    >
+      {icon}
+    </button>
+  );
+}
+
+function WindowButton({
+  kind,
+  title,
+  danger,
+  onClick,
+}: {
+  kind: "minimize" | "maximize" | "close";
+  title: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  const icon = {
+    minimize: <path d="M5 12h14" />,
+    maximize: <rect x="6.5" y="6.5" width="11" height="11" rx="1.5" />,
+    close: <path d="m7 7 10 10M17 7 7 17" />,
+  }[kind];
+
+  return (
+    <button
+      type="button"
+      title={title}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={onClick}
+      className={`flex h-8 w-8 items-center justify-center rounded-full text-sm leading-none transition ${
+        danger
+          ? "text-[var(--text-muted)] hover:bg-rose-500 hover:text-white"
+          : "text-[var(--text-muted)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
+      }`}
+    >
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        className="h-3.5 w-3.5"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="2"
+      >
+        {icon}
+      </svg>
+    </button>
+  );
+}
 
 function NavGroup({
   label,
@@ -757,8 +833,8 @@ function NavGroup({
             onClick={() => onSelect(item.key)}
             className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
               item.key === active
-                ? "bg-indigo-50 font-medium text-indigo-700"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                ? "bg-[var(--nav-active-bg)] font-medium text-[var(--nav-active-text)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
             }`}
           >
             <span className="text-base">{item.icon}</span>
@@ -1264,23 +1340,25 @@ function ChatPanel({
   }
 
   return (
-    <div className="flex h-[calc(100vh-80px)] flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-100 px-6 py-3">
+      <div className="shrink-0 border-b border-[var(--glass-border)] px-6 py-3">
+        <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">
+          <h2 className="text-lg font-semibold text-[var(--text-primary)]">
             {selectedWorldbook ? selectedWorldbook.worldbookName : "剧情对话"}
           </h2>
           {selectedWorldbook?.summary ? (
-            <p className="mt-0.5 max-w-xl truncate text-xs text-slate-400">{selectedWorldbook.summary}</p>
+            <p className="mt-0.5 max-w-xl truncate text-xs text-[var(--text-faint)]">{selectedWorldbook.summary}</p>
           ) : null}
         </div>
         {(narrativeResult || latestNode) ? (
-          <div className="flex gap-4 text-xs text-slate-500">
+          <div className="flex gap-4 text-xs text-[var(--text-muted)]">
             <span>📍 {narrativeResult?.currentScene ?? latestNode?.currentScene ?? "—"}</span>
             <span>📋 {narrativeResult?.currentTask ?? latestNode?.currentTask ?? "—"}</span>
           </div>
         ) : null}
+        </div>
       </div>
 
       {!canEnterNarrative ? (
@@ -1295,7 +1373,7 @@ function ChatPanel({
           </div>
         </div>
       ) : (
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex min-h-0 flex-1 overflow-hidden">
           {/* 左侧角色状态面板 */}
           {actorStatus ? (
             <ActorStatusSidebar status={actorStatus} />
@@ -1304,9 +1382,9 @@ function ChatPanel({
           )}
 
           {/* 右侧聊天区域 */}
-          <div className="flex flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {/* Chat messages area */}
-            <div className="flex-1 overflow-y-auto px-4 py-4">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-28">
               <div className="mx-auto max-w-2xl space-y-3">
                 {timelineNodes.length === 0 && !isSubmitting ? (
                   <div className="flex flex-col items-center justify-center py-16 text-center">
@@ -1327,8 +1405,8 @@ function ChatPanel({
                     ) : null}
                     {/* Narrative prose */}
                     <div className="flex justify-start">
-                      <div className="max-w-[85%] rounded-2xl rounded-bl-md bg-white px-5 py-4 text-sm leading-7 text-slate-700 shadow-sm ring-1 ring-slate-100">
-                        <div className="mb-1.5 flex items-center gap-2 text-xs text-slate-400">
+                      <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-[var(--glass-border)] bg-[var(--card-bg)] px-5 py-4 text-sm leading-7 text-[var(--text-secondary)] shadow-sm backdrop-blur-xl">
+                        <div className="mb-1.5 flex items-center gap-2 text-xs text-[var(--text-faint)]">
                           {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
                           <span className="ml-auto">{toLocalTime(node.createdAt)}</span>
                         </div>
@@ -1340,8 +1418,8 @@ function ChatPanel({
 
                 {narrativeStreamText ? (
                   <div className="flex justify-start">
-                    <div className="max-w-[85%] rounded-lg bg-white p-3 shadow-sm">
-                      <div className="whitespace-pre-wrap text-sm text-slate-800">{narrativeStreamText}</div>
+                    <div className="max-w-[85%] rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-3 shadow-sm backdrop-blur-xl">
+                      <div className="whitespace-pre-wrap text-sm text-[var(--text-primary)]">{narrativeStreamText}</div>
                     </div>
                   </div>
                 ) : isSubmitting ? (
@@ -1358,39 +1436,38 @@ function ChatPanel({
                   </div>
                 ) : null}
 
+                {quickChoices.length > 0 && !isSubmitting ? (
+                  <div className="pt-2">
+                    <div className="flex flex-wrap gap-2">
+                      {quickChoices.map((choice) => (
+                        <button
+                          key={choice.id}
+                          type="button"
+                          onClick={() => choice.available !== false && void handleSendAction(choice)}
+                          disabled={isSubmitting || choice.available === false}
+                          title={choice.available === false && choice.reasons?.length > 0 ? choice.reasons.join("；") : undefined}
+                          className={
+                            choice.available === false
+                              ? "cursor-not-allowed rounded-full border border-slate-200 bg-slate-100 px-4 py-2 text-sm text-slate-400"
+                              : "rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
+                          }
+                        >
+                          {choice.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div ref={chatEndRef} />
               </div>
             </div>
 
-            {/* Choices area */}
-            {quickChoices.length > 0 && !isSubmitting ? (
-              <div className="border-t border-slate-100 px-4 py-3">
-                <div className="mx-auto flex max-w-2xl flex-wrap gap-2">
-                  {quickChoices.map((choice) => (
-                    <button
-                      key={choice.id}
-                      type="button"
-                      onClick={() => choice.available !== false && void handleSendAction(choice)}
-                      disabled={isSubmitting || choice.available === false}
-                      title={choice.available === false && choice.reasons?.length > 0 ? choice.reasons.join("；") : undefined}
-                      className={
-                        choice.available === false
-                          ? "rounded-full border border-slate-200 bg-slate-100 px-4 py-2 text-sm text-slate-400 cursor-not-allowed"
-                          : "rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
-                      }
-                    >
-                      {choice.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {/* Input bar */}
-            <div className="border-t border-slate-100 px-4 py-3">
+            {/* 输入框固定在页面底边，按钮区留在上方消息流里。 */}
+            <div className="shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 shadow-[0_-18px_45px_rgba(15,23,42,0.06)] backdrop-blur-xl">
               <div className="mx-auto flex max-w-2xl gap-2">
                 <textarea
-                  className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                  className="flex-1 resize-none rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] shadow-sm outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100"
                   rows={2}
                   placeholder={timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "输入你的行动..."}
                   value={chatInput}
@@ -1643,12 +1720,12 @@ function WorldCreationPanel({
   const inputLocked = isSubmitting || Boolean(runtimeBootstrapStatus);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
 
       {message ? <div className="px-4 pt-3"><Notice text={message} /></div> : null}
 
       {/* 聊天消息区 */}
-      <div className="flex-1 overflow-y-auto px-4 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-28">
         <div className="mx-auto max-w-2xl space-y-4">
           {visibleMessages.map((msg, index) => (
             <DialogueBubble
@@ -1684,7 +1761,7 @@ function WorldCreationPanel({
       </div>
 
       {/* 输入区 */}
-      <div className="border-t border-slate-100 px-4 py-3">
+      <div className="shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 shadow-[0_-18px_45px_rgba(15,23,42,0.06)] backdrop-blur-xl">
         <div className="mx-auto max-w-2xl">
           {inputLocked ? (
             <div className="mb-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
@@ -1694,7 +1771,7 @@ function WorldCreationPanel({
         </div>
         <div className="mx-auto flex max-w-2xl gap-2">
           <textarea
-            className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+            className="flex-1 resize-none rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] shadow-sm outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:opacity-60"
             rows={2}
             placeholder={inputLocked ? "正在生成中，请等待..." : "描述你想要的世界..."}
             value={chatInput}
@@ -3089,6 +3166,10 @@ function SettingsPanel({
   onChange,
   onSave,
   isLoading,
+  onNavigate,
+  themeMode,
+  resolvedTheme,
+  onThemeModeChange,
 }: {
   systemState: SystemState | null;
   overview: DashboardOverview | null;
@@ -3097,6 +3178,10 @@ function SettingsPanel({
   onChange: (value: AppSettings | null) => void;
   onSave: () => void;
   isLoading: boolean;
+  onNavigate: (section: SectionKey) => void;
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  onThemeModeChange: (mode: ThemeMode) => void;
 }) {
   const cards = [
     { label: "世界", value: overview?.worldbookCount ?? 0 },
@@ -3109,7 +3194,57 @@ function SettingsPanel({
 
   return (
     <div>
-      <PageHeader title="系统设置" description="查看环境状态与配置本地运行路径。" />
+      <PageHeader title="设置" description="模型、技能、观测、Eval 和本地路径都收纳在这里。" />
+
+      <div className="mt-6 grid gap-3 md:grid-cols-5">
+        {[
+          { key: "models" as const, title: "模型", desc: "接入本地或远程模型" },
+          { key: "skills" as const, title: "平台技能", desc: "编辑元技能和版本" },
+          { key: "worldSkills" as const, title: "世界技能", desc: "管理世界运行模块" },
+          { key: "runtime" as const, title: "观测", desc: "Token、日志和任务" },
+          { key: "evals" as const, title: "Eval", desc: "本地回归验收" },
+        ].map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => onNavigate(item.key)}
+            className="group rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-4 text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-[var(--brand-soft)] hover:shadow-md"
+          >
+            <div className="text-sm font-semibold text-[var(--text-primary)]">{item.title}</div>
+            <div className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{item.desc}</div>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-6">
+        <Card>
+          <CardLabel>外观</CardLabel>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            {([
+              ["system", "◐", "自动", `跟随系统，当前为${resolvedTheme === "dark" ? "夜间" : "白天"}`],
+              ["light", "☀", "白天", "明亮、轻量"],
+              ["dark", "☾", "夜间", "低亮、沉浸"],
+            ] as const).map(([mode, icon, title, desc]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onThemeModeChange(mode)}
+                className={`flex min-w-32 items-center gap-3 rounded-2xl border px-4 py-3 text-left transition duration-200 ${
+                  themeMode === mode
+                    ? "border-[var(--brand-soft)] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                    : "border-[var(--glass-border)] bg-[var(--control-bg)] text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)]"
+                }`}
+              >
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--control-bg)] text-base shadow-sm">{icon}</span>
+                <span>
+                  <span className="block text-sm font-semibold">{title}</span>
+                  <span className="mt-1 block text-xs opacity-70">{desc}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </Card>
+      </div>
 
       <div className="mt-6 grid gap-4 md:grid-cols-3 xl:grid-cols-6">
         {cards.map((card) => (
@@ -3251,22 +3386,22 @@ function SettingsPanel({
 function PageHeader({ title, description }: { title: string; description: string }) {
   return (
     <div>
-      <h1 className="text-2xl font-bold tracking-tight text-slate-900">{title}</h1>
-      <p className="mt-1 text-sm text-slate-500">{description}</p>
+      <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">{title}</h1>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">{description}</p>
     </div>
   );
 }
 
 function Card({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`rounded-xl border border-slate-200 bg-white p-5 shadow-sm ${className ?? ""}`}>
+    <div className={`rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-5 shadow-sm backdrop-blur-xl ${className ?? ""}`}>
       {children}
     </div>
   );
 }
 
 function CardLabel({ children }: { children: ReactNode }) {
-  return <div className="text-sm font-semibold text-slate-800">{children}</div>;
+  return <div className="text-sm font-semibold text-[var(--text-primary)]">{children}</div>;
 }
 
 
@@ -3369,13 +3504,13 @@ function DialogueBubble({
 }) {
   const containerClass = role === "assistant" ? "justify-start" : "justify-end";
   const bubbleClass = role === "assistant"
-    ? "border-slate-200 bg-white text-slate-700"
-    : "border-indigo-200 bg-indigo-50 text-indigo-900";
+    ? "border-[var(--glass-border)] bg-[var(--card-bg)] text-[var(--text-secondary)]"
+    : "border-[var(--brand-soft)] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]";
 
   return (
     <div className={`flex ${containerClass}`}>
       <div className={`max-w-[88%] rounded-2xl border px-4 py-3 shadow-sm ${bubbleClass}`}>
-        <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">{title}</div>
+        <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-faint)]">{title}</div>
         <div className="mt-2 whitespace-pre-wrap text-sm leading-6">{children}</div>
       </div>
     </div>
@@ -3385,11 +3520,11 @@ function DialogueBubble({
 function FormInput({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   return (
     <label className="block space-y-1">
-      <div className="text-xs font-medium text-slate-600">{label}</div>
+      <div className="text-xs font-medium text-[var(--text-secondary)]">{label}</div>
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none transition focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100"
+        className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-[var(--brand-soft)] focus:ring-1 focus:ring-[var(--brand-soft)]"
       />
     </label>
   );
@@ -3410,14 +3545,14 @@ function FormTextArea({
 }) {
   return (
     <label className="block space-y-1">
-      <div className="text-xs font-medium text-slate-600">{label}</div>
+      <div className="text-xs font-medium text-[var(--text-secondary)]">{label}</div>
       <textarea
         rows={rows}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none transition focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100"
+        className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-faint)] focus:border-[var(--brand-soft)] focus:ring-1 focus:ring-[var(--brand-soft)]"
       />
-      {helper ? <div className="text-[11px] text-slate-400">{helper}</div> : null}
+      {helper ? <div className="text-[11px] text-[var(--text-faint)]">{helper}</div> : null}
     </label>
   );
 }
@@ -3435,11 +3570,11 @@ function FormSelect({
 }) {
   return (
     <label className="block space-y-1">
-      <div className="text-xs font-medium text-slate-600">{label}</div>
+      <div className="text-xs font-medium text-[var(--text-secondary)]">{label}</div>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none transition focus:border-indigo-400"
+        className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none transition focus:border-[var(--brand-soft)]"
       >
         {options.map((option) => (
           <option key={`${label}-${option.value}`} value={option.value}>
@@ -3453,7 +3588,7 @@ function FormSelect({
 
 function FormCheckbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+    <label className="flex items-center gap-2 rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-xs text-[var(--text-secondary)]">
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="rounded" />
       {label}
     </label>
@@ -3479,7 +3614,7 @@ function SecondaryButton({ children, disabled, onClick }: { children: ReactNode;
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+      className="rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] disabled:opacity-50"
     >
       {children}
     </button>
@@ -3543,7 +3678,7 @@ function LoadingDots({ label }: { label?: string }) {
 
 function EmptyState({ text }: { text: string }) {
   return (
-    <div className="rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center text-xs text-slate-400">
+    <div className="rounded-lg border border-dashed border-[var(--glass-border)] px-4 py-8 text-center text-xs text-[var(--text-faint)]">
       {text}
     </div>
   );
