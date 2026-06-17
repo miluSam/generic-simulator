@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::{
     app_state::AppState,
     commands::state_machine::graph::sync_world_state_entities,
+    commands::state_machine::schema::default_entity_types_with_payload,
     llm::{
         call_openai_compatible_model, extract_json_payload, render_template,
         stream_openai_compatible_model, ResolvedModelConfig,
@@ -15,7 +16,7 @@ use crate::{
     models::{
         CreateWorldbookInput, GenerateWorldbuildingDialogueTurnInput, StreamProgressDto,
         StreamWorldbookGenerationInput, StreamWorldbuildingDialogueTurnInput,
-        WorldbookVersionSummaryDto, WorldbuildingDialogueMessageDto,
+        TransitionRules, WorldbookVersionSummaryDto, WorldbuildingDialogueMessageDto,
         WorldbuildingDialogueTurnDto,
     },
     services::world_runtime::load_default_chat_model,
@@ -283,6 +284,36 @@ pub fn create_worldbook(
         payload.initial_state.current_scene.as_str(),
         payload.initial_state.current_task.as_str(),
     )?;
+
+    // ── Phase 4: 从 rawDefinition 提取 actionTemplates 和 payloadSchema 写入 WorldStateSchema ──
+    let transition_rules = extract_transition_rules_from_draft(&payload.raw_definition);
+    let entity_types = default_entity_types_with_payload(&payload.raw_definition);
+    let entity_types_json = serde_json::to_string_pretty(&entity_types)
+        .map_err(|error| format!("序列化实体类型失败：{error}"))?;
+    let relation_types_json = serde_json::to_string_pretty(&crate::commands::state_machine::schema::default_relation_types())
+        .map_err(|error| format!("序列化关系类型失败：{error}"))?;
+    let transition_rules_json = serde_json::to_string_pretty(&transition_rules)
+        .map_err(|error| format!("序列化转换规则失败：{error}"))?;
+
+    transaction
+        .execute(
+            r#"
+            INSERT INTO WorldStateSchema (worldbookVersionId, entityTypes, relationTypes, transitionRules, createdAt, updatedAt)
+            VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT(worldbookVersionId) DO UPDATE SET
+                entityTypes = excluded.entityTypes,
+                relationTypes = excluded.relationTypes,
+                transitionRules = excluded.transitionRules,
+                updatedAt = CURRENT_TIMESTAMP
+            "#,
+            params![
+                worldbook_version_id,
+                entity_types_json,
+                relation_types_json,
+                transition_rules_json,
+            ],
+        )
+        .map_err(|error| format!("写入世界状态 schema 失败：{error}"))?;
 
     transaction
         .commit()
@@ -1227,6 +1258,11 @@ fn build_worldbook_draft_template(world_name: &str, genre: &str, brief: &str) ->
         "initialItems": [{ "name": "基础装备", "quantity": 1, "description": "角色随身物品", "category": "道具" }],
         "resources": [],
         "flags": { "source": "draft-template" }
+      },
+      "actionTemplates": [],
+      "payloadSchema": {
+        "ACTOR": { "attributes": [] },
+        "ITEM": { "attributes": [] }
       }
     })
 }
@@ -1423,7 +1459,7 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
         ("initialState.taskContext", "任务上下文"),
     ];
 
-    checks
+    let mut missing: Vec<String> = checks
         .iter()
         .filter_map(|(path, label)| {
             let value = value_at_path(world_draft, path)
@@ -1436,7 +1472,19 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
                 Some((*label).to_string())
             }
         })
-        .collect()
+        .collect();
+
+    // actionTemplates 必须存在且非空
+    let has_action_templates = world_draft
+        .get("actionTemplates")
+        .and_then(Value::as_array)
+        .map(|arr| !arr.is_empty())
+        .unwrap_or(false);
+    if !has_action_templates {
+        missing.push("动作模板(actionTemplates)".to_string());
+    }
+
+    missing
 }
 
 fn value_at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
@@ -1596,4 +1644,22 @@ fn chunk_string(content: &str, size: usize) -> Vec<String> {
         .chunks(size.max(1))
         .map(|chunk| chunk.iter().collect::<String>())
         .collect()
+}
+
+/// 从 worldDraft rawDefinition 中提取 actionTemplates，构建 TransitionRules。
+/// LLM 输出的 actionTemplates 字段经过 serde 反序列化为强类型结构。
+fn extract_transition_rules_from_draft(raw_definition: &Value) -> TransitionRules {
+    let templates_value = raw_definition.get("actionTemplates");
+    if let Some(arr) = templates_value.and_then(Value::as_array) {
+        let templates: Vec<crate::models::ActionTemplate> = arr
+            .iter()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect();
+        if !templates.is_empty() {
+            return TransitionRules {
+                action_templates: templates,
+            };
+        }
+    }
+    TransitionRules::default()
 }
