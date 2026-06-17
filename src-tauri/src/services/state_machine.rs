@@ -379,20 +379,12 @@ pub fn ensure_selected_action_allowed(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "选择行动模式下必须提供一个允许的动作".to_string())?;
-    actions
+    // 先尝试匹配状态机动作；如果不匹配，说明用户点击了 LLM 生成的自定义选项，
+    // 此时返回 Ok(None) 允许叙事继续推进（action_text 将使用用户选择的文本）
+    Ok(actions
         .iter()
         .find(|action| action.id == selected || action.label == selected)
-        .cloned()
-        .ok_or_else(|| {
-            let labels = actions
-                .iter()
-                .filter(|action| action.kind != RuntimeActionKind::Dialogue)
-                .map(|action| action.label.clone())
-                .collect::<Vec<_>>()
-                .join(" / ");
-            format!("当前动作不在允许列表中。可用行动：{labels}")
-        })
-        .map(Some)
+        .cloned())
 }
 
 pub fn derive_event_lifecycle(payload: Option<&Value>) -> EventLifecycleState {
