@@ -1069,8 +1069,9 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
                 3. 保持人称和视角一致。对话要有角色特征——不同角色说话方式不同。\n\
                 4. 必须严格遵守 playableActorIdentity。不要把非人类、变身态、拟态、宠物态、妖物、AI、幽灵等主控角色默认写成人类；如果身份目标是“成为某种存在”，正文必须围绕该身份冲突推进。\n\
                 5. 状态变更必须与 prose 内容一致。\n\
-                6. choiceSet 提供 2-4 个有实质差异的选项，没有明显最优解。\n\
-                7. 遵循风格护栏。\n\
+                6. 必须读取 currentTaskState。任务状态只能使用 OPEN/ACTIVE/FOCUSED/BLOCKED/IN_PROGRESS/SUSPENDED/RESOLVED/FAILED/COMPLETED；如果连续重复同一任务，应改变阻力、阶段或结果，而不是把同一句目标越滚越长。\n\
+                7. choiceSet 提供 2-4 个有实质差异的选项，没有明显最优解。\n\
+                8. 遵循风格护栏。\n\
                 只输出 JSON。",
                 context.world_name
             ),
@@ -1083,6 +1084,7 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
                 世界规则：{}\n\
                 当前场景：{{{{currentScene}}}}\n\
                 当前任务：{{{{currentTask}}}}\n\
+                当前任务状态：{{{{currentTaskState}}}}\n\
                 当前时间：{{{{currentTime}}}}\n\
                 上一段正文：{{{{previousProse}}}}\n\
                 本轮模式：{{{{mode}}}}\n\

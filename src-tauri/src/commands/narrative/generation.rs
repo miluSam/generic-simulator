@@ -230,10 +230,16 @@ where
     }
 
     let context = build_narrative_context(&wb_ctx, &world, &actor, &latest_state);
-    let current_mode = if latest_node.is_none() {
+    let base_mode = if latest_node.is_none() {
         normalize_mode(wb_ctx.default_mode.as_str())
     } else {
         normalize_mode(input.mode.as_str())
+    };
+    let custom_action_text = trim_optional_string(input.custom_input.clone());
+    let current_mode = if latest_node.is_some() && custom_action_text.is_some() {
+        "DIALOGUE"
+    } else {
+        base_mode
     };
     let state_entities = load_entities(&connection, input.worldbook_id, branch.id)?;
     let state_relations = load_relations(&connection, input.worldbook_id, branch.id)?;
@@ -265,9 +271,15 @@ where
     };
     let action_text = selected_action
         .as_ref()
-        .map(|action| action.label.clone())
+        .and_then(|action| {
+            if action.is_dialogue_action {
+                custom_action_text.clone()
+            } else {
+                Some(action.label.clone())
+            }
+        })
+        .or_else(|| custom_action_text.clone())
         .or_else(|| trim_optional_string(input.selected_choice.clone()))
-        .or_else(|| trim_optional_string(input.custom_input.clone()))
         .unwrap_or_else(|| "开场生成".to_string());
 
     let memory_context = load_narrative_memory_context(
@@ -295,11 +307,15 @@ where
         latest_state.current_scene.as_deref(),
         latest_state.current_task.as_deref(),
     )?;
-    let event_lifecycle = state_entities
+    let current_task_entity = state_entities
         .iter()
-        .find(|entity| entity.entity_type == "TASK" && entity.name == context.current_task)
+        .find(|entity| entity.entity_type == "TASK" && entity.name == context.current_task);
+    let event_lifecycle = current_task_entity
         .map(|entity| derive_event_lifecycle(Some(&entity.payload)))
         .unwrap_or_else(|| derive_event_lifecycle(None));
+    let current_task_state = current_task_entity
+        .map(task_entity_to_prompt_value)
+        .unwrap_or_else(|| json!({"status": "OPEN", "name": context.current_task}));
 
     let narrative_variables = build_narrative_variables(
         &context,
@@ -312,6 +328,7 @@ where
         &memory_context,
         loop_guard.as_str(),
         style_guide.as_str(),
+        current_task_state,
         world_schema.as_ref(),
     );
     let prepared = latest_state
@@ -378,7 +395,9 @@ where
                 validate_narrative_state_patch(
                     &NarrativePatchValidationContext {
                         entities: state_entities.clone(),
+                        relations: state_relations.clone(),
                         player_entity_key: format!("actor-{}", actor.id),
+                        playable_actor_identity: context.playable_actor_identity.clone(),
                         allowed_actions: available_actions.clone(),
                         selected_action: selected_action.clone(),
                     },
@@ -713,10 +732,16 @@ fn generate_narrative_turn_inner(
     }
 
     let context = build_narrative_context(&wb_ctx, &world, &actor, &latest_state);
-    let current_mode = if latest_node.is_none() {
+    let base_mode = if latest_node.is_none() {
         normalize_mode(wb_ctx.default_mode.as_str())
     } else {
         normalize_mode(input.mode.as_str())
+    };
+    let custom_action_text = trim_optional_string(input.custom_input.clone());
+    let current_mode = if latest_node.is_some() && custom_action_text.is_some() {
+        "DIALOGUE"
+    } else {
+        base_mode
     };
     let state_entities = load_entities(&connection, input.worldbook_id, branch.id)?;
     let state_relations = load_relations(&connection, input.worldbook_id, branch.id)?;
@@ -748,9 +773,15 @@ fn generate_narrative_turn_inner(
     };
     let action_text = selected_action
         .as_ref()
-        .map(|action| action.label.clone())
+        .and_then(|action| {
+            if action.is_dialogue_action {
+                custom_action_text.clone()
+            } else {
+                Some(action.label.clone())
+            }
+        })
+        .or_else(|| custom_action_text.clone())
         .or_else(|| trim_optional_string(input.selected_choice.clone()))
-        .or_else(|| trim_optional_string(input.custom_input.clone()))
         .unwrap_or_else(|| "开场生成".to_string());
 
     let memory_context = load_narrative_memory_context(
@@ -778,11 +809,15 @@ fn generate_narrative_turn_inner(
         latest_state.current_scene.as_deref(),
         latest_state.current_task.as_deref(),
     )?;
-    let event_lifecycle = state_entities
+    let current_task_entity = state_entities
         .iter()
-        .find(|entity| entity.entity_type == "TASK" && entity.name == context.current_task)
+        .find(|entity| entity.entity_type == "TASK" && entity.name == context.current_task);
+    let event_lifecycle = current_task_entity
         .map(|entity| derive_event_lifecycle(Some(&entity.payload)))
         .unwrap_or_else(|| derive_event_lifecycle(None));
+    let current_task_state = current_task_entity
+        .map(task_entity_to_prompt_value)
+        .unwrap_or_else(|| json!({"status": "OPEN", "name": context.current_task}));
 
     let narrative_variables = build_narrative_variables(
         &context,
@@ -795,6 +830,7 @@ fn generate_narrative_turn_inner(
         &memory_context,
         loop_guard.as_str(),
         style_guide.as_str(),
+        current_task_state,
         world_schema.as_ref(),
     );
     let prepared = latest_state
@@ -851,7 +887,9 @@ fn generate_narrative_turn_inner(
             validate_narrative_state_patch(
                 &NarrativePatchValidationContext {
                     entities: state_entities.clone(),
+                    relations: state_relations.clone(),
                     player_entity_key: format!("actor-{}", actor.id),
+                    playable_actor_identity: context.playable_actor_identity.clone(),
                     allowed_actions: available_actions.clone(),
                     selected_action: selected_action.clone(),
                 },
@@ -1956,6 +1994,7 @@ fn build_narrative_variables(
     memory_context: &NarrativeMemoryContext,
     loop_guard: &str,
     style_guide: &str,
+    current_task_state: Value,
     world_schema: Option<&crate::models::WorldStateSchemaDto>,
 ) -> HashMap<String, Value> {
     let mut variables = HashMap::new();
@@ -1996,6 +2035,7 @@ fn build_narrative_variables(
         "currentTask".to_string(),
         Value::String(context.current_task.clone()),
     );
+    variables.insert("currentTaskState".to_string(), current_task_state);
     variables.insert(
         "currentTime".to_string(),
         Value::String(context.current_time.clone()),
@@ -2132,6 +2172,27 @@ fn build_narrative_variables(
     }
 
     variables
+}
+
+fn task_entity_to_prompt_value(entity: &crate::models::InteractiveEntitySummaryDto) -> Value {
+    json!({
+      "entityKey": entity.entity_key,
+      "name": entity.name,
+      "status": entity.status,
+      "summary": entity.summary,
+      "payload": entity.payload,
+      "allowedStatuses": [
+        "OPEN",
+        "ACTIVE",
+        "FOCUSED",
+        "BLOCKED",
+        "IN_PROGRESS",
+        "SUSPENDED",
+        "RESOLVED",
+        "FAILED",
+        "COMPLETED"
+      ],
+    })
 }
 
 fn parse_narrative_draft(value: Value, context: &NarrativeContext) -> NarrativeDraft {

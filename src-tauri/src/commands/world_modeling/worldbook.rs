@@ -952,6 +952,19 @@ fn prepare_brief_worldbook(
         })
         .collect::<Vec<_>>();
 
+    let playable_actor_profile = normalize_playable_actor_profile(
+        json!({
+          "tags": actor_tags,
+          "sourceBrief": source_brief,
+        }),
+        [
+            playable_actor_role.as_str(),
+            playable_actor_biography.as_str(),
+            source_brief.as_str(),
+            genre.as_str(),
+        ],
+    );
+
     Ok(PreparedWorldbookPayload {
         world_name,
         source_type: "TEXT_BRIEF".to_string(),
@@ -970,10 +983,7 @@ fn prepare_brief_worldbook(
             name: playable_actor_name,
             role: playable_actor_role,
             biography: playable_actor_biography,
-            profile: json!({
-              "tags": actor_tags,
-              "sourceBrief": source_brief,
-            }),
+            profile: playable_actor_profile,
             resources: Value::Array(Vec::new()),
         },
         supporting_actors: Vec::new(),
@@ -1074,6 +1084,18 @@ fn prepare_template_worldbook(
         })
         .unwrap_or_default();
 
+    let parsed_text = parsed.to_string();
+    let playable_actor_profile = normalize_playable_actor_profile(
+        value_at(&parsed, &["playableActor"])
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Default::default())),
+        [
+            playable_actor_role.as_str(),
+            playable_actor_biography.as_str(),
+            parsed_text.as_str(),
+        ],
+    );
+
     Ok(PreparedWorldbookPayload {
         world_name,
         source_type: "TEMPLATE_JSON".to_string(),
@@ -1087,9 +1109,7 @@ fn prepare_template_worldbook(
             name: playable_actor_name,
             role: playable_actor_role,
             biography: playable_actor_biography,
-            profile: value_at(&parsed, &["playableActor"])
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Default::default())),
+            profile: playable_actor_profile,
             resources: value_at(&parsed, &["playableActor", "initialResources"])
                 .cloned()
                 .unwrap_or_else(|| Value::Array(Vec::new())),
@@ -1112,6 +1132,97 @@ fn prepare_template_worldbook(
             resource_state,
         },
     })
+}
+
+fn normalize_playable_actor_profile<'a>(
+    profile: Value,
+    identity_sources: impl IntoIterator<Item = &'a str>,
+) -> Value {
+    let mut profile_object = profile.as_object().cloned().unwrap_or_default();
+    let combined_text = identity_sources
+        .into_iter()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let inferred_form = infer_desired_form_from_text(combined_text.as_str());
+
+    if !profile_object.contains_key("selfConcept") && combined_text.contains("成为") {
+        profile_object.insert("selfConcept".to_string(), Value::String(combined_text.clone()));
+    }
+    if let Some(form) = inferred_form {
+        insert_string_if_missing(&mut profile_object, "desiredForm", form.as_str());
+        insert_string_if_missing(&mut profile_object, "currentForm", form.as_str());
+        insert_string_if_missing(&mut profile_object, "bodyForm", form.as_str());
+        if is_non_human_form(form.as_str()) {
+            insert_string_if_missing(&mut profile_object, "species", form.as_str());
+            let tags = profile_object
+                .entry("tags".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            append_unique_tag(tags, "非人");
+            if matches!(form.as_str(), "狗" | "猫" | "龙" | "鸟" | "狐狸") {
+                append_unique_tag(tags, "动物");
+            }
+            if form == "AI" {
+                append_unique_tag(tags, "AI");
+            }
+        }
+    }
+
+    Value::Object(profile_object)
+}
+
+fn insert_string_if_missing(
+    profile_object: &mut serde_json::Map<String, Value>,
+    key: &str,
+    value: &str,
+) {
+    let should_insert = profile_object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::is_empty)
+        .unwrap_or(true);
+    if should_insert {
+        profile_object.insert(key.to_string(), Value::String(value.to_string()));
+    }
+}
+
+fn append_unique_tag(tags: &mut Value, tag: &str) {
+    let Some(items) = tags.as_array_mut() else {
+        *tags = Value::Array(vec![Value::String(tag.to_string())]);
+        return;
+    };
+    if !items
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|item| item.eq_ignore_ascii_case(tag))
+    {
+        items.push(Value::String(tag.to_string()));
+    }
+}
+
+fn infer_desired_form_from_text(text: &str) -> Option<String> {
+    let normalized = text.to_lowercase();
+    let candidates: [(&str, &[&str]); 7] = [
+        ("狗", &["成为一只狗", "成为狗", "当狗", "做狗", "变成狗", "犬", "dog"]),
+        ("猫", &["成为一只猫", "成为猫", "当猫", "做猫", "变成猫", "cat", "猫"]),
+        ("龙", &["成为龙", "变成龙", "dragon", "龙"]),
+        ("AI", &["成为ai", "成为 ai", "人工智能", "ai"]),
+        ("幽灵", &["成为幽灵", "变成幽灵", "ghost", "幽灵"]),
+        ("妖", &["成为妖", "变成妖", "妖物", "妖怪"]),
+        ("狐狸", &["成为狐狸", "变成狐狸", "狐妖", "狐狸"]),
+    ];
+    candidates.iter().find_map(|(form, patterns)| {
+        patterns
+            .iter()
+            .any(|pattern| normalized.contains(&pattern.to_lowercase()))
+            .then(|| (*form).to_string())
+    })
+}
+
+fn is_non_human_form(form: &str) -> bool {
+    !matches!(form, "人" | "人类" | "human" | "普通人类")
 }
 
 fn required_text(value: Option<String>, label: &str) -> Result<String, String> {

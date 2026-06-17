@@ -347,4 +347,159 @@ describe("validatePatch", () => {
     expect(result.accepted).toBe(false);
     expect(result.errors.some((e) => e.includes("不允许") || e.includes("未授权"))).toBe(true);
   });
+
+  it("允许非移动行动重复声明玩家仍在当前地点", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    const actions = resolveAvailableActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules,
+    });
+    const selectedAction = actions.find((a) => a.id === "observe") ?? null;
+
+    const result = validatePatch(
+      {
+        entities,
+        relations,
+        playerEntityKey: "actor-1",
+        currentScene: "大厅",
+        selectedAction,
+        allowedActions: actions,
+      },
+      {
+        entities: [],
+        relations: [
+          {
+            relationType: "ACTOR_AT",
+            fromEntityType: "ACTOR",
+            fromEntityKey: "actor-1",
+            toEntityType: "LOCATION",
+            toEntityKey: "location-hall",
+          },
+        ],
+      },
+    );
+
+    expect(result.accepted).toBe(true);
+  });
+
+  it("拒绝非法任务状态", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    const actions = resolveAvailableActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules,
+    });
+
+    const result = validatePatch(
+      {
+        entities,
+        relations,
+        playerEntityKey: "actor-1",
+        currentScene: "大厅",
+        selectedAction: actions.find((a) => a.id === "observe") ?? null,
+        allowedActions: actions,
+      },
+      {
+        entities: [
+          {
+            entityType: "TASK",
+            entityKey: "task-1",
+            name: "确认失窃线索",
+            status: "DONE_SO_HARD",
+            payload: {},
+          },
+        ],
+      },
+    );
+
+    expect(result.accepted).toBe(false);
+    expect(result.errors.some((error) => error.includes("任务状态不合法"))).toBe(true);
+  });
+
+  it("拒绝引用不存在关系端点", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    const actions = resolveAvailableActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules,
+    });
+
+    const result = validatePatch(
+      {
+        entities,
+        relations,
+        playerEntityKey: "actor-1",
+        currentScene: "大厅",
+        selectedAction: actions.find((a) => a.id === "observe") ?? null,
+        allowedActions: actions,
+      },
+      {
+        entities: [],
+        relations: [
+          {
+            relationType: "ACTOR_RELATION",
+            fromEntityType: "ACTOR",
+            fromEntityKey: "actor-ghost",
+            toEntityType: "ACTOR",
+            toEntityKey: "actor-guard",
+          },
+        ],
+      },
+    );
+
+    expect(result.accepted).toBe(false);
+    expect(result.errors.some((error) => error.includes("关系起点"))).toBe(true);
+  });
+
+  it("拒绝把非人主控角色重置为普通人类", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    const actions = resolveAvailableActions({
+      entities,
+      relations,
+      playerEntityKey: "actor-1",
+      currentScene: "大厅",
+      currentTask: "确认失窃线索",
+      transitionRules,
+    });
+
+    const result = validatePatch(
+      {
+        entities,
+        relations,
+        playerEntityKey: "actor-1",
+        currentScene: "大厅",
+        playableActorIdentity: {
+          species: "犬",
+          desiredForm: "狗",
+          tags: ["非人", "动物"],
+        },
+        selectedAction: actions.find((a) => a.id === "observe") ?? null,
+        allowedActions: actions,
+      },
+      {
+        entities: [
+          {
+            entityType: "ACTOR",
+            entityKey: "actor-1",
+            name: "主角",
+            status: "ACTIVE",
+            payload: { species: "人类" },
+          },
+        ],
+      },
+    );
+
+    expect(result.accepted).toBe(false);
+    expect(result.errors.some((error) => error.includes("主控角色身份字段") || error.includes("普通人类"))).toBe(true);
+  });
 });

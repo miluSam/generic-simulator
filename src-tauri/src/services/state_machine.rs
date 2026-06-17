@@ -91,7 +91,9 @@ pub struct RuntimeActionResolverContext {
 #[derive(Debug, Clone)]
 pub struct NarrativePatchValidationContext {
     pub entities: Vec<InteractiveEntitySummaryDto>,
+    pub relations: Vec<InteractiveRelationDto>,
     pub player_entity_key: String,
+    pub playable_actor_identity: Value,
     pub allowed_actions: Vec<RuntimeResolvedAction>,
     pub selected_action: Option<RuntimeResolvedAction>,
 }
@@ -655,6 +657,24 @@ pub fn validate_narrative_state_patch(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let known_keys = context
+        .entities
+        .iter()
+        .map(|entity| {
+            format!(
+                "{}:{}",
+                entity.entity_type.trim().to_uppercase(),
+                entity.entity_key.trim()
+            )
+        })
+        .collect::<HashSet<_>>();
+    let entity_by_id = context
+        .entities
+        .iter()
+        .map(|entity| (entity.id, entity))
+        .collect::<HashMap<_, _>>();
+    let current_player_location_key =
+        resolve_current_player_location_key(context, &entity_by_id);
     let proposed_keys = proposed_entities
         .iter()
         .filter_map(|entity| {
@@ -675,6 +695,23 @@ pub fn validate_narrative_state_patch(
         .collect::<HashSet<_>>();
 
     for entity in &proposed_entities {
+        let entity_type = entity
+            .get("entityType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_uppercase();
+        let entity_key = entity
+            .get("entityKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let status = entity
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("ACTIVE")
+            .to_uppercase();
         let payload = entity.get("payload").unwrap_or(&Value::Null);
         let lifecycle = derive_event_lifecycle(Some(payload));
         if !matches!(
@@ -696,6 +733,17 @@ pub fn validate_narrative_state_patch(
             ) {
                 errors.push(format!("可见性状态不合法：{visibility}"));
             }
+        }
+
+        if entity_type == "TASK" && !is_valid_task_status(status.as_str()) {
+            errors.push(format!("任务状态不合法：{entity_key}.{status}"));
+        }
+
+        if entity_type == "ACTOR" && entity_key == context.player_entity_key {
+            errors.extend(validate_playable_actor_identity_patch(
+                &context.playable_actor_identity,
+                payload,
+            ));
         }
     }
 
@@ -730,6 +778,27 @@ pub fn validate_narrative_state_patch(
                 .map(str::trim)
                 .unwrap_or_default();
 
+            if !entity_reference_exists(
+                &known_keys,
+                &proposed_keys,
+                from_entity_type.as_str(),
+                from_entity_key,
+            ) {
+                errors.push(format!(
+                    "状态 patch 引用了不存在的关系起点：{from_entity_type}:{from_entity_key}"
+                ));
+            }
+            if !entity_reference_exists(
+                &known_keys,
+                &proposed_keys,
+                to_entity_type.as_str(),
+                to_entity_key,
+            ) {
+                errors.push(format!(
+                    "状态 patch 引用了不存在的关系终点：{to_entity_type}:{to_entity_key}"
+                ));
+            }
+
             if relation_type == "ACTOR_AT"
                 && from_entity_type == "ACTOR"
                 && from_entity_key == context.player_entity_key
@@ -744,7 +813,11 @@ pub fn validate_narrative_state_patch(
 
                 if let Some(selected_action) = &context.selected_action {
                     if !selected_action.allows_location_change() {
-                        if selected_action.target_location_key.as_deref() != Some(to_entity_key) {
+                        let is_restating_current_location =
+                            current_player_location_key.as_deref() == Some(to_entity_key);
+                        if selected_action.target_location_key.as_deref() != Some(to_entity_key)
+                            && !is_restating_current_location
+                        {
                             errors.push(format!("当前行动不允许把玩家移动到 {to_entity_key}"));
                         }
                     }
@@ -808,6 +881,118 @@ pub fn validate_narrative_state_patch(
                         "状态 patch 引用了不存在的地点实体：{to_entity_key}"
                     ));
                 }
+            }
+        }
+    }
+
+    errors
+}
+
+fn resolve_current_player_location_key(
+    context: &NarrativePatchValidationContext,
+    entity_by_id: &HashMap<i64, &InteractiveEntitySummaryDto>,
+) -> Option<String> {
+    let player = context
+        .entities
+        .iter()
+        .find(|entity| entity.entity_key == context.player_entity_key)?;
+    context
+        .relations
+        .iter()
+        .find(|relation| {
+            relation.relation_type == "ACTOR_AT"
+                && relation.status == "ACTIVE"
+                && relation.from_entity_id == player.id
+        })
+        .and_then(|relation| entity_by_id.get(&relation.to_entity_id))
+        .filter(|entity| entity.entity_type == "LOCATION")
+        .map(|entity| entity.entity_key.clone())
+}
+
+fn is_valid_task_status(status: &str) -> bool {
+    matches!(
+        status,
+        "OPEN"
+            | "ACTIVE"
+            | "FOCUSED"
+            | "BLOCKED"
+            | "IN_PROGRESS"
+            | "SUSPENDED"
+            | "RESOLVED"
+            | "COMPLETED"
+            | "FAILED"
+    )
+}
+
+fn entity_reference_exists(
+    known_keys: &HashSet<String>,
+    proposed_keys: &HashSet<String>,
+    entity_type: &str,
+    entity_key: &str,
+) -> bool {
+    if entity_type.trim().is_empty() || entity_key.trim().is_empty() {
+        return false;
+    }
+    let key = format!("{}:{}", entity_type.trim().to_uppercase(), entity_key.trim());
+    known_keys.contains(&key) || proposed_keys.contains(&key)
+}
+
+fn validate_playable_actor_identity_patch(identity: &Value, payload: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(payload_object) = payload.as_object() else {
+        return errors;
+    };
+
+    let protected_fields = [
+        "species",
+        "bodyForm",
+        "currentForm",
+        "desiredForm",
+        "selfConcept",
+        "identity",
+    ];
+
+    for field in protected_fields {
+        let Some(incoming) = payload_object.get(field) else {
+            continue;
+        };
+        let Some(original) = identity.get(field) else {
+            continue;
+        };
+        if original.is_null() || original == incoming {
+            continue;
+        }
+        if let (Some(original_text), Some(incoming_text)) = (original.as_str(), incoming.as_str()) {
+            if original_text.trim().is_empty() || original_text.eq_ignore_ascii_case(incoming_text) {
+                continue;
+            }
+        }
+        errors.push(format!(
+            "状态 patch 试图改写主控角色身份字段 {field}，必须通过明确剧情事件和专门状态转换处理"
+        ));
+    }
+
+    if let Some(tags) = identity.get("tags").and_then(Value::as_array) {
+        let has_non_human_hint = tags.iter().filter_map(Value::as_str).any(|tag| {
+            let normalized = tag.to_lowercase();
+            normalized.contains("非人")
+                || normalized.contains("动物")
+                || normalized.contains("dog")
+                || normalized.contains("pet")
+                || normalized.contains("妖")
+                || normalized.contains("ai")
+        });
+        if has_non_human_hint {
+            let incoming_species = payload_object
+                .get("species")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_lowercase();
+            if matches!(
+                incoming_species.as_str(),
+                "human" | "人" | "人类" | "普通人类"
+            ) {
+                errors.push("状态 patch 不能把非人类/拟态主控角色重置为普通人类".to_string());
             }
         }
     }
