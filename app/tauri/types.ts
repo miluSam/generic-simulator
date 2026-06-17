@@ -1,5 +1,4 @@
 export type SectionKey =
-  | "projects"
   | "worldPlay"
   | "overview"
   | "stateMachine"
@@ -30,7 +29,7 @@ export type SystemState = {
 };
 
 export type DashboardOverview = {
-  projectCount: number;
+  worldbookCount: number;
   modelCount: number;
   skillCount: number;
   publishedSkillVersionCount: number;
@@ -40,31 +39,8 @@ export type DashboardOverview = {
   activeTaskCount: number;
 };
 
-export type ProjectSummary = {
-  id: number;
-  name: string;
-  slug: string;
-  genre: string;
-  status: string;
-  defaultMode: string;
-  description: string | null;
-  updatedAt: string | null;
-  worldbookCount: number;
-  actorCount: number;
-  narrativeNodeCount: number;
-};
-
-export type CreateProjectInput = {
-  name: string;
-  genre: string;
-  description: string | null;
-  defaultMode: string;
-};
-
 export type WorldbookVersionSummary = {
   id: number;
-  projectId: number;
-  projectName: string;
   worldbookId: number;
   worldbookName: string;
   versionNumber: number;
@@ -77,7 +53,6 @@ export type WorldbookVersionSummary = {
 };
 
 export type CreateWorldbookInput = {
-  projectId: number;
   mode: string;
   templateJson: string | null;
   worldName: string | null;
@@ -99,7 +74,6 @@ export type CreateWorldbookInput = {
 };
 
 export type StreamWorldbookGenerationInput = {
-  projectId: number;
   brief: string;
   requestId: string;
   progressEventName: string;
@@ -111,14 +85,12 @@ export type WorldbuildingDialogueMessage = {
 };
 
 export type GenerateWorldbuildingDialogueTurnInput = {
-  projectId: number;
   history: WorldbuildingDialogueMessage[];
   userMessage: string;
   currentDraftJson: string | null;
 };
 
 export type StreamWorldbuildingDialogueTurnInput = {
-  projectId: number;
   history: WorldbuildingDialogueMessage[];
   userMessage: string;
   currentDraftJson: string | null;
@@ -306,7 +278,7 @@ export type CreateWorldSkillVersionInput = {
 export type RuntimeLogSummary = {
   id: number;
   createdAt: string | null;
-  projectId: number | null;
+  worldbookId: number | null;
   modelName: string;
   providerName: string | null;
   skillKey: string | null;
@@ -323,7 +295,7 @@ export type AsyncTaskSummary = {
   id: number;
   taskType: string;
   status: string;
-  projectId: number | null;
+  worldbookId: number | null;
   branchId: number | null;
   actorId: number | null;
   worldbookVersionId: number | null;
@@ -348,7 +320,7 @@ export type EvalRunSummary = {
 
 export type BranchSummary = {
   id: number;
-  projectId: number;
+  worldbookId: number;
   key: string;
   name: string;
   sourceSnapshotId: number | null;
@@ -358,7 +330,7 @@ export type BranchSummary = {
 
 export type SnapshotSummary = {
   id: number;
-  projectId: number;
+  worldbookId: number;
   branchId: number;
   sourceNodeId: number | null;
   sourceStateId: number | null;
@@ -369,7 +341,7 @@ export type SnapshotSummary = {
 
 export type InteractiveEntitySummary = {
   id: number;
-  projectId: number;
+  worldbookId: number;
   branchId: number;
   entityType: string;
   entityKey: string;
@@ -393,14 +365,14 @@ export type InteractiveRelation = {
 };
 
 export type SimulationStateGraph = {
-  projectId: number;
+  worldbookId: number;
   branchId: number;
   entities: InteractiveEntitySummary[];
   relations: InteractiveRelation[];
 };
 
 export type CreateSnapshotInput = {
-  projectId: number;
+  worldbookId: number;
   branchId: number | null;
   title: string;
   description: string | null;
@@ -421,7 +393,7 @@ export type NarrativeChoice = {
 
 export type NarrativeNodeSummary = {
   id: number;
-  projectId: number;
+  worldbookId: number;
   branchId: number | null;
   nodeType: string;
   mode: string;
@@ -435,7 +407,7 @@ export type NarrativeNodeSummary = {
 };
 
 export type GenerateNarrativeTurnInput = {
-  projectId: number;
+  worldbookId: number;
   branchId: number | null;
   mode: string;
   selectedChoice: string | null;
@@ -443,7 +415,7 @@ export type GenerateNarrativeTurnInput = {
 };
 
 export type StreamNarrativeGenerationInput = {
-  projectId: number;
+  worldbookId: number;
   branchId: number | null;
   mode: string;
   selectedChoice: string | null;
@@ -470,12 +442,12 @@ export type NarrativeTurnResult = {
 };
 
 export type MemoryCompressionInput = {
-  projectId: number;
+  worldbookId: number;
   branchId: number | null;
 };
 
-export type RunProjectEvalInput = {
-  projectId: number;
+export type RunWorldbookEvalInput = {
+  worldbookId: number;
   branchId: number | null;
 };
 
@@ -500,7 +472,7 @@ export type StreamProgress = {
 // ─── 永久记忆类型 ───
 
 export type CreatePermanentMemoryInput = {
-  projectId: number;
+  worldbookId: number;
   branchId: number | null;
   title: string;
   content: string;
@@ -509,13 +481,13 @@ export type CreatePermanentMemoryInput = {
 };
 
 export type PromoteToPermanentMemoryInput = {
-  projectId: number;
+  worldbookId: number;
   memoryId: number;
 };
 
 export type MemoryEntrySummary = {
   id: number;
-  projectId: number;
+  worldbookId: number;
   branchId: number | null;
   memoryType: string;
   memoryKey: string;

@@ -13,7 +13,7 @@ pub struct NarrativeChoiceDto {
 #[serde(rename_all = "camelCase")]
 pub struct NarrativeNodeSummaryDto {
     pub id: i64,
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: Option<i64>,
     pub node_type: String,
     pub mode: String,
@@ -48,7 +48,7 @@ pub struct NarrativeTurnResultDto {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateNarrativeTurnInput {
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: Option<i64>,
     pub mode: String,
     pub selected_choice: Option<String>,

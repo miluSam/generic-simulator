@@ -13,25 +13,25 @@ use crate::{
 #[tauri::command]
 pub fn get_simulation_state_graph(
     state: State<'_, AppState>,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<SimulationStateGraphDto, String> {
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
-    let resolved_branch_id = resolve_branch_id(&connection, project_id, branch_id)?;
+    let resolved_branch_id = resolve_branch_id(&connection, worldbook_id, branch_id)?;
 
     Ok(SimulationStateGraphDto {
-        project_id,
+        worldbook_id,
         branch_id: resolved_branch_id,
-        entities: load_entities(&connection, project_id, resolved_branch_id)?,
-        relations: load_relations(&connection, project_id, resolved_branch_id)?,
+        entities: load_entities(&connection, worldbook_id, resolved_branch_id)?,
+        relations: load_relations(&connection, worldbook_id, resolved_branch_id)?,
     })
 }
 
 pub(crate) fn sync_world_state_entities(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     worldbook_id: i64,
     playable_actor_id: i64,
@@ -45,7 +45,7 @@ pub(crate) fn sync_world_state_entities(
 ) -> Result<(), String> {
     let world_entity_id = upsert_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         "WORLD",
         format!("world-{worldbook_id}"),
@@ -61,7 +61,7 @@ pub(crate) fn sync_world_state_entities(
     append_state_snapshot(
         connection,
         world_entity_id,
-        project_id,
+        worldbook_id,
         branch_id,
         None,
         "WORLD_BASELINE",
@@ -74,7 +74,7 @@ pub(crate) fn sync_world_state_entities(
 
     let actor_entity_id = upsert_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         "ACTOR",
         format!("actor-{playable_actor_id}"),
@@ -92,7 +92,7 @@ pub(crate) fn sync_world_state_entities(
     append_state_snapshot(
         connection,
         actor_entity_id,
-        project_id,
+        worldbook_id,
         branch_id,
         None,
         "ACTOR_BASELINE",
@@ -106,7 +106,7 @@ pub(crate) fn sync_world_state_entities(
 
     let location_entity_id = upsert_location_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         current_scene,
         Some("开场地点".to_string()),
@@ -115,7 +115,7 @@ pub(crate) fn sync_world_state_entities(
     append_state_snapshot(
         connection,
         location_entity_id,
-        project_id,
+        worldbook_id,
         branch_id,
         None,
         "LOCATION_BASELINE",
@@ -128,7 +128,7 @@ pub(crate) fn sync_world_state_entities(
 
     let task_entity_id = upsert_task_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         current_task,
         Some("开场任务".to_string()),
@@ -137,7 +137,7 @@ pub(crate) fn sync_world_state_entities(
     append_state_snapshot(
         connection,
         task_entity_id,
-        project_id,
+        worldbook_id,
         branch_id,
         None,
         "TASK_BASELINE",
@@ -151,7 +151,7 @@ pub(crate) fn sync_world_state_entities(
 
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         world_entity_id,
         actor_entity_id,
@@ -164,7 +164,7 @@ pub(crate) fn sync_world_state_entities(
     )?;
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         world_entity_id,
         location_entity_id,
@@ -177,7 +177,7 @@ pub(crate) fn sync_world_state_entities(
     )?;
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         location_entity_id,
         task_entity_id,
@@ -190,7 +190,7 @@ pub(crate) fn sync_world_state_entities(
     )?;
     reset_relation_family(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         "ACTOR_AT",
@@ -198,7 +198,7 @@ pub(crate) fn sync_world_state_entities(
     )?;
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         location_entity_id,
@@ -211,7 +211,7 @@ pub(crate) fn sync_world_state_entities(
     )?;
     reset_relation_family(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         "ACTOR_FOCUS_ON",
@@ -219,7 +219,7 @@ pub(crate) fn sync_world_state_entities(
     )?;
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         task_entity_id,
@@ -236,7 +236,7 @@ pub(crate) fn sync_world_state_entities(
 
 pub(crate) fn sync_narrative_state_entities(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     node_id: i64,
     actor_id: i64,
@@ -248,7 +248,7 @@ pub(crate) fn sync_narrative_state_entities(
 ) -> Result<(), String> {
     let actor_entity_id = upsert_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         "ACTOR",
         format!("actor-{actor_id}"),
@@ -267,7 +267,7 @@ pub(crate) fn sync_narrative_state_entities(
     append_state_snapshot(
         connection,
         actor_entity_id,
-        project_id,
+        worldbook_id,
         branch_id,
         Some(node_id),
         "ACTOR_RUNTIME",
@@ -283,7 +283,7 @@ pub(crate) fn sync_narrative_state_entities(
 
     let location_entity_id = upsert_location_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         current_scene,
         Some(summary.to_string()),
@@ -292,7 +292,7 @@ pub(crate) fn sync_narrative_state_entities(
     append_state_snapshot(
         connection,
         location_entity_id,
-        project_id,
+        worldbook_id,
         branch_id,
         Some(node_id),
         "LOCATION_RUNTIME",
@@ -307,7 +307,7 @@ pub(crate) fn sync_narrative_state_entities(
 
     let task_entity_id = upsert_task_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         current_task,
         Some(summary.to_string()),
@@ -316,7 +316,7 @@ pub(crate) fn sync_narrative_state_entities(
     append_state_snapshot(
         connection,
         task_entity_id,
-        project_id,
+        worldbook_id,
         branch_id,
         Some(node_id),
         "TASK_RUNTIME",
@@ -331,7 +331,7 @@ pub(crate) fn sync_narrative_state_entities(
 
     reset_relation_family(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         "ACTOR_AT",
@@ -339,7 +339,7 @@ pub(crate) fn sync_narrative_state_entities(
     )?;
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         location_entity_id,
@@ -353,7 +353,7 @@ pub(crate) fn sync_narrative_state_entities(
     )?;
     reset_relation_family(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         "ACTOR_FOCUS_ON",
@@ -361,7 +361,7 @@ pub(crate) fn sync_narrative_state_entities(
     )?;
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         actor_entity_id,
         task_entity_id,
@@ -375,7 +375,7 @@ pub(crate) fn sync_narrative_state_entities(
     )?;
     upsert_relation(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         location_entity_id,
         task_entity_id,
@@ -393,17 +393,17 @@ pub(crate) fn sync_narrative_state_entities(
 
 pub(crate) fn clone_state_graph_to_branch(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     source_branch_id: i64,
     target_branch_id: i64,
 ) -> Result<(), String> {
-    let entities = load_entities(connection, project_id, source_branch_id)?;
-    let relations = load_relations(connection, project_id, source_branch_id)?;
+    let entities = load_entities(connection, worldbook_id, source_branch_id)?;
+    let relations = load_relations(connection, worldbook_id, source_branch_id)?;
 
     for entity in entities {
         let new_entity_id = upsert_entity(
             connection,
-            project_id,
+            worldbook_id,
             target_branch_id,
             entity.entity_type.as_str(),
             entity.entity_key.clone(),
@@ -443,7 +443,7 @@ pub(crate) fn clone_state_graph_to_branch(
             append_state_snapshot(
                 connection,
                 new_entity_id,
-                project_id,
+                worldbook_id,
                 target_branch_id,
                 None,
                 state_kind.as_str(),
@@ -471,7 +471,7 @@ pub(crate) fn clone_state_graph_to_branch(
             .map_err(|error| format!("读取源关系终点失败：{error}"))?;
         let new_from_entity_id = find_entity_id(
             connection,
-            project_id,
+            worldbook_id,
             target_branch_id,
             from_entity_key.0.as_str(),
             from_entity_key.1.as_str(),
@@ -479,7 +479,7 @@ pub(crate) fn clone_state_graph_to_branch(
         .ok_or_else(|| "复制关系时缺少起点实体".to_string())?;
         let new_to_entity_id = find_entity_id(
             connection,
-            project_id,
+            worldbook_id,
             target_branch_id,
             to_entity_key.0.as_str(),
             to_entity_key.1.as_str(),
@@ -487,7 +487,7 @@ pub(crate) fn clone_state_graph_to_branch(
         .ok_or_else(|| "复制关系时缺少终点实体".to_string())?;
         upsert_relation(
             connection,
-            project_id,
+            worldbook_id,
             target_branch_id,
             new_from_entity_id,
             new_to_entity_id,
@@ -506,7 +506,7 @@ pub(crate) fn clone_state_graph_to_branch(
 /// 所有提案需经过 WorldStateSchema 校验才能生效。
 pub(crate) fn apply_state_change_proposal(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     node_id: i64,
     worldbook_version_id: Option<i64>,
@@ -582,7 +582,7 @@ pub(crate) fn apply_state_change_proposal(
 
             let existing = find_entity_id(
                 connection,
-                project_id,
+                worldbook_id,
                 branch_id,
                 &entity_type,
                 &entity_key,
@@ -590,7 +590,7 @@ pub(crate) fn apply_state_change_proposal(
 
             let entity_id = upsert_entity(
                 connection,
-                project_id,
+                worldbook_id,
                 branch_id,
                 &entity_type,
                 entity_key,
@@ -605,7 +605,7 @@ pub(crate) fn apply_state_change_proposal(
             append_state_snapshot(
                 connection,
                 entity_id,
-                project_id,
+                worldbook_id,
                 branch_id,
                 Some(node_id),
                 &state_kind,
@@ -678,9 +678,9 @@ pub(crate) fn apply_state_change_proposal(
             }
 
             let from_entity_id =
-                find_entity_id(connection, project_id, branch_id, &from_type, &from_key)?;
+                find_entity_id(connection, worldbook_id, branch_id, &from_type, &from_key)?;
             let to_entity_id =
-                find_entity_id(connection, project_id, branch_id, &to_type, &to_key)?;
+                find_entity_id(connection, worldbook_id, branch_id, &to_type, &to_key)?;
 
             let (Some(from_id), Some(to_id)) = (from_entity_id, to_entity_id) else {
                 result.rejected.push(format!(
@@ -701,17 +701,17 @@ pub(crate) fn apply_state_change_proposal(
                         r#"
                         UPDATE SimulationRelation
                         SET status = ?6, updatedAt = CURRENT_TIMESTAMP
-                        WHERE projectId = ?1 AND branchId = ?2
+                        WHERE worldbookId = ?1 AND branchId = ?2
                           AND fromEntityId = ?3 AND toEntityId = ?4 AND relationType = ?5
                         "#,
-                        params![project_id, branch_id, from_id, to_id, relation_type, status],
+                        params![worldbook_id, branch_id, from_id, to_id, relation_type, status],
                     )
                     .map_err(|error| format!("移除关系失败：{error}"))?;
                 result.relations_removed += 1;
             } else {
                 upsert_relation(
                     connection,
-                    project_id,
+                    worldbook_id,
                     branch_id,
                     from_id,
                     to_id,
@@ -739,7 +739,7 @@ pub(crate) struct ApplyProposalResult {
 
 pub(crate) fn load_entities(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
 ) -> Result<Vec<InteractiveEntitySummaryDto>, String> {
     let mut statement = connection
@@ -747,7 +747,7 @@ pub(crate) fn load_entities(
             r#"
             SELECT
               se.id,
-              se.projectId,
+              se.worldbookId,
               se.branchId,
               se.entityType,
               se.entityKey,
@@ -771,18 +771,18 @@ pub(crate) fn load_entities(
               ) AS lastStateLabel,
               se.updatedAt
             FROM SimulationEntity se
-            WHERE se.projectId = ?1 AND se.branchId = ?2
+            WHERE se.worldbookId = ?1 AND se.branchId = ?2
             ORDER BY se.updatedAt DESC, se.id DESC
             "#,
         )
         .map_err(|error| format!("准备交互实体查询失败：{error}"))?;
 
     let rows = statement
-        .query_map(params![project_id, branch_id], |row| {
+        .query_map(params![worldbook_id, branch_id], |row| {
             let payload_text: String = row.get(8)?;
             Ok(InteractiveEntitySummaryDto {
                 id: row.get(0)?,
-                project_id: row.get(1)?,
+                worldbook_id: row.get(1)?,
                 branch_id: row.get(2)?,
                 entity_type: row.get(3)?,
                 entity_key: row.get(4)?,
@@ -804,7 +804,7 @@ pub(crate) fn load_entities(
 
 pub(crate) fn load_relations(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
 ) -> Result<Vec<InteractiveRelationDto>, String> {
     let mut statement = connection
@@ -812,14 +812,14 @@ pub(crate) fn load_relations(
             r#"
             SELECT id, fromEntityId, toEntityId, relationType, status, payload, updatedAt
             FROM SimulationRelation
-            WHERE projectId = ?1 AND branchId = ?2
+            WHERE worldbookId = ?1 AND branchId = ?2
             ORDER BY updatedAt DESC, id DESC
             "#,
         )
         .map_err(|error| format!("准备交互关系查询失败：{error}"))?;
 
     let rows = statement
-        .query_map(params![project_id, branch_id], |row| {
+        .query_map(params![worldbook_id, branch_id], |row| {
             let payload_text: String = row.get(5)?;
             Ok(InteractiveRelationDto {
                 id: row.get(0)?,
@@ -840,7 +840,7 @@ pub(crate) fn load_relations(
 
 fn upsert_location_entity(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     scene_name: &str,
     summary: Option<String>,
@@ -848,7 +848,7 @@ fn upsert_location_entity(
 ) -> Result<i64, String> {
     upsert_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         "LOCATION",
         stable_text_key("location", scene_name),
@@ -865,7 +865,7 @@ fn upsert_location_entity(
 
 fn upsert_task_entity(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     task_name: &str,
     summary: Option<String>,
@@ -873,7 +873,7 @@ fn upsert_task_entity(
 ) -> Result<i64, String> {
     upsert_entity(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         "TASK",
         stable_text_key("task", task_name),
@@ -890,7 +890,7 @@ fn upsert_task_entity(
 
 fn upsert_entity(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     entity_type: &str,
     entity_key: String,
@@ -904,10 +904,10 @@ fn upsert_entity(
         .execute(
             r#"
             INSERT INTO SimulationEntity (
-              projectId, branchId, entityType, entityKey, name, summary, status, payload, sourceNodeId, createdAt, updatedAt
+              worldbookId, branchId, entityType, entityKey, name, summary, status, payload, sourceNodeId, createdAt, updatedAt
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            ON CONFLICT(projectId, branchId, entityType, entityKey) DO UPDATE SET
+            ON CONFLICT(worldbookId, branchId, entityType, entityKey) DO UPDATE SET
               name = excluded.name,
               summary = excluded.summary,
               status = excluded.status,
@@ -916,7 +916,7 @@ fn upsert_entity(
               updatedAt = CURRENT_TIMESTAMP
             "#,
             params![
-                project_id,
+                worldbook_id,
                 branch_id,
                 entity_type,
                 entity_key.as_str(),
@@ -932,7 +932,7 @@ fn upsert_entity(
 
     find_entity_id(
         connection,
-        project_id,
+        worldbook_id,
         branch_id,
         entity_type,
         entity_key.as_str(),
@@ -943,7 +943,7 @@ fn upsert_entity(
 fn append_state_snapshot(
     connection: &Connection,
     entity_id: i64,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     node_id: Option<i64>,
     state_kind: &str,
@@ -955,13 +955,13 @@ fn append_state_snapshot(
         .execute(
             r#"
             INSERT INTO SimulationEntityState (
-              entityId, projectId, branchId, nodeId, stateKind, stateLabel, payload, causedBy, createdAt
+              entityId, worldbookId, branchId, nodeId, stateKind, stateLabel, payload, causedBy, createdAt
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP)
             "#,
             params![
                 entity_id,
-                project_id,
+                worldbook_id,
                 branch_id,
                 node_id,
                 state_kind,
@@ -977,7 +977,7 @@ fn append_state_snapshot(
 
 fn upsert_relation(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     from_entity_id: i64,
     to_entity_id: i64,
@@ -990,17 +990,17 @@ fn upsert_relation(
         .execute(
             r#"
             INSERT INTO SimulationRelation (
-              projectId, branchId, fromEntityId, toEntityId, relationType, status, payload, sourceNodeId, createdAt, updatedAt
+              worldbookId, branchId, fromEntityId, toEntityId, relationType, status, payload, sourceNodeId, createdAt, updatedAt
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            ON CONFLICT(projectId, branchId, fromEntityId, toEntityId, relationType) DO UPDATE SET
+            ON CONFLICT(worldbookId, branchId, fromEntityId, toEntityId, relationType) DO UPDATE SET
               status = excluded.status,
               payload = excluded.payload,
               sourceNodeId = COALESCE(excluded.sourceNodeId, SimulationRelation.sourceNodeId),
               updatedAt = CURRENT_TIMESTAMP
             "#,
             params![
-                project_id,
+                worldbook_id,
                 branch_id,
                 from_entity_id,
                 to_entity_id,
@@ -1017,7 +1017,7 @@ fn upsert_relation(
 
 fn reset_relation_family(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     from_entity_id: i64,
     relation_type: &str,
@@ -1030,13 +1030,13 @@ fn reset_relation_family(
             SET status = 'INACTIVE',
                 sourceNodeId = COALESCE(?5, sourceNodeId),
                 updatedAt = CURRENT_TIMESTAMP
-            WHERE projectId = ?1
+            WHERE worldbookId = ?1
               AND branchId = ?2
               AND fromEntityId = ?3
               AND relationType = ?4
             "#,
             params![
-                project_id,
+                worldbook_id,
                 branch_id,
                 from_entity_id,
                 relation_type,
@@ -1049,7 +1049,7 @@ fn reset_relation_family(
 
 fn find_entity_id(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     entity_type: &str,
     entity_key: &str,
@@ -1059,10 +1059,10 @@ fn find_entity_id(
             r#"
             SELECT id
             FROM SimulationEntity
-            WHERE projectId = ?1 AND branchId = ?2 AND entityType = ?3 AND entityKey = ?4
+            WHERE worldbookId = ?1 AND branchId = ?2 AND entityType = ?3 AND entityKey = ?4
             LIMIT 1
             "#,
-            params![project_id, branch_id, entity_type, entity_key],
+            params![worldbook_id, branch_id, entity_type, entity_key],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -1071,7 +1071,7 @@ fn find_entity_id(
 
 fn resolve_branch_id(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<i64, String> {
     if let Some(id) = branch_id {
@@ -1080,8 +1080,8 @@ fn resolve_branch_id(
 
     connection
         .query_row(
-            r#"SELECT activeBranchId FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-            [project_id],
+            r#"SELECT activeBranchId FROM Worldbook WHERE id = ?1 LIMIT 1"#,
+            [worldbook_id],
             |row| row.get::<_, Option<i64>>(0),
         )
         .optional()

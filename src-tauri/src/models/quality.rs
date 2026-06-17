@@ -15,7 +15,7 @@ pub struct EvalRunSummaryDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RunProjectEvalInput {
-    pub project_id: i64,
+pub struct RunWorldbookEvalInput {
+    pub worldbook_id: i64,
     pub branch_id: Option<i64>,
 }

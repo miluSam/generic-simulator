@@ -4,7 +4,6 @@ import type {
   AsyncTaskSummary,
   BranchSummary,
   CreatePermanentMemoryInput,
-  CreateProjectInput,
   CreateBranchFromSnapshotInput,
   CreateSnapshotInput,
   CreateWorldbookInput,
@@ -23,10 +22,9 @@ import type {
   ModelSummary,
   NarrativeNodeSummary,
   NarrativeTurnResult,
-  ProjectSummary,
   PromoteToPermanentMemoryInput,
   RuntimeLogSummary,
-  RunProjectEvalInput,
+  RunWorldbookEvalInput,
   SaveModelInput,
   SkillSummary,
   SkillTemplateDetail,
@@ -51,9 +49,6 @@ export const desktopApi = {
   getDashboardOverview: () => desktopInvoke<DashboardOverview>("get_dashboard_overview"),
   getAppSettings: () => desktopInvoke<AppSettings>("get_app_settings"),
   saveAppSettings: (settings: AppSettings) => desktopInvoke<void>("save_app_settings", { settings }),
-  listProjects: () => desktopInvoke<ProjectSummary[]>("list_projects"),
-  createProject: (input: CreateProjectInput) => desktopInvoke<ProjectSummary>("create_project", { input }),
-  archiveProject: (projectId: number) => desktopInvoke<void>("archive_project", { projectId }),
   listWorldbookVersions: () => desktopInvoke<WorldbookVersionSummary[]>("list_worldbook_versions"),
   createWorldbook: (input: CreateWorldbookInput) =>
     desktopInvoke<WorldbookVersionSummary>("create_worldbook", { input }),
@@ -87,8 +82,8 @@ export const desktopApi = {
     desktopInvoke<WorldSkillModuleDetail>("create_world_skill_version", { input }),
   publishWorldSkillVersion: (moduleId: number, versionId: number) =>
     desktopInvoke<WorldSkillModuleDetail>("publish_world_skill_version", { moduleId, versionId }),
-  listNarrativeNodes: (projectId: number, branchId?: number | null, limit = 12) =>
-    desktopInvoke<NarrativeNodeSummary[]>("list_narrative_nodes", { projectId, branchId, limit }),
+  listNarrativeNodes: (worldbookId: number, branchId?: number | null, limit = 12) =>
+    desktopInvoke<NarrativeNodeSummary[]>("list_narrative_nodes", { worldbookId, branchId, limit }),
   generateNarrativeTurn: (input: GenerateNarrativeTurnInput) =>
     desktopInvoke<NarrativeTurnResult>("generate_narrative_turn", { input }),
   enqueueMemoryCompressionTask: (input: MemoryCompressionInput) =>
@@ -97,7 +92,7 @@ export const desktopApi = {
   listRuntimeLogs: (limit = 30) => desktopInvoke<RuntimeLogSummary[]>("list_runtime_logs", { limit }),
   listAsyncTasks: (limit = 30) => desktopInvoke<AsyncTaskSummary[]>("list_async_tasks", { limit }),
   listEvalRuns: (limit = 20) => desktopInvoke<EvalRunSummary[]>("list_eval_runs", { limit }),
-  runProjectEval: (input: RunProjectEvalInput) =>
+  runProjectEval: (input: RunWorldbookEvalInput) =>
     desktopInvoke<EvalRunSummary>("run_project_eval", { input }),
   listBranches: () => desktopInvoke<BranchSummary[]>("list_branches"),
   listSnapshots: () => desktopInvoke<SnapshotSummary[]>("list_snapshots"),
@@ -105,17 +100,17 @@ export const desktopApi = {
     desktopInvoke<SnapshotSummary>("create_snapshot", { input }),
   createBranchFromSnapshot: (input: CreateBranchFromSnapshotInput) =>
     desktopInvoke<BranchSummary>("create_branch_from_snapshot", { input }),
-  switchActiveBranch: (projectId: number, branchId: number) =>
-    desktopInvoke<BranchSummary>("switch_active_branch", { projectId, branchId }),
-  getSimulationStateGraph: (projectId: number, branchId?: number | null) =>
-    desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { projectId, branchId }),
+  switchActiveBranch: (worldbookId: number, branchId: number) =>
+    desktopInvoke<BranchSummary>("switch_active_branch", { worldbookId, branchId }),
+  getSimulationStateGraph: (worldbookId: number, branchId?: number | null) =>
+    desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { worldbookId, branchId }),
   // 永久记忆
   createPermanentMemory: (input: CreatePermanentMemoryInput) =>
     desktopInvoke<MemoryEntrySummary>("create_permanent_memory", { input }),
   promoteToPermanentMemory: (input: PromoteToPermanentMemoryInput) =>
     desktopInvoke<MemoryEntrySummary>("promote_to_permanent_memory", { input }),
-  listPermanentMemories: (projectId: number, branchId?: number | null) =>
-    desktopInvoke<MemoryEntrySummary[]>("list_permanent_memories", { projectId, branchId }),
+  listPermanentMemories: (worldbookId: number, branchId?: number | null) =>
+    desktopInvoke<MemoryEntrySummary[]>("list_permanent_memories", { worldbookId, branchId }),
   // 世界状态 Schema
   saveWorldStateSchema: (input: WorldStateSchemaInput) =>
     desktopInvoke<WorldStateSchema>("save_world_state_schema", { input }),

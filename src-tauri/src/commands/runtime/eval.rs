@@ -4,7 +4,7 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
-    models::{EvalRunSummaryDto, RunProjectEvalInput},
+    models::{EvalRunSummaryDto, RunWorldbookEvalInput},
 };
 
 #[tauri::command]
@@ -59,7 +59,7 @@ pub fn list_eval_runs(
 #[tauri::command]
 pub fn run_project_eval(
     state: State<'_, AppState>,
-    input: RunProjectEvalInput,
+    input: RunWorldbookEvalInput,
 ) -> Result<EvalRunSummaryDto, String> {
     let paths = state.current_paths()?;
     let mut connection = Connection::open(&paths.database_path)
@@ -69,8 +69,8 @@ pub fn run_project_eval(
         Some(id) => id,
         None => connection
             .query_row(
-                r#"SELECT activeBranchId FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-                [input.project_id],
+                r#"SELECT activeBranchId FROM Worldbook WHERE id = ?1 LIMIT 1"#,
+                [input.worldbook_id],
                 |row| row.get::<_, Option<i64>>(0),
             )
             .optional()
@@ -81,16 +81,16 @@ pub fn run_project_eval(
 
     let project = connection
         .query_row(
-            r#"SELECT name, slug FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-            [input.project_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            r#"SELECT name FROM Worldbook WHERE id = ?1 LIMIT 1"#,
+            [input.worldbook_id],
+            |row| row.get::<_, String>(0),
         )
         .optional()
-        .map_err(|error| format!("读取项目失败：{error}"))?
-        .ok_or_else(|| "项目不存在".to_string())?;
+        .map_err(|error| format!("读取世界失败：{error}"))?
+        .ok_or_else(|| "世界不存在".to_string())?;
 
-    let target_key = format!("project:{}:branch:{branch_id}", project.1);
-    let suite_name = format!("桌面回归 / {} / 分支 {}", project.0, branch_id);
+    let target_key = format!("worldbook:{}:branch:{branch_id}", input.worldbook_id);
+    let suite_name = format!("桌面回归 / {} / 分支 {}", project, branch_id);
 
     let transaction = connection
         .transaction()
@@ -115,7 +115,7 @@ pub fn run_project_eval(
     for (case_id, case_name) in &cases {
         let (passed, raw_output) = evaluate_case(
             &transaction,
-            input.project_id,
+            input.worldbook_id,
             branch_id,
             case_name.as_str(),
         )?;
@@ -141,12 +141,12 @@ pub fn run_project_eval(
       .execute(
         r#"
         INSERT INTO LlmCallLog (
-          projectId, skillKey, skillVersion, modelName, providerName, skill, response, latencyMs, branchId, createdAt
+          worldbookId, skillKey, skillVersion, modelName, providerName, skill, response, latencyMs, branchId, createdAt
         )
         VALUES (?1, 'eval.desktop_fallback', 1, 'deterministic-fallback', 'generic-simulator-desktop', ?2, ?3, 0, ?4, CURRENT_TIMESTAMP)
         "#,
         params![
-          input.project_id,
+          input.worldbook_id,
           case_name.as_str(),
           raw_output.as_str(),
           branch_id,
@@ -270,7 +270,7 @@ fn load_suite_cases(connection: &Connection, suite_id: i64) -> Result<Vec<(i64, 
 
 fn evaluate_case(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     case_name: &str,
 ) -> Result<(bool, String), String> {
@@ -278,8 +278,8 @@ fn evaluate_case(
         "worldbook_exists" => {
             let count = connection
                 .query_row(
-                    r#"SELECT COUNT(*) FROM Worldbook WHERE projectId = ?1"#,
-                    [project_id],
+                    r#"SELECT COUNT(*) FROM Worldbook WHERE worldbookId = ?1"#,
+                    [worldbook_id],
                     |row| row.get::<_, i64>(0),
                 )
                 .map_err(|error| format!("检查世界观失败：{error}"))?;
@@ -288,8 +288,8 @@ fn evaluate_case(
         "playable_actor_exists" => {
             let count = connection
                 .query_row(
-                    r#"SELECT COUNT(*) FROM Actor WHERE projectId = ?1 AND isPlayable = 1"#,
-                    [project_id],
+                    r#"SELECT COUNT(*) FROM Actor WHERE worldbookId = ?1 AND isPlayable = 1"#,
+                    [worldbook_id],
                     |row| row.get::<_, i64>(0),
                 )
                 .map_err(|error| format!("检查主控角色失败：{error}"))?;
@@ -298,8 +298,8 @@ fn evaluate_case(
         "narrative_exists" => {
             let count = connection
                 .query_row(
-                    r#"SELECT COUNT(*) FROM NarrativeNode WHERE projectId = ?1 AND branchId = ?2"#,
-                    params![project_id, branch_id],
+                    r#"SELECT COUNT(*) FROM NarrativeNode WHERE worldbookId = ?1 AND branchId = ?2"#,
+                    params![worldbook_id, branch_id],
                     |row| row.get::<_, i64>(0),
                 )
                 .map_err(|error| format!("检查叙事节点失败：{error}"))?;
@@ -311,11 +311,11 @@ fn evaluate_case(
                     r#"
           SELECT currentTask
           FROM SimulationState
-          WHERE projectId = ?1 AND branchId = ?2
+          WHERE worldbookId = ?1 AND branchId = ?2
           ORDER BY createdAt DESC, id DESC
           LIMIT 1
           "#,
-                    params![project_id, branch_id],
+                    params![worldbook_id, branch_id],
                     |row| row.get::<_, Option<String>>(0),
                 )
                 .optional()

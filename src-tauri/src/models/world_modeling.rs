@@ -5,8 +5,6 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub struct WorldbookVersionSummaryDto {
     pub id: i64,
-    pub project_id: i64,
-    pub project_name: String,
     pub worldbook_id: i64,
     pub worldbook_name: String,
     pub version_number: i64,
@@ -21,7 +19,6 @@ pub struct WorldbookVersionSummaryDto {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorldbookInput {
-    pub project_id: i64,
     pub mode: String,
     pub template_json: Option<String>,
     pub world_name: Option<String>,
@@ -45,7 +42,6 @@ pub struct CreateWorldbookInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamWorldbookGenerationInput {
-    pub project_id: i64,
     pub brief: String,
     pub request_id: String,
     pub progress_event_name: String,
@@ -61,7 +57,6 @@ pub struct WorldbuildingDialogueMessageDto {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateWorldbuildingDialogueTurnInput {
-    pub project_id: i64,
     pub history: Vec<WorldbuildingDialogueMessageDto>,
     pub user_message: String,
     pub current_draft_json: Option<String>,
@@ -70,7 +65,6 @@ pub struct GenerateWorldbuildingDialogueTurnInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamWorldbuildingDialogueTurnInput {
-    pub project_id: i64,
     pub history: Vec<WorldbuildingDialogueMessageDto>,
     pub user_message: String,
     pub current_draft_json: Option<String>,

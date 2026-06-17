@@ -23,7 +23,7 @@ pub struct SystemStateDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardOverviewDto {
-    pub project_count: i64,
+    pub worldbook_count: i64,
     pub model_count: i64,
     pub skill_count: i64,
     pub published_skill_version_count: i64,
@@ -38,7 +38,7 @@ pub struct DashboardOverviewDto {
 pub struct RuntimeLogSummaryDto {
     pub id: i64,
     pub created_at: Option<String>,
-    pub project_id: Option<i64>,
+    pub worldbook_id: Option<i64>,
     pub model_name: String,
     pub provider_name: Option<String>,
     pub skill_key: Option<String>,
@@ -57,7 +57,7 @@ pub struct AsyncTaskSummaryDto {
     pub id: i64,
     pub task_type: String,
     pub status: String,
-    pub project_id: Option<i64>,
+    pub worldbook_id: Option<i64>,
     pub branch_id: Option<i64>,
     pub actor_id: Option<i64>,
     pub worldbook_version_id: Option<i64>,

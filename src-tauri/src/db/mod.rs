@@ -53,24 +53,13 @@ CREATE TABLE IF NOT EXISTS SkillVersion (
   UNIQUE(templateId, version)
 );
 
-CREATE TABLE IF NOT EXISTS SimulationProject (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  slug TEXT NOT NULL UNIQUE,
-  genre TEXT NOT NULL,
-  description TEXT,
-  status TEXT NOT NULL DEFAULT 'DRAFT',
-  defaultMode TEXT NOT NULL DEFAULT 'MIXED',
-  ownerId INTEGER,
-  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE IF NOT EXISTS Worldbook (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
   publishedVersionId INTEGER,
   name TEXT NOT NULL,
+  genre TEXT,
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  activeBranchId INTEGER,
   sourceType TEXT NOT NULL,
   sourceTemplateId TEXT,
   summary TEXT,
@@ -144,8 +133,7 @@ CREATE TABLE IF NOT EXISTS WorldSkillModuleVersion (
 
 CREATE TABLE IF NOT EXISTS Actor (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
-  worldbookId INTEGER,
+  worldbookId INTEGER NOT NULL,
   name TEXT NOT NULL,
   role TEXT,
   biography TEXT,
@@ -159,8 +147,7 @@ CREATE TABLE IF NOT EXISTS Actor (
 
 CREATE TABLE IF NOT EXISTS SimulationState (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
-  worldbookId INTEGER,
+  worldbookId INTEGER NOT NULL,
   worldbookVersionId INTEGER,
   currentScene TEXT,
   currentTask TEXT,
@@ -173,7 +160,7 @@ CREATE TABLE IF NOT EXISTS SimulationState (
 
 CREATE TABLE IF NOT EXISTS NarrativeNode (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
+  worldbookId INTEGER NOT NULL,
   worldbookVersionId INTEGER,
   parentId INTEGER,
   actorId INTEGER,
@@ -201,7 +188,7 @@ CREATE TABLE IF NOT EXISTS NarrativeSegment (
 
 CREATE TABLE IF NOT EXISTS MemoryEntry (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
+  worldbookId INTEGER NOT NULL,
   nodeId INTEGER,
   actorId INTEGER,
   type TEXT NOT NULL,
@@ -212,12 +199,12 @@ CREATE TABLE IF NOT EXISTS MemoryEntry (
   isPermanent BOOLEAN NOT NULL DEFAULT 0,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(projectId, type, memoryKey)
+  UNIQUE(worldbookId, type, memoryKey)
 );
 
 CREATE TABLE IF NOT EXISTS LlmCallLog (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER,
+  worldbookId INTEGER,
   worldbookVersionId INTEGER,
   worldSkillPackId INTEGER,
   worldSkillModuleKey TEXT,
@@ -241,19 +228,19 @@ CREATE TABLE IF NOT EXISTS LlmCallLog (
 
 CREATE TABLE IF NOT EXISTS NarrativeBranch (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
+  worldbookId INTEGER NOT NULL,
   key TEXT NOT NULL,
   name TEXT NOT NULL,
   sourceSnapshotId INTEGER,
   headNodeId INTEGER,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(projectId, key)
+  UNIQUE(worldbookId, key)
 );
 
 CREATE TABLE IF NOT EXISTS SimulationEntity (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
+  worldbookId INTEGER NOT NULL,
   branchId INTEGER NOT NULL,
   entityType TEXT NOT NULL,
   entityKey TEXT NOT NULL,
@@ -264,13 +251,13 @@ CREATE TABLE IF NOT EXISTS SimulationEntity (
   sourceNodeId INTEGER,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(projectId, branchId, entityType, entityKey)
+  UNIQUE(worldbookId, branchId, entityType, entityKey)
 );
 
 CREATE TABLE IF NOT EXISTS SimulationEntityState (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   entityId INTEGER NOT NULL,
-  projectId INTEGER NOT NULL,
+  worldbookId INTEGER NOT NULL,
   branchId INTEGER NOT NULL,
   nodeId INTEGER,
   stateKind TEXT NOT NULL,
@@ -282,7 +269,7 @@ CREATE TABLE IF NOT EXISTS SimulationEntityState (
 
 CREATE TABLE IF NOT EXISTS SimulationRelation (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
+  worldbookId INTEGER NOT NULL,
   branchId INTEGER NOT NULL,
   fromEntityId INTEGER NOT NULL,
   toEntityId INTEGER NOT NULL,
@@ -292,12 +279,12 @@ CREATE TABLE IF NOT EXISTS SimulationRelation (
   sourceNodeId INTEGER,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(projectId, branchId, fromEntityId, toEntityId, relationType)
+  UNIQUE(worldbookId, branchId, fromEntityId, toEntityId, relationType)
 );
 
 CREATE TABLE IF NOT EXISTS ProjectSnapshot (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  projectId INTEGER NOT NULL,
+  worldbookId INTEGER NOT NULL,
   branchId INTEGER NOT NULL,
   sourceNodeId INTEGER,
   sourceStateId INTEGER,
@@ -351,7 +338,7 @@ CREATE TABLE IF NOT EXISTS AsyncTask (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   taskType TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'PENDING',
-  projectId INTEGER,
+  worldbookId INTEGER,
   branchId INTEGER,
   actorId INTEGER,
   worldbookVersionId INTEGER,
@@ -378,16 +365,16 @@ CREATE TABLE IF NOT EXISTS WorldStateSchema (
 CREATE INDEX IF NOT EXISTS idx_skill_version_published ON SkillVersion(templateId, isPublished);
 CREATE INDEX IF NOT EXISTS idx_world_skill_pack_status ON WorldSkillPack(worldbookVersionId, status);
 CREATE INDEX IF NOT EXISTS idx_world_skill_module_status ON WorldSkillModule(packId, status);
-CREATE INDEX IF NOT EXISTS idx_memory_project_type ON MemoryEntry(projectId, type, importance);
-CREATE INDEX IF NOT EXISTS idx_runtime_project_time ON LlmCallLog(projectId, createdAt);
+CREATE INDEX IF NOT EXISTS idx_memory_project_type ON MemoryEntry(worldbookId, type, importance);
+CREATE INDEX IF NOT EXISTS idx_runtime_project_time ON LlmCallLog(worldbookId, createdAt);
 CREATE INDEX IF NOT EXISTS idx_runtime_skill_version ON LlmCallLog(skillKey, skillVersion);
-CREATE INDEX IF NOT EXISTS idx_branch_project_key ON NarrativeBranch(projectId, key);
-CREATE INDEX IF NOT EXISTS idx_state_entity_project_branch ON SimulationEntity(projectId, branchId, entityType);
+CREATE INDEX IF NOT EXISTS idx_branch_project_key ON NarrativeBranch(worldbookId, key);
+CREATE INDEX IF NOT EXISTS idx_state_entity_project_branch ON SimulationEntity(worldbookId, branchId, entityType);
 CREATE INDEX IF NOT EXISTS idx_state_snapshot_entity ON SimulationEntityState(entityId, createdAt);
-CREATE INDEX IF NOT EXISTS idx_state_relation_project_branch ON SimulationRelation(projectId, branchId, relationType);
+CREATE INDEX IF NOT EXISTS idx_state_relation_project_branch ON SimulationRelation(worldbookId, branchId, relationType);
 CREATE INDEX IF NOT EXISTS idx_async_task_status ON AsyncTask(status, createdAt);
 CREATE INDEX IF NOT EXISTS idx_world_state_schema_version ON WorldStateSchema(worldbookVersionId);
-CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(projectId, isPermanent, branchId);
+CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(worldbookId, isPermanent, branchId);
 "#;
 
 pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
@@ -402,12 +389,6 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
         .execute_batch(CORE_SCHEMA_SQL)
         .map_err(|error| format!("初始化桌面数据库结构失败：{error}"))?;
 
-    ensure_column(
-        &connection,
-        "SimulationProject",
-        "activeBranchId",
-        "INTEGER",
-    )?;
     ensure_column(&connection, "NarrativeNode", "branchId", "INTEGER")?;
     ensure_column(&connection, "SimulationState", "branchId", "INTEGER")?;
     ensure_column(&connection, "MemoryEntry", "branchId", "INTEGER")?;
@@ -470,19 +451,19 @@ fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<b
 
 fn seed_main_branches(connection: &Connection) -> Result<(), String> {
     let mut statement = connection
-        .prepare(r#"SELECT id FROM SimulationProject ORDER BY id ASC"#)
-        .map_err(|error| format!("读取项目列表失败：{error}"))?;
-    let project_ids = statement
+        .prepare(r#"SELECT id FROM Worldbook ORDER BY id ASC"#)
+        .map_err(|error| format!("读取世界列表失败：{error}"))?;
+    let worldbook_ids = statement
         .query_map([], |row| row.get::<_, i64>(0))
         .map_err(|error| format!("查询项目 ID 失败：{error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("收集项目 ID 失败：{error}"))?;
 
-    for project_id in project_ids {
+    for worldbook_id in worldbook_ids {
         let branch_id = connection
             .query_row(
-                r#"SELECT id FROM NarrativeBranch WHERE projectId = ?1 AND key = 'main' LIMIT 1"#,
-                [project_id],
+                r#"SELECT id FROM NarrativeBranch WHERE worldbookId = ?1 AND key = 'main' LIMIT 1"#,
+                [worldbook_id],
                 |row| row.get::<_, i64>(0),
             )
             .optional()
@@ -493,9 +474,9 @@ fn seed_main_branches(connection: &Connection) -> Result<(), String> {
             None => {
                 connection
                     .execute(
-                        r#"INSERT INTO NarrativeBranch (projectId, key, name, createdAt, updatedAt)
+                        r#"INSERT INTO NarrativeBranch (worldbookId, key, name, createdAt, updatedAt)
                VALUES (?1, 'main', '主线分支', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"#,
-                        [project_id],
+                        [worldbook_id],
                     )
                     .map_err(|error| format!("创建主分支失败：{error}"))?;
 
@@ -505,46 +486,46 @@ fn seed_main_branches(connection: &Connection) -> Result<(), String> {
 
         connection
             .execute(
-                r#"UPDATE SimulationProject
+                r#"UPDATE Worldbook
            SET activeBranchId = COALESCE(activeBranchId, ?2)
            WHERE id = ?1"#,
-                params![project_id, resolved_branch_id],
+                params![worldbook_id, resolved_branch_id],
             )
             .map_err(|error| format!("回填项目活动分支失败：{error}"))?;
 
         update_branch_backfill(
             connection,
             "NarrativeNode",
-            "projectId",
-            project_id,
+            "worldbookId",
+            worldbook_id,
             resolved_branch_id,
         )?;
         update_branch_backfill(
             connection,
             "SimulationState",
-            "projectId",
-            project_id,
+            "worldbookId",
+            worldbook_id,
             resolved_branch_id,
         )?;
         update_branch_backfill(
             connection,
             "MemoryEntry",
-            "projectId",
-            project_id,
+            "worldbookId",
+            worldbook_id,
             resolved_branch_id,
         )?;
         update_branch_backfill(
             connection,
             "LlmCallLog",
-            "projectId",
-            project_id,
+            "worldbookId",
+            worldbook_id,
             resolved_branch_id,
         )?;
 
         let head_node_id = connection
       .query_row(
-        r#"SELECT id FROM NarrativeNode WHERE projectId = ?1 ORDER BY createdAt DESC, id DESC LIMIT 1"#,
-        [project_id],
+        r#"SELECT id FROM NarrativeNode WHERE worldbookId = ?1 ORDER BY createdAt DESC, id DESC LIMIT 1"#,
+        [worldbook_id],
         |row| row.get::<_, i64>(0),
       )
       .optional()
@@ -567,7 +548,7 @@ fn update_branch_backfill(
     connection: &Connection,
     table: &str,
     foreign_key: &str,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
 ) -> Result<(), String> {
     connection
@@ -577,7 +558,7 @@ fn update_branch_backfill(
            SET branchId = COALESCE(branchId, ?2)
            WHERE "{foreign_key}" = ?1"#
             ),
-            params![project_id, branch_id],
+            params![worldbook_id, branch_id],
         )
         .map_err(|error| format!("回填 {table}.branchId 失败：{error}"))?;
     Ok(())

@@ -20,9 +20,8 @@ import type {
   NarrativeChoice,
   NarrativeNodeSummary,
   NarrativeTurnResult,
-  RunProjectEvalInput,
+  RunWorldbookEvalInput,
   ModelSummary,
-  ProjectSummary,
   RuntimeLogSummary,
   SaveModelInput,
   SectionKey,
@@ -96,7 +95,7 @@ const navSections: Array<{
   icon: string;
   group: "main" | "config" | "system";
 }> = [
-  { key: "projects", label: "世界", icon: "🌍", group: "main" },
+  { key: "worldPlay", label: "世界", icon: "🌍", group: "main" },
   { key: "stateMachine", label: "状态", icon: "⚙️", group: "main" },
   { key: "branches", label: "分支", icon: "🌿", group: "main" },
   { key: "models", label: "模型", icon: "🤖", group: "config" },
@@ -149,7 +148,7 @@ type AppData = {
   systemState: SystemState | null;
   overview: DashboardOverview | null;
   settings: AppSettings | null;
-  projects: ProjectSummary[];
+  worldbooks: WorldbookVersionSummary[];
   worldbookVersions: WorldbookVersionSummary[];
   models: ModelSummary[];
   skills: SkillSummary[];
@@ -165,7 +164,7 @@ const emptyData: AppData = {
   systemState: null,
   overview: null,
   settings: null,
-  projects: [],
+  worldbooks: [],
   worldbookVersions: [],
   models: [],
   skills: [],
@@ -234,7 +233,7 @@ const emptyWorldSkillVersionDraft: CreateWorldSkillVersionInput = {
 };
 
 const emptyNarrativeDraft: GenerateNarrativeTurnInput = {
-  projectId: 0,
+  worldbookId: 0,
   branchId: null,
   mode: "CHOICE",
   selectedChoice: null,
@@ -242,7 +241,7 @@ const emptyNarrativeDraft: GenerateNarrativeTurnInput = {
 };
 
 const emptySnapshotDraft: CreateSnapshotInput = {
-  projectId: 0,
+  worldbookId: 0,
   branchId: null,
   title: "",
   description: null,
@@ -254,16 +253,16 @@ const emptyBranchFromSnapshotDraft: CreateBranchFromSnapshotInput = {
   name: "",
 };
 
-const emptyEvalDraft: RunProjectEvalInput = {
-  projectId: 0,
+const emptyEvalDraft: RunWorldbookEvalInput = {
+  worldbookId: 0,
   branchId: null,
 };
 
 // ─── Root App ───
 
 export function App() {
-  const [activeSection, setActiveSection] = useState<SectionKey>("projects");
-  const [activeWorldProjectId, setActiveWorldProjectId] = useState<number | null>(null);
+  const [activeSection, setActiveSection] = useState<SectionKey>("worldPlay");
+  const [activeWorldbookId, setActiveWorldbookId] = useState<number | null>(null);
   const [data, setData] = useState<AppData>(emptyData);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -274,7 +273,6 @@ export function App() {
   const [worldChatMessages, setWorldChatMessages] = useState<WorldbuildingDialogueMessage[]>([]);
   const [worldChatDraft, setWorldChatDraft] = useState<string | null>(null);
   const [worldChatReady, setWorldChatReady] = useState(false);
-  const [worldChatProjectId, setWorldChatProjectId] = useState(0);
 
   async function loadDashboard() {
     setIsLoading(true);
@@ -285,7 +283,6 @@ export function App() {
         systemState,
         overview,
         settings,
-        projects,
         worldbookVersions,
         models,
         skills,
@@ -299,7 +296,6 @@ export function App() {
         desktopApi.getSystemState(),
         desktopApi.getDashboardOverview(),
         desktopApi.getAppSettings(),
-        desktopApi.listProjects(),
         desktopApi.listWorldbookVersions(),
         desktopApi.listModels(),
         desktopApi.listSkillTemplates(),
@@ -316,7 +312,7 @@ export function App() {
           systemState,
           overview,
           settings,
-          projects,
+          worldbooks: worldbookVersions,
           worldbookVersions,
           models,
           skills,
@@ -430,13 +426,13 @@ export function App() {
                 <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
                 <div className="space-y-0.5">
                   {uniqueWorlds.map((wb) => {
-                    const isActive = activeSection === "worldPlay" && activeWorldProjectId === wb.projectId;
+                    const isActive = activeSection === "worldPlay" && activeWorldbookId === wb.worldbookId;
                     return (
                       <button
                         key={wb.worldbookId}
                         type="button"
                         onClick={() => {
-                          setActiveWorldProjectId(wb.projectId);
+                          setActiveWorldbookId(wb.worldbookId);
                           setActiveSection("worldPlay");
                         }}
                         className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
@@ -484,23 +480,23 @@ export function App() {
             </div>
           ) : null}
 
-          {activeSection === "worldPlay" && activeWorldProjectId ? (
+          {activeSection === "worldPlay" && activeWorldbookId ? (
             <ChatPanel
-              projects={data.projects}
+              worldbooks={data.worldbooks}
               worldbookVersions={data.worldbookVersions}
               branches={data.branches}
               isLoading={isLoading}
               reloadDashboard={loadDashboard}
               onNavigate={setActiveSection}
-              activeProjectId={activeWorldProjectId}
+              activeWorldbookId={activeWorldbookId}
             />
           ) : null}
-          {activeSection === "projects" ? (
+          {activeSection === "worldPlay" ? (
             <ProjectsPanel
-              projects={data.projects}
+              worldbooks={data.worldbooks}
               reloadDashboard={loadDashboard}
-              onEnterWorld={(projectId) => {
-                setActiveWorldProjectId(projectId);
+              onEnterWorld={(worldbookId) => {
+                setActiveWorldbookId(worldbookId);
                 setActiveSection("worldPlay");
               }}
               worldChatMessages={worldChatMessages}
@@ -509,18 +505,16 @@ export function App() {
               setWorldChatDraft={setWorldChatDraft}
               worldChatReady={worldChatReady}
               setWorldChatReady={setWorldChatReady}
-              worldChatProjectId={worldChatProjectId}
-              setWorldChatProjectId={setWorldChatProjectId}
             />
           ) : null}
           {activeSection === "stateMachine" ? (
-            <StateMachinePanel projects={data.projects} branches={data.branches} isLoading={isLoading} />
+            <StateMachinePanel worldbooks={data.worldbooks} branches={data.branches} isLoading={isLoading} />
           ) : null}
           {activeSection === "branches" ? (
             <BranchesPanel
               branches={data.branches}
               snapshots={data.snapshots}
-              projects={data.projects}
+              worldbooks={data.worldbooks}
               isLoading={isLoading}
               reloadDashboard={loadDashboard}
             />
@@ -561,7 +555,7 @@ export function App() {
           {activeSection === "evals" ? (
             <EvalPanel
               evalRuns={data.evalRuns}
-              projects={data.projects}
+              worldbooks={data.worldbooks}
               branches={data.branches}
               isLoading={isLoading}
               reloadDashboard={loadDashboard}
@@ -728,25 +722,25 @@ function SetupStat({ label, value }: { label: string; value: string }) {
 // ─── Chat / Narrative Panel ───
 
 function ChatPanel({
-  projects,
+  worldbooks,
   worldbookVersions,
   branches,
   isLoading,
   reloadDashboard,
   onNavigate,
-  activeProjectId,
+  activeWorldbookId,
 }: {
-  projects: ProjectSummary[];
+  worldbooks: WorldbookVersionSummary[];
   worldbookVersions: WorldbookVersionSummary[];
   branches: BranchSummary[];
   isLoading: boolean;
   reloadDashboard: () => Promise<void>;
   onNavigate: (section: SectionKey) => void;
-  activeProjectId: number;
+  activeWorldbookId: number;
 }) {
   const [narrativeDraft, setNarrativeDraft] = useState<GenerateNarrativeTurnInput>({
     ...emptyNarrativeDraft,
-    projectId: activeProjectId,
+    worldbookId: activeWorldbookId,
   });
   const [narrativeResult, setNarrativeResult] = useState<NarrativeTurnResult | null>(null);
   const [narrativeNodes, setNarrativeNodes] = useState<NarrativeNodeSummary[]>([]);
@@ -754,23 +748,23 @@ function ChatPanel({
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (activeProjectId && narrativeDraft.projectId !== activeProjectId) {
-      setNarrativeDraft((current) => ({ ...current, projectId: activeProjectId, branchId: null, selectedChoice: null, customInput: null }));
+    if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
+      setNarrativeDraft((current) => ({ ...current, worldbookId: activeWorldbookId, branchId: null, selectedChoice: null, customInput: null }));
       setNarrativeResult(null);
       setNarrativeNodes([]);
     }
-  }, [activeProjectId, narrativeDraft.projectId]);
+  }, [activeWorldbookId, narrativeDraft.worldbookId]);
 
   useEffect(() => {
     async function loadNodes() {
-      if (!narrativeDraft.projectId) {
+      if (!narrativeDraft.worldbookId) {
         setNarrativeNodes([]);
         return;
       }
 
       try {
         const nodes = await desktopApi.listNarrativeNodes(
-          narrativeDraft.projectId,
+          narrativeDraft.worldbookId,
           narrativeDraft.branchId,
           12,
         );
@@ -781,18 +775,14 @@ function ChatPanel({
     }
 
     void loadNodes();
-  }, [narrativeDraft.branchId, narrativeDraft.projectId]);
+  }, [narrativeDraft.branchId, narrativeDraft.worldbookId]);
 
-  const selectedProject = useMemo(
-    () => projects.find((project) => project.id === narrativeDraft.projectId) ?? null,
-    [narrativeDraft.projectId, projects],
-  );
   const selectedWorldbook = useMemo(
-    () => worldbookVersions.find((worldbook) => worldbook.projectId === narrativeDraft.projectId) ?? null,
-    [narrativeDraft.projectId, worldbookVersions],
+    () => worldbookVersions.find((worldbook) => worldbook.worldbookId === narrativeDraft.worldbookId) ?? null,
+    [narrativeDraft.worldbookId, worldbookVersions],
   );
   const timelineNodes = useMemo(() => [...narrativeNodes].reverse(), [narrativeNodes]);
-  const canEnterNarrative = projects.length > 0 && narrativeDraft.projectId !== 0 && selectedWorldbook !== null;
+  const canEnterNarrative = worldbooks.length > 0 && narrativeDraft.worldbookId !== 0 && selectedWorldbook !== null;
   const latestNode = narrativeNodes[0] ?? null;
   const quickChoices = useMemo(
     () => narrativeResult?.choiceSet ?? latestNode?.choiceSet ?? [],
@@ -818,7 +808,7 @@ function ChatPanel({
       }));
       setMessage(buildNarrativeResultMessage(result));
       await reloadDashboard();
-      const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.projectId, result.branchId, 12);
+      const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.worldbookId, result.branchId, 12);
       setNarrativeNodes(nodes);
     } catch (error) {
       setMessage(formatError("剧情推进失败", error));
@@ -840,13 +830,13 @@ function ChatPanel({
             <div className="text-4xl">🌟</div>
             <h3 className="mt-4 text-lg font-semibold text-slate-900">开始你的第一个故事</h3>
             <p className="mt-2 text-sm leading-6 text-slate-500">
-              {projects.length === 0
-                ? "你需要先创建一个项目，再通过对话方式生成世界观，然后就可以开始推进剧情了。"
-                : "当前项目还没有世界观。去「世界」页面用对话方式生成世界观后即可开始。"}
+              {worldbooks.length === 0
+                ? "你需要先通过对话方式创建一个世界，然后就可以开始推进剧情了。"
+                : "当前世界还没有世界观。去「世界」页面用对话方式生成世界观后即可开始。"}
             </p>
             <div className="mt-6">
-              <PrimaryButton onClick={() => onNavigate("projects")}>
-                {projects.length === 0 ? "创建项目并构建世界" : "去对话构建世界"}
+              <PrimaryButton onClick={() => onNavigate("worldPlay")}>
+                {worldbooks.length === 0 ? "创建世界" : "去对话构建世界"}
               </PrimaryButton>
             </div>
           </div>
@@ -864,7 +854,7 @@ function ChatPanel({
                   options={[
                     { value: "", label: "当前活动分支" },
                     ...branches
-                      .filter((branch) => branch.projectId === narrativeDraft.projectId)
+                      .filter((branch) => branch.worldbookId === narrativeDraft.worldbookId)
                       .map((branch) => ({
                         value: branch.id.toString(),
                         label: `${branch.key} / ${branch.name}`,
@@ -901,7 +891,6 @@ function ChatPanel({
             <Card className="bg-gradient-to-br from-slate-50 to-indigo-50/30">
               <CardLabel>世界信息</CardLabel>
               <div className="mt-3 space-y-2 text-sm">
-                <InfoRow label="项目" value={selectedProject?.name ?? "—"} />
                 <InfoRow
                   label="世界"
                   value={
@@ -1047,7 +1036,7 @@ function ChatPanel({
 // ─── Projects & Worldbook Panel ───
 
 function ProjectsPanel({
-  projects,
+  worldbooks,
   reloadDashboard,
   onEnterWorld,
   worldChatMessages,
@@ -1056,20 +1045,16 @@ function ProjectsPanel({
   setWorldChatDraft,
   worldChatReady,
   setWorldChatReady,
-  worldChatProjectId,
-  setWorldChatProjectId,
 }: {
-  projects: ProjectSummary[];
+  worldbooks: WorldbookVersionSummary[];
   reloadDashboard: () => Promise<void>;
-  onEnterWorld: (projectId: number) => void;
+  onEnterWorld: (worldbookId: number) => void;
   worldChatMessages: WorldbuildingDialogueMessage[];
   setWorldChatMessages: Dispatch<SetStateAction<WorldbuildingDialogueMessage[]>>;
   worldChatDraft: string | null;
   setWorldChatDraft: Dispatch<SetStateAction<string | null>>;
   worldChatReady: boolean;
   setWorldChatReady: Dispatch<SetStateAction<boolean>>;
-  worldChatProjectId: number;
-  setWorldChatProjectId: Dispatch<SetStateAction<number>>;
 }) {
   const [chatInput, setChatInput] = useState("");
   const [streamingText, setStreamingText] = useState("");
@@ -1080,27 +1065,8 @@ function ProjectsPanel({
   const rawStreamRef = useRef("");
 
   useEffect(() => {
-    if (projects.length > 0 && worldChatProjectId === 0) {
-      setWorldChatProjectId(projects[0]?.id ?? 0);
-    }
-  }, [projects, worldChatProjectId, setWorldChatProjectId]);
-
-  useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [worldChatMessages, streamingText]);
-
-  async function ensureProject(): Promise<number> {
-    if (worldChatProjectId !== 0) return worldChatProjectId;
-    const created = await desktopApi.createProject({
-      name: `世界-${Date.now()}`,
-      genre: "自由",
-      description: null,
-      defaultMode: "MIXED",
-    });
-    setWorldChatProjectId(created.id);
-    await reloadDashboard();
-    return created.id;
-  }
 
   async function handleSendChat() {
     const trimmed = chatInput.trim();
@@ -1121,8 +1087,6 @@ function ProjectsPanel({
     const eventName = `world-chat-progress-${requestId}`;
 
     try {
-      const projectId = await ensureProject();
-
       const unlisten = await listen<StreamProgress>(eventName, (event) => {
         const payload = event.payload;
         if (payload.stage === "chunk" && payload.chunk) {
@@ -1158,7 +1122,6 @@ function ProjectsPanel({
       });
 
       await desktopApi.streamWorldbuildingDialogueTurn({
-        projectId,
         history: worldChatMessages,
         userMessage: trimmed,
         currentDraftJson: worldChatDraft,
@@ -1197,9 +1160,7 @@ function ProjectsPanel({
     setIsSubmitting(true);
     setMessage(null);
     try {
-      const projectId = await ensureProject();
       const createdWorld = await desktopApi.createWorldbook({
-        projectId,
         mode: "TEMPLATE_JSON",
         templateJson: worldChatDraft,
         worldName: null,
@@ -1237,7 +1198,7 @@ function ProjectsPanel({
         },
       ]);
 
-      setTimeout(() => onEnterWorld(projectId), 1500);
+      setTimeout(() => onEnterWorld(createdWorld.worldbookId), 1500);
     } catch (error) {
       const msg = formatError("创建世界失败", error);
       setMessage(msg);
@@ -1334,28 +1295,28 @@ function ProjectsPanel({
 // ─── State Machine Panel ───
 
 function StateMachinePanel({
-  projects,
+  worldbooks,
   branches,
   isLoading,
 }: {
-  projects: ProjectSummary[];
+  worldbooks: WorldbookVersionSummary[];
   branches: BranchSummary[];
   isLoading: boolean;
 }) {
-  const [projectId, setProjectId] = useState<number>(projects[0]?.id ?? 0);
+  const [worldbookId, setWorldbookId] = useState<number>(worldbooks[0]?.id ?? 0);
   const [branchId, setBranchId] = useState<number | null>(null);
   const [graph, setGraph] = useState<SimulationStateGraph | null>(null);
   const [isFetching, setIsFetching] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (projects.length > 0 && projectId === 0) {
-      setProjectId(projects[0]?.id ?? 0);
+    if (worldbooks.length > 0 && worldbookId === 0) {
+      setWorldbookId(worldbooks[0]?.id ?? 0);
     }
-  }, [projectId, projects]);
+  }, [worldbookId, worldbooks]);
 
   async function handleLoadGraph() {
-    if (!projectId) {
+    if (!worldbookId) {
       setMessage("请先选择项目。");
       return;
     }
@@ -1363,7 +1324,7 @@ function StateMachinePanel({
     setIsFetching(true);
     setMessage(null);
     try {
-      const nextGraph = await desktopApi.getSimulationStateGraph(projectId, branchId);
+      const nextGraph = await desktopApi.getSimulationStateGraph(worldbookId, branchId);
       setGraph(nextGraph);
     } catch (error) {
       setMessage(formatError("加载状态机图谱失败", error));
@@ -1381,14 +1342,14 @@ function StateMachinePanel({
           <CardLabel>查询图谱</CardLabel>
           <div className="mt-3 space-y-3">
             <FormSelect
-              label="项目"
-              value={projectId ? projectId.toString() : ""}
-              options={projects.map((project) => ({
-                value: project.id.toString(),
-                label: `${project.name} / ${project.genre}`,
+              label="世界"
+              value={worldbookId ? worldbookId.toString() : ""}
+              options={worldbooks.map((wb) => ({
+                value: wb.id.toString(),
+                label: wb.worldbookName,
               }))}
               onChange={(value) => {
-                setProjectId(Number(value) || 0);
+                setWorldbookId(Number(value) || 0);
                 setBranchId(null);
               }}
             />
@@ -1398,7 +1359,7 @@ function StateMachinePanel({
               options={[
                 { value: "", label: "当前活动分支" },
                 ...branches
-                  .filter((branch) => branch.projectId === projectId)
+                  .filter((branch) => branch.worldbookId === worldbookId)
                   .map((branch) => ({
                     value: branch.id.toString(),
                     label: `${branch.key} / ${branch.name}`,
@@ -1406,7 +1367,7 @@ function StateMachinePanel({
               ]}
               onChange={(value) => setBranchId(value ? Number(value) : null)}
             />
-            <PrimaryButton disabled={isFetching || !projectId} onClick={() => void handleLoadGraph()}>
+            <PrimaryButton disabled={isFetching || !worldbookId} onClick={() => void handleLoadGraph()}>
               {isFetching ? "加载中..." : "读取图谱"}
             </PrimaryButton>
             {message ? <Notice text={message} /> : null}
@@ -2023,7 +1984,7 @@ function WorldSkillsPanel({
                 value={generateDraft.worldbookVersionId ? generateDraft.worldbookVersionId.toString() : ""}
                 options={worldbookVersions.map((wb) => ({
                   value: wb.id.toString(),
-                  label: `${wb.projectName} / ${wb.worldbookName} v${wb.versionNumber}`,
+                  label: `${wb.worldbookName} v${wb.versionNumber}`,
                 }))}
                 onChange={(value) => setGenerateDraft((c) => ({ ...c, worldbookVersionId: Number(value) || 0 }))}
               />
@@ -2198,7 +2159,7 @@ function RuntimePanel({
           rows={asyncTasks.map((task) => [
             task.taskType,
             task.status,
-            `${task.projectId ?? "—"}/${task.branchId ?? "—"}`,
+            `${task.worldbookId ?? "—"}/${task.branchId ?? "—"}`,
             task.retryCount.toString(),
             task.lastError ?? "—",
           ])}
@@ -2212,26 +2173,26 @@ function RuntimePanel({
 
 function EvalPanel({
   evalRuns,
-  projects,
+  worldbooks,
   branches,
   isLoading,
   reloadDashboard,
 }: {
   evalRuns: EvalRunSummary[];
-  projects: ProjectSummary[];
+  worldbooks: WorldbookVersionSummary[];
   branches: BranchSummary[];
   isLoading: boolean;
   reloadDashboard: () => Promise<void>;
 }) {
-  const [draft, setDraft] = useState<RunProjectEvalInput>(emptyEvalDraft);
+  const [draft, setDraft] = useState<RunWorldbookEvalInput>(emptyEvalDraft);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (projects.length > 0 && draft.projectId === 0) {
-      setDraft((current) => ({ ...current, projectId: projects[0]?.id ?? 0 }));
+    if (worldbooks.length > 0 && draft.worldbookId === 0) {
+      setDraft((current) => ({ ...current, worldbookId: worldbooks[0]?.id ?? 0 }));
     }
-  }, [draft.projectId, projects]);
+  }, [draft.worldbookId, worldbooks]);
 
   async function handleRunEval() {
     setIsSubmitting(true);
@@ -2257,16 +2218,16 @@ function EvalPanel({
           <div className="mt-3 grid gap-3 md:grid-cols-2">
             <FormSelect
               label="项目"
-              value={draft.projectId ? draft.projectId.toString() : ""}
-              options={projects.map((p) => ({ value: p.id.toString(), label: `${p.name} / ${p.genre}` }))}
-              onChange={(value) => setDraft((c) => ({ ...c, projectId: Number(value) || 0, branchId: null }))}
+              value={draft.worldbookId ? draft.worldbookId.toString() : ""}
+              options={worldbooks.map((wb) => ({ value: wb.id.toString(), label: wb.worldbookName }))}
+              onChange={(value) => setDraft((c) => ({ ...c, worldbookId: Number(value) || 0, branchId: null }))}
             />
             <FormSelect
               label="分支"
               value={draft.branchId?.toString() ?? ""}
               options={[
                 { value: "", label: "当前活动分支" },
-                ...branches.filter((b) => b.projectId === draft.projectId).map((b) => ({
+                ...branches.filter((b) => b.worldbookId === draft.worldbookId).map((b) => ({
                   value: b.id.toString(),
                   label: `${b.key} / ${b.name}`,
                 })),
@@ -2275,7 +2236,7 @@ function EvalPanel({
             />
           </div>
           <div className="mt-4">
-            <PrimaryButton disabled={isSubmitting || draft.projectId === 0} onClick={() => void handleRunEval()}>
+            <PrimaryButton disabled={isSubmitting || draft.worldbookId === 0} onClick={() => void handleRunEval()}>
               {isSubmitting ? "执行中..." : "执行回归"}
             </PrimaryButton>
           </div>
@@ -2306,13 +2267,13 @@ function EvalPanel({
 function BranchesPanel({
   branches,
   snapshots,
-  projects,
+  worldbooks,
   isLoading,
   reloadDashboard,
 }: {
   branches: BranchSummary[];
   snapshots: SnapshotSummary[];
-  projects: ProjectSummary[];
+  worldbooks: WorldbookVersionSummary[];
   isLoading: boolean;
   reloadDashboard: () => Promise<void>;
 }) {
@@ -2322,10 +2283,10 @@ function BranchesPanel({
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (projects.length > 0 && snapshotDraft.projectId === 0) {
-      setSnapshotDraft((current) => ({ ...current, projectId: projects[0]?.id ?? 0 }));
+    if (worldbooks.length > 0 && snapshotDraft.worldbookId === 0) {
+      setSnapshotDraft((current) => ({ ...current, worldbookId: worldbooks[0]?.id ?? 0 }));
     }
-  }, [projects, snapshotDraft.projectId]);
+  }, [worldbooks, snapshotDraft.worldbookId]);
 
   useEffect(() => {
     if (snapshots.length > 0 && branchDraft.snapshotId === 0) {
@@ -2363,10 +2324,10 @@ function BranchesPanel({
     }
   }
 
-  async function handleSwitchBranch(projectId: number, branchId: number) {
+  async function handleSwitchBranch(worldbookId: number, branchId: number) {
     setIsSubmitting(true);
     try {
-      await desktopApi.switchActiveBranch(projectId, branchId);
+      await desktopApi.switchActiveBranch(worldbookId, branchId);
       setMessage("已切换活动分支。");
       await reloadDashboard();
     } catch (error) {
@@ -2387,16 +2348,16 @@ function BranchesPanel({
           <div className="mt-3 space-y-3">
             <FormSelect
               label="项目"
-              value={snapshotDraft.projectId ? snapshotDraft.projectId.toString() : ""}
-              options={projects.map((p) => ({ value: p.id.toString(), label: p.name }))}
-              onChange={(value) => setSnapshotDraft((c) => ({ ...c, projectId: Number(value) || 0, branchId: null }))}
+              value={snapshotDraft.worldbookId ? snapshotDraft.worldbookId.toString() : ""}
+              options={worldbooks.map((wb) => ({ value: wb.id.toString(), label: wb.worldbookName }))}
+              onChange={(value) => setSnapshotDraft((c) => ({ ...c, worldbookId: Number(value) || 0, branchId: null }))}
             />
             <FormSelect
               label="分支"
               value={snapshotDraft.branchId?.toString() ?? ""}
               options={[
                 { value: "", label: "当前活动分支" },
-                ...branches.filter((b) => b.projectId === snapshotDraft.projectId).map((b) => ({
+                ...branches.filter((b) => b.worldbookId === snapshotDraft.worldbookId).map((b) => ({
                   value: b.id.toString(),
                   label: `${b.key} / ${b.name}`,
                 })),
@@ -2405,7 +2366,7 @@ function BranchesPanel({
             />
             <FormInput label="标题" value={snapshotDraft.title} onChange={(value) => setSnapshotDraft((c) => ({ ...c, title: value }))} />
             <FormTextArea label="描述" rows={2} value={snapshotDraft.description ?? ""} onChange={(value) => setSnapshotDraft((c) => ({ ...c, description: emptyToNull(value) }))} />
-            <PrimaryButton disabled={isSubmitting || snapshotDraft.projectId === 0} onClick={() => void handleCreateSnapshot()}>
+            <PrimaryButton disabled={isSubmitting || snapshotDraft.worldbookId === 0} onClick={() => void handleCreateSnapshot()}>
               创建快照
             </PrimaryButton>
           </div>
@@ -2437,7 +2398,7 @@ function BranchesPanel({
               {snapshots.map((s) => (
                 <div key={s.id} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
                   <div className="text-sm font-medium">{s.title}</div>
-                  <div className="text-xs text-slate-400">项目 {s.projectId} / 分支 {s.branchId}</div>
+                  <div className="text-xs text-slate-400">世界 {s.worldbookId} / 分支 {s.branchId}</div>
                 </div>
               ))}
             </div>
@@ -2459,10 +2420,10 @@ function BranchesPanel({
                   <div>
                     <div className="font-medium text-slate-900">{branch.key} / {branch.name}</div>
                     <div className="mt-1 text-xs text-slate-500">
-                      项目 {branch.projectId} / 源快照 {branch.sourceSnapshotId ?? "—"} / 头节点 {branch.headNodeId ?? "—"}
+                      世界 {branch.worldbookId} / 源快照 {branch.sourceSnapshotId ?? "—"} / 头节点 {branch.headNodeId ?? "—"}
                     </div>
                   </div>
-                  <SecondaryButton disabled={isSubmitting} onClick={() => void handleSwitchBranch(branch.projectId, branch.id)}>
+                  <SecondaryButton disabled={isSubmitting} onClick={() => void handleSwitchBranch(branch.worldbookId, branch.id)}>
                     切换
                   </SecondaryButton>
                 </div>
@@ -2495,7 +2456,7 @@ function SettingsPanel({
   isLoading: boolean;
 }) {
   const cards = [
-    { label: "项目", value: overview?.projectCount ?? 0 },
+    { label: "世界", value: overview?.worldbookCount ?? 0 },
     { label: "模型", value: overview?.modelCount ?? 0 },
     { label: "平台技能", value: overview?.skillCount ?? 0 },
     { label: "已发布技能", value: overview?.publishedSkillVersionCount ?? 0 },
