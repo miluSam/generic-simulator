@@ -986,6 +986,7 @@ fn prepare_template_worldbook(
         .map_err(|error| format!("模板 JSON 解析失败：{error}"))?;
 
     let world_name = optional_string_at(&parsed, &["world", "name"])
+        .or_else(|| optional_string_at(&parsed, &["worldName"]))
         .unwrap_or_else(|| "未命名世界".to_string());
     let world_summary = optional_string_at(&parsed, &["world", "summary"])
         .unwrap_or_else(|| "由对话共创生成的世界。".to_string());
@@ -1194,7 +1195,7 @@ fn build_worldbook_draft_template(world_name: &str, genre: &str, brief: &str) ->
         "language": "zh-CN"
       },
       "world": {
-        "name": format!("{world_name}世界"),
+        "name": world_name,
         "summary": headline,
         "tone": "紧张、悬念、充满张力",
         "background": format!("{genre}题材下的叙事世界。{brief}"),
