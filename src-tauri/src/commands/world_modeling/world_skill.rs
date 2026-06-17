@@ -161,12 +161,12 @@ pub fn generate_world_skill_module(
     }
 
     let generated_meta = load_meta_skill_binding(&connection, &module_key)?;
-    let fallback_model = if generated_meta.model.is_none() {
-        resolve_fallback_model(&connection)?
+    let alternative_model = if generated_meta.model.is_none() {
+        resolve_alternative_model(&connection)?
     } else {
         None
     };
-    let draft = build_world_skill_draft(&paths.encryption_key_path, &generated_meta, &module_key, &context, fallback_model.as_ref())?;
+    let draft = build_world_skill_draft(&paths.encryption_key_path, &generated_meta, &module_key, &context, alternative_model.as_ref())?;
     let version_json = json!({
       "systemPrompt": draft.system_prompt,
       "userPrompt": draft.user_prompt,
@@ -596,9 +596,9 @@ fn build_world_skill_draft(
     meta_binding: &MetaSkillBinding,
     module_key: &str,
     context: &WorldContext,
-    fallback_model: Option<&ResolvedModelConfig>,
+    alternative_model: Option<&ResolvedModelConfig>,
 ) -> Result<GeneratedDraft, String> {
-    let model = meta_binding.model.as_ref().or(fallback_model).ok_or_else(|| {
+    let model = meta_binding.model.as_ref().or(alternative_model).ok_or_else(|| {
         format!(
             "世界技能模块 {} 对应的元技能（{}）未绑定模型，且无可用的回退模型。请先在「技能」页面为该元技能选择一个模型，或确保至少有一个活跃的模型配置。",
             module_key,
@@ -850,7 +850,7 @@ struct MetaSkillBinding {
     model: Option<ResolvedModelConfig>,
 }
 
-fn resolve_fallback_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
+fn resolve_alternative_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
     // 1. 优先使用 world_generation_dialogue 技能绑定的模型
     let model = connection
         .query_row(

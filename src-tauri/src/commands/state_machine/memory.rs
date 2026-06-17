@@ -419,12 +419,6 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>();
     let key_facts = normalized.iter().take(4).cloned().collect::<Vec<_>>();
-    let fallback_summary = key_facts.join("；").chars().take(600).collect::<String>();
-    let final_fallback_summary = if fallback_summary.trim().is_empty() {
-        "近期剧情已压缩为一条桌面摘要记忆。".to_string()
-    } else {
-        fallback_summary
-    };
 
     let worldbook_name =
         load_worldbook_name(&connection, worldbook_id)?.unwrap_or_else(|| "通用模拟器世界".to_string());
@@ -461,14 +455,12 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
             .ok()
             .flatten()
         });
+        let prepared = prepared.ok_or_else(|| {
+            "无可用记忆压缩技能：未发布世界技能且无可用对话模型".to_string()
+        })?;
         execute_prepared_world_runtime_skill(
             paths,
             prepared,
-            json!({
-              "summary": final_fallback_summary,
-              "keyFacts": key_facts,
-            }),
-            "memory.compression.desktop_fallback",
         )
         .await?
     };
@@ -479,7 +471,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .unwrap_or(final_fallback_summary.as_str())
+        .unwrap_or("近期剧情已压缩")
         .to_string();
     let parsed_key_facts = runtime_result
         .data
@@ -857,8 +849,7 @@ fn current_millis() -> u128 {
 }
 
 /// 当没有已发布的 MEMORY_COMPRESSOR 世界技能模块时，
-/// 使用默认对话模型 + 内置 prompt 构建临时 PreparedWorldRuntimeSkill，
-/// 保证记忆压缩走 LLM 调用而非本地确定性 fallback。
+/// 使用默认对话模型 + 内置 prompt 构建临时 PreparedWorldRuntimeSkill。
 fn build_default_compression_skill(
     connection: &Connection,
     worldbook_name: &str,

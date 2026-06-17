@@ -43,7 +43,7 @@ describe("extractMemoryText", () => {
     expect(extractMemoryText(entry)).toBe("主角进入了城堡");
   });
 
-  it("SUMMARY_MEMORY 无 summary 字段时 fallback", () => {
+  it("SUMMARY_MEMORY 无 summary 字段时使用 JSON 序列化", () => {
     const entry = makeMemory({
       id: 2,
       projectId: 1,

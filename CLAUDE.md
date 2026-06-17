@@ -42,7 +42,7 @@ pnpm test
 
 - 平台技能：定义“如何生成、如何运行、如何评估”
 - 世界技能：挂到具体世界版本上的运行模块
-- 所有 AI 调用都要求日志、回退与可审计
+- 所有 AI 调用都要求日志与可审计
 
 ### 2. 交互状态图谱
 
@@ -98,7 +98,6 @@ LLM 不直接拥有世界真相。世界真相应该体现在状态图谱与快�
 
 - `core/state-machine/`
 - `core/world-modeling/`
-- `core/narrative/fallback/`
 - `core/skill/foundation/`
 - `src-tauri/src/models/`
 - `src-tauri/src/app_state.rs`

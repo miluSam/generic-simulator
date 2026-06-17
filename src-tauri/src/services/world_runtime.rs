@@ -46,7 +46,6 @@ pub struct RuntimeExecutionResult {
     pub world_skill_module_version_id: Option<i64>,
     pub generated_from_meta_skill_key: Option<String>,
     pub generated_from_meta_skill_version: Option<i64>,
-    pub used_fallback: bool,
 }
 
 impl PreparedWorldRuntimeSkill {
@@ -257,60 +256,12 @@ pub fn load_default_chat_model(connection: &Connection) -> Result<Option<Resolve
 
 pub async fn execute_prepared_world_runtime_skill(
     paths: &AppPaths,
-    prepared: Option<PreparedWorldRuntimeSkill>,
-    fallback_data: Value,
-    fallback_skill_key: &str,
+    prepared: PreparedWorldRuntimeSkill,
 ) -> Result<RuntimeExecutionResult, String> {
     let started_at = Instant::now();
-    let fallback_raw =
-        serde_json::to_string_pretty(&fallback_data).unwrap_or_else(|_| "{}".to_string());
-
-    let Some(prepared) = prepared else {
-        return Ok(RuntimeExecutionResult {
-            data: fallback_data,
-            raw_content: fallback_raw,
-            rendered_system_prompt: String::new(),
-            rendered_user_prompt: String::new(),
-            skill_key: fallback_skill_key.to_string(),
-            skill_version: 1,
-            model_name: "deterministic-fallback".to_string(),
-            provider_name: Some("generic-simulator-desktop".to_string()),
-            input_tokens: None,
-            output_tokens: None,
-            latency_ms: started_at.elapsed().as_millis() as i64,
-            error_type: None,
-            error_message: None,
-            world_skill_pack_id: None,
-            world_skill_module_key: None,
-            world_skill_module_version_id: None,
-            generated_from_meta_skill_key: None,
-            generated_from_meta_skill_version: None,
-            used_fallback: true,
-        });
-    };
 
     let Some(model) = prepared.selected_model.clone() else {
-        return Ok(RuntimeExecutionResult {
-            data: fallback_data,
-            raw_content: fallback_raw,
-            rendered_system_prompt: prepared.rendered_system_prompt,
-            rendered_user_prompt: prepared.rendered_user_prompt,
-            skill_key: prepared.skill_key,
-            skill_version: prepared.skill_version,
-            model_name: "deterministic-fallback".to_string(),
-            provider_name: Some("generic-simulator-desktop".to_string()),
-            input_tokens: None,
-            output_tokens: None,
-            latency_ms: started_at.elapsed().as_millis() as i64,
-            error_type: Some("MODEL_UNAVAILABLE".to_string()),
-            error_message: Some("世界运行技能未绑定可用模型，已回退到本地 fallback".to_string()),
-            world_skill_pack_id: Some(prepared.world_skill_pack_id),
-            world_skill_module_key: Some(prepared.world_skill_module_key),
-            world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
-            generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
-            generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
-            used_fallback: true,
-        });
+        return Err("世界运行技能未绑定可用模型".to_string());
     };
 
     let mut messages = prepared.build_messages();
@@ -320,7 +271,6 @@ pub async fn execute_prepared_world_runtime_skill(
     if protocol == PrefixCacheProtocol::Anthropic {
         apply_anthropic_cache_control(&mut messages);
     }
-    // OpenAI/DeepSeek 的前缀缓存是自动的，只需确保 system prompt 稳定在前
 
     match call_openai_compatible_model(&model, messages, prepared.params.clone(), &paths.encryption_key_path)
         .await
@@ -345,50 +295,9 @@ pub async fn execute_prepared_world_runtime_skill(
                 world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
                 generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
                 generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
-                used_fallback: false,
             }),
-            Err(error) => Ok(RuntimeExecutionResult {
-                data: fallback_data,
-                raw_content: result.content,
-                rendered_system_prompt: prepared.rendered_system_prompt,
-                rendered_user_prompt: prepared.rendered_user_prompt,
-                skill_key: prepared.skill_key,
-                skill_version: prepared.skill_version,
-                model_name: model.name,
-                provider_name: model.provider,
-                input_tokens: result.prompt_tokens,
-                output_tokens: result.completion_tokens,
-                latency_ms: started_at.elapsed().as_millis() as i64,
-                error_type: Some("INVALID_JSON".to_string()),
-                error_message: Some(error),
-                world_skill_pack_id: Some(prepared.world_skill_pack_id),
-                world_skill_module_key: Some(prepared.world_skill_module_key),
-                world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
-                generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
-                generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
-                used_fallback: true,
-            }),
+            Err(error) => Err(format!("世界技能返回无效 JSON：{error}")),
         },
-        Err(error) => Ok(RuntimeExecutionResult {
-            data: fallback_data,
-            raw_content: fallback_raw,
-            rendered_system_prompt: prepared.rendered_system_prompt,
-            rendered_user_prompt: prepared.rendered_user_prompt,
-            skill_key: prepared.skill_key,
-            skill_version: prepared.skill_version,
-            model_name: model.name,
-            provider_name: model.provider,
-            input_tokens: None,
-            output_tokens: None,
-            latency_ms: started_at.elapsed().as_millis() as i64,
-            error_type: Some("MODEL_CALL_FAILED".to_string()),
-            error_message: Some(error),
-            world_skill_pack_id: Some(prepared.world_skill_pack_id),
-            world_skill_module_key: Some(prepared.world_skill_module_key),
-            world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
-            generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
-            generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
-            used_fallback: true,
-        }),
+        Err(error) => Err(format!("世界技能调用失败：{error}")),
     }
 }

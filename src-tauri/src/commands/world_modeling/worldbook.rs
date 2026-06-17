@@ -377,12 +377,12 @@ pub async fn stream_worldbook_generation(
                 )
             } else {
                 (
-                    serde_json::to_string_pretty(&build_worldbook_fallback_json(
+                    serde_json::to_string_pretty(&build_worldbook_draft_template(
                         world_defaults.0.as_str(),
                         world_defaults.1.as_str(),
                         brief.as_str(),
                     ))
-                    .map_err(|error| format!("格式化 fallback 世界模板失败：{error}"))?,
+                    .map_err(|error| format!("格式化世界模板草案失败：{error}"))?,
                     false,
                 )
             };
@@ -439,20 +439,20 @@ pub async fn generate_worldbuilding_dialogue_turn(
     let world_defaults = ("新世界".to_string(), "自由".to_string());
 
     let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
-    let mut fallback_draft =
-        build_worldbook_fallback_json(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
+    let mut working_draft =
+        build_worldbook_draft_template(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
     let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
     if let Some(existing_draft) = current_draft.as_ref() {
-        merge_json_value(&mut fallback_draft, existing_draft);
+        merge_json_value(&mut working_draft, existing_draft);
     }
 
-    let fallback_missing_fields = collect_missing_world_fields(&fallback_draft);
-    let fallback_reply = if fallback_missing_fields.is_empty() {
+    let missing_fields = collect_missing_world_fields(&working_draft);
+    let default_reply = if missing_fields.is_empty() {
         "我已经把这个世界收束成可创建状态了。你可以直接创建世界；如果还想微调，我也可以继续改主角、地点、冲突或开场任务。".to_string()
     } else {
         format!(
             "我已经整理出一版世界草案。现在最关键还缺：{}。你只要先补这一点，我就能继续把世界收束得更稳。",
-            fallback_missing_fields.join("、")
+            missing_fields.join("、")
         )
     };
 
@@ -515,23 +515,18 @@ pub async fn generate_worldbuilding_dialogue_turn(
         match extract_json_payload(result.content.as_str()) {
             Ok(payload) => parse_worldbuilding_dialogue_response(
                 payload,
-                fallback_draft.clone(),
-                fallback_reply.clone(),
+                working_draft.clone(),
+                default_reply.clone(),
             ),
             Err(_) => WorldbuildingDialogueTurnDto {
-                assistant_reply: fallback_reply.clone(),
-                ready_to_create: fallback_missing_fields.is_empty(),
-                missing_fields: fallback_missing_fields.clone(),
-                world_draft: fallback_draft.clone(),
+                assistant_reply: default_reply.clone(),
+                ready_to_create: missing_fields.is_empty(),
+                missing_fields: missing_fields.clone(),
+                world_draft: working_draft.clone(),
             },
         }
     } else {
-        WorldbuildingDialogueTurnDto {
-            assistant_reply: "未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string(),
-            ready_to_create: false,
-            missing_fields: vec!["配置对话模型".to_string()],
-            world_draft: fallback_draft.clone(),
-        }
+        return Err("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string());
     };
 
     if let Some((result, latency_ms, model)) = model_result {
@@ -602,11 +597,11 @@ pub async fn stream_worldbuilding_dialogue_turn(
             let world_defaults = ("新世界".to_string(), "自由".to_string());
 
             let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
-            let mut fallback_draft =
-                build_worldbook_fallback_json(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
+            let mut working_draft =
+                build_worldbook_draft_template(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
             let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
             if let Some(existing_draft) = current_draft.as_ref() {
-                merge_json_value(&mut fallback_draft, existing_draft);
+                merge_json_value(&mut working_draft, existing_draft);
             }
 
             let skill = load_world_generation_skill(&connection)?;
@@ -672,27 +667,27 @@ pub async fn stream_worldbuilding_dialogue_turn(
             .await?;
 
             // 解析完整响应
-            let fallback_missing_fields = collect_missing_world_fields(&fallback_draft);
-            let fallback_reply = if fallback_missing_fields.is_empty() {
+            let stream_missing_fields = collect_missing_world_fields(&working_draft);
+            let default_reply = if stream_missing_fields.is_empty() {
                 "我已经把这个世界收束成可创建状态了。".to_string()
             } else {
-                format!("还缺：{}。", fallback_missing_fields.join("、"))
+                format!("还缺：{}。", stream_missing_fields.join("、"))
             };
 
             let dialogue_result = match extract_json_payload(streamed.as_str()) {
                 Ok(payload) => parse_worldbuilding_dialogue_response(
                     payload,
-                    fallback_draft,
-                    fallback_reply,
+                    working_draft,
+                    default_reply,
                 ),
                 Err(_) => {
                     // 模型没有返回结构化 JSON，把原始文本当成 assistantReply
-                    let collected_missing = collect_missing_world_fields(&fallback_draft);
+                    let collected_missing = collect_missing_world_fields(&working_draft);
                     WorldbuildingDialogueTurnDto {
                         assistant_reply: streamed.clone(),
                         ready_to_create: collected_missing.is_empty(),
                         missing_fields: collected_missing,
-                        world_draft: fallback_draft,
+                        world_draft: working_draft,
                     }
                 }
             };
@@ -1154,7 +1149,7 @@ fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedS
     Ok(row)
 }
 
-fn build_worldbook_fallback_json(world_name: &str, genre: &str, brief: &str) -> Value {
+fn build_worldbook_draft_template(world_name: &str, genre: &str, brief: &str) -> Value {
     let headline = brief
         .split(['\n', '。', '！', '？'])
         .map(str::trim)
@@ -1231,7 +1226,7 @@ fn build_worldbook_fallback_json(world_name: &str, genre: &str, brief: &str) -> 
         "taskContext": "故事开端需要明确最紧迫的目标。",
         "initialItems": [{ "name": "基础装备", "quantity": 1, "description": "角色随身物品", "category": "道具" }],
         "resources": [],
-        "flags": { "source": "desktop-fallback" }
+        "flags": { "source": "draft-template" }
       }
     })
 }
@@ -1363,15 +1358,15 @@ fn build_worldbuilding_dialogue_user_prompt(
 
 fn parse_worldbuilding_dialogue_response(
     payload: Value,
-    fallback_draft: Value,
-    fallback_reply: String,
+    working_draft: Value,
+    default_reply: String,
 ) -> WorldbuildingDialogueTurnDto {
     let mut world_draft = payload
         .get("worldDraft")
         .cloned()
         .filter(Value::is_object)
-        .unwrap_or_else(|| fallback_draft.clone());
-    merge_json_value(&mut world_draft, &fallback_draft);
+        .unwrap_or_else(|| working_draft.clone());
+    merge_json_value(&mut world_draft, &working_draft);
 
     let missing_fields = collect_missing_world_fields(&world_draft);
     let ready_to_create = payload
@@ -1384,7 +1379,7 @@ fn parse_worldbuilding_dialogue_response(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .unwrap_or(fallback_reply.as_str())
+        .unwrap_or(default_reply.as_str())
         .to_string();
     let model_missing_fields = payload
         .get("missingFields")

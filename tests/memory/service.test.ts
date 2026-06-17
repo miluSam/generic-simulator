@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { buildCompressedMemoryFallback } from "@core/state-machine/memory/fallback";
 import { resolveMemoryCompressionPolicy } from "@core/state-machine/memory/policy";
 
 describe("resolveMemoryCompressionPolicy", () => {
@@ -37,29 +36,5 @@ describe("resolveMemoryCompressionPolicy", () => {
     const policy = resolveMemoryCompressionPolicy("RECENT_CONTEXT", 85);
     expect(policy.shouldCompress).toBe(false);
     expect(policy.priority).toBe(85);
-  });
-});
-
-describe("buildCompressedMemoryFallback", () => {
-  it("字符串数组合并", () => {
-    const result = buildCompressedMemoryFallback(["事件A", "事件B", "事件C"]);
-    expect(result.summary).toContain("事件A");
-    expect(result.summary).toContain("事件B");
-    expect(result.keyFacts).toHaveLength(3);
-  });
-
-  it("对象数组转换为字符串", () => {
-    const result = buildCompressedMemoryFallback([
-      { summary: "事件A" },
-      { summary: "事件B" },
-    ]);
-    expect(result.summary.length).toBeGreaterThan(0);
-    expect(result.keyFacts).toHaveLength(2);
-  });
-
-  it("空数组使用默认摘要", () => {
-    const result = buildCompressedMemoryFallback([]);
-    expect(result.summary).toContain("近期剧情已压缩");
-    expect(result.keyFacts).toHaveLength(0);
   });
 });

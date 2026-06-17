@@ -928,10 +928,10 @@ fn truncate_task(task: &str) -> String {
     }
 }
 
-fn normalize_text(value: &str, fallback: &str) -> String {
+fn normalize_text(value: &str, default: &str) -> String {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        fallback.to_string()
+        default.to_string()
     } else {
         trimmed.to_string()
     }
