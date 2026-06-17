@@ -165,10 +165,12 @@ fn generate_narrative_turn_inner(
     };
     let state_entities = load_entities(&connection, input.worldbook_id, branch.id)?;
     let state_relations = load_relations(&connection, input.worldbook_id, branch.id)?;
-    let transition_rules = latest_state
+    let world_schema = latest_state
         .worldbook_version_id
-        .and_then(|vid| get_world_state_schema(&connection, vid).ok())
-        .map(|schema| schema.transition_rules)
+        .and_then(|vid| get_world_state_schema(&connection, vid).ok());
+    let transition_rules = world_schema
+        .as_ref()
+        .map(|schema| schema.transition_rules.clone())
         .unwrap_or_default();
     let available_actions = resolve_available_actions(&RuntimeActionResolverContext {
         entities: state_entities.clone(),
@@ -239,6 +241,7 @@ fn generate_narrative_turn_inner(
         &memory_context,
         loop_guard.as_str(),
         style_guide.as_str(),
+        world_schema.as_ref(),
     );
     let prepared = latest_state
         .worldbook_version_id
@@ -1291,6 +1294,7 @@ fn build_narrative_variables(
     memory_context: &NarrativeMemoryContext,
     loop_guard: &str,
     style_guide: &str,
+    world_schema: Option<&crate::models::WorldStateSchemaDto>,
 ) -> HashMap<String, Value> {
     let mut variables = HashMap::new();
     variables.insert(
@@ -1430,6 +1434,31 @@ fn build_narrative_variables(
         "styleGuide".to_string(),
         Value::String(style_guide.to_string()),
     );
+
+    // ── Phase 5: 注入动态状态机上下文 ──
+    if let Some(schema) = world_schema {
+        // actionTemplates: 让叙事 LLM 知道此世界存在哪些动作类型
+        let action_templates_value = serde_json::to_value(&schema.transition_rules.action_templates)
+            .unwrap_or(Value::Array(Vec::new()));
+        variables.insert("actionTemplates".to_string(), action_templates_value);
+
+        // payloadSchema: 让叙事 LLM 知道可以变更哪些动态属性
+        let payload_schemas: HashMap<String, Value> = schema
+            .entity_types
+            .iter()
+            .filter_map(|et| {
+                et.payload_schema.as_ref().map(|ps| (et.key.clone(), ps.clone()))
+            })
+            .collect();
+        variables.insert(
+            "payloadSchema".to_string(),
+            serde_json::to_value(&payload_schemas).unwrap_or(Value::Null),
+        );
+    } else {
+        variables.insert("actionTemplates".to_string(), Value::Array(Vec::new()));
+        variables.insert("payloadSchema".to_string(), Value::Null);
+    }
+
     variables
 }
 
@@ -1718,6 +1747,22 @@ fn build_default_narrative_skill(
                     user_parts.push(format!("历史记忆摘要：{text}"));
                 }
             }
+        }
+    }
+    // 注入动态状态机上下文
+    if let Some(templates) = variables.get("actionTemplates") {
+        if let Some(arr) = templates.as_array() {
+            if !arr.is_empty() {
+                let names: Vec<&str> = arr.iter()
+                    .filter_map(|t| t.get("name").and_then(Value::as_str))
+                    .collect();
+                user_parts.push(format!("世界可用动作类型：{}", names.join("、")));
+            }
+        }
+    }
+    if let Some(schema) = variables.get("payloadSchema") {
+        if schema.is_object() && !schema.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+            user_parts.push(format!("动态属性体系：{}", schema));
         }
     }
     user_parts.push("请根据以上信息推进剧情，只输出 JSON。".to_string());
