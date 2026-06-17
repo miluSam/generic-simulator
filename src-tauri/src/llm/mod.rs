@@ -75,35 +75,107 @@ pub fn render_template(template: &str, variables: &HashMap<String, Value>) -> St
 
 pub fn extract_json_payload(content: &str) -> Result<Value, String> {
     let trimmed = content.trim();
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        return serde_json::from_str(trimmed)
-            .map_err(|error| format!("解析 JSON 输出失败：{error}"));
+
+    if let Ok(value) = try_parse_json(trimmed) {
+        return Ok(value);
     }
 
     if let Some(start) = trimmed.find("```json") {
         let remain = &trimmed[start + 7..];
         if let Some(end) = remain.find("```") {
-            return serde_json::from_str(remain[..end].trim())
-                .map_err(|error| format!("解析 JSON 代码块失败：{error}"));
+            if let Ok(value) = try_parse_json(remain[..end].trim()) {
+                return Ok(value);
+            }
         }
     }
     if let Some(start) = trimmed.find("```") {
         let remain = &trimmed[start + 3..];
         if let Some(end) = remain.find("```") {
-            return serde_json::from_str(remain[..end].trim())
-                .map_err(|error| format!("解析代码块 JSON 失败：{error}"));
+            if let Ok(value) = try_parse_json(remain[..end].trim()) {
+                return Ok(value);
+            }
         }
     }
     if let Some(start) = trimmed.find('{') {
         if let Some(end) = trimmed.rfind('}') {
             if end > start {
-                return serde_json::from_str(&trimmed[start..=end])
-                    .map_err(|error| format!("解析截取 JSON 失败：{error}"));
+                if let Ok(value) = try_parse_json(&trimmed[start..=end]) {
+                    return Ok(value);
+                }
             }
         }
     }
 
-    Err("模型输出中没有可解析的 JSON".to_string())
+    Err(format!(
+        "模型输出中没有可解析的 JSON（原始输出前 500 字符：{}）",
+        &trimmed[..trimmed.len().min(500)]
+    ))
+}
+
+fn try_parse_json(text: &str) -> Result<Value, String> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+        return Err("不是 JSON".to_string());
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(value);
+    }
+    let cleaned = sanitize_llm_json(trimmed);
+    serde_json::from_str::<Value>(&cleaned)
+        .map_err(|error| format!("解析 JSON 输出失败：{error}"))
+}
+
+fn sanitize_llm_json(raw: &str) -> String {
+    let mut result = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    let mut in_string = false;
+    let mut prev_was_escape = false;
+
+    while let Some(ch) = chars.next() {
+        if in_string {
+            if prev_was_escape {
+                prev_was_escape = false;
+                result.push(ch);
+                continue;
+            }
+            if ch == '\\' {
+                prev_was_escape = true;
+                result.push(ch);
+                continue;
+            }
+            if ch == '"' {
+                in_string = false;
+                result.push(ch);
+                continue;
+            }
+            if ch == '\n' {
+                result.push_str("\\n");
+                continue;
+            }
+            if ch == '\r' {
+                result.push_str("\\r");
+                continue;
+            }
+            if ch == '\t' {
+                result.push_str("\\t");
+                continue;
+            }
+            result.push(ch);
+        } else {
+            if ch == '"' {
+                in_string = true;
+            }
+            if ch == ',' {
+                let rest: String = chars.clone().take_while(|c| c.is_whitespace()).collect();
+                let after_ws = chars.clone().skip(rest.len()).next();
+                if after_ws == Some('}') || after_ws == Some(']') {
+                    continue;
+                }
+            }
+            result.push(ch);
+        }
+    }
+    result
 }
 
 pub async fn call_openai_compatible_model(

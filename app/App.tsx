@@ -421,7 +421,7 @@ export function App() {
               seen.add(wb.worldbookId);
               return true;
             });
-            return uniqueWorlds.length > 0 ? (
+            return (
               <div className="mb-5">
                 <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
                 <div className="space-y-0.5">
@@ -446,9 +446,24 @@ export function App() {
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveWorldbookId(null);
+                      setActiveSection("worldPlay");
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+                      activeSection === "worldPlay" && !activeWorldbookId
+                        ? "bg-emerald-50 font-medium text-emerald-700"
+                        : "text-slate-400 hover:bg-slate-50 hover:text-slate-600"
+                    }`}
+                  >
+                    <span className="text-base">＋</span>
+                    <span className="truncate">新建世界</span>
+                  </button>
                 </div>
               </div>
-            ) : null;
+            );
           })()}
           <NavGroup label="配置" items={configGroup} active={activeSection} onSelect={setActiveSection} />
           <NavGroup label="系统" items={systemGroup} active={activeSection} onSelect={setActiveSection} />
@@ -491,7 +506,7 @@ export function App() {
               activeWorldbookId={activeWorldbookId}
             />
           ) : null}
-          {activeSection === "worldPlay" ? (
+          {activeSection === "worldPlay" && !activeWorldbookId ? (
             <WorldCreationPanel
               worldbooks={data.worldbooks}
               reloadDashboard={loadDashboard}
@@ -746,6 +761,8 @@ function ChatPanel({
   const [narrativeNodes, setNarrativeNodes] = useState<NarrativeNodeSummary[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [chatInput, setChatInput] = useState("");
+  const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
@@ -766,7 +783,7 @@ function ChatPanel({
         const nodes = await desktopApi.listNarrativeNodes(
           narrativeDraft.worldbookId,
           narrativeDraft.branchId,
-          12,
+          50,
         );
         setNarrativeNodes(nodes);
       } catch {
@@ -776,6 +793,10 @@ function ChatPanel({
 
     void loadNodes();
   }, [narrativeDraft.branchId, narrativeDraft.worldbookId]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [narrativeNodes, isSubmitting]);
 
   const selectedWorldbook = useMemo(
     () => worldbookVersions.find((worldbook) => worldbook.worldbookId === narrativeDraft.worldbookId) ?? null,
@@ -789,15 +810,26 @@ function ChatPanel({
     [latestNode?.choiceSet, narrativeResult?.choiceSet],
   );
 
-  async function handleGenerateNarrative() {
+  async function handleSendAction(choiceLabel?: string) {
+    const inputText = choiceLabel ?? chatInput.trim();
+    const isFirstTurn = timelineNodes.length === 0;
+
+    if (!isFirstTurn && !inputText) {
+      setMessage("请选择一个选项或输入你的行动。");
+      return;
+    }
+
     setIsSubmitting(true);
     setMessage(null);
+
     try {
-      const input = normalizeNarrativeSubmitInput(narrativeDraft, quickChoices, timelineNodes.length > 0);
-      if (!input) {
-        setMessage("请选择一个选项，或者切到自由输入写下你的行动。");
-        return;
-      }
+      const input: GenerateNarrativeTurnInput = {
+        worldbookId: narrativeDraft.worldbookId,
+        branchId: narrativeDraft.branchId,
+        mode: choiceLabel ? "CHOICE" : "DIALOGUE",
+        selectedChoice: choiceLabel ?? null,
+        customInput: choiceLabel ? null : (inputText || null),
+      };
       const result = await desktopApi.generateNarrativeTurn(input);
       setNarrativeResult(result);
       setNarrativeDraft((current) => ({
@@ -806,9 +838,12 @@ function ChatPanel({
         selectedChoice: null,
         customInput: null,
       }));
-      setMessage(buildNarrativeResultMessage(result));
+      setChatInput("");
+      if (result.errorMessage) {
+        setMessage(result.errorMessage);
+      }
       await reloadDashboard();
-      const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.worldbookId, result.branchId, 12);
+      const nodes = await desktopApi.listNarrativeNodes(narrativeDraft.worldbookId, result.branchId, 50);
       setNarrativeNodes(nodes);
     } catch (error) {
       setMessage(formatError("剧情推进失败", error));
@@ -818,221 +853,136 @@ function ChatPanel({
   }
 
   return (
-    <div>
-      <PageHeader
-        title={selectedWorldbook ? `${selectedWorldbook.worldbookName}` : "剧情对话"}
-        description="在这里推进世界的叙事时间线。选择动作或自由输入来推动剧情发展。"
-      />
+    <div className="flex h-[calc(100vh-80px)] flex-col">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-slate-100 px-6 py-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">
+            {selectedWorldbook ? selectedWorldbook.worldbookName : "剧情对话"}
+          </h2>
+          {selectedWorldbook?.summary ? (
+            <p className="mt-0.5 max-w-xl truncate text-xs text-slate-400">{selectedWorldbook.summary}</p>
+          ) : null}
+        </div>
+        {(narrativeResult || latestNode) ? (
+          <div className="flex gap-4 text-xs text-slate-500">
+            <span>📍 {narrativeResult?.currentScene ?? latestNode?.currentScene ?? "—"}</span>
+            <span>📋 {narrativeResult?.currentTask ?? latestNode?.currentTask ?? "—"}</span>
+          </div>
+        ) : null}
+      </div>
 
       {!canEnterNarrative ? (
-        <div className="mt-6 rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
-          <div className="mx-auto max-w-md">
+        <div className="flex flex-1 items-center justify-center">
+          <div className="text-center">
             <div className="text-4xl">🌟</div>
             <h3 className="mt-4 text-lg font-semibold text-slate-900">开始你的第一个故事</h3>
-            <p className="mt-2 text-sm leading-6 text-slate-500">
-              {worldbooks.length === 0
-                ? "你需要先通过对话方式创建一个世界，然后就可以开始推进剧情了。"
-                : "当前世界还没有世界观。去「世界」页面用对话方式生成世界观后即可开始。"}
-            </p>
+            <p className="mt-2 text-sm text-slate-500">先创建一个世界，然后就可以开始推进剧情了。</p>
             <div className="mt-6">
-              <PrimaryButton onClick={() => onNavigate("worldPlay")}>
-                {worldbooks.length === 0 ? "创建世界" : "去对话构建世界"}
-              </PrimaryButton>
+              <PrimaryButton onClick={() => onNavigate("worldPlay")}>创建世界</PrimaryButton>
             </div>
           </div>
         </div>
       ) : (
-        <div className="mt-6 grid gap-6 xl:grid-cols-[320px_minmax(0,1fr)]">
-          {/* Left: Context & Controls */}
-          <div className="space-y-4">
-            <Card>
-              <CardLabel>当前舞台</CardLabel>
-              <div className="mt-3 space-y-3">
-                <FormSelect
-                  label="分支"
-                  value={narrativeDraft.branchId?.toString() ?? ""}
-                  options={[
-                    { value: "", label: "当前活动分支" },
-                    ...branches
-                      .filter((branch) => branch.worldbookId === narrativeDraft.worldbookId)
-                      .map((branch) => ({
-                        value: branch.id.toString(),
-                        label: `${branch.key} / ${branch.name}`,
-                      })),
-                  ]}
-                  onChange={(value) =>
-                    setNarrativeDraft((current) => ({
-                      ...current,
-                      branchId: value ? Number(value) : null,
-                    }))
-                  }
-                />
-              </div>
-            </Card>
-
-            <Card>
-              <CardLabel>推进模式</CardLabel>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <ModeButton
-                  active={narrativeDraft.mode === "CHOICE"}
-                  onClick={() => setNarrativeDraft((current) => ({ ...current, mode: "CHOICE" }))}
-                >
-                  选项推进
-                </ModeButton>
-                <ModeButton
-                  active={narrativeDraft.mode === "DIALOGUE"}
-                  onClick={() => setNarrativeDraft((current) => ({ ...current, mode: "DIALOGUE" }))}
-                >
-                  自由输入
-                </ModeButton>
-              </div>
-            </Card>
-
-            <Card className="bg-gradient-to-br from-slate-50 to-indigo-50/30">
-              <CardLabel>世界信息</CardLabel>
-              <div className="mt-3 space-y-2 text-sm">
-                <InfoRow
-                  label="世界"
-                  value={
-                    selectedWorldbook
-                      ? `${selectedWorldbook.worldbookName} v${selectedWorldbook.versionNumber}`
-                      : "—"
-                  }
-                />
-              </div>
-              {selectedWorldbook?.summary ? (
-                <p className="mt-3 rounded-lg bg-white/60 px-3 py-2 text-xs leading-5 text-slate-600">
-                  {selectedWorldbook.summary}
-                </p>
-              ) : null}
-            </Card>
-
-            {narrativeResult ? (
-              <Card className="border-indigo-100 bg-indigo-50/50">
-                <CardLabel>最新状态</CardLabel>
-                <div className="mt-3 space-y-1.5 text-sm text-slate-700">
-                  <InfoRow label="场景" value={narrativeResult.currentScene} />
-                <InfoRow label="任务" value={narrativeResult.currentTask} />
-                <InfoRow label="时间" value={narrativeResult.currentTime} />
-              </div>
-            </Card>
-            ) : latestNode ? (
-              <Card className="border-indigo-100 bg-indigo-50/50">
-                <CardLabel>最新状态</CardLabel>
-                <div className="mt-3 space-y-1.5 text-sm text-slate-700">
-                  <InfoRow label="场景" value={latestNode.currentScene ?? "—"} />
-                  <InfoRow label="任务" value={latestNode.currentTask ?? "—"} />
-                  <InfoRow label="时间" value={latestNode.createdAt ?? "—"} />
+        <>
+          {/* Chat messages area */}
+          <div className="flex-1 overflow-y-auto px-4 py-4">
+            <div className="mx-auto max-w-2xl space-y-3">
+              {timelineNodes.length === 0 && !isSubmitting ? (
+                <div className="flex flex-col items-center justify-center py-16 text-center">
+                  <div className="text-3xl">🎭</div>
+                  <p className="mt-3 text-sm text-slate-500">故事即将开始。点击下方「开始剧情」或输入你想做的事。</p>
                 </div>
-              </Card>
-            ) : null}
+              ) : null}
+
+              {timelineNodes.map((node) => (
+                <div key={node.id}>
+                  {/* User action */}
+                  {node.selectedChoice || node.inputText ? (
+                    <div className="mb-2 flex justify-end">
+                      <div className="max-w-[75%] rounded-2xl rounded-br-md bg-indigo-600 px-4 py-3 text-sm text-white shadow-sm">
+                        {node.selectedChoice ? `🎯 ${node.selectedChoice}` : node.inputText}
+                      </div>
+                    </div>
+                  ) : null}
+                  {/* Narrative prose */}
+                  <div className="flex justify-start">
+                    <div className="max-w-[85%] rounded-2xl rounded-bl-md bg-white px-5 py-4 text-sm leading-7 text-slate-700 shadow-sm ring-1 ring-slate-100">
+                      <div className="mb-1.5 flex items-center gap-2 text-xs text-slate-400">
+                        {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
+                        <span className="ml-auto">{node.createdAt ?? ""}</span>
+                      </div>
+                      <div className="whitespace-pre-wrap">{node.prosePreview}</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+              {isSubmitting ? (
+                <div className="flex justify-start">
+                  <div className="max-w-[85%]">
+                    <LoadingBanner text="⏳ 正在推进剧情，请耐心等待..." />
+                  </div>
+                </div>
+              ) : null}
+
+              {message ? (
+                <div className="mx-auto max-w-md">
+                  <Notice text={message} />
+                </div>
+              ) : null}
+
+              <div ref={chatEndRef} />
+            </div>
           </div>
 
-          {/* Right: Timeline & Input */}
-          <div className="space-y-4">
-            {/* Quick choices */}
-            {quickChoices.length > 0 ? (
-              <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-4">
+          {/* Choices area */}
+          {quickChoices.length > 0 && !isSubmitting ? (
+            <div className="border-t border-slate-100 px-4 py-3">
+              <div className="mx-auto flex max-w-2xl flex-wrap gap-2">
                 {quickChoices.map((choice) => (
                   <button
                     key={choice.id}
                     type="button"
-                    onClick={() =>
-                      setNarrativeDraft((current) => ({
-                        ...current,
-                        mode: "CHOICE",
-                        selectedChoice: choice.label,
-                        customInput: null,
-                      }))
-                    }
-                    className={`rounded-full border px-3 py-1.5 text-xs transition ${
-                      narrativeDraft.selectedChoice === choice.label
-                        ? "border-indigo-300 bg-indigo-50 text-indigo-700"
-                        : "border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/50"
-                    }`}
+                    onClick={() => void handleSendAction(choice.label)}
+                    disabled={isSubmitting}
+                    className="rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
                   >
                     {choice.label}
                   </button>
                 ))}
               </div>
-            ) : null}
-
-            {/* Narrative timeline */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="mb-4 text-sm font-medium text-slate-500">剧情时间线</div>
-              {timelineNodes.length === 0 ? (
-                <EmptyState text="还没有剧情节点。点击「推进剧情」开始第一轮。" />
-              ) : (
-                <div className="space-y-4 overflow-y-auto" style={{ maxHeight: "420px" }}>
-                  {timelineNodes.map((node) => (
-                    <div key={node.id} className="group relative rounded-xl bg-slate-50 p-4 transition hover:bg-slate-100/80">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                        <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-slate-600">#{node.id}</span>
-                        <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-indigo-600">{node.mode}</span>
-                        {node.currentScene ? <span>{node.currentScene}</span> : null}
-                        <span className="ml-auto">{node.createdAt ?? ""}</span>
-                      </div>
-                      {node.selectedChoice ? (
-                        <div className="mt-2 text-sm font-medium text-indigo-700">→ {node.selectedChoice}</div>
-                      ) : null}
-                      {node.inputText ? (
-                        <div className="mt-1.5 text-sm text-slate-500">✏️ {node.inputText}</div>
-                      ) : null}
-                      <div className="mt-2 whitespace-pre-wrap text-sm leading-7 text-slate-700">{node.prosePreview}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
+          ) : null}
 
-            {/* Input area */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="text-sm font-medium text-slate-700">
-                {narrativeDraft.mode === "CHOICE" ? "本轮动作 / 选项" : "自由输入"}
-              </div>
+          {/* Input bar */}
+          <div className="border-t border-slate-100 px-4 py-3">
+            <div className="mx-auto flex max-w-2xl gap-2">
               <textarea
-                rows={4}
-                value={
-                  narrativeDraft.mode === "CHOICE"
-                    ? (narrativeDraft.selectedChoice ?? "")
-                    : (narrativeDraft.customInput ?? "")
-                }
-                onChange={(event) => {
-                  const nextValue = emptyToNull(event.target.value);
-                  setNarrativeDraft((current) => ({
-                    ...current,
-                    customInput: nextValue,
-                    selectedChoice: null,
-                    mode: "DIALOGUE",
-                  }));
+                className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                rows={2}
+                placeholder={timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "输入你的行动..."}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendAction();
+                  }
                 }}
-                className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm outline-none transition focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100"
-                placeholder={
-                  narrativeDraft.mode === "CHOICE"
-                    ? "例如：留在主场景继续观察..."
-                    : "例如：我先跟关键人物确认情况..."
-                }
+                disabled={isSubmitting}
               />
-              <div className="mt-4 flex items-center justify-between">
-                <div className="text-xs text-slate-400">
-                  {timelineNodes.length === 0 ? "首轮可留空直接开始" : "输入动作或选择后推进"}
-                </div>
-                <PrimaryButton
-                  disabled={isSubmitting || isLoading || !canEnterNarrative}
-                  onClick={() => void handleGenerateNarrative()}
-                >
-                  {isSubmitting ? "推进中..." : "推进剧情"}
-                </PrimaryButton>
-              </div>
-              {isSubmitting ? (
-                <div className="mt-3">
-                  <LoadingBanner text="⏳ 正在推进剧情，请耐心等待..." />
-                </div>
-              ) : null}
-              {message ? <div className="mt-3"><Notice text={message} /></div> : null}
+              <button
+                type="button"
+                className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
+                disabled={isSubmitting}
+                onClick={() => void handleSendAction()}
+              >
+                {isSubmitting ? "推进中..." : timelineNodes.length === 0 ? "开始剧情" : "发送"}
+              </button>
             </div>
           </div>
-        </div>
+        </>
       )}
     </div>
   );
@@ -2661,21 +2611,6 @@ function CardLabel({ children }: { children: ReactNode }) {
   return <div className="text-sm font-semibold text-slate-800">{children}</div>;
 }
 
-function ModeButton({ children, active, onClick }: { children: ReactNode; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-lg px-3 py-2 text-xs font-medium transition ${
-        active
-          ? "bg-indigo-600 text-white shadow-sm"
-          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
 
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
@@ -2973,64 +2908,6 @@ function emptyToNull(value: string) {
   return trimmed ? trimmed : null;
 }
 
-function normalizeNarrativeSubmitInput(
-  draft: GenerateNarrativeTurnInput,
-  quickChoices: NarrativeChoice[],
-  hasHistory: boolean,
-): GenerateNarrativeTurnInput | null {
-  const selectedChoice = emptyToNull(draft.selectedChoice ?? "");
-  const customInput = emptyToNull(draft.customInput ?? "");
-
-  if (!hasHistory) {
-    return {
-      ...draft,
-      mode: "CHOICE",
-      selectedChoice: null,
-      customInput: null,
-    };
-  }
-
-  if (selectedChoice) {
-    const matchedChoice = quickChoices.find(
-      (choice) => choice.id === selectedChoice || choice.label === selectedChoice,
-    );
-    if (matchedChoice) {
-      return {
-        ...draft,
-        mode: "CHOICE",
-        selectedChoice: matchedChoice.label,
-        customInput: null,
-      };
-    }
-
-    return {
-      ...draft,
-      mode: "DIALOGUE",
-      selectedChoice: null,
-      customInput: selectedChoice,
-    };
-  }
-
-  if (customInput) {
-    return {
-      ...draft,
-      mode: "DIALOGUE",
-      selectedChoice: null,
-      customInput,
-    };
-  }
-
-  return null;
-}
-
-function buildNarrativeResultMessage(result: NarrativeTurnResult) {
-  if (!result.usedFallback) {
-    return `剧情已由模型推进：${result.modelName}`;
-  }
-
-  const reason = result.errorMessage || result.errorType || "未命中可用世界运行技能";
-  return `剧情已用本地 fallback 推进，未使用 LLM：${reason}`;
-}
 
 function updateDraft<T extends object, K extends keyof T>(
   setter: Dispatch<SetStateAction<T>>,
