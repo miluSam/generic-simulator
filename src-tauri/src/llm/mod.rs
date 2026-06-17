@@ -1,9 +1,13 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
+
+const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const LLM_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 mod security;
 
@@ -193,7 +197,11 @@ pub async fn call_openai_compatible_model(
         params,
         false,
     );
-    let client = Client::new();
+    let client = Client::builder()
+        .connect_timeout(LLM_CONNECT_TIMEOUT)
+        .timeout(LLM_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
 
     let mut request = client.post(endpoint).json(&body);
     if let Some(key) = api_key {
@@ -203,7 +211,15 @@ pub async fn call_openai_compatible_model(
     let response = request
         .send()
         .await
-        .map_err(|error| format!("发送模型请求失败：{error}"))?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                format!("模型请求超时（{}秒），请检查网络连接或尝试更换模型", LLM_REQUEST_TIMEOUT.as_secs())
+            } else if error.is_connect() {
+                format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
+            } else {
+                format!("发送模型请求失败：{error}")
+            }
+        })?;
 
     if !response.status().is_success() {
         let status = response.status();
@@ -263,7 +279,10 @@ where
         params,
         true,
     );
-    let client = Client::new();
+    let client = Client::builder()
+        .connect_timeout(LLM_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
 
     let mut request = client.post(endpoint).json(&body);
     if let Some(key) = api_key {
@@ -273,7 +292,15 @@ where
     let response = request
         .send()
         .await
-        .map_err(|error| format!("发送模型流式请求失败：{error}"))?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                format!("模型连接超时（{}秒），请检查网络连接或尝试更换模型", LLM_CONNECT_TIMEOUT.as_secs())
+            } else if error.is_connect() {
+                format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
+            } else {
+                format!("发送模型流式请求失败：{error}")
+            }
+        })?;
 
     if !response.status().is_success() {
         let status = response.status();

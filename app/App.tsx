@@ -46,6 +46,21 @@ function formatError(context: string, error: unknown): string {
   return `${context}：${detail}`;
 }
 
+function toLocalTime(utcString: string | null | undefined): string {
+  if (!utcString) return "";
+  const trimmed = utcString.trim();
+  if (!trimmed) return "";
+  // SQLite CURRENT_TIMESTAMP 格式为 "YYYY-MM-DD HH:MM:SS"（UTC）
+  // 如果末尾没有 Z/+xx:xx，追加 Z 标识 UTC
+  const normalized = /[Zz]$|[+-]\d{2}:\d{2}$/.test(trimmed)
+    ? trimmed
+    : trimmed.replace(" ", "T") + "Z";
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return trimmed;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 function extractAssistantReplyFromStream(rawText: string): string {
   const patterns = ['"assistantReply":"', '"assistantReply": "'];
   let startIndex = -1;
@@ -1042,7 +1057,7 @@ function ChatPanel({
                       <div className="max-w-[85%] rounded-2xl rounded-bl-md bg-white px-5 py-4 text-sm leading-7 text-slate-700 shadow-sm ring-1 ring-slate-100">
                         <div className="mb-1.5 flex items-center gap-2 text-xs text-slate-400">
                           {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
-                          <span className="ml-auto">{node.createdAt ?? ""}</span>
+                          <span className="ml-auto">{toLocalTime(node.createdAt)}</span>
                         </div>
                         <div className="whitespace-pre-wrap">{node.prosePreview}</div>
                       </div>
@@ -2447,7 +2462,7 @@ function RuntimePanel({
           emptyText="暂无日志"
           headers={["时间", "模型", "技能", "延迟", "Tokens", "状态"]}
           rows={runtimeLogs.map((log) => [
-            log.createdAt ?? "—",
+            toLocalTime(log.createdAt) || "—",
             log.modelName,
             `${log.skillKey ?? "?"} v${log.skillVersion ?? "?"}`,
             log.latencyMs ? `${log.latencyMs}ms` : "—",
@@ -2560,7 +2575,7 @@ function EvalPanel({
             `${run.targetType} / ${run.targetKey}`,
             `${run.passedCases}/${run.totalCases}`,
             run.status,
-            run.createdAt ?? "—",
+            toLocalTime(run.createdAt) || "—",
           ])}
         />
       </div>
