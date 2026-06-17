@@ -748,7 +748,7 @@ fn load_latest_worldbook_version_id(
             r#"
       SELECT wb.publishedVersionId
       FROM Worldbook wb
-      WHERE wb.worldbookId = ?1
+      WHERE wb.id = ?1
       ORDER BY wb.updatedAt DESC, wb.id DESC
       LIMIT 1
       "#,

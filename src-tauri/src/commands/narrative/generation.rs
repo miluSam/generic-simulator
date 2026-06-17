@@ -774,7 +774,7 @@ fn load_world_context(connection: &Connection, worldbook_id: i64) -> Result<Worl
             r#"
       SELECT id, name, summary, regions, factions, rawDefinition
       FROM Worldbook
-      WHERE worldbookId = ?1
+      WHERE id = ?1
       ORDER BY updatedAt DESC, id DESC
       LIMIT 1
       "#,
