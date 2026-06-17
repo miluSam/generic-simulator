@@ -5,7 +5,7 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub struct BranchSummaryDto {
     pub id: i64,
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub key: String,
     pub name: String,
     pub source_snapshot_id: Option<i64>,
@@ -17,7 +17,7 @@ pub struct BranchSummaryDto {
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotSummaryDto {
     pub id: i64,
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: i64,
     pub source_node_id: Option<i64>,
     pub source_state_id: Option<i64>,
@@ -29,7 +29,7 @@ pub struct SnapshotSummaryDto {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSnapshotInput {
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: Option<i64>,
     pub title: String,
     pub description: Option<String>,
@@ -47,7 +47,7 @@ pub struct CreateBranchFromSnapshotInput {
 #[serde(rename_all = "camelCase")]
 pub struct InteractiveEntitySummaryDto {
     pub id: i64,
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: i64,
     pub entity_type: String,
     pub entity_key: String,
@@ -75,7 +75,7 @@ pub struct InteractiveRelationDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulationStateGraphDto {
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: i64,
     pub entities: Vec<InteractiveEntitySummaryDto>,
     pub relations: Vec<InteractiveRelationDto>,
@@ -84,14 +84,14 @@ pub struct SimulationStateGraphDto {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryCompressionInput {
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePermanentMemoryInput {
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: Option<i64>,
     pub title: String,
     pub content: String,
@@ -102,7 +102,7 @@ pub struct CreatePermanentMemoryInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteToPermanentMemoryInput {
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub memory_id: i64,
 }
 
@@ -110,7 +110,7 @@ pub struct PromoteToPermanentMemoryInput {
 #[serde(rename_all = "camelCase")]
 pub struct MemoryEntrySummaryDto {
     pub id: i64,
-    pub project_id: i64,
+    pub worldbook_id: i64,
     pub branch_id: Option<i64>,
     pub memory_type: String,
     pub memory_key: String,

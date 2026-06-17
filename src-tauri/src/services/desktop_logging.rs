@@ -13,20 +13,20 @@ use crate::app_state::AppPaths;
 pub fn record_command_error(
     paths: &AppPaths,
     command: &str,
-    project_id: Option<i64>,
+    worldbook_id: Option<i64>,
     branch_id: Option<i64>,
     message: &str,
 ) {
     log::error!(
         target: "generic_simulator::desktop_command",
-        "command={} project_id={:?} branch_id={:?} error={}",
+        "command={} worldbook_id={:?} branch_id={:?} error={}",
         command,
-        project_id,
+        worldbook_id,
         branch_id,
         message
     );
 
-    if let Err(error) = append_error_file(paths, command, project_id, branch_id, message) {
+    if let Err(error) = append_error_file(paths, command, worldbook_id, branch_id, message) {
         log::error!(
             target: "generic_simulator::desktop_command",
             "写入桌面错误日志文件失败：{}",
@@ -34,7 +34,7 @@ pub fn record_command_error(
         );
     }
 
-    if let Err(error) = insert_runtime_error_log(paths, command, project_id, branch_id, message) {
+    if let Err(error) = insert_runtime_error_log(paths, command, worldbook_id, branch_id, message) {
         log::error!(
             target: "generic_simulator::desktop_command",
             "写入桌面错误数据库日志失败：{}",
@@ -46,7 +46,7 @@ pub fn record_command_error(
 fn append_error_file(
     paths: &AppPaths,
     command: &str,
-    project_id: Option<i64>,
+    worldbook_id: Option<i64>,
     branch_id: Option<i64>,
     message: &str,
 ) -> Result<(), String> {
@@ -60,7 +60,7 @@ fn append_error_file(
         "timestamp": timestamp,
         "level": "ERROR",
         "command": command,
-        "projectId": project_id,
+        "worldbookId": worldbook_id,
         "branchId": branch_id,
         "message": message,
     });
@@ -76,7 +76,7 @@ fn append_error_file(
 fn insert_runtime_error_log(
     paths: &AppPaths,
     command: &str,
-    project_id: Option<i64>,
+    worldbook_id: Option<i64>,
     branch_id: Option<i64>,
     message: &str,
 ) -> Result<(), String> {
@@ -86,12 +86,12 @@ fn insert_runtime_error_log(
         .execute(
             r#"
       INSERT INTO LlmCallLog (
-        projectId, modelName, providerName, skill, response,
+        worldbookId, modelName, providerName, skill, response,
         errorType, errorMessage, branchId, createdAt
       )
       VALUES (?1, 'desktop-command', 'local', ?2, NULL, 'COMMAND_ERROR', ?3, ?4, CURRENT_TIMESTAMP)
       "#,
-            params![project_id, command, message, branch_id],
+            params![worldbook_id, command, message, branch_id],
         )
         .map_err(|error| format!("写入运行错误日志失败：{error}"))?;
     Ok(())

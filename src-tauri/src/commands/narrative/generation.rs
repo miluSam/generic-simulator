@@ -40,14 +40,14 @@ const BLOCKER_SUFFIX: &str = "并确认下一步真正的阻力来自谁";
 #[tauri::command]
 pub fn list_narrative_nodes(
     state: State<'_, AppState>,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
     limit: Option<i64>,
 ) -> Result<Vec<NarrativeNodeSummaryDto>, String> {
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
-    let branch_id = resolve_branch_id(&connection, project_id, branch_id)?;
+    let branch_id = resolve_branch_id(&connection, worldbook_id, branch_id)?;
     let limit = limit.unwrap_or(12).clamp(1, 100);
 
     let mut statement = connection
@@ -55,7 +55,7 @@ pub fn list_narrative_nodes(
             r#"
       SELECT
         nn.id,
-        nn.projectId,
+        nn.worldbookId,
         nn.branchId,
         nn.nodeType,
         nn.mode,
@@ -68,7 +68,7 @@ pub fn list_narrative_nodes(
         nn.createdAt
       FROM NarrativeNode nn
       LEFT JOIN NarrativeSegment ns ON ns.nodeId = nn.id
-      WHERE nn.projectId = ?1 AND nn.branchId = ?2
+      WHERE nn.worldbookId = ?1 AND nn.branchId = ?2
       ORDER BY nn.createdAt DESC, nn.id DESC
       LIMIT ?3
       "#,
@@ -76,10 +76,10 @@ pub fn list_narrative_nodes(
         .map_err(|error| format!("准备叙事节点查询失败：{error}"))?;
 
     let rows = statement
-        .query_map(params![project_id, branch_id, limit], |row| {
+        .query_map(params![worldbook_id, branch_id, limit], |row| {
             Ok(NarrativeNodeSummaryDto {
                 id: row.get(0)?,
-                project_id: row.get(1)?,
+                worldbook_id: row.get(1)?,
                 branch_id: row.get(2)?,
                 node_type: row.get(3)?,
                 mode: row.get(4)?,
@@ -106,7 +106,7 @@ pub fn generate_narrative_turn(
     state: State<'_, AppState>,
     input: GenerateNarrativeTurnInput,
 ) -> Result<NarrativeTurnResultDto, String> {
-    let project_id = input.project_id;
+    let worldbook_id = input.worldbook_id;
     let branch_id = input.branch_id;
     let result = generate_narrative_turn_inner(&state, input);
     if let Err(error) = &result {
@@ -114,7 +114,7 @@ pub fn generate_narrative_turn(
             record_command_error(
                 &paths,
                 "generate_narrative_turn",
-                Some(project_id),
+                Some(worldbook_id),
                 branch_id,
                 error,
             );
@@ -137,18 +137,18 @@ fn generate_narrative_turn_inner(
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let project = load_project_context(&connection, input.project_id)?;
-    let branch = load_branch_context(&connection, input.project_id, input.branch_id)?;
-    let actor = load_playable_actor(&connection, input.project_id)?;
-    let world = load_world_context(&connection, input.project_id)?;
+    let project = load_project_context(&connection, input.worldbook_id)?;
+    let branch = load_branch_context(&connection, input.worldbook_id, input.branch_id)?;
+    let actor = load_playable_actor(&connection, input.worldbook_id)?;
+    let world = load_world_context(&connection, input.worldbook_id)?;
     let latest_state = load_latest_state(
         &connection,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         branch.include_legacy,
     )?
     .ok_or_else(|| "缺少初始状态，无法推进剧情".to_string())?;
-    let latest_node = load_latest_node(&connection, input.project_id, branch.id)?;
+    let latest_node = load_latest_node(&connection, input.worldbook_id, branch.id)?;
 
     let has_action = trim_optional_string(input.selected_choice.clone()).is_some()
         || trim_optional_string(input.custom_input.clone()).is_some();
@@ -162,8 +162,8 @@ fn generate_narrative_turn_inner(
     } else {
         normalize_mode(input.mode.as_str())
     };
-    let state_entities = load_entities(&connection, input.project_id, branch.id)?;
-    let state_relations = load_relations(&connection, input.project_id, branch.id)?;
+    let state_entities = load_entities(&connection, input.worldbook_id, branch.id)?;
+    let state_relations = load_relations(&connection, input.worldbook_id, branch.id)?;
     let available_actions = resolve_available_actions(&RuntimeActionResolverContext {
         entities: state_entities.clone(),
         relations: state_relations.clone(),
@@ -196,7 +196,7 @@ fn generate_narrative_turn_inner(
 
     let memory_context = load_narrative_memory_context(
         &connection,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         actor.id,
         branch.include_legacy,
@@ -211,7 +211,7 @@ fn generate_narrative_turn_inner(
     let loop_guard = resolve_loop_guard(
         &paths,
         &connection,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         branch.include_legacy,
         latest_state.worldbook_version_id,
@@ -301,7 +301,7 @@ fn generate_narrative_turn_inner(
     };
     let idempotency_key = format!(
         "desktop:{}:{}:{}:{}",
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         node_mode,
         current_millis()
@@ -323,13 +323,13 @@ fn generate_narrative_turn_inner(
     .execute(
       r#"
       INSERT INTO NarrativeNode (
-        projectId, worldbookVersionId, parentId, actorId, branchId, nodeType, mode, status,
+        worldbookId, worldbookVersionId, parentId, actorId, branchId, nodeType, mode, status,
         inputText, selectedChoice, choiceSet, planningData, stateDelta, idempotencyKey, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'COMPLETED', ?8, ?9, ?10, ?11, ?12, ?13, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
-        input.project_id,
+        input.worldbook_id,
         latest_state.worldbook_version_id,
         latest_node.as_ref().map(|node| node.id),
         actor.id,
@@ -388,12 +388,12 @@ fn generate_narrative_turn_inner(
     .execute(
       r#"
       INSERT INTO SimulationState (
-        projectId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
+        worldbookId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
-        input.project_id,
+        input.worldbook_id,
         world.worldbook_id,
         latest_state.worldbook_version_id,
         branch.id,
@@ -409,7 +409,7 @@ fn generate_narrative_turn_inner(
     let memory_prefix = branch_memory_prefix(branch.id);
     upsert_branch_memory(
         &transaction,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         actor.id,
         node_id,
@@ -426,7 +426,7 @@ fn generate_narrative_turn_inner(
     )?;
     upsert_branch_memory(
         &transaction,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         actor.id,
         node_id,
@@ -441,7 +441,7 @@ fn generate_narrative_turn_inner(
     )?;
     upsert_branch_memory(
         &transaction,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         actor.id,
         node_id,
@@ -455,7 +455,7 @@ fn generate_narrative_turn_inner(
     )?;
     upsert_branch_memory(
         &transaction,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         actor.id,
         node_id,
@@ -471,7 +471,7 @@ fn generate_narrative_turn_inner(
 
     sync_narrative_state_entities(
         &transaction,
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         node_id,
         actor.id,
@@ -487,7 +487,7 @@ fn generate_narrative_turn_inner(
         if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
             let _ = apply_state_change_proposal(
                 &transaction,
-                input.project_id,
+                input.worldbook_id,
                 branch.id,
                 node_id,
                 latest_state.worldbook_version_id,
@@ -510,11 +510,11 @@ fn generate_narrative_turn_inner(
     transaction
         .execute(
             r#"
-      UPDATE SimulationProject
+      UPDATE Worldbook
       SET status = 'ACTIVE', activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?1
       "#,
-            params![input.project_id, branch.id],
+            params![input.worldbook_id, branch.id],
         )
         .map_err(|error| format!("更新项目活动分支失败：{error}"))?;
 
@@ -522,7 +522,7 @@ fn generate_narrative_turn_inner(
     .execute(
       r#"
       INSERT INTO LlmCallLog (
-        projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+        worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
         skillKey, skillVersion, modelName, providerName, skill, response,
         inputTokens, outputTokens, latencyMs, errorType, errorMessage,
         generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
@@ -530,7 +530,7 @@ fn generate_narrative_turn_inner(
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP)
       "#,
       params![
-        input.project_id,
+        input.worldbook_id,
         latest_state.worldbook_version_id,
         runtime_result.world_skill_pack_id,
         runtime_result.world_skill_module_key.as_deref(),
@@ -562,13 +562,13 @@ fn generate_narrative_turn_inner(
 
     let mut task_ids = Vec::new();
     if let Some(task_id) =
-        enqueue_memory_compression_task_internal(&connection, input.project_id, Some(branch.id))?
+        enqueue_memory_compression_task_internal(&connection, input.worldbook_id, Some(branch.id))?
     {
         task_ids.push(task_id);
     }
     let _ = tauri::async_runtime::block_on(process_pending_async_tasks_internal(&paths, 5))?;
 
-    let _ = auto_promote_important_memories(&connection, input.project_id, branch.id);
+    let _ = auto_promote_important_memories(&connection, input.worldbook_id, branch.id);
 
     Ok(NarrativeTurnResultDto {
         node_id,
@@ -682,35 +682,35 @@ struct NarrativeDraft {
 
 fn load_project_context(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
 ) -> Result<ProjectContext, String> {
     connection
         .query_row(
-            r#"SELECT name, genre, defaultMode FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-            [project_id],
+            r#"SELECT name, COALESCE(genre, ''), COALESCE(status, 'DRAFT') FROM Worldbook WHERE id = ?1 LIMIT 1"#,
+            [worldbook_id],
             |row| {
                 Ok(ProjectContext {
                     name: row.get(0)?,
                     genre: row.get(1)?,
-                    default_mode: row.get(2)?,
+                    default_mode: "MIXED".to_string(),
                 })
             },
         )
         .optional()
-        .map_err(|error| format!("读取项目失败：{error}"))?
-        .ok_or_else(|| "项目不存在".to_string())
+        .map_err(|error| format!("读取世界失败：{error}"))?
+        .ok_or_else(|| "世界不存在".to_string())
 }
 
 fn load_branch_context(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<BranchContext, String> {
     let resolved = match branch_id {
         Some(id) => connection
             .query_row(
-                r#"SELECT id, key FROM NarrativeBranch WHERE id = ?1 AND projectId = ?2 LIMIT 1"#,
-                params![id, project_id],
+                r#"SELECT id, key FROM NarrativeBranch WHERE id = ?1 AND worldbookId = ?2 LIMIT 1"#,
+                params![id, worldbook_id],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
@@ -719,12 +719,12 @@ fn load_branch_context(
             .query_row(
                 r#"
         SELECT nb.id, nb.key
-        FROM SimulationProject sp
+        FROM Worldbook sp
         JOIN NarrativeBranch nb ON nb.id = sp.activeBranchId
         WHERE sp.id = ?1
         LIMIT 1
         "#,
-                [project_id],
+                [worldbook_id],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
@@ -738,17 +738,17 @@ fn load_branch_context(
     })
 }
 
-fn load_playable_actor(connection: &Connection, project_id: i64) -> Result<ActorContext, String> {
+fn load_playable_actor(connection: &Connection, worldbook_id: i64) -> Result<ActorContext, String> {
     connection
         .query_row(
             r#"
       SELECT id, name, role, biography, profile
       FROM Actor
-      WHERE projectId = ?1 AND isPlayable = 1
+      WHERE worldbookId = ?1 AND isPlayable = 1
       ORDER BY updatedAt DESC, id DESC
       LIMIT 1
       "#,
-            [project_id],
+            [worldbook_id],
             |row| {
                 let profile_text: Option<String> = row.get(4)?;
                 Ok(ActorContext {
@@ -768,17 +768,17 @@ fn load_playable_actor(connection: &Connection, project_id: i64) -> Result<Actor
         .ok_or_else(|| "项目缺少主控角色".to_string())
 }
 
-fn load_world_context(connection: &Connection, project_id: i64) -> Result<WorldContext, String> {
+fn load_world_context(connection: &Connection, worldbook_id: i64) -> Result<WorldContext, String> {
     connection
         .query_row(
             r#"
       SELECT id, name, summary, regions, factions, rawDefinition
       FROM Worldbook
-      WHERE projectId = ?1
+      WHERE worldbookId = ?1
       ORDER BY updatedAt DESC, id DESC
       LIMIT 1
       "#,
-            [project_id],
+            [worldbook_id],
             |row| {
                 let regions_text: Option<String> = row.get(3)?;
                 let factions_text: Option<String> = row.get(4)?;
@@ -807,7 +807,7 @@ fn load_world_context(connection: &Connection, project_id: i64) -> Result<WorldC
 
 fn load_latest_state(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     include_legacy: bool,
 ) -> Result<Option<StateContext>, String> {
@@ -816,11 +816,11 @@ fn load_latest_state(
             r#"
       SELECT worldbookVersionId, currentScene, currentTask, currentTime, globalState, resourceState
       FROM SimulationState
-      WHERE projectId = ?1 AND branchId = ?2
+      WHERE worldbookId = ?1 AND branchId = ?2
       ORDER BY createdAt DESC, id DESC
       LIMIT 1
       "#,
-            params![project_id, branch_id],
+            params![worldbook_id, branch_id],
             |row| {
                 let global_state_text: Option<String> = row.get(4)?;
                 let resource_state_text: Option<String> = row.get(5)?;
@@ -856,11 +856,11 @@ fn load_latest_state(
             r#"
       SELECT worldbookVersionId, currentScene, currentTask, currentTime, globalState, resourceState
       FROM SimulationState
-      WHERE projectId = ?1 AND branchId IS NULL
+      WHERE worldbookId = ?1 AND branchId IS NULL
       ORDER BY createdAt DESC, id DESC
       LIMIT 1
       "#,
-            [project_id],
+            [worldbook_id],
             |row| {
                 let global_state_text: Option<String> = row.get(4)?;
                 let resource_state_text: Option<String> = row.get(5)?;
@@ -886,7 +886,7 @@ fn load_latest_state(
 
 fn load_latest_node(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
 ) -> Result<Option<LatestNodeContext>, String> {
     connection
@@ -895,11 +895,11 @@ fn load_latest_node(
       SELECT nn.id, ns.prose
       FROM NarrativeNode nn
       LEFT JOIN NarrativeSegment ns ON ns.nodeId = nn.id
-      WHERE nn.projectId = ?1 AND nn.branchId = ?2
+      WHERE nn.worldbookId = ?1 AND nn.branchId = ?2
       ORDER BY nn.createdAt DESC, nn.id DESC
       LIMIT 1
       "#,
-            params![project_id, branch_id],
+            params![worldbook_id, branch_id],
             |row| {
                 Ok(LatestNodeContext {
                     id: row.get(0)?,
@@ -913,7 +913,7 @@ fn load_latest_node(
 
 fn resolve_branch_id(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<i64, String> {
     if let Some(id) = branch_id {
@@ -922,8 +922,8 @@ fn resolve_branch_id(
 
     connection
         .query_row(
-            r#"SELECT activeBranchId FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-            [project_id],
+            r#"SELECT activeBranchId FROM Worldbook WHERE id = ?1 LIMIT 1"#,
+            [worldbook_id],
             |row| row.get::<_, Option<i64>>(0),
         )
         .optional()
@@ -1006,7 +1006,7 @@ fn build_narrative_context(
 
 fn load_narrative_memory_context(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     actor_id: i64,
     include_legacy: bool,
@@ -1021,7 +1021,7 @@ fn load_narrative_memory_context(
             r#"
       SELECT type, memoryKey, content, isCompressed, isPermanent, branchId
       FROM MemoryEntry
-      WHERE projectId = ?1
+      WHERE worldbookId = ?1
         AND (actorId = ?2 OR actorId IS NULL)
         AND isPermanent = 1
         AND (
@@ -1036,7 +1036,7 @@ fn load_narrative_memory_context(
     let permanent_entries = permanent_statement
         .query_map(
             params![
-                project_id,
+                worldbook_id,
                 actor_id,
                 branch_id,
                 if include_legacy { 1 } else { 0 }
@@ -1059,7 +1059,7 @@ fn load_narrative_memory_context(
             r#"
       SELECT type, memoryKey, content, isCompressed, isPermanent, branchId
       FROM MemoryEntry
-      WHERE projectId = ?1
+      WHERE worldbookId = ?1
         AND (actorId = ?2 OR actorId IS NULL)
         AND isPermanent = 0
         AND (
@@ -1075,7 +1075,7 @@ fn load_narrative_memory_context(
     let entries = statement
         .query_map(
             params![
-                project_id,
+                worldbook_id,
                 actor_id,
                 branch_id,
                 if include_legacy { 1 } else { 0 },
@@ -1178,7 +1178,7 @@ fn resolve_style_guide(
 fn resolve_loop_guard(
     paths: &AppPaths,
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     include_legacy: bool,
     worldbook_version_id: Option<i64>,
@@ -1191,7 +1191,7 @@ fn resolve_loop_guard(
         return Ok(fallback_text);
     };
 
-    let recent_nodes = load_recent_node_actions(connection, project_id, branch_id, include_legacy)?;
+    let recent_nodes = load_recent_node_actions(connection, worldbook_id, branch_id, include_legacy)?;
     let mut variables = HashMap::new();
     variables.insert(
         "recentActions".to_string(),
@@ -1243,7 +1243,7 @@ fn resolve_loop_guard(
 
 fn load_recent_node_actions(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     include_legacy: bool,
 ) -> Result<Vec<String>, String> {
@@ -1252,7 +1252,7 @@ fn load_recent_node_actions(
             r#"
       SELECT COALESCE(selectedChoice, inputText, '开场生成')
       FROM NarrativeNode
-      WHERE projectId = ?1
+      WHERE worldbookId = ?1
         AND (
           branchId = ?2
           OR (?3 = 1 AND branchId IS NULL)
@@ -1265,7 +1265,7 @@ fn load_recent_node_actions(
 
     let rows = statement
         .query_map(
-            params![project_id, branch_id, if include_legacy { 1 } else { 0 }],
+            params![worldbook_id, branch_id, if include_legacy { 1 } else { 0 }],
             |row| row.get::<_, String>(0),
         )
         .map_err(|error| format!("执行近期叙事节点查询失败：{error}"))?;
@@ -1550,7 +1550,7 @@ fn narrative_draft_to_value(draft: &NarrativeDraft) -> Value {
 
 fn upsert_branch_memory(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     actor_id: i64,
     node_id: i64,
@@ -1563,10 +1563,10 @@ fn upsert_branch_memory(
     .execute(
       r#"
       INSERT INTO MemoryEntry (
-        projectId, branchId, actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
+        worldbookId, branchId, actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-      ON CONFLICT(projectId, type, memoryKey) DO UPDATE SET
+      ON CONFLICT(worldbookId, type, memoryKey) DO UPDATE SET
         branchId = excluded.branchId,
         actorId = excluded.actorId,
         nodeId = excluded.nodeId,
@@ -1577,7 +1577,7 @@ fn upsert_branch_memory(
         updatedAt = CURRENT_TIMESTAMP
       "#,
       params![
-        project_id,
+        worldbook_id,
         branch_id,
         actor_id,
         node_id,

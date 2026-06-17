@@ -15,7 +15,7 @@ use crate::{
 };
 
 struct WorldContext {
-    project_id: i64,
+    worldbook_id: i64,
     worldbook_version_id: i64,
     world_name: String,
     world_summary: String,
@@ -253,7 +253,7 @@ pub fn generate_world_skill_module(
     .execute(
       r#"
       INSERT INTO LlmCallLog (
-        projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+        worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
         generatedFromMetaSkillKey, generatedFromMetaSkillVersion,
         skillKey, skillVersion, modelName, providerName, skill, response,
         inputTokens, outputTokens, cost, latencyMs, errorType, errorMessage, branchId, createdAt
@@ -261,7 +261,7 @@ pub fn generate_world_skill_module(
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?6, ?7, ?8, 'generic-simulator-desktop', ?9, ?10, NULL, NULL, NULL, 0, NULL, NULL, NULL, CURRENT_TIMESTAMP)
       "#,
       params![
-        context.project_id,
+        context.worldbook_id,
         context.worldbook_version_id,
         pack_id,
         module_key.as_str(),
@@ -447,7 +447,7 @@ fn load_world_context(
         a.biography
       FROM WorldbookVersion wbv
       JOIN Worldbook wb ON wb.id = wbv.worldbookId
-      JOIN SimulationProject sp ON sp.id = wb.projectId
+      
       LEFT JOIN Actor a ON a.worldbookId = wb.id AND a.isPlayable = 1
       WHERE wbv.id = ?1
       ORDER BY a.updatedAt DESC, a.id DESC
@@ -459,7 +459,7 @@ fn load_world_context(
                 let world_rules = serde_json::from_str::<Value>(&rules_text)
                     .unwrap_or_else(|_| Value::Array(Vec::new()));
                 Ok(WorldContext {
-                    project_id: row.get(0)?,
+                    worldbook_id: row.get(0)?,
                     worldbook_version_id: row.get(1)?,
                     world_name: row.get(2)?,
                     world_summary: row.get(3)?,

@@ -26,7 +26,7 @@ pub fn enqueue_memory_compression_task(
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
     let task_id =
-        enqueue_memory_compression_task_internal(&connection, input.project_id, input.branch_id)?;
+        enqueue_memory_compression_task_internal(&connection, input.worldbook_id, input.branch_id)?;
     match task_id {
         Some(id) => get_async_task_summary(&connection, id).map(Some),
         None => Ok(None),
@@ -57,7 +57,7 @@ pub fn create_permanent_memory(
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let branch = resolve_branch_context(&connection, input.project_id, input.branch_id)?;
+    let branch = resolve_branch_context(&connection, input.worldbook_id, input.branch_id)?;
     let memory_prefix = branch_memory_prefix(branch.id);
     let memory_key = format!("{memory_prefix}permanent-{}", current_millis());
 
@@ -70,13 +70,13 @@ pub fn create_permanent_memory(
         .execute(
             r#"
             INSERT INTO MemoryEntry (
-                projectId, branchId, nodeId, actorId, type, memoryKey, content,
+                worldbookId, branchId, nodeId, actorId, type, memoryKey, content,
                 importance, isCompressed, isPermanent, createdAt, updatedAt
             )
             VALUES (?1, ?2, ?3, ?4, 'PERMANENT_MEMORY', ?5, ?6, 100, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             "#,
             params![
-                input.project_id,
+                input.worldbook_id,
                 branch.id,
                 input.node_id,
                 input.actor_id,
@@ -102,8 +102,8 @@ pub fn promote_to_permanent_memory(
 
     let exists = connection
         .query_row(
-            r#"SELECT id FROM MemoryEntry WHERE id = ?1 AND projectId = ?2 LIMIT 1"#,
-            params![input.memory_id, input.project_id],
+            r#"SELECT id FROM MemoryEntry WHERE id = ?1 AND worldbookId = ?2 LIMIT 1"#,
+            params![input.memory_id, input.worldbook_id],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -131,21 +131,21 @@ pub fn promote_to_permanent_memory(
 #[tauri::command]
 pub fn list_permanent_memories(
     state: State<'_, AppState>,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<Vec<MemoryEntrySummaryDto>, String> {
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let branch = resolve_branch_context(&connection, project_id, branch_id)?;
+    let branch = resolve_branch_context(&connection, worldbook_id, branch_id)?;
 
     let mut statement = connection
         .prepare(
             r#"
-            SELECT id, projectId, branchId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt
+            SELECT id, worldbookId, branchId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt
             FROM MemoryEntry
-            WHERE projectId = ?1 AND isPermanent = 1
+            WHERE worldbookId = ?1 AND isPermanent = 1
               AND (branchId = ?2 OR branchId IS NULL)
             ORDER BY importance DESC, createdAt DESC, id DESC
             "#,
@@ -153,11 +153,11 @@ pub fn list_permanent_memories(
         .map_err(|error| format!("准备永久记忆查询失败：{error}"))?;
 
     let rows = statement
-        .query_map(params![project_id, branch.id], |row| {
+        .query_map(params![worldbook_id, branch.id], |row| {
             let content_text: String = row.get(5)?;
             Ok(MemoryEntrySummaryDto {
                 id: row.get(0)?,
-                project_id: row.get(1)?,
+                worldbook_id: row.get(1)?,
                 branch_id: row.get(2)?,
                 memory_type: row.get(3)?,
                 memory_key: row.get(4)?,
@@ -182,7 +182,7 @@ fn get_memory_entry_summary(
     connection
         .query_row(
             r#"
-            SELECT id, projectId, branchId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt
+            SELECT id, worldbookId, branchId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt
             FROM MemoryEntry
             WHERE id = ?1
             "#,
@@ -191,7 +191,7 @@ fn get_memory_entry_summary(
                 let content_text: String = row.get(5)?;
                 Ok(MemoryEntrySummaryDto {
                     id: row.get(0)?,
-                    project_id: row.get(1)?,
+                    worldbook_id: row.get(1)?,
                     branch_id: row.get(2)?,
                     memory_type: row.get(3)?,
                     memory_key: row.get(4)?,
@@ -211,7 +211,7 @@ fn get_memory_entry_summary(
 /// 当某条 SUMMARY_MEMORY 或 RECENT_CONTEXT 的 importance 达到阈值且被多次引用时自动提升。
 pub(crate) fn auto_promote_important_memories(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
 ) -> Result<i64, String> {
     let promoted = connection
@@ -220,14 +220,14 @@ pub(crate) fn auto_promote_important_memories(
             UPDATE MemoryEntry
             SET type = 'PERMANENT_MEMORY', isPermanent = 1, importance = MAX(importance, 100),
                 updatedAt = CURRENT_TIMESTAMP
-            WHERE projectId = ?1
+            WHERE worldbookId = ?1
               AND (branchId = ?2 OR branchId IS NULL)
               AND isPermanent = 0
               AND isCompressed = 0
               AND importance >= 95
               AND type IN ('SUMMARY_MEMORY', 'STORY_STATE')
             "#,
-            params![project_id, branch_id],
+            params![worldbook_id, branch_id],
         )
         .map_err(|error| format!("自动提升永久记忆失败：{error}"))?;
 
@@ -236,20 +236,20 @@ pub(crate) fn auto_promote_important_memories(
 
 pub(crate) fn enqueue_memory_compression_task_internal(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<Option<i64>, String> {
-    let branch = resolve_branch_context(connection, project_id, branch_id)?;
-    let actor_id = load_playable_actor_id(connection, project_id)?;
-    let worldbook_version_id = load_latest_worldbook_version_id(connection, project_id, branch.id)?;
+    let branch = resolve_branch_context(connection, worldbook_id, branch_id)?;
+    let actor_id = load_playable_actor_id(connection, worldbook_id)?;
+    let worldbook_version_id = load_latest_worldbook_version_id(connection, worldbook_id, branch.id)?;
 
     let recent_entries =
-        load_recent_context_entries(connection, project_id, branch.id, branch.include_legacy)?;
+        load_recent_context_entries(connection, worldbook_id, branch.id, branch.include_legacy)?;
     if recent_entries.len() <= 4 {
         return Ok(None);
     }
 
-    let dedupe_key = format!("memory-compression:{project_id}:{}", branch.id);
+    let dedupe_key = format!("memory-compression:{worldbook_id}:{}", branch.id);
     let existing = connection
         .query_row(
             r#"
@@ -271,7 +271,7 @@ pub(crate) fn enqueue_memory_compression_task_internal(
     }
 
     let payload = json!({
-      "projectId": project_id,
+      "worldbookId": worldbook_id,
       "branchId": branch.id,
       "actorId": actor_id,
       "worldbookVersionId": worldbook_version_id,
@@ -282,12 +282,12 @@ pub(crate) fn enqueue_memory_compression_task_internal(
     .execute(
       r#"
       INSERT INTO AsyncTask (
-        taskType, status, projectId, branchId, actorId, worldbookVersionId, dedupeKey, payload, retryCount, createdAt
+        taskType, status, worldbookId, branchId, actorId, worldbookVersionId, dedupeKey, payload, retryCount, createdAt
       )
       VALUES ('memory_compression', 'PENDING', ?1, ?2, ?3, ?4, ?5, ?6, 0, CURRENT_TIMESTAMP)
       "#,
       params![
-        project_id,
+        worldbook_id,
         branch.id,
         actor_id,
         worldbook_version_id,
@@ -379,10 +379,10 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     let payload: Value = serde_json::from_str(&payload_text)
         .map_err(|error| format!("解析记忆压缩任务载荷失败：{error}"))?;
 
-    let project_id = payload
-        .get("projectId")
+    let worldbook_id = payload
+        .get("worldbookId")
         .and_then(Value::as_i64)
-        .ok_or_else(|| "记忆压缩任务缺少 projectId".to_string())?;
+        .ok_or_else(|| "记忆压缩任务缺少 worldbookId".to_string())?;
     let branch_id = payload
         .get("branchId")
         .and_then(Value::as_i64)
@@ -397,7 +397,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     let include_legacy = branch_key == "main";
 
     let recent_entries =
-        load_recent_context_entries(&connection, project_id, branch_id, include_legacy)?;
+        load_recent_context_entries(&connection, worldbook_id, branch_id, include_legacy)?;
     if recent_entries.len() <= 4 {
         connection
             .execute(
@@ -427,7 +427,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     };
 
     let project_name =
-        load_project_name(&connection, project_id)?.unwrap_or_else(|| "通用模拟器项目".to_string());
+        load_project_name(&connection, worldbook_id)?.unwrap_or_else(|| "通用模拟器项目".to_string());
     let actor_name = actor_id
         .and_then(|id| load_actor_name(&connection, id).ok().flatten())
         .unwrap_or_else(|| "主控角色".to_string());
@@ -512,13 +512,13 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     .execute(
       r#"
       INSERT INTO MemoryEntry (
-        projectId, branchId, nodeId, actorId, type, memoryKey, content,
+        worldbookId, branchId, nodeId, actorId, type, memoryKey, content,
         importance, isCompressed, isPermanent, compressionGeneration, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, ?4, 'SUMMARY_MEMORY', ?5, ?6, 84, 0, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
-        project_id,
+        worldbook_id,
         branch_id,
         entries_to_compress.first().and_then(|entry| entry.node_id),
         actor_id,
@@ -550,7 +550,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     .execute(
       r#"
       INSERT INTO LlmCallLog (
-        projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+        worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
         skillKey, skillVersion, modelName, providerName, skill, response,
         inputTokens, outputTokens, latencyMs, errorType, errorMessage,
         generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
@@ -558,7 +558,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP)
       "#,
       params![
-        project_id,
+        worldbook_id,
         worldbook_version_id,
         runtime_result.world_skill_pack_id,
         runtime_result.world_skill_module_key.as_deref(),
@@ -622,7 +622,7 @@ fn get_async_task_summary(
         .query_row(
             r#"
       SELECT
-        id, taskType, status, projectId, branchId, actorId, worldbookVersionId,
+        id, taskType, status, worldbookId, branchId, actorId, worldbookVersionId,
         retryCount, dedupeKey, lastError, createdAt, startedAt, finishedAt
       FROM AsyncTask
       WHERE id = ?1
@@ -633,7 +633,7 @@ fn get_async_task_summary(
                     id: row.get(0)?,
                     task_type: row.get(1)?,
                     status: row.get(2)?,
-                    project_id: row.get(3)?,
+                    worldbook_id: row.get(3)?,
                     branch_id: row.get(4)?,
                     actor_id: row.get(5)?,
                     worldbook_version_id: row.get(6)?,
@@ -665,14 +665,14 @@ struct RecentMemoryEntry {
 
 fn resolve_branch_context(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<BranchContext, String> {
     let branch = match branch_id {
         Some(id) => connection
             .query_row(
-                r#"SELECT id, key FROM NarrativeBranch WHERE id = ?1 AND projectId = ?2 LIMIT 1"#,
-                params![id, project_id],
+                r#"SELECT id, key FROM NarrativeBranch WHERE id = ?1 AND worldbookId = ?2 LIMIT 1"#,
+                params![id, worldbook_id],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
@@ -681,12 +681,12 @@ fn resolve_branch_context(
             .query_row(
                 r#"
         SELECT nb.id, nb.key
-        FROM SimulationProject sp
+        FROM Worldbook sp
         JOIN NarrativeBranch nb ON nb.id = sp.activeBranchId
         WHERE sp.id = ?1
         LIMIT 1
         "#,
-                [project_id],
+                [worldbook_id],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
@@ -701,17 +701,17 @@ fn resolve_branch_context(
     })
 }
 
-fn load_playable_actor_id(connection: &Connection, project_id: i64) -> Result<Option<i64>, String> {
+fn load_playable_actor_id(connection: &Connection, worldbook_id: i64) -> Result<Option<i64>, String> {
     connection
         .query_row(
             r#"
       SELECT id
       FROM Actor
-      WHERE projectId = ?1 AND isPlayable = 1
+      WHERE worldbookId = ?1 AND isPlayable = 1
       ORDER BY updatedAt DESC, id DESC
       LIMIT 1
       "#,
-            [project_id],
+            [worldbook_id],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -720,7 +720,7 @@ fn load_playable_actor_id(connection: &Connection, project_id: i64) -> Result<Op
 
 fn load_latest_worldbook_version_id(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
 ) -> Result<Option<i64>, String> {
     let branch_state = connection
@@ -728,11 +728,11 @@ fn load_latest_worldbook_version_id(
             r#"
       SELECT worldbookVersionId
       FROM SimulationState
-      WHERE projectId = ?1 AND branchId = ?2
+      WHERE worldbookId = ?1 AND branchId = ?2
       ORDER BY createdAt DESC, id DESC
       LIMIT 1
       "#,
-            params![project_id, branch_id],
+            params![worldbook_id, branch_id],
             |row| row.get::<_, Option<i64>>(0),
         )
         .optional()
@@ -748,11 +748,11 @@ fn load_latest_worldbook_version_id(
             r#"
       SELECT wb.publishedVersionId
       FROM Worldbook wb
-      WHERE wb.projectId = ?1
+      WHERE wb.worldbookId = ?1
       ORDER BY wb.updatedAt DESC, wb.id DESC
       LIMIT 1
       "#,
-            [project_id],
+            [worldbook_id],
             |row| row.get::<_, Option<i64>>(0),
         )
         .optional()
@@ -762,7 +762,7 @@ fn load_latest_worldbook_version_id(
 
 fn load_recent_context_entries(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     include_legacy: bool,
 ) -> Result<Vec<RecentMemoryEntry>, String> {
@@ -774,7 +774,7 @@ fn load_recent_context_entries(
             r#"
       SELECT id, nodeId, content
       FROM MemoryEntry
-      WHERE projectId = ?1
+      WHERE worldbookId = ?1
         AND type = 'RECENT_CONTEXT'
         AND isCompressed = 0
         AND (
@@ -789,7 +789,7 @@ fn load_recent_context_entries(
     let rows = statement
         .query_map(
             params![
-                project_id,
+                worldbook_id,
                 branch_id,
                 format!("{branch_prefix}%"),
                 if include_legacy { 1 } else { 0 },
@@ -811,11 +811,11 @@ fn load_recent_context_entries(
         .map_err(|error| format!("读取近期记忆失败：{error}"))
 }
 
-fn load_project_name(connection: &Connection, project_id: i64) -> Result<Option<String>, String> {
+fn load_project_name(connection: &Connection, worldbook_id: i64) -> Result<Option<String>, String> {
     connection
         .query_row(
-            r#"SELECT name FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-            [project_id],
+            r#"SELECT name FROM Worldbook WHERE id = ?1 LIMIT 1"#,
+            [worldbook_id],
             |row| row.get::<_, String>(0),
         )
         .optional()

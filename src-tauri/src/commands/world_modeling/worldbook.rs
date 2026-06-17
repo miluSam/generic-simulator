@@ -64,8 +64,6 @@ pub fn list_worldbook_versions(
             r#"
       SELECT
         wbv.id,
-        sp.id,
-        sp.name,
         wb.id,
         wb.name,
         wbv.version,
@@ -88,7 +86,6 @@ pub fn list_worldbook_versions(
         wbv.updatedAt
       FROM WorldbookVersion wbv
       JOIN Worldbook wb ON wb.id = wbv.worldbookId
-      JOIN SimulationProject sp ON sp.id = wb.projectId
       ORDER BY wbv.updatedAt DESC, wbv.id DESC
       "#,
         )
@@ -98,17 +95,15 @@ pub fn list_worldbook_versions(
         .query_map([], |row| {
             Ok(WorldbookVersionSummaryDto {
                 id: row.get(0)?,
-                project_id: row.get(1)?,
-                project_name: row.get(2)?,
-                worldbook_id: row.get(3)?,
-                worldbook_name: row.get(4)?,
-                version_number: row.get(5)?,
-                version_name: row.get(6)?,
-                source_type: row.get(7)?,
-                summary: row.get(8)?,
-                playable_actor_name: row.get(9)?,
-                module_count: row.get(10)?,
-                updated_at: row.get(11)?,
+                worldbook_id: row.get(1)?,
+                worldbook_name: row.get(2)?,
+                version_number: row.get(3)?,
+                version_name: row.get(4)?,
+                source_type: row.get(5)?,
+                summary: row.get(6)?,
+                playable_actor_name: row.get(7)?,
+                module_count: row.get(8)?,
+                updated_at: row.get(9)?,
             })
         })
         .map_err(|error| format!("执行世界版本查询失败：{error}"))?;
@@ -126,24 +121,8 @@ pub fn create_worldbook(
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let project = connection
-        .query_row(
-            r#"SELECT id, genre, activeBranchId FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-            [input.project_id],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| format!("读取项目失败：{error}"))?
-        .ok_or_else(|| "项目不存在".to_string())?;
-
-    let payload = prepare_worldbook_payload(input, &project.1)?;
-    let branch_id = ensure_project_branch(&connection, project.0, project.2)?;
+    let genre = input.genre.clone().unwrap_or_default();
+    let payload = prepare_worldbook_payload(input, &genre)?;
 
     let transaction = connection
         .transaction()
@@ -153,13 +132,13 @@ pub fn create_worldbook(
     .execute(
       r#"
       INSERT INTO Worldbook (
-        projectId, name, sourceType, summary, rules, regions, factions, economy, rawDefinition, createdAt, updatedAt
+        name, genre, sourceType, summary, rules, regions, factions, economy, rawDefinition, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
-        project.0,
         payload.world_name.as_str(),
+        genre.as_str(),
         payload.source_type.as_str(),
         payload.summary.as_str(),
         to_pretty_json(&payload.rules)?,
@@ -171,6 +150,8 @@ pub fn create_worldbook(
     )
     .map_err(|error| format!("创建世界观失败：{error}"))?;
     let worldbook_id = transaction.last_insert_rowid();
+
+    let branch_id = ensure_worldbook_branch(&transaction, worldbook_id, None)?;
 
     transaction
     .execute(
@@ -206,12 +187,11 @@ pub fn create_worldbook(
     .execute(
       r#"
       INSERT INTO Actor (
-        projectId, worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
+        worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
       )
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
-        project.0,
         worldbook_id,
         payload.playable_actor.name.as_str(),
         payload.playable_actor.role.as_str(),
@@ -228,12 +208,11 @@ pub fn create_worldbook(
       .execute(
         r#"
         INSERT INTO Actor (
-          projectId, worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
+          worldbookId, name, role, biography, profile, resources, isPlayable, createdAt, updatedAt
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         "#,
         params![
-          project.0,
           worldbook_id,
           actor.name.as_str(),
           actor.role.as_str(),
@@ -249,12 +228,11 @@ pub fn create_worldbook(
     .execute(
       r#"
       INSERT INTO SimulationState (
-        projectId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
+        worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
       )
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
-        project.0,
         worldbook_id,
         worldbook_version_id,
         branch_id,
@@ -269,7 +247,7 @@ pub fn create_worldbook(
 
     upsert_permanent_memory(
         &transaction,
-        project.0,
+        worldbook_id,
         branch_id,
         playable_actor_id,
         format!("world-core-{worldbook_id}"),
@@ -279,7 +257,7 @@ pub fn create_worldbook(
 
     upsert_permanent_memory(
         &transaction,
-        project.0,
+        worldbook_id,
         branch_id,
         playable_actor_id,
         format!("playable-actor-{playable_actor_id}"),
@@ -294,7 +272,7 @@ pub fn create_worldbook(
 
     sync_world_state_entities(
         &transaction,
-        project.0,
+        worldbook_id,
         branch_id,
         worldbook_id,
         playable_actor_id,
@@ -306,13 +284,6 @@ pub fn create_worldbook(
         payload.initial_state.current_scene.as_str(),
         payload.initial_state.current_task.as_str(),
     )?;
-
-    transaction
-        .execute(
-            r#"UPDATE SimulationProject SET updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
-            [project.0],
-        )
-        .map_err(|error| format!("刷新项目更新时间失败：{error}"))?;
 
     transaction
         .commit()
@@ -349,15 +320,7 @@ pub async fn stream_worldbook_generation(
             let paths = app_state.current_paths()?;
             let connection = Connection::open(&paths.database_path)
                 .map_err(|error| format!("打开数据库失败：{error}"))?;
-            let project = connection
-                .query_row(
-                    r#"SELECT name, genre FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-                    [input.project_id],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                )
-                .optional()
-                .map_err(|error| format!("读取项目失败：{error}"))?
-                .ok_or_else(|| "项目不存在".to_string())?;
+            let project = ("新世界".to_string(), "自由".to_string());
 
             let brief = input.brief.trim().to_string();
             if brief.is_empty() {
@@ -372,7 +335,7 @@ pub async fn stream_worldbook_generation(
 
             let rendered = if let Some(model) = resolved_model {
                 let mut vars = HashMap::new();
-                vars.insert("projectName".to_string(), Value::String(project.0.clone()));
+                vars.insert("worldName".to_string(), Value::String(project.0.clone()));
                 vars.insert("genre".to_string(), Value::String(project.1.clone()));
                 vars.insert("brief".to_string(), Value::String(brief.clone()));
 
@@ -383,7 +346,7 @@ pub async fn stream_worldbook_generation(
                 let user_template = skill
                     .as_ref()
                     .map(|s| s.user_prompt.as_str())
-                    .unwrap_or("项目名：{{projectName}}\n题材：{{genre}}\n世界设定：{{brief}}\n\n请根据以上信息生成完整的世界观 JSON。");
+                    .unwrap_or("项目名：{{worldName}}\n题材：{{genre}}\n世界设定：{{brief}}\n\n请根据以上信息生成完整的世界观 JSON。");
                 let user_prompt = render_template(user_template, &vars);
                 let messages = vec![
                     json!({ "role": "system", "content": system_prompt }),
@@ -474,15 +437,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let project = connection
-        .query_row(
-            r#"SELECT name, genre FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-            [input.project_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()
-        .map_err(|error| format!("读取项目失败：{error}"))?
-        .ok_or_else(|| "项目不存在".to_string())?;
+    let project = ("新世界".to_string(), "自由".to_string());
 
     let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
     let mut fallback_draft =
@@ -587,7 +542,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
             .execute(
                 r#"
           INSERT INTO LlmCallLog (
-            projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+            worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
             skillKey, skillVersion, modelName, providerName, skill, response,
             inputTokens, outputTokens, latencyMs, errorType, errorMessage,
             generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
@@ -595,7 +550,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
           VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
           "#,
                 params![
-                    input.project_id,
+                    rusqlite::types::Null,
                     model.name.as_str(),
                     model.provider.as_deref(),
                     build_worldbuilding_log_prompt(
@@ -645,15 +600,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
             let connection = Connection::open(&paths.database_path)
                 .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-            let project = connection
-                .query_row(
-                    r#"SELECT name, genre FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-                    [input.project_id],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                )
-                .optional()
-                .map_err(|error| format!("读取项目失败：{error}"))?
-                .ok_or_else(|| "项目不存在".to_string())?;
+            let project = ("新世界".to_string(), "自由".to_string());
 
             let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
             let mut fallback_draft =
@@ -758,7 +705,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
             let _ = connection.execute(
                 r#"
                 INSERT INTO LlmCallLog (
-                    projectId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+                    worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
                     skillKey, skillVersion, modelName, providerName, skill, response,
                     inputTokens, outputTokens, latencyMs, errorType, errorMessage,
                     generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
@@ -766,7 +713,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
                 VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, 'stream', ?4, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
                 "#,
                 params![
-                    input.project_id,
+                    rusqlite::types::Null,
                     model.name.as_str(),
                     model.provider.as_deref(),
                     &result_json,
@@ -802,9 +749,9 @@ pub async fn stream_worldbuilding_dialogue_turn(
     Ok(input.request_id)
 }
 
-fn ensure_project_branch(
+fn ensure_worldbook_branch(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     active_branch_id: Option<i64>,
 ) -> Result<i64, String> {
     if let Some(branch_id) = active_branch_id {
@@ -814,17 +761,17 @@ fn ensure_project_branch(
     connection
         .execute(
             r#"
-      INSERT OR IGNORE INTO NarrativeBranch (projectId, key, name, createdAt, updatedAt)
+      INSERT OR IGNORE INTO NarrativeBranch (worldbookId, key, name, createdAt, updatedAt)
       VALUES (?1, 'main', '主线分支', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
-            [project_id],
+            [worldbook_id],
         )
         .map_err(|error| format!("创建项目主分支失败：{error}"))?;
 
     let branch_id = connection
         .query_row(
-            r#"SELECT id FROM NarrativeBranch WHERE projectId = ?1 AND key = 'main' LIMIT 1"#,
-            [project_id],
+            r#"SELECT id FROM NarrativeBranch WHERE worldbookId = ?1 AND key = 'main' LIMIT 1"#,
+            [worldbook_id],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -833,8 +780,8 @@ fn ensure_project_branch(
 
     connection
     .execute(
-      r#"UPDATE SimulationProject SET activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
-      params![project_id, branch_id],
+      r#"UPDATE Worldbook SET activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
+      params![worldbook_id, branch_id],
     )
     .map_err(|error| format!("回填项目活动分支失败：{error}"))?;
 
@@ -843,7 +790,7 @@ fn ensure_project_branch(
 
 fn upsert_permanent_memory(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
     actor_id: i64,
     memory_key: String,
@@ -854,10 +801,10 @@ fn upsert_permanent_memory(
     .execute(
       r#"
       INSERT INTO MemoryEntry (
-        projectId, branchId, actorId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
+        worldbookId, branchId, actorId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, 'PERMANENT_MEMORY', ?4, ?5, ?6, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-      ON CONFLICT(projectId, type, memoryKey) DO UPDATE SET
+      ON CONFLICT(worldbookId, type, memoryKey) DO UPDATE SET
         branchId = excluded.branchId,
         actorId = excluded.actorId,
         content = excluded.content,
@@ -866,7 +813,7 @@ fn upsert_permanent_memory(
         isPermanent = 1,
         updatedAt = CURRENT_TIMESTAMP
       "#,
-      params![project_id, branch_id, actor_id, memory_key, json!(content).to_string(), importance],
+      params![worldbook_id, branch_id, actor_id, memory_key, json!(content).to_string(), importance],
     )
     .map_err(|error| format!("写入永久记忆失败：{error}"))?;
     Ok(())
@@ -881,8 +828,6 @@ fn get_worldbook_version_summary(
             r#"
       SELECT
         wbv.id,
-        sp.id,
-        sp.name,
         wb.id,
         wb.name,
         wbv.version,
@@ -905,24 +850,21 @@ fn get_worldbook_version_summary(
         wbv.updatedAt
       FROM WorldbookVersion wbv
       JOIN Worldbook wb ON wb.id = wbv.worldbookId
-      JOIN SimulationProject sp ON sp.id = wb.projectId
       WHERE wbv.id = ?1
       "#,
             [worldbook_version_id],
             |row| {
                 Ok(WorldbookVersionSummaryDto {
                     id: row.get(0)?,
-                    project_id: row.get(1)?,
-                    project_name: row.get(2)?,
-                    worldbook_id: row.get(3)?,
-                    worldbook_name: row.get(4)?,
-                    version_number: row.get(5)?,
-                    version_name: row.get(6)?,
-                    source_type: row.get(7)?,
-                    summary: row.get(8)?,
-                    playable_actor_name: row.get(9)?,
-                    module_count: row.get(10)?,
-                    updated_at: row.get(11)?,
+                    worldbook_id: row.get(1)?,
+                    worldbook_name: row.get(2)?,
+                    version_number: row.get(3)?,
+                    version_name: row.get(4)?,
+                    source_type: row.get(5)?,
+                    summary: row.get(6)?,
+                    playable_actor_name: row.get(7)?,
+                    module_count: row.get(8)?,
+                    updated_at: row.get(9)?,
                 })
             },
         )
@@ -931,19 +873,19 @@ fn get_worldbook_version_summary(
 
 fn prepare_worldbook_payload(
     input: CreateWorldbookInput,
-    project_genre: &str,
+    genre: &str,
 ) -> Result<PreparedWorldbookPayload, String> {
     let mode = input.mode.trim().to_uppercase();
     if mode == "TEMPLATE_JSON" {
         return prepare_template_worldbook(input.template_json);
     }
 
-    prepare_brief_worldbook(input, project_genre)
+    prepare_brief_worldbook(input, genre)
 }
 
 fn prepare_brief_worldbook(
     input: CreateWorldbookInput,
-    project_genre: &str,
+    genre: &str,
 ) -> Result<PreparedWorldbookPayload, String> {
     let world_name = required_text(input.world_name, "世界名称")?;
     let world_summary = required_text(input.world_summary, "世界简介")?;
@@ -956,7 +898,7 @@ fn prepare_brief_worldbook(
     let playable_actor_biography = required_text(input.playable_actor_biography, "主控角色背景")?;
     let source_brief = required_text(input.source_brief, "世界观设定说明")?;
     let time_scale = optional_text(input.time_scale).unwrap_or_else(|| "按场景推进".to_string());
-    let genre = optional_text(input.genre).unwrap_or_else(|| project_genre.to_string());
+    let genre = optional_text(input.genre).unwrap_or_else(|| genre.to_string());
     let geography = split_line_or_comma(input.geography_text.as_deref().unwrap_or_default());
     let factions = split_line_or_comma(input.factions_text.as_deref().unwrap_or_default());
     let actor_tags = split_line_or_comma(input.actor_tags_text.as_deref().unwrap_or_default());

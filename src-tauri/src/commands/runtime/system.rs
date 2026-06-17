@@ -40,7 +40,7 @@ pub fn get_dashboard_overview(state: State<'_, AppState>) -> Result<DashboardOve
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
     Ok(DashboardOverviewDto {
-        project_count: count_rows(&connection, "SimulationProject")?,
+        worldbook_count: count_rows(&connection, "Worldbook")?,
         model_count: count_rows(&connection, "ModelConfig")?,
         skill_count: count_rows(&connection, "SkillTemplate")?,
         published_skill_version_count: count_rows_where(

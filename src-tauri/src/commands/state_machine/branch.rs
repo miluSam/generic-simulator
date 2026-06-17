@@ -22,7 +22,7 @@ pub fn list_branches(state: State<'_, AppState>) -> Result<Vec<BranchSummaryDto>
     let mut statement = connection
         .prepare(
             r#"
-      SELECT id, projectId, key, name, sourceSnapshotId, headNodeId, createdAt
+      SELECT id, worldbookId, key, name, sourceSnapshotId, headNodeId, createdAt
       FROM NarrativeBranch
       ORDER BY createdAt DESC, id DESC
       "#,
@@ -33,7 +33,7 @@ pub fn list_branches(state: State<'_, AppState>) -> Result<Vec<BranchSummaryDto>
         .query_map([], |row| {
             Ok(BranchSummaryDto {
                 id: row.get(0)?,
-                project_id: row.get(1)?,
+                worldbook_id: row.get(1)?,
                 key: row.get(2)?,
                 name: row.get(3)?,
                 source_snapshot_id: row.get(4)?,
@@ -56,7 +56,7 @@ pub fn list_snapshots(state: State<'_, AppState>) -> Result<Vec<SnapshotSummaryD
     let mut statement = connection
         .prepare(
             r#"
-      SELECT id, projectId, branchId, sourceNodeId, sourceStateId, title, description, createdAt
+      SELECT id, worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt
       FROM ProjectSnapshot
       ORDER BY createdAt DESC, id DESC
       "#,
@@ -67,7 +67,7 @@ pub fn list_snapshots(state: State<'_, AppState>) -> Result<Vec<SnapshotSummaryD
         .query_map([], |row| {
             Ok(SnapshotSummaryDto {
                 id: row.get(0)?,
-                project_id: row.get(1)?,
+                worldbook_id: row.get(1)?,
                 branch_id: row.get(2)?,
                 source_node_id: row.get(3)?,
                 source_state_id: row.get(4)?,
@@ -96,17 +96,17 @@ pub fn create_snapshot(
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let branch = resolve_branch(&connection, input.project_id, input.branch_id)?;
+    let branch = resolve_branch(&connection, input.worldbook_id, input.branch_id)?;
     let source_node_id = connection
         .query_row(
             r#"
       SELECT id
       FROM NarrativeNode
-      WHERE projectId = ?1 AND branchId = ?2
+      WHERE worldbookId = ?1 AND branchId = ?2
       ORDER BY createdAt DESC, id DESC
       LIMIT 1
       "#,
-            params![input.project_id, branch.id],
+            params![input.worldbook_id, branch.id],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -116,11 +116,11 @@ pub fn create_snapshot(
             r#"
       SELECT id
       FROM SimulationState
-      WHERE projectId = ?1 AND branchId = ?2
+      WHERE worldbookId = ?1 AND branchId = ?2
       ORDER BY createdAt DESC, id DESC
       LIMIT 1
       "#,
-            params![input.project_id, branch.id],
+            params![input.worldbook_id, branch.id],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -133,11 +133,11 @@ pub fn create_snapshot(
     transaction
     .execute(
       r#"
-      INSERT INTO ProjectSnapshot (projectId, branchId, sourceNodeId, sourceStateId, title, description, createdAt)
+      INSERT INTO ProjectSnapshot (worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)
       "#,
       params![
-        input.project_id,
+        input.worldbook_id,
         branch.id,
         source_node_id,
         source_state_id,
@@ -173,7 +173,7 @@ pub fn create_branch_from_snapshot(
     let snapshot = connection
         .query_row(
             r#"
-      SELECT projectId, branchId, sourceNodeId, sourceStateId
+      SELECT worldbookId, branchId, sourceNodeId, sourceStateId
       FROM ProjectSnapshot
       WHERE id = ?1
       LIMIT 1
@@ -194,7 +194,7 @@ pub fn create_branch_from_snapshot(
 
     let duplicate = connection
         .query_row(
-            r#"SELECT id FROM NarrativeBranch WHERE projectId = ?1 AND key = ?2 LIMIT 1"#,
+            r#"SELECT id FROM NarrativeBranch WHERE worldbookId = ?1 AND key = ?2 LIMIT 1"#,
             params![snapshot.0, key.as_str()],
             |row| row.get::<_, i64>(0),
         )
@@ -212,7 +212,7 @@ pub fn create_branch_from_snapshot(
     transaction
     .execute(
       r#"
-      INSERT INTO NarrativeBranch (projectId, key, name, sourceSnapshotId, headNodeId, createdAt, updatedAt)
+      INSERT INTO NarrativeBranch (worldbookId, key, name, sourceSnapshotId, headNodeId, createdAt, updatedAt)
       VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![snapshot.0, key.as_str(), name.as_str(), input.snapshot_id, snapshot.2],
@@ -229,7 +229,7 @@ pub fn create_branch_from_snapshot(
     transaction
         .execute(
             r#"
-      UPDATE SimulationProject
+      UPDATE Worldbook
       SET activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?1
       "#,
@@ -247,7 +247,7 @@ pub fn create_branch_from_snapshot(
 #[tauri::command]
 pub fn switch_active_branch(
     state: State<'_, AppState>,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: i64,
 ) -> Result<BranchSummaryDto, String> {
     let paths = state.current_paths()?;
@@ -256,8 +256,8 @@ pub fn switch_active_branch(
 
     let exists = connection
         .query_row(
-            r#"SELECT 1 FROM NarrativeBranch WHERE id = ?1 AND projectId = ?2 LIMIT 1"#,
-            params![branch_id, project_id],
+            r#"SELECT 1 FROM NarrativeBranch WHERE id = ?1 AND worldbookId = ?2 LIMIT 1"#,
+            params![branch_id, worldbook_id],
             |_| Ok(()),
         )
         .optional()
@@ -269,8 +269,8 @@ pub fn switch_active_branch(
 
     connection
     .execute(
-      r#"UPDATE SimulationProject SET activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
-      params![project_id, branch_id],
+      r#"UPDATE Worldbook SET activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
+      params![worldbook_id, branch_id],
     )
     .map_err(|error| format!("切换活动分支失败：{error}"))?;
 
@@ -284,15 +284,15 @@ struct BranchContext {
 
 fn resolve_branch(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     branch_id: Option<i64>,
 ) -> Result<BranchContext, String> {
     let id = match branch_id {
         Some(id) => id,
         None => connection
             .query_row(
-                r#"SELECT activeBranchId FROM SimulationProject WHERE id = ?1 LIMIT 1"#,
-                [project_id],
+                r#"SELECT activeBranchId FROM Worldbook WHERE id = ?1 LIMIT 1"#,
+                [worldbook_id],
                 |row| row.get::<_, Option<i64>>(0),
             )
             .optional()
@@ -306,7 +306,7 @@ fn resolve_branch(
 
 fn clone_state_to_branch(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     target_branch_id: i64,
     source_state_id: i64,
 ) -> Result<(), String> {
@@ -337,12 +337,12 @@ fn clone_state_to_branch(
     .execute(
       r#"
       INSERT INTO SimulationState (
-        projectId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
+        worldbookId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
       )
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
-        project_id,
+        worldbook_id,
         state.0,
         state.1,
         target_branch_id,
@@ -360,7 +360,7 @@ fn clone_state_to_branch(
 
 fn clone_memories_to_branch(
     connection: &Connection,
-    project_id: i64,
+    worldbook_id: i64,
     source_branch_id: i64,
     target_branch_id: i64,
 ) -> Result<(), String> {
@@ -369,7 +369,7 @@ fn clone_memories_to_branch(
             r#"
       SELECT actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent
       FROM MemoryEntry
-      WHERE projectId = ?1 AND (
+      WHERE worldbookId = ?1 AND (
         branchId = ?2 OR (branchId IS NULL AND ?3 = 1)
       )
       ORDER BY updatedAt DESC, id DESC
@@ -381,7 +381,7 @@ fn clone_memories_to_branch(
     let rows = statement
         .query_map(
             params![
-                project_id,
+                worldbook_id,
                 source_branch_id,
                 if source_branch_id > 0 { 0 } else { 1 }
             ],
@@ -422,12 +422,12 @@ fn clone_memories_to_branch(
       .execute(
         r#"
         INSERT OR IGNORE INTO MemoryEntry (
-          projectId, branchId, actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
+          worldbookId, branchId, actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
         )
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         "#,
         params![
-          project_id,
+          worldbook_id,
           target_branch_id,
           actor_id,
           node_id,
@@ -486,7 +486,7 @@ fn get_snapshot_summary(
     connection
         .query_row(
             r#"
-      SELECT id, projectId, branchId, sourceNodeId, sourceStateId, title, description, createdAt
+      SELECT id, worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt
       FROM ProjectSnapshot
       WHERE id = ?1
       "#,
@@ -494,7 +494,7 @@ fn get_snapshot_summary(
             |row| {
                 Ok(SnapshotSummaryDto {
                     id: row.get(0)?,
-                    project_id: row.get(1)?,
+                    worldbook_id: row.get(1)?,
                     branch_id: row.get(2)?,
                     source_node_id: row.get(3)?,
                     source_state_id: row.get(4)?,
@@ -511,7 +511,7 @@ fn get_branch_summary(connection: &Connection, branch_id: i64) -> Result<BranchS
     connection
         .query_row(
             r#"
-      SELECT id, projectId, key, name, sourceSnapshotId, headNodeId, createdAt
+      SELECT id, worldbookId, key, name, sourceSnapshotId, headNodeId, createdAt
       FROM NarrativeBranch
       WHERE id = ?1
       "#,
@@ -519,7 +519,7 @@ fn get_branch_summary(connection: &Connection, branch_id: i64) -> Result<BranchS
             |row| {
                 Ok(BranchSummaryDto {
                     id: row.get(0)?,
-                    project_id: row.get(1)?,
+                    worldbook_id: row.get(1)?,
                     key: row.get(2)?,
                     name: row.get(3)?,
                     source_snapshot_id: row.get(4)?,
