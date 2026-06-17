@@ -755,9 +755,9 @@ function SetupStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-// ─── Actor Status Bar ───
+// ─── Actor Status Sidebar ───
 
-function ActorStatusBar({ status }: { status: Record<string, unknown> }) {
+function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
   const name = String(status.name ?? "");
   const role = String(status.role ?? "");
   const stats = status.stats as Record<string, unknown> | null;
@@ -775,43 +775,62 @@ function ActorStatusBar({ status }: { status: Record<string, unknown> }) {
   if (!name && statEntries.length === 0 && resourceItems.length === 0 && resourceStateEntries.length === 0) return null;
 
   return (
-    <div className="border-b border-slate-100 bg-gradient-to-r from-slate-50 to-indigo-50/30 px-6 py-2">
-      <div className="flex flex-wrap items-center gap-4 text-xs">
-        {/* 角色名 + 身份 */}
-        <div className="flex items-center gap-1.5 font-medium text-slate-700">
-          <span className="text-sm">🧑</span>
+    <div className="flex w-56 shrink-0 flex-col gap-4 overflow-y-auto border-r border-slate-100 bg-slate-50/60 px-4 py-4">
+      {/* 角色名 + 身份 */}
+      <div className="space-y-1">
+        <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-800">
+          <span>🧑</span>
           <span>{name}</span>
-          {role ? <span className="text-slate-400">/ {role}</span> : null}
         </div>
-
-        {/* 属性 */}
-        {statEntries.map(([key, val]) => (
-          <div key={key} className="flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-slate-600 shadow-sm ring-1 ring-slate-200/60">
-            <span className="text-slate-400">{key}</span>
-            <span className="font-medium">{String(val)}</span>
-          </div>
-        ))}
-
-        {/* 资源/物品 */}
-        {resourceItems.map((item, i) => {
-          const itemName = String(item.name ?? item.item ?? `物品${i + 1}`);
-          const qty = item.quantity ?? item.count;
-          return (
-            <div key={`res-${i}`} className="flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-amber-700 shadow-sm ring-1 ring-amber-200/60">
-              <span>{itemName}</span>
-              {qty != null ? <span className="font-medium">×{String(qty)}</span> : null}
-            </div>
-          );
-        })}
-
-        {/* 资源状态（如货币等） */}
-        {resourceStateEntries.map(([key, val]) => (
-          <div key={`rs-${key}`} className="flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 shadow-sm ring-1 ring-emerald-200/60">
-            <span className="text-emerald-500">{key}</span>
-            <span className="font-medium">{typeof val === "object" ? JSON.stringify(val) : String(val)}</span>
-          </div>
-        ))}
+        {role ? <p className="text-xs text-slate-500">{role}</p> : null}
       </div>
+
+      {/* 属性 */}
+      {statEntries.length > 0 ? (
+        <div className="space-y-1.5">
+          <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">属性</h4>
+          {statEntries.map(([key, val]) => (
+            <div key={key} className="flex items-center justify-between rounded-md bg-white px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-slate-200/60">
+              <span className="text-slate-500">{key}</span>
+              <span className="font-semibold text-slate-700">{String(val)}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* 物品 */}
+      {resourceItems.length > 0 ? (
+        <div className="space-y-1.5">
+          <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">物品</h4>
+          {resourceItems.map((item, i) => {
+            const itemName = String(item.name ?? item.item ?? `物品${i + 1}`);
+            const qty = item.quantity ?? item.count;
+            const desc = item.description ? String(item.description) : null;
+            return (
+              <div key={`res-${i}`} className="rounded-md bg-amber-50 px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-amber-200/60">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-amber-800">{itemName}</span>
+                  {qty != null ? <span className="text-amber-600">×{String(qty)}</span> : null}
+                </div>
+                {desc ? <p className="mt-0.5 text-[10px] text-amber-600/70">{desc}</p> : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* 资源状态 */}
+      {resourceStateEntries.length > 0 ? (
+        <div className="space-y-1.5">
+          <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">资源</h4>
+          {resourceStateEntries.map(([key, val]) => (
+            <div key={`rs-${key}`} className="flex items-center justify-between rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-emerald-200/60">
+              <span className="text-emerald-600">{key}</span>
+              <span className="font-semibold text-emerald-700">{typeof val === "object" ? JSON.stringify(val) : String(val)}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -978,11 +997,6 @@ function ChatPanel({
         ) : null}
       </div>
 
-      {/* 角色状态栏 */}
-      {actorStatus ? (
-        <ActorStatusBar status={actorStatus} />
-      ) : null}
-
       {!canEnterNarrative ? (
         <div className="flex flex-1 items-center justify-center">
           <div className="text-center">
@@ -995,105 +1009,113 @@ function ChatPanel({
           </div>
         </div>
       ) : (
-        <>
-          {/* Chat messages area */}
-          <div className="flex-1 overflow-y-auto px-4 py-4">
-            <div className="mx-auto max-w-2xl space-y-3">
-              {timelineNodes.length === 0 && !isSubmitting ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center">
-                  <div className="text-3xl">🎭</div>
-                  <p className="mt-3 text-sm text-slate-500">故事即将开始。点击下方「开始剧情」或输入你想做的事。</p>
-                </div>
-              ) : null}
-
-              {timelineNodes.map((node) => (
-                <div key={node.id}>
-                  {/* User action */}
-                  {node.selectedChoice || node.inputText ? (
-                    <div className="mb-2 flex justify-end">
-                      <div className="max-w-[75%] rounded-2xl rounded-br-md bg-indigo-600 px-4 py-3 text-sm text-white shadow-sm">
-                        {node.selectedChoice ? `🎯 ${node.selectedChoice}` : node.inputText}
-                      </div>
-                    </div>
-                  ) : null}
-                  {/* Narrative prose */}
-                  <div className="flex justify-start">
-                    <div className="max-w-[85%] rounded-2xl rounded-bl-md bg-white px-5 py-4 text-sm leading-7 text-slate-700 shadow-sm ring-1 ring-slate-100">
-                      <div className="mb-1.5 flex items-center gap-2 text-xs text-slate-400">
-                        {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
-                        <span className="ml-auto">{node.createdAt ?? ""}</span>
-                      </div>
-                      <div className="whitespace-pre-wrap">{node.prosePreview}</div>
-                    </div>
-                  </div>
-                </div>
-              ))}
-
-              {isSubmitting ? (
-                <div className="flex justify-start">
-                  <div className="max-w-[85%]">
-                    <LoadingBanner text="⏳ 正在推进剧情，请耐心等待..." />
-                  </div>
-                </div>
-              ) : null}
-
-              {message ? (
-                <div className="mx-auto max-w-md">
-                  <Notice text={message} />
-                </div>
-              ) : null}
-
-              <div ref={chatEndRef} />
-            </div>
-          </div>
-
-          {/* Choices area */}
-          {quickChoices.length > 0 && !isSubmitting ? (
-            <div className="border-t border-slate-100 px-4 py-3">
-              <div className="mx-auto flex max-w-2xl flex-wrap gap-2">
-                {quickChoices.map((choice) => (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    onClick={() => void handleSendAction(choice.label)}
-                    disabled={isSubmitting}
-                    className="rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
-                  >
-                    {choice.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+        <div className="flex flex-1 overflow-hidden">
+          {/* 左侧角色状态面板 */}
+          {actorStatus ? (
+            <ActorStatusSidebar status={actorStatus} />
           ) : null}
 
-          {/* Input bar */}
-          <div className="border-t border-slate-100 px-4 py-3">
-            <div className="mx-auto flex max-w-2xl gap-2">
-              <textarea
-                className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100"
-                rows={2}
-                placeholder={timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "输入你的行动..."}
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSendAction();
-                  }
-                }}
-                disabled={isSubmitting}
-              />
-              <button
-                type="button"
-                className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
-                disabled={isSubmitting}
-                onClick={() => void handleSendAction()}
-              >
+          {/* 右侧聊天区域 */}
+          <div className="flex flex-1 flex-col overflow-hidden">
+            {/* Chat messages area */}
+            <div className="flex-1 overflow-y-auto px-4 py-4">
+              <div className="mx-auto max-w-2xl space-y-3">
+                {timelineNodes.length === 0 && !isSubmitting ? (
+                  <div className="flex flex-col items-center justify-center py-16 text-center">
+                    <div className="text-3xl">🎭</div>
+                    <p className="mt-3 text-sm text-slate-500">故事即将开始。点击下方「开始剧情」或输入你想做的事。</p>
+                  </div>
+                ) : null}
+
+                {timelineNodes.map((node) => (
+                  <div key={node.id}>
+                    {/* User action */}
+                    {node.selectedChoice || node.inputText ? (
+                      <div className="mb-2 flex justify-end">
+                        <div className="max-w-[75%] rounded-2xl rounded-br-md bg-indigo-600 px-4 py-3 text-sm text-white shadow-sm">
+                          {node.selectedChoice ? `🎯 ${node.selectedChoice}` : node.inputText}
+                        </div>
+                      </div>
+                    ) : null}
+                    {/* Narrative prose */}
+                    <div className="flex justify-start">
+                      <div className="max-w-[85%] rounded-2xl rounded-bl-md bg-white px-5 py-4 text-sm leading-7 text-slate-700 shadow-sm ring-1 ring-slate-100">
+                        <div className="mb-1.5 flex items-center gap-2 text-xs text-slate-400">
+                          {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
+                          <span className="ml-auto">{node.createdAt ?? ""}</span>
+                        </div>
+                        <div className="whitespace-pre-wrap">{node.prosePreview}</div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
+                {isSubmitting ? (
+                  <div className="flex justify-start">
+                    <div className="max-w-[85%]">
+                      <LoadingBanner text="⏳ 正在推进剧情，请耐心等待..." />
+                    </div>
+                  </div>
+                ) : null}
+
+                {message ? (
+                  <div className="mx-auto max-w-md">
+                    <Notice text={message} />
+                  </div>
+                ) : null}
+
+                <div ref={chatEndRef} />
+              </div>
+            </div>
+
+            {/* Choices area */}
+            {quickChoices.length > 0 && !isSubmitting ? (
+              <div className="border-t border-slate-100 px-4 py-3">
+                <div className="mx-auto flex max-w-2xl flex-wrap gap-2">
+                  {quickChoices.map((choice) => (
+                    <button
+                      key={choice.id}
+                      type="button"
+                      onClick={() => void handleSendAction(choice.label)}
+                      disabled={isSubmitting}
+                      className="rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
+                    >
+                      {choice.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Input bar */}
+            <div className="border-t border-slate-100 px-4 py-3">
+              <div className="mx-auto flex max-w-2xl gap-2">
+                <textarea
+                  className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                  rows={2}
+                  placeholder={timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "输入你的行动..."}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendAction();
+                    }
+                  }}
+                  disabled={isSubmitting}
+                />
+                <button
+                  type="button"
+                  className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
+                  disabled={isSubmitting}
+                  onClick={() => void handleSendAction()}
+                >
                 {isSubmitting ? "推进中..." : timelineNodes.length === 0 ? "开始剧情" : "发送"}
               </button>
             </div>
           </div>
-        </>
+          </div>
+        </div>
       )}
     </div>
   );
