@@ -161,7 +161,12 @@ pub fn generate_world_skill_module(
     }
 
     let generated_meta = load_meta_skill_binding(&connection, &module_key)?;
-    let draft = build_world_skill_draft(&paths.encryption_key_path, &generated_meta, &module_key, &context)?;
+    let fallback_model = if generated_meta.model.is_none() {
+        resolve_fallback_model(&connection)?
+    } else {
+        None
+    };
+    let draft = build_world_skill_draft(&paths.encryption_key_path, &generated_meta, &module_key, &context, fallback_model.as_ref())?;
     let version_json = json!({
       "systemPrompt": draft.system_prompt,
       "userPrompt": draft.user_prompt,
@@ -436,18 +441,17 @@ fn load_world_context(
         .query_row(
             r#"
       SELECT
-        sp.id,
+        wb.id,
         wbv.id,
         wbv.name,
         COALESCE(wbv.summary, ''),
         COALESCE(wbv.rules, '[]'),
-        sp.genre,
+        wb.genre,
         COALESCE(a.name, '主控角色'),
         a.role,
         a.biography
       FROM WorldbookVersion wbv
       JOIN Worldbook wb ON wb.id = wbv.worldbookId
-      
       LEFT JOIN Actor a ON a.worldbookId = wb.id AND a.isPlayable = 1
       WHERE wbv.id = ?1
       ORDER BY a.updatedAt DESC, a.id DESC
@@ -592,10 +596,11 @@ fn build_world_skill_draft(
     meta_binding: &MetaSkillBinding,
     module_key: &str,
     context: &WorldContext,
+    fallback_model: Option<&ResolvedModelConfig>,
 ) -> Result<GeneratedDraft, String> {
-    let model = meta_binding.model.as_ref().ok_or_else(|| {
+    let model = meta_binding.model.as_ref().or(fallback_model).ok_or_else(|| {
         format!(
-            "世界技能模块 {} 对应的元技能（{}）未绑定模型。请先在「技能」页面为该元技能选择一个模型。",
+            "世界技能模块 {} 对应的元技能（{}）未绑定模型，且无可用的回退模型。请先在「技能」页面为该元技能选择一个模型，或确保至少有一个活跃的模型配置。",
             module_key,
             meta_binding.meta_skill_key
         )
@@ -843,6 +848,58 @@ struct MetaSkillBinding {
     user_prompt: Option<String>,
     params: Option<Value>,
     model: Option<ResolvedModelConfig>,
+}
+
+fn resolve_fallback_model(connection: &Connection) -> Result<Option<ResolvedModelConfig>, String> {
+    // 1. 优先使用 world_generation_dialogue 技能绑定的模型
+    let model = connection
+        .query_row(
+            r#"
+            SELECT mc.name, mc.provider, mc.apiUrl, mc.apiKey
+            FROM SkillTemplate st
+            JOIN ModelConfig mc ON mc.id = st.selectedModelId
+            WHERE st.key = 'world_generation_dialogue'
+            LIMIT 1
+            "#,
+            [],
+            |row| {
+                Ok(ResolvedModelConfig {
+                    name: row.get(0)?,
+                    provider: row.get(1)?,
+                    api_url: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    api_key: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| format!("查找回退模型失败：{error}"))?;
+
+    if model.is_some() {
+        return Ok(model);
+    }
+
+    // 2. 使用任意活跃模型
+    connection
+        .query_row(
+            r#"
+            SELECT name, provider, apiUrl, apiKey
+            FROM ModelConfig
+            WHERE isActive = 1
+            ORDER BY updatedAt DESC
+            LIMIT 1
+            "#,
+            [],
+            |row| {
+                Ok(ResolvedModelConfig {
+                    name: row.get(0)?,
+                    provider: row.get(1)?,
+                    api_url: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    api_key: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| format!("查找活跃模型失败：{error}"))
 }
 
 fn module_meta_key(module_key: &str) -> &'static str {
