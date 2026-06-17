@@ -1137,18 +1137,30 @@ function WorldCreationPanel({
   }
 
   async function bootstrapWorldRuntime(worldbookVersionId: number) {
+    setRuntimeBootstrapStatus(`正在并行生成 ${defaultWorldRuntimeModuleKeys.length} 个世界技能...`);
+
+    const results = await Promise.allSettled(
+      defaultWorldRuntimeModuleKeys.map((moduleKey) =>
+        desktopApi
+          .generateWorldSkillModule({ worldbookVersionId, moduleKey, force: true })
+          .then(() => ({ moduleKey, ok: true as const }))
+          .catch((error) => {
+            console.error(`世界技能生成失败 [${moduleKey}]:`, error);
+            return { moduleKey, ok: false as const, error: error instanceof Error ? error.message : String(error) };
+          }),
+      ),
+    );
+
     const generatedModules: string[] = [];
     const failedModules: string[] = [];
     const failedErrors: string[] = [];
-    for (const moduleKey of defaultWorldRuntimeModuleKeys) {
-      try {
-        setRuntimeBootstrapStatus(`正在生成世界技能：${moduleKey}`);
-        await desktopApi.generateWorldSkillModule({ worldbookVersionId, moduleKey, force: true });
-        generatedModules.push(moduleKey);
-      } catch (error) {
-        failedModules.push(moduleKey);
-        failedErrors.push(`${moduleKey}: ${error instanceof Error ? error.message : String(error)}`);
-        console.error(`世界技能生成失败 [${moduleKey}]:`, error);
+    for (const result of results) {
+      const value = result.status === "fulfilled" ? result.value : { moduleKey: "unknown", ok: false as const, error: String(result.reason) };
+      if (value.ok) {
+        generatedModules.push(value.moduleKey);
+      } else {
+        failedModules.push(value.moduleKey);
+        failedErrors.push(`${value.moduleKey}: ${"error" in value ? value.error : "未知错误"}`);
       }
     }
     setRuntimeBootstrapStatus(null);
