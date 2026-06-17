@@ -719,9 +719,9 @@ fn load_branch_context(
             .query_row(
                 r#"
         SELECT nb.id, nb.key
-        FROM Worldbook sp
-        JOIN NarrativeBranch nb ON nb.id = sp.activeBranchId
-        WHERE sp.id = ?1
+        FROM Worldbook wb
+        JOIN NarrativeBranch nb ON nb.id = wb.activeBranchId
+        WHERE wb.id = ?1
         LIMIT 1
         "#,
                 [worldbook_id],

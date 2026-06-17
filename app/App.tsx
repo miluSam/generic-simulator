@@ -1139,17 +1139,20 @@ function WorldCreationPanel({
   async function bootstrapWorldRuntime(worldbookVersionId: number) {
     const generatedModules: string[] = [];
     const failedModules: string[] = [];
+    const failedErrors: string[] = [];
     for (const moduleKey of defaultWorldRuntimeModuleKeys) {
       try {
         setRuntimeBootstrapStatus(`正在生成世界技能：${moduleKey}`);
         await desktopApi.generateWorldSkillModule({ worldbookVersionId, moduleKey, force: true });
         generatedModules.push(moduleKey);
-      } catch {
+      } catch (error) {
         failedModules.push(moduleKey);
+        failedErrors.push(`${moduleKey}: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(`世界技能生成失败 [${moduleKey}]:`, error);
       }
     }
     setRuntimeBootstrapStatus(null);
-    return { generatedModules, failedModules };
+    return { generatedModules, failedModules, failedErrors };
   }
 
   async function handleCreateWorld() {
@@ -1193,7 +1196,7 @@ function WorldCreationPanel({
         {
           role: "assistant",
           content: bootstrapResult.failedModules.length > 0
-            ? `世界已创建！已生成 ${bootstrapResult.generatedModules.length} 个世界技能（失败：${bootstrapResult.failedModules.join("、")}）。正在跳转到剧情...`
+            ? `世界已创建！已生成 ${bootstrapResult.generatedModules.length} 个世界技能（失败：${bootstrapResult.failedModules.join("、")}）。\n错误详情：\n${bootstrapResult.failedErrors.join("\n")}\n正在跳转到剧情...`
             : `世界已创建，${bootstrapResult.generatedModules.length} 个世界技能全部就绪。正在跳转到剧情...`,
         },
       ]);
