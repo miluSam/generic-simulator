@@ -274,7 +274,6 @@ pub fn create_worldbook(
         &transaction,
         worldbook_id,
         branch_id,
-        worldbook_id,
         playable_actor_id,
         payload.world_name.as_str(),
         payload.summary.as_str(),
