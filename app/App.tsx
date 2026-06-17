@@ -1,4 +1,4 @@
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { Dispatch, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { listen } from "@tauri-apps/api/event";
@@ -296,6 +296,9 @@ const emptyEvalDraft: RunWorldbookEvalInput = {
 export function App() {
   const [activeSection, setActiveSection] = useState<SectionKey>("worldPlay");
   const [activeWorldbookId, setActiveWorldbookId] = useState<number | null>(null);
+  const [sidebarDock, setSidebarDock] = useState<"left" | "right">("left");
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(220);
   const [data, setData] = useState<AppData>(emptyData);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -419,6 +422,35 @@ export function App() {
   const mainGroup = navSections.filter((s) => s.group === "main");
   const configGroup = navSections.filter((s) => s.group === "config");
   const systemGroup = navSections.filter((s) => s.group === "system");
+  const sidebarCollapsed = sidebarWidth <= 112;
+
+  function startSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    let latestWidth = startWidth;
+
+    const handleMove = (moveEvent: PointerEvent) => {
+      const delta = sidebarDock === "left"
+        ? moveEvent.clientX - startX
+        : startX - moveEvent.clientX;
+      const nextWidth = Math.max(64, Math.min(360, startWidth + delta));
+      latestWidth = nextWidth;
+      setSidebarWidth(nextWidth);
+    };
+
+    const handleUp = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      if (latestWidth <= 68) {
+        setSidebarHidden(true);
+        setSidebarWidth(76);
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+  }
 
   if (needsOnboarding) {
     return (
@@ -434,21 +466,44 @@ export function App() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-gradient-to-br from-slate-50 via-white to-slate-100 text-slate-900">
+    <div className={`flex h-screen overflow-hidden bg-gradient-to-br from-slate-50 via-white to-slate-100 text-slate-900 ${sidebarDock === "right" ? "flex-row-reverse" : ""}`}>
+      {sidebarHidden ? (
+        <button
+          type="button"
+          onClick={() => setSidebarHidden(false)}
+          title="展开菜单"
+          className={`fixed top-0 z-50 h-full w-2 bg-transparent transition hover:bg-indigo-400/40 ${
+            sidebarDock === "right" ? "right-0" : "left-0"
+          }`}
+        />
+      ) : null}
+
       {/* ─── Sidebar ─── */}
-      <aside className="flex h-full w-[220px] shrink-0 flex-col border-r border-slate-200/80 bg-white/80 backdrop-blur-sm">
-        <div className="flex h-16 items-center gap-3 border-b border-slate-100 px-5">
+      {!sidebarHidden ? (
+      <aside
+        className={`flex h-full shrink-0 flex-col bg-white/80 backdrop-blur-sm ${
+          sidebarCollapsed ? "" : ""
+        } ${
+          sidebarDock === "right"
+            ? "border-l border-slate-200/80"
+            : "border-r border-slate-200/80"
+        }`}
+        style={{ width: sidebarWidth }}
+      >
+        <div className={`flex h-16 items-center gap-3 border-b border-slate-100 ${sidebarCollapsed ? "justify-center px-3" : "px-5"}`}>
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 text-sm font-bold text-white shadow-sm">
             GS
           </div>
+          {!sidebarCollapsed ? (
           <div>
             <div className="text-sm font-semibold text-slate-900">通用模拟器</div>
             <div className="text-[11px] text-slate-400">Skill-Driven Desktop</div>
           </div>
+          ) : null}
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
-          <NavGroup label="核心" items={mainGroup} active={activeSection} onSelect={setActiveSection} />
+          <NavGroup label="核心" items={mainGroup} active={activeSection} onSelect={setActiveSection} collapsed={sidebarCollapsed} />
           {/* 世界子菜单：已创建的世界显示为子项（按 worldbookId 去重） */}
           {(() => {
             const seen = new Set<number>();
@@ -459,7 +514,9 @@ export function App() {
             });
             return (
               <div className="mb-5">
-                <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
+                {!sidebarCollapsed ? (
+                  <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">已创建世界</div>
+                ) : null}
                 <div className="space-y-0.5">
                   {uniqueWorlds.map((wb) => {
                     const isActive = activeSection === "worldPlay" && activeWorldbookId === wb.worldbookId;
@@ -467,6 +524,7 @@ export function App() {
                       <div key={wb.worldbookId} className="group relative flex items-center">
                         <button
                           type="button"
+                          title={wb.worldbookName}
                           onClick={() => {
                             setActiveWorldbookId(wb.worldbookId);
                             setActiveSection("worldPlay");
@@ -478,8 +536,9 @@ export function App() {
                           }`}
                         >
                           <span className="text-base">📖</span>
-                          <span className="truncate">{wb.worldbookName}</span>
+                          {!sidebarCollapsed ? <span className="truncate">{wb.worldbookName}</span> : null}
                         </button>
+                        {!sidebarCollapsed ? (
                         <button
                           type="button"
                           title="删除世界"
@@ -500,11 +559,13 @@ export function App() {
                         >
                           <span className="text-xs">✕</span>
                         </button>
+                        ) : null}
                       </div>
                     );
                   })}
                   <button
                     type="button"
+                    title="新建世界"
                     onClick={() => {
                       setActiveWorldbookId(null);
                       setActiveSection("worldPlay");
@@ -516,27 +577,44 @@ export function App() {
                     }`}
                   >
                     <span className="text-base">＋</span>
-                    <span className="truncate">新建世界</span>
+                    {!sidebarCollapsed ? <span className="truncate">新建世界</span> : null}
                   </button>
                 </div>
               </div>
             );
           })()}
-          <NavGroup label="配置" items={configGroup} active={activeSection} onSelect={setActiveSection} />
-          <NavGroup label="系统" items={systemGroup} active={activeSection} onSelect={setActiveSection} />
+          <NavGroup label="配置" items={configGroup} active={activeSection} onSelect={setActiveSection} collapsed={sidebarCollapsed} />
+          <NavGroup label="系统" items={systemGroup} active={activeSection} onSelect={setActiveSection} collapsed={sidebarCollapsed} />
         </nav>
 
         <div className="border-t border-slate-100 px-4 py-3">
           <button
             type="button"
+            title="刷新数据"
             disabled={isLoading}
             onClick={() => void loadDashboard()}
             className="w-full rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-200 disabled:opacity-50"
           >
-            {isLoading ? "加载中..." : "刷新数据"}
+            {sidebarCollapsed ? "刷新" : isLoading ? "加载中..." : "刷新数据"}
           </button>
         </div>
       </aside>
+      ) : null}
+
+      {!sidebarHidden ? (
+        <div
+          role="separator"
+          aria-label="调整菜单宽度"
+          title="拖动调整菜单宽度，拖到边缘收纳，双击切换左右"
+          onPointerDown={startSidebarResize}
+          onDoubleClick={() => setSidebarDock((dock) => (dock === "left" ? "right" : "left"))}
+          className={`group relative z-20 h-full w-1 shrink-0 cursor-col-resize ${
+            sidebarDock === "right" ? "-ml-0.5" : "-mr-0.5"
+          }`}
+        >
+          <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-slate-200 transition group-hover:w-1 group-hover:bg-indigo-400" />
+        </div>
+      ) : null}
 
       {/* ─── Main Content ─── */}
       <main className="flex-1 overflow-y-auto">
@@ -657,20 +735,25 @@ function NavGroup({
   items,
   active,
   onSelect,
+  collapsed,
 }: {
   label: string;
   items: typeof navSections;
   active: SectionKey;
   onSelect: (key: SectionKey) => void;
+  collapsed?: boolean;
 }) {
   return (
     <div className="mb-5">
-      <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">{label}</div>
+      {!collapsed ? (
+        <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">{label}</div>
+      ) : null}
       <div className="space-y-0.5">
         {items.map((item) => (
           <button
             key={item.key}
             type="button"
+            title={item.label}
             onClick={() => onSelect(item.key)}
             className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
               item.key === active
@@ -679,7 +762,7 @@ function NavGroup({
             }`}
           >
             <span className="text-base">{item.icon}</span>
-            <span>{item.label}</span>
+            {!collapsed ? <span>{item.label}</span> : null}
           </button>
         ))}
       </div>
