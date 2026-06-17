@@ -59,7 +59,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 桌面前端当前围绕以下模块组织：
 
-- 项目
+- 世界
 - 状态机
 - 模型
 - 技能
@@ -135,7 +135,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - `core/narrative/fallback/`：纯叙事 fallback 引擎
 - `core/skill/foundation/`：技能模板与基础渲染能力
 - `core/retrieval/`：embedding 与检索相关纯常量
-- `src-tauri/src/commands/simulation/`：项目管理与主线模拟入口
+- `src-tauri/src/commands/simulation/`：世界管理与主线模拟入口
 - `src-tauri/src/commands/world_modeling/`：世界观、世界技能与世界运行配置
 - `src-tauri/src/commands/state_machine/`：状态图谱、记忆、快照与分支
 - `src-tauri/src/commands/narrative/`：剧情推进与叙事生成

@@ -57,7 +57,7 @@ pub fn list_eval_runs(
 }
 
 #[tauri::command]
-pub fn run_project_eval(
+pub fn run_worldbook_eval(
     state: State<'_, AppState>,
     input: RunWorldbookEvalInput,
 ) -> Result<EvalRunSummaryDto, String> {
@@ -74,12 +74,12 @@ pub fn run_project_eval(
                 |row| row.get::<_, Option<i64>>(0),
             )
             .optional()
-            .map_err(|error| format!("读取项目活动分支失败：{error}"))?
+            .map_err(|error| format!("读取世界活动分支失败：{error}"))?
             .flatten()
-            .ok_or_else(|| "项目活动分支不存在".to_string())?,
+            .ok_or_else(|| "世界活动分支不存在".to_string())?,
     };
 
-    let project = connection
+    let worldbook_name = connection
         .query_row(
             r#"SELECT name FROM Worldbook WHERE id = ?1 LIMIT 1"#,
             [input.worldbook_id],
@@ -90,7 +90,7 @@ pub fn run_project_eval(
         .ok_or_else(|| "世界不存在".to_string())?;
 
     let target_key = format!("worldbook:{}:branch:{branch_id}", input.worldbook_id);
-    let suite_name = format!("桌面回归 / {} / 分支 {}", project, branch_id);
+    let suite_name = format!("桌面回归 / {} / 分支 {}", worldbook_name, branch_id);
 
     let transaction = connection
         .transaction()

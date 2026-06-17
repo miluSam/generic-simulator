@@ -137,7 +137,7 @@ fn generate_narrative_turn_inner(
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let project = load_project_context(&connection, input.worldbook_id)?;
+    let wb_ctx = load_worldbook_context(&connection, input.worldbook_id)?;
     let branch = load_branch_context(&connection, input.worldbook_id, input.branch_id)?;
     let actor = load_playable_actor(&connection, input.worldbook_id)?;
     let world = load_world_context(&connection, input.worldbook_id)?;
@@ -156,9 +156,9 @@ fn generate_narrative_turn_inner(
         return Err("继续推进时至少需要一个选项或一段输入".to_string());
     }
 
-    let context = build_narrative_context(&project, &world, &actor, &latest_state);
+    let context = build_narrative_context(&wb_ctx, &world, &actor, &latest_state);
     let current_mode = if latest_node.is_none() {
-        normalize_mode(project.default_mode.as_str())
+        normalize_mode(wb_ctx.default_mode.as_str())
     } else {
         normalize_mode(input.mode.as_str())
     };
@@ -516,7 +516,7 @@ fn generate_narrative_turn_inner(
       "#,
             params![input.worldbook_id, branch.id],
         )
-        .map_err(|error| format!("更新项目活动分支失败：{error}"))?;
+        .map_err(|error| format!("更新世界活动分支失败：{error}"))?;
 
     transaction
     .execute(
@@ -589,7 +589,7 @@ fn generate_narrative_turn_inner(
 }
 
 #[derive(Clone)]
-struct ProjectContext {
+struct WorldbookContext {
     name: String,
     genre: String,
     default_mode: String,
@@ -645,7 +645,7 @@ struct NarrativeMemoryContext {
 
 #[derive(Clone)]
 struct NarrativeContext {
-    project_name: String,
+    worldbook_name: String,
     genre: String,
     world_name: String,
     world_summary: String,
@@ -680,16 +680,16 @@ struct NarrativeDraft {
     state_delta: NarrativeStateDelta,
 }
 
-fn load_project_context(
+fn load_worldbook_context(
     connection: &Connection,
     worldbook_id: i64,
-) -> Result<ProjectContext, String> {
+) -> Result<WorldbookContext, String> {
     connection
         .query_row(
             r#"SELECT name, COALESCE(genre, ''), COALESCE(status, 'DRAFT') FROM Worldbook WHERE id = ?1 LIMIT 1"#,
             [worldbook_id],
             |row| {
-                Ok(ProjectContext {
+                Ok(WorldbookContext {
                     name: row.get(0)?,
                     genre: row.get(1)?,
                     default_mode: "MIXED".to_string(),
@@ -730,7 +730,7 @@ fn load_branch_context(
             .optional()
             .map_err(|error| format!("读取活动分支失败：{error}"))?,
     }
-    .ok_or_else(|| "项目分支不存在".to_string())?;
+    .ok_or_else(|| "世界分支不存在".to_string())?;
 
     Ok(BranchContext {
         id: resolved.0,
@@ -765,7 +765,7 @@ fn load_playable_actor(connection: &Connection, worldbook_id: i64) -> Result<Act
         )
         .optional()
         .map_err(|error| format!("读取主控角色失败：{error}"))?
-        .ok_or_else(|| "项目缺少主控角色".to_string())
+        .ok_or_else(|| "世界缺少主控角色".to_string())
 }
 
 fn load_world_context(connection: &Connection, worldbook_id: i64) -> Result<WorldContext, String> {
@@ -927,13 +927,13 @@ fn resolve_branch_id(
             |row| row.get::<_, Option<i64>>(0),
         )
         .optional()
-        .map_err(|error| format!("读取项目活动分支失败：{error}"))?
+        .map_err(|error| format!("读取世界活动分支失败：{error}"))?
         .flatten()
-        .ok_or_else(|| "项目活动分支不存在".to_string())
+        .ok_or_else(|| "世界活动分支不存在".to_string())
 }
 
 fn build_narrative_context(
-    project: &ProjectContext,
+    wb_ctx: &WorldbookContext,
     world: &WorldContext,
     actor: &ActorContext,
     state: &StateContext,
@@ -962,8 +962,8 @@ fn build_narrative_context(
         .unwrap_or_default();
 
     NarrativeContext {
-        project_name: project.name.clone(),
-        genre: project.genre.clone(),
+        worldbook_name: wb_ctx.name.clone(),
+        genre: wb_ctx.genre.clone(),
         world_name: world.name.clone(),
         world_summary: world
             .summary
@@ -1288,8 +1288,8 @@ fn build_narrative_variables(
 ) -> HashMap<String, Value> {
     let mut variables = HashMap::new();
     variables.insert(
-        "projectName".to_string(),
-        Value::String(context.project_name.clone()),
+        "worldbookName".to_string(),
+        Value::String(context.worldbook_name.clone()),
     );
     variables.insert("genre".to_string(), Value::String(context.genre.clone()));
     variables.insert(

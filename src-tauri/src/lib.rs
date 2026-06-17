@@ -62,7 +62,7 @@ pub fn run() {
             commands::runtime::observability::list_runtime_logs,
             commands::runtime::observability::list_async_tasks,
             commands::runtime::eval::list_eval_runs,
-            commands::runtime::eval::run_project_eval,
+            commands::runtime::eval::run_worldbook_eval,
             commands::state_machine::graph::get_simulation_state_graph,
             commands::state_machine::branch::list_branches,
             commands::state_machine::branch::list_snapshots,

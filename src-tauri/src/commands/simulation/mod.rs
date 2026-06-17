@@ -1,1 +1,1 @@
-// simulation module — project.rs has been removed; Worldbook is the top-level entity now.
+// simulation module — Worldbook is the top-level entity.

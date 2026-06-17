@@ -1085,9 +1085,9 @@ fn resolve_branch_id(
             |row| row.get::<_, Option<i64>>(0),
         )
         .optional()
-        .map_err(|error| format!("读取项目活动分支失败：{error}"))?
+        .map_err(|error| format!("读取世界活动分支失败：{error}"))?
         .flatten()
-        .ok_or_else(|| "项目活动分支不存在".to_string())
+        .ok_or_else(|| "世界活动分支不存在".to_string())
 }
 
 fn stable_text_key(prefix: &str, value: &str) -> String {

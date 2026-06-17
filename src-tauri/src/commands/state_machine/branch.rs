@@ -57,7 +57,7 @@ pub fn list_snapshots(state: State<'_, AppState>) -> Result<Vec<SnapshotSummaryD
         .prepare(
             r#"
       SELECT id, worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt
-      FROM ProjectSnapshot
+      FROM WorldbookSnapshot
       ORDER BY createdAt DESC, id DESC
       "#,
         )
@@ -133,7 +133,7 @@ pub fn create_snapshot(
     transaction
     .execute(
       r#"
-      INSERT INTO ProjectSnapshot (worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt)
+      INSERT INTO WorldbookSnapshot (worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)
       "#,
       params![
@@ -145,7 +145,7 @@ pub fn create_snapshot(
         trim_optional_string(input.description),
       ],
     )
-    .map_err(|error| format!("创建项目快照失败：{error}"))?;
+    .map_err(|error| format!("创建世界快照失败：{error}"))?;
     let snapshot_id = transaction.last_insert_rowid();
 
     transaction
@@ -174,7 +174,7 @@ pub fn create_branch_from_snapshot(
         .query_row(
             r#"
       SELECT worldbookId, branchId, sourceNodeId, sourceStateId
-      FROM ProjectSnapshot
+      FROM WorldbookSnapshot
       WHERE id = ?1
       LIMIT 1
       "#,
@@ -235,7 +235,7 @@ pub fn create_branch_from_snapshot(
       "#,
             params![snapshot.0, branch_id],
         )
-        .map_err(|error| format!("更新项目活动分支失败：{error}"))?;
+        .map_err(|error| format!("更新世界活动分支失败：{error}"))?;
 
     transaction
         .commit()
@@ -296,9 +296,9 @@ fn resolve_branch(
                 |row| row.get::<_, Option<i64>>(0),
             )
             .optional()
-            .map_err(|error| format!("读取项目活动分支失败：{error}"))?
+            .map_err(|error| format!("读取世界活动分支失败：{error}"))?
             .flatten()
-            .ok_or_else(|| "项目活动分支不存在".to_string())?,
+            .ok_or_else(|| "世界活动分支不存在".to_string())?,
     };
 
     Ok(BranchContext { id })
@@ -487,7 +487,7 @@ fn get_snapshot_summary(
         .query_row(
             r#"
       SELECT id, worldbookId, branchId, sourceNodeId, sourceStateId, title, description, createdAt
-      FROM ProjectSnapshot
+      FROM WorldbookSnapshot
       WHERE id = ?1
       "#,
             [snapshot_id],
