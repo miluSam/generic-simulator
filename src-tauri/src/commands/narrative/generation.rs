@@ -61,7 +61,7 @@ pub fn list_narrative_nodes(
         nn.mode,
         json_extract(ns.structured, '$.currentScene') AS currentScene,
         json_extract(ns.structured, '$.currentTask') AS currentTask,
-        COALESCE(substr(ns.prose, 1, 240), nn.inputText, '') AS prosePreview,
+        COALESCE(ns.prose, nn.inputText, '') AS prosePreview,
         nn.selectedChoice,
         nn.inputText,
         nn.choiceSet,
