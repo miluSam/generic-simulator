@@ -52,7 +52,8 @@ impl RuntimeResolvedAction {
     }
 
     pub fn allows_location_change(&self) -> bool {
-        matches!(self.intent.as_str(), "travel" | "force_travel" | "risk")
+        self.kind == "NARRATIVE_CHOICE"
+            || matches!(self.intent.as_str(), "travel" | "force_travel" | "risk")
     }
 }
 
@@ -284,9 +285,10 @@ pub fn ensure_selected_action_allowed(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "选择行动模式下必须提供一个允许的动作".to_string())?;
+    let selected_key = normalize_action_match_text(selected);
     actions
         .iter()
-        .find(|action| action.id == selected || action.label == selected)
+        .find(|action| action_matches_selection(action, selected, selected_key.as_str()))
         .cloned()
         .map(Some)
         .ok_or_else(|| {
@@ -301,6 +303,50 @@ pub fn ensure_selected_action_allowed(
                 format!("当前动作不在允许列表中：{selected}。可用行动：{available}")
             }
         })
+}
+
+fn action_matches_selection(
+    action: &RuntimeResolvedAction,
+    selected: &str,
+    selected_key: &str,
+) -> bool {
+    action.id == selected
+        || action.label == selected
+        || normalize_action_match_text(action.id.as_str()) == selected_key
+        || normalize_action_match_text(action.label.as_str()) == selected_key
+}
+
+fn normalize_action_match_text(text: &str) -> String {
+    text.chars()
+        .filter_map(|ch| {
+            if ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '🎯'
+                        | '📍'
+                        | '📋'
+                        | '：'
+                        | ':'
+                        | '，'
+                        | ','
+                        | '。'
+                        | '.'
+                        | '、'
+                        | '"'
+                        | '\''
+                        | '“'
+                        | '”'
+                        | '‘'
+                        | '’'
+                        | ' '
+                )
+            {
+                None
+            } else {
+                Some(ch.to_ascii_lowercase())
+            }
+        })
+        .collect()
 }
 
 // ─── 前置条件评估 ───

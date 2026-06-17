@@ -372,8 +372,64 @@ where
                 generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
                 })
             }
-            Err(error) => Err(format!("世界技能流式返回无效 JSON：{error}")),
+            Err(error) => {
+                if is_narrative_writer_skill(&prepared) && !full_text.trim().is_empty() {
+                    let input_tokens = estimate_token_count(
+                        format!(
+                            "{}\n\n{}",
+                            prepared.rendered_system_prompt, prepared.rendered_user_prompt
+                        )
+                        .as_str(),
+                    );
+                    let output_tokens = estimate_token_count(full_text.as_str());
+                    let prose = full_text.trim().to_string();
+                    let summary = prose.chars().take(80).collect::<String>();
+
+                    Ok(RuntimeExecutionResult {
+                        data: json!({
+                          "prose": prose,
+                          "summary": summary,
+                          "currentScene": null,
+                          "currentTask": null,
+                          "currentTime": null,
+                          "choiceSet": [],
+                          "stateProposal": null,
+                          "fallbackReason": format!("模型未返回 JSON，已按纯正文兜底解析：{error}"),
+                        }),
+                        raw_content: full_text,
+                        rendered_system_prompt: prepared.rendered_system_prompt,
+                        rendered_user_prompt: prepared.rendered_user_prompt,
+                        skill_key: prepared.skill_key,
+                        skill_version: prepared.skill_version,
+                        model_name: model.name,
+                        provider_name: model.provider,
+                        input_tokens: Some(input_tokens),
+                        output_tokens: Some(output_tokens),
+                        latency_ms: started_at.elapsed().as_millis() as i64,
+                        error_type: None,
+                        error_message: None,
+                        world_skill_pack_id: Some(prepared.world_skill_pack_id),
+                        world_skill_module_key: Some(prepared.world_skill_module_key),
+                        world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
+                        generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
+                        generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
+                    })
+                } else {
+                    Err(format!("世界技能流式返回无效 JSON：{error}"))
+                }
+            }
         },
         Err(error) => Err(format!("世界技能流式调用失败：{error}")),
     }
+}
+
+fn is_narrative_writer_skill(prepared: &PreparedWorldRuntimeSkill) -> bool {
+    prepared
+        .world_skill_module_key
+        .trim()
+        .eq_ignore_ascii_case("NARRATIVE_WRITER")
+        || prepared
+            .skill_key
+            .trim()
+            .eq_ignore_ascii_case("meta.module.narrative_writer")
 }

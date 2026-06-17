@@ -536,7 +536,7 @@ export function App() {
                           }`}
                         >
                           <span className="text-base">📖</span>
-                          {!sidebarCollapsed ? <span className="truncate">{wb.worldbookName}</span> : null}
+                          {!sidebarCollapsed ? <span className="max-w-[9.5rem] truncate">{wb.worldbookName}</span> : null}
                         </button>
                         {!sidebarCollapsed ? (
                         <button
@@ -887,6 +887,19 @@ function ActorStatusPlaceholder({ message }: { message: string }) {
   );
 }
 
+function formatStatusValue(value: unknown) {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item)).join("、");
+  }
+  if (value && typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== null && item !== undefined && item !== "" && JSON.stringify(item) !== "[]" && JSON.stringify(item) !== "{}")
+      .map(([key, item]) => `${key}:${String(item)}`)
+      .join(" / ");
+  }
+  return String(value);
+}
+
 function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
   const name = String(status.name ?? "");
   const role = String(status.role ?? "");
@@ -922,10 +935,17 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
   const resourceStateEntries = resourceState && typeof resourceState === "object" && !Array.isArray(resourceState)
     ? Object.entries(resourceState).filter(([, v]) => v !== null && v !== undefined && v !== "" && JSON.stringify(v) !== "{}" && JSON.stringify(v) !== "[]")
     : [];
-  const identityKeys = ["species", "race", "bodyForm", "currentForm", "desiredForm", "selfConcept", "initialStatus"];
+  const identityKeys = ["species", "race", "bodyForm", "currentForm", "desiredForm", "selfConcept"];
   const identityEntries = profile && typeof profile === "object" && !Array.isArray(profile)
     ? identityKeys
       .map((key) => [key, profile[key]] as const)
+      .filter(([, value]) => value !== null && value !== undefined && value !== "" && JSON.stringify(value) !== "{}" && JSON.stringify(value) !== "[]")
+    : [];
+  const initialStatus = profile && typeof profile === "object" && !Array.isArray(profile)
+    ? profile.initialStatus
+    : null;
+  const initialStatusEntries = initialStatus && typeof initialStatus === "object" && !Array.isArray(initialStatus)
+    ? Object.entries(initialStatus as Record<string, unknown>)
       .filter(([, value]) => value !== null && value !== undefined && value !== "" && JSON.stringify(value) !== "{}" && JSON.stringify(value) !== "[]")
     : [];
 
@@ -948,7 +968,20 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
           {identityEntries.map(([key, val]) => (
             <div key={key} className="rounded-md bg-sky-50 px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-sky-200/60">
               <div className="text-[10px] uppercase text-sky-500">{key}</div>
-              <div className="mt-0.5 font-semibold text-sky-800">{typeof val === "object" ? JSON.stringify(val) : String(val)}</div>
+              <div className="mt-0.5 font-semibold text-sky-800">{formatStatusValue(val)}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* 初始状态 */}
+      {initialStatusEntries.length > 0 ? (
+        <div className="space-y-1.5">
+          <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">初始状态</h4>
+          {initialStatusEntries.map(([key, val]) => (
+            <div key={`initial-${key}`} className="flex items-center justify-between rounded-md bg-sky-50 px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-sky-200/60">
+              <span className="text-sky-500">{key}</span>
+              <span className="font-semibold text-sky-800">{formatStatusValue(val)}</span>
             </div>
           ))}
         </div>
@@ -961,7 +994,7 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
           {displayAttributes.map(([key, val]) => (
             <div key={key} className="flex items-center justify-between rounded-md bg-white px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-slate-200/60">
               <span className="text-slate-500">{key}</span>
-              <span className="font-semibold text-slate-700">{typeof val === "object" ? JSON.stringify(val) : String(val)}</span>
+              <span className="font-semibold text-slate-700">{formatStatusValue(val)}</span>
             </div>
           ))}
         </div>
@@ -1019,7 +1052,7 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
           {resourceStateEntries.map(([key, val]) => (
             <div key={`rs-${key}`} className="flex items-center justify-between rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-emerald-200/60">
               <span className="text-emerald-600">{key}</span>
-              <span className="font-semibold text-emerald-700">{typeof val === "object" ? JSON.stringify(val) : String(val)}</span>
+              <span className="font-semibold text-emerald-700">{formatStatusValue(val)}</span>
             </div>
           ))}
         </div>
@@ -1140,8 +1173,9 @@ function ChatPanel({
     [latestNode?.choiceSet, narrativeResult?.choiceSet],
   );
 
-  async function handleSendAction(choiceLabel?: string) {
-    const inputText = choiceLabel ?? chatInput.trim();
+  async function handleSendAction(choice?: NarrativeChoice) {
+    const choiceValue = choice?.id || choice?.label;
+    const inputText = choice?.label ?? chatInput.trim();
     const isFirstTurn = timelineNodes.length === 0;
 
     if (!isFirstTurn && !inputText) {
@@ -1214,9 +1248,9 @@ function ChatPanel({
       await desktopApi.streamNarrativeTurn({
         worldbookId: narrativeDraft.worldbookId,
         branchId: narrativeDraft.branchId,
-        mode: choiceLabel ? "CHOICE" : "DIALOGUE",
-        selectedChoice: choiceLabel ?? null,
-        customInput: choiceLabel ? null : (inputText || null),
+        mode: choice ? "CHOICE" : "DIALOGUE",
+        selectedChoice: choiceValue ?? null,
+        customInput: choice ? null : (inputText || null),
         requestId,
         progressEventName: eventName,
       });
@@ -1336,7 +1370,7 @@ function ChatPanel({
                     <button
                       key={choice.id}
                       type="button"
-                      onClick={() => choice.available !== false && void handleSendAction(choice.label)}
+                      onClick={() => choice.available !== false && void handleSendAction(choice)}
                       disabled={isSubmitting || choice.available === false}
                       title={choice.available === false && choice.reasons?.length > 0 ? choice.reasons.join("；") : undefined}
                       className={
@@ -1442,44 +1476,29 @@ function WorldCreationPanel({
     const eventName = `world-chat-progress-${requestId}`;
 
     try {
-      let replyUnlocked = false;
       const unlisten = await listen<StreamProgress>(eventName, (event) => {
         const payload = event.payload;
         if (payload.stage === "chunk" && payload.chunk) {
           rawStreamRef.current += payload.chunk;
           scheduleStreamingUpdate(worldStreamFlushTimerRef, () => {
-            const { text, complete } = extractAssistantReplyFromStream(rawStreamRef.current);
+            const { text } = extractAssistantReplyFromStream(rawStreamRef.current);
             setStreamingText(text);
-            // assistantReply 部分流式完成后，立即解锁输入框
-            if (complete && !replyUnlocked) {
-              replyUnlocked = true;
-              setIsSubmitting(false);
-              setWorldChatMessages((current) => [
-                ...current,
-                { role: "assistant", content: text },
-              ]);
-              setStreamingText("");
-            }
           });
         } else if (payload.stage === "done" && payload.content) {
           clearStreamingTimer(worldStreamFlushTimerRef);
           try {
             const turn: WorldbuildingDialogueTurn = JSON.parse(payload.content);
-            if (!replyUnlocked) {
-              setWorldChatMessages((current) => [
-                ...current,
-                { role: "assistant", content: turn.assistantReply },
-              ]);
-            }
+            setWorldChatMessages((current) => [
+              ...current,
+              { role: "assistant", content: turn.assistantReply },
+            ]);
             setWorldChatDraft(JSON.stringify(turn.worldDraft, null, 2));
             setWorldChatReady(turn.readyToCreate);
           } catch {
-            if (!replyUnlocked) {
-              setWorldChatMessages((current) => [
-                ...current,
-                { role: "assistant", content: payload.content ?? "" },
-              ]);
-            }
+            setWorldChatMessages((current) => [
+              ...current,
+              { role: "assistant", content: payload.content ?? "" },
+            ]);
           }
           rawStreamRef.current = "";
           setStreamingText("");
@@ -1621,6 +1640,7 @@ function WorldCreationPanel({
   const visibleMessages: WorldbuildingDialogueMessage[] = worldChatMessages.length > 0
     ? worldChatMessages
     : [{ role: "assistant", content: "你好！告诉我你想构建什么样的世界——题材、氛围、主角、冲突，随便聊。我会一步步帮你把世界搭起来，准备好了就可以直接开始游玩。" }];
+  const inputLocked = isSubmitting || Boolean(runtimeBootstrapStatus);
 
   return (
     <div className="flex h-full flex-col">
@@ -1642,10 +1662,10 @@ function WorldCreationPanel({
           {streamingText ? (
             <DialogueBubble role="assistant" title="世界构建助手">
               {streamingText}
-              <LoadingDots label="正在生成中，请等待" />
+              <LoadingDots label="正在生成中，请等待，暂时不能继续输入" />
             </DialogueBubble>
           ) : null}
-          {isSubmitting && !streamingText ? (
+          {inputLocked && !streamingText ? (
             <LoadingBanner text={runtimeBootstrapStatus ?? "⏳ 正在思考中，请等待..."} />
           ) : null}
           {worldChatReady && worldChatDraft && !isSubmitting ? (
@@ -1665,28 +1685,37 @@ function WorldCreationPanel({
 
       {/* 输入区 */}
       <div className="border-t border-slate-100 px-4 py-3">
+        <div className="mx-auto max-w-2xl">
+          {inputLocked ? (
+            <div className="mb-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+              {runtimeBootstrapStatus ?? "世界构建助手正在生成回复，请等待当前回复完成后再继续输入。"}
+            </div>
+          ) : null}
+        </div>
         <div className="mx-auto flex max-w-2xl gap-2">
           <textarea
-            className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+            className="flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
             rows={2}
-            placeholder="描述你想要的世界..."
+            placeholder={inputLocked ? "正在生成中，请等待..." : "描述你想要的世界..."}
             value={chatInput}
             onChange={(e) => setChatInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                void handleSendChat();
+                if (!inputLocked) {
+                  void handleSendChat();
+                }
               }
             }}
-            disabled={isSubmitting}
+            disabled={inputLocked}
           />
           <button
             type="button"
             className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
-            disabled={isSubmitting || !chatInput.trim()}
+            disabled={inputLocked || !chatInput.trim()}
             onClick={() => void handleSendChat()}
           >
-            发送
+            {inputLocked ? "生成中" : "发送"}
           </button>
         </div>
       </div>

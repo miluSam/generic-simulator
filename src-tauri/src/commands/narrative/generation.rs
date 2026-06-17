@@ -28,7 +28,8 @@ use crate::{
         state_machine::{
             build_choice_set_from_actions, derive_event_lifecycle, ensure_selected_action_allowed,
             resolve_available_actions, resolve_dynamic_actions, validate_narrative_state_patch,
-            NarrativePatchValidationContext, RuntimeActionResolverContext, RuntimeResolvedAction,
+            NarrativePatchValidationContext, RuntimeActionAvailability,
+            RuntimeActionResolverContext, RuntimeResolvedAction,
         },
         world_runtime::{
             execute_prepared_world_runtime_skill, execute_prepared_world_runtime_skill_streaming,
@@ -250,7 +251,7 @@ where
         .as_ref()
         .map(|schema| schema.transition_rules.clone())
         .unwrap_or_default();
-    let available_actions = resolve_available_actions(&RuntimeActionResolverContext {
+    let mut available_actions = resolve_available_actions(&RuntimeActionResolverContext {
         entities: state_entities.clone(),
         relations: state_relations.clone(),
         player_entity_key: format!("actor-{}", actor.id),
@@ -259,6 +260,7 @@ where
         known_regions: context.regions.clone(),
         transition_rules: transition_rules.clone(),
     });
+    merge_latest_choice_actions(&mut available_actions, latest_node.as_ref());
     let selected_action = if latest_node.is_none() {
         None
     } else {
@@ -752,7 +754,7 @@ fn generate_narrative_turn_inner(
         .as_ref()
         .map(|schema| schema.transition_rules.clone())
         .unwrap_or_default();
-    let available_actions = resolve_available_actions(&RuntimeActionResolverContext {
+    let mut available_actions = resolve_available_actions(&RuntimeActionResolverContext {
         entities: state_entities.clone(),
         relations: state_relations.clone(),
         player_entity_key: format!("actor-{}", actor.id),
@@ -761,6 +763,7 @@ fn generate_narrative_turn_inner(
         known_regions: context.regions.clone(),
         transition_rules: transition_rules.clone(),
     });
+    merge_latest_choice_actions(&mut available_actions, latest_node.as_ref());
     let selected_action = if latest_node.is_none() {
         None
     } else {
@@ -1239,6 +1242,7 @@ struct StateContext {
 struct LatestNodeContext {
     id: i64,
     prose: Option<String>,
+    choice_set: Vec<NarrativeChoiceDto>,
 }
 
 #[derive(Clone)]
@@ -1498,7 +1502,7 @@ fn load_latest_node(
     connection
         .query_row(
             r#"
-      SELECT nn.id, ns.prose
+      SELECT nn.id, ns.prose, nn.choiceSet
       FROM NarrativeNode nn
       LEFT JOIN NarrativeSegment ns ON ns.nodeId = nn.id
       WHERE nn.worldbookId = ?1 AND nn.branchId = ?2
@@ -1510,11 +1514,58 @@ fn load_latest_node(
                 Ok(LatestNodeContext {
                     id: row.get(0)?,
                     prose: row.get(1)?,
+                    choice_set: row
+                        .get::<_, Option<String>>(2)?
+                        .and_then(|raw| serde_json::from_str::<Vec<NarrativeChoiceDto>>(&raw).ok())
+                        .unwrap_or_default(),
                 })
             },
         )
         .optional()
         .map_err(|error| format!("读取最新叙事节点失败：{error}"))
+}
+
+fn merge_latest_choice_actions(
+    actions: &mut Vec<RuntimeResolvedAction>,
+    latest_node: Option<&LatestNodeContext>,
+) {
+    let Some(latest_node) = latest_node else {
+        return;
+    };
+    for choice in &latest_node.choice_set {
+        if choice.available == false {
+            continue;
+        }
+        let id = choice.id.trim();
+        let label = choice.label.trim();
+        if id.is_empty() || label.is_empty() {
+            continue;
+        }
+        let already_exists = actions
+            .iter()
+            .any(|action| action.id == id || action.label == label);
+        if already_exists {
+            continue;
+        }
+        actions.push(RuntimeResolvedAction {
+            id: id.to_string(),
+            label: label.to_string(),
+            intent: choice.intent.trim().to_string(),
+            difficulty: choice.difficulty.trim().to_string(),
+            kind: "NARRATIVE_CHOICE".to_string(),
+            target_location_key: None,
+            target_location_name: None,
+            target_actor_key: None,
+            target_actor_name: None,
+            target_item_key: None,
+            target_item_name: None,
+            is_dialogue_action: false,
+            availability: RuntimeActionAvailability {
+                available: true,
+                reasons: Vec::new(),
+            },
+        });
+    }
 }
 
 fn resolve_branch_id(

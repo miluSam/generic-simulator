@@ -1146,7 +1146,6 @@ fn normalize_playable_actor_profile<'a>(
         .collect::<Vec<_>>()
         .join("\n");
     let inferred_form = infer_desired_form_from_text(combined_text.as_str());
-
     if !profile_object.contains_key("selfConcept") && combined_text.contains("成为") {
         profile_object.insert("selfConcept".to_string(), Value::String(combined_text.clone()));
     }
@@ -1167,9 +1166,30 @@ fn normalize_playable_actor_profile<'a>(
                 append_unique_tag(tags, "AI");
             }
         }
+    } else {
+        normalize_default_human_identity(&mut profile_object);
     }
 
     Value::Object(profile_object)
+}
+
+fn normalize_default_human_identity(profile_object: &mut serde_json::Map<String, Value>) {
+    let suspicious_non_human = ["猫", "狗", "龙", "AI", "幽灵", "妖", "狐狸"];
+    for key in ["species", "bodyForm", "currentForm", "desiredForm"] {
+        let should_reset = profile_object
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(|value| suspicious_non_human.iter().any(|item| value.eq_ignore_ascii_case(item)))
+            .unwrap_or(true);
+        if should_reset {
+            profile_object.insert(key.to_string(), Value::String("人类".to_string()));
+        }
+    }
+    let tags = profile_object
+        .entry("tags".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    remove_tags(tags, &["非人", "动物", "AI"]);
 }
 
 fn insert_string_if_missing(
@@ -1202,16 +1222,27 @@ fn append_unique_tag(tags: &mut Value, tag: &str) {
     }
 }
 
+fn remove_tags(tags: &mut Value, removed: &[&str]) {
+    let Some(items) = tags.as_array_mut() else {
+        return;
+    };
+    items.retain(|item| {
+        item.as_str()
+            .map(|text| !removed.iter().any(|tag| text.eq_ignore_ascii_case(tag)))
+            .unwrap_or(true)
+    });
+}
+
 fn infer_desired_form_from_text(text: &str) -> Option<String> {
     let normalized = text.to_lowercase();
     let candidates: [(&str, &[&str]); 7] = [
-        ("狗", &["成为一只狗", "成为狗", "当狗", "做狗", "变成狗", "犬", "dog"]),
-        ("猫", &["成为一只猫", "成为猫", "当猫", "做猫", "变成猫", "cat", "猫"]),
-        ("龙", &["成为龙", "变成龙", "dragon", "龙"]),
-        ("AI", &["成为ai", "成为 ai", "人工智能", "ai"]),
-        ("幽灵", &["成为幽灵", "变成幽灵", "ghost", "幽灵"]),
-        ("妖", &["成为妖", "变成妖", "妖物", "妖怪"]),
-        ("狐狸", &["成为狐狸", "变成狐狸", "狐妖", "狐狸"]),
+        ("狗", &["成为一只狗", "成为狗", "当狗", "做狗", "变成狗"]),
+        ("猫", &["成为一只猫", "成为猫", "当猫", "做猫", "变成猫"]),
+        ("龙", &["成为龙", "变成龙"]),
+        ("AI", &["成为ai", "成为 ai", "变成ai", "变成 ai", "成为人工智能"]),
+        ("幽灵", &["成为幽灵", "变成幽灵"]),
+        ("妖", &["成为妖", "变成妖", "成为妖物", "变成妖怪"]),
+        ("狐狸", &["成为狐狸", "变成狐狸", "成为狐妖", "变成狐妖"]),
     ];
     candidates.iter().find_map(|(form, patterns)| {
         patterns
@@ -1239,7 +1270,7 @@ fn optional_text(value: Option<String>) -> Option<String> {
 fn sanitize_world_name(candidate: &str, parsed: &Value) -> String {
     let trimmed = candidate.trim();
     if !is_placeholder_world_name(trimmed) {
-        return trimmed.to_string();
+        return clamp_world_name(trimmed);
     }
 
     let source = first_optional_string_at(
@@ -1258,6 +1289,13 @@ fn sanitize_world_name(candidate: &str, parsed: &Value) -> String {
 fn is_placeholder_world_name(name: &str) -> bool {
     let normalized = name.trim();
     normalized.is_empty()
+        || normalized.chars().count() > 12
+        || normalized.starts_with("我想")
+        || normalized.starts_with("我想体验")
+        || normalized.starts_with("我想要")
+        || normalized.starts_with("体验")
+        || normalized.contains("别的随机")
+        || normalized.contains("主角叫")
         || matches!(
             normalized,
             "新世界" | "未命名世界" | "无名世界" | "互动世界" | "默认世界"
@@ -1265,6 +1303,9 @@ fn is_placeholder_world_name(name: &str) -> bool {
 }
 
 fn derive_world_name_from_brief(brief: &str) -> String {
+    if let Some(name) = derive_keyword_world_name(brief) {
+        return name;
+    }
     let first_line = brief
         .split(['\n', '。', '！', '？', '.', '!', '?'])
         .map(str::trim)
@@ -1274,12 +1315,47 @@ fn derive_world_name_from_brief(brief: &str) -> String {
         .trim_matches(['「', '」', '《', '》', '"', '\'', '“', '”', ' '])
         .chars()
         .filter(|ch| !matches!(ch, ':' | '：' | ',' | '，' | ';' | '；'))
-        .take(14)
+        .take(12)
         .collect::<String>();
     if cleaned.is_empty() {
         "未命名冒险".to_string()
     } else if cleaned.chars().count() <= 6 {
-        format!("{cleaned}之梦")
+        clamp_world_name(format!("{cleaned}之梦").as_str())
+    } else {
+        clamp_world_name(cleaned.as_str())
+    }
+}
+
+fn derive_keyword_world_name(brief: &str) -> Option<String> {
+    let normalized = brief.to_lowercase();
+    let has_world_cup = brief.contains("世界杯") || normalized.contains("world cup");
+    let has_debt = brief.contains("贷款") || brief.contains("借贷") || brief.contains("高利贷");
+    let has_bet = brief.contains("梭哈") || brief.contains("赌球") || brief.contains("押");
+    let has_lost = brief.contains("全输") || brief.contains("输光") || brief.contains("血本无归");
+    let has_spain = brief.contains("西班牙") || normalized.contains("spain");
+
+    if has_world_cup && has_debt && has_bet && has_lost {
+        return Some("百万赌球余波".to_string());
+    }
+    if has_world_cup && has_spain && has_bet {
+        return Some("西班牙赌局".to_string());
+    }
+    if has_debt && has_lost {
+        return Some("债务余生".to_string());
+    }
+    None
+}
+
+fn clamp_world_name(name: &str) -> String {
+    let cleaned = name
+        .trim()
+        .trim_matches(['「', '」', '《', '》', '"', '\'', '“', '”', ' '])
+        .chars()
+        .filter(|ch| !matches!(ch, ':' | '：' | ',' | '，' | ';' | '；' | '\n' | '\r' | '\t'))
+        .take(12)
+        .collect::<String>();
+    if cleaned.is_empty() {
+        "未命名冒险".to_string()
     } else {
         cleaned
     }
