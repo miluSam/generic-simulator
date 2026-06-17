@@ -1024,6 +1024,11 @@ function ChatPanel({
                   {isSubmitting ? "推进中..." : "推进剧情"}
                 </PrimaryButton>
               </div>
+              {isSubmitting ? (
+                <div className="mt-3">
+                  <LoadingBanner text="⏳ 正在推进剧情，请耐心等待..." />
+                </div>
+              ) : null}
               {message ? <div className="mt-3"><Notice text={message} /></div> : null}
             </div>
           </div>
@@ -1137,18 +1142,37 @@ function WorldCreationPanel({
   }
 
   async function bootstrapWorldRuntime(worldbookVersionId: number) {
-    setRuntimeBootstrapStatus(`正在并行生成 ${defaultWorldRuntimeModuleKeys.length} 个世界技能...`);
+    const total = defaultWorldRuntimeModuleKeys.length;
+    let completed = 0;
+
+    const updateProgress = () => {
+      completed++;
+      setRuntimeBootstrapStatus(`⏳ 正在并行生成世界技能（${completed}/${total}），请耐心等待...`);
+    };
+
+    setRuntimeBootstrapStatus(`⏳ 正在并行生成 ${total} 个世界技能，请耐心等待...`);
+
+    async function generateWithRetry(moduleKey: string) {
+      try {
+        await desktopApi.generateWorldSkillModule({ worldbookVersionId, moduleKey, force: true });
+        updateProgress();
+        return { moduleKey, ok: true as const };
+      } catch (firstError) {
+        console.warn(`世界技能 [${moduleKey}] 首次生成失败，正在重试...`, firstError);
+        try {
+          await desktopApi.generateWorldSkillModule({ worldbookVersionId, moduleKey, force: true });
+          updateProgress();
+          return { moduleKey, ok: true as const };
+        } catch (retryError) {
+          updateProgress();
+          console.error(`世界技能 [${moduleKey}] 重试仍然失败:`, retryError);
+          return { moduleKey, ok: false as const, error: retryError instanceof Error ? retryError.message : String(retryError) };
+        }
+      }
+    }
 
     const results = await Promise.allSettled(
-      defaultWorldRuntimeModuleKeys.map((moduleKey) =>
-        desktopApi
-          .generateWorldSkillModule({ worldbookVersionId, moduleKey, force: true })
-          .then(() => ({ moduleKey, ok: true as const }))
-          .catch((error) => {
-            console.error(`世界技能生成失败 [${moduleKey}]:`, error);
-            return { moduleKey, ok: false as const, error: error instanceof Error ? error.message : String(error) };
-          }),
-      ),
+      defaultWorldRuntimeModuleKeys.map((moduleKey) => generateWithRetry(moduleKey)),
     );
 
     const generatedModules: string[] = [];
@@ -1250,15 +1274,11 @@ function WorldCreationPanel({
           {streamingText ? (
             <DialogueBubble role="assistant" title="世界构建助手">
               {streamingText}
-              <span className="inline-block animate-pulse">&#9679;</span>
+              <LoadingDots label="正在生成中，请等待" />
             </DialogueBubble>
           ) : null}
           {isSubmitting && !streamingText ? (
-            <DialogueBubble role="assistant" title="世界构建助手">
-              <span className="inline-block animate-pulse text-slate-400">
-                {runtimeBootstrapStatus ?? "思考中..."}
-              </span>
-            </DialogueBubble>
+            <LoadingBanner text={runtimeBootstrapStatus ?? "⏳ 正在思考中，请等待..."} />
           ) : null}
           {worldChatReady && worldChatDraft && !isSubmitting ? (
             <div className="flex justify-center py-2">
@@ -2848,6 +2868,31 @@ function Notice({ text, className }: { text: string; className?: string }) {
     <div className={`rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-700 ${className ?? ""}`}>
       {text}
     </div>
+  );
+}
+
+function LoadingBanner({ text }: { text: string }) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-4 shadow-sm">
+      <span className="relative flex h-4 w-4">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-75" />
+        <span className="relative inline-flex h-4 w-4 rounded-full bg-indigo-500" />
+      </span>
+      <span className="text-sm font-medium text-indigo-700">{text}</span>
+    </div>
+  );
+}
+
+function LoadingDots({ label }: { label?: string }) {
+  return (
+    <span className="mt-2 flex items-center gap-2 text-xs text-slate-500">
+      <span className="inline-flex gap-0.5">
+        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400" style={{ animationDelay: "0ms" }} />
+        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400" style={{ animationDelay: "150ms" }} />
+        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400" style={{ animationDelay: "300ms" }} />
+      </span>
+      {label ? <span>{label}</span> : null}
+    </span>
   );
 }
 
