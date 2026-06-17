@@ -4,7 +4,8 @@ use tauri::State;
 use crate::{
     app_state::AppState,
     models::{
-        EntityTypeDefinition, RelationTypeDefinition, WorldStateSchemaDto, WorldStateSchemaInput,
+        EntityTypeDefinition, RelationTypeDefinition, TransitionRules, WorldStateSchemaDto,
+        WorldStateSchemaInput,
     },
 };
 
@@ -63,6 +64,18 @@ fn default_entity_types() -> Vec<EntityTypeDefinition> {
                 "ACTIVE".to_string(),
                 "DISSOLVED".to_string(),
                 "HOSTILE".to_string(),
+            ],
+            payload_schema: None,
+        },
+        EntityTypeDefinition {
+            key: "ITEM".to_string(),
+            name: "物品".to_string(),
+            description: Some("可拥有、使用或交易的物品".to_string()),
+            statuses: vec![
+                "AVAILABLE".to_string(),
+                "EQUIPPED".to_string(),
+                "CONSUMED".to_string(),
+                "BROKEN".to_string(),
             ],
             payload_schema: None,
         },
@@ -128,6 +141,34 @@ fn default_relation_types() -> Vec<RelationTypeDefinition> {
             from_entity_type: Some("ACTOR".to_string()),
             to_entity_type: Some("ACTOR".to_string()),
         },
+        RelationTypeDefinition {
+            key: "ACTOR_OWNS_ITEM".to_string(),
+            name: "角色持有物品".to_string(),
+            description: Some("角色背包中的物品".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("ITEM".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "ACTOR_SELLS_ITEM".to_string(),
+            name: "角色售卖物品".to_string(),
+            description: Some("NPC 可售卖的物品".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("ITEM".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "ACTOR_HOSTILE_TO".to_string(),
+            name: "敌对关系".to_string(),
+            description: Some("角色之间的敌对关系".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("ACTOR".to_string()),
+        },
+        RelationTypeDefinition {
+            key: "ACTOR_ALLIED_WITH".to_string(),
+            name: "盟友关系".to_string(),
+            description: Some("角色之间的盟友关系".to_string()),
+            from_entity_type: Some("ACTOR".to_string()),
+            to_entity_type: Some("ACTOR".to_string()),
+        },
     ]
 }
 
@@ -144,21 +185,25 @@ pub fn save_world_state_schema(
         .map_err(|error| format!("序列化实体类型失败：{error}"))?;
     let relation_types_json = serde_json::to_string_pretty(&input.relation_types)
         .map_err(|error| format!("序列化关系类型失败：{error}"))?;
+    let transition_rules_json = serde_json::to_string_pretty(&input.transition_rules)
+        .map_err(|error| format!("序列化转换规则失败：{error}"))?;
 
     connection
         .execute(
             r#"
-            INSERT INTO WorldStateSchema (worldbookVersionId, entityTypes, relationTypes, createdAt, updatedAt)
-            VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            INSERT INTO WorldStateSchema (worldbookVersionId, entityTypes, relationTypes, transitionRules, createdAt, updatedAt)
+            VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT(worldbookVersionId) DO UPDATE SET
                 entityTypes = excluded.entityTypes,
                 relationTypes = excluded.relationTypes,
+                transitionRules = excluded.transitionRules,
                 updatedAt = CURRENT_TIMESTAMP
             "#,
             params![
                 input.worldbook_version_id,
                 entity_types_json,
                 relation_types_json,
+                transition_rules_json,
             ],
         )
         .map_err(|error| format!("写入世界状态 schema 失败：{error}"))?;
@@ -185,7 +230,7 @@ pub(crate) fn get_world_state_schema(
     let row = connection
         .query_row(
             r#"
-            SELECT id, worldbookVersionId, entityTypes, relationTypes, createdAt
+            SELECT id, worldbookVersionId, entityTypes, relationTypes, transitionRules, createdAt
             FROM WorldStateSchema
             WHERE worldbookVersionId = ?1
             LIMIT 1
@@ -197,7 +242,8 @@ pub(crate) fn get_world_state_schema(
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             },
         )
@@ -205,18 +251,21 @@ pub(crate) fn get_world_state_schema(
         .map_err(|error| format!("读取世界状态 schema 失败：{error}"))?;
 
     match row {
-        Some((id, version_id, entity_types_text, relation_types_text, created_at)) => {
+        Some((id, version_id, entity_types_text, relation_types_text, transition_rules_text, created_at)) => {
             let entity_types: Vec<EntityTypeDefinition> =
                 serde_json::from_str(&entity_types_text).unwrap_or_else(|_| default_entity_types());
             let relation_types: Vec<RelationTypeDefinition> =
                 serde_json::from_str(&relation_types_text)
                     .unwrap_or_else(|_| default_relation_types());
+            let transition_rules: TransitionRules =
+                serde_json::from_str(&transition_rules_text).unwrap_or_default();
 
             Ok(WorldStateSchemaDto {
                 id,
                 worldbook_version_id: version_id,
                 entity_types,
                 relation_types,
+                transition_rules,
                 created_at,
             })
         }
@@ -225,6 +274,7 @@ pub(crate) fn get_world_state_schema(
             worldbook_version_id,
             entity_types: default_entity_types(),
             relation_types: default_relation_types(),
+            transition_rules: TransitionRules::default(),
             created_at: None,
         }),
     }

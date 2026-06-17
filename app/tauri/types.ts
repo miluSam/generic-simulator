@@ -499,12 +499,29 @@ export type MemoryEntrySummary = {
 
 // ─── 世界状态 Schema 类型 ───
 
+export type PayloadSchemaAttribute = {
+  key: string;
+  name: string;
+  type: "number" | "text" | "enum" | "boolean";
+  min?: number;
+  max?: number;
+  default?: string | number | boolean;
+  values?: string[];
+};
+
+export type PayloadSchema = {
+  attributes?: PayloadSchemaAttribute[];
+  tags?: string[];
+  inventoryEnabled?: boolean;
+  inventorySlots?: number;
+};
+
 export type EntityTypeDefinition = {
   key: string;
   name: string;
   description: string | null;
   statuses: string[];
-  payloadSchema: unknown | null;
+  payloadSchema: PayloadSchema | null;
 };
 
 export type RelationTypeDefinition = {
@@ -519,6 +536,7 @@ export type WorldStateSchemaInput = {
   worldbookVersionId: number;
   entityTypes: EntityTypeDefinition[];
   relationTypes: RelationTypeDefinition[];
+  transitionRules?: TransitionRules;
 };
 
 export type WorldStateSchema = {
@@ -526,7 +544,59 @@ export type WorldStateSchema = {
   worldbookVersionId: number;
   entityTypes: EntityTypeDefinition[];
   relationTypes: RelationTypeDefinition[];
+  transitionRules: TransitionRules;
   createdAt: string | null;
+};
+
+// ─── 动态状态机：动作模板体系 ───
+
+export type TransitionRules = {
+  actionTemplates: ActionTemplate[];
+};
+
+export type ActionTemplate = {
+  id: string;
+  name: string;
+  intent: string;
+  kind: "SELF" | "INTERACT" | "LOCATION" | "ITEM";
+  preconditions: Precondition[];
+  labelTemplate: string;
+  difficulty: string;
+  effects: ActionEffect[];
+  isDialogueAction: boolean;
+  targetEntityType?: string;
+};
+
+export type Precondition = {
+  type:
+    | "PLAYER_FREE"
+    | "PLAYER_STATUS_IS"
+    | "PLAYER_STATUS_NOT"
+    | "PLAYER_RESOURCE_GTE"
+    | "PLAYER_ATTRIBUTE_IS"
+    | "PLAYER_HAS_ITEM"
+    | "SAME_LOCATION"
+    | "TARGET_VISIBLE"
+    | "TARGET_STATUS_IS"
+    | "TARGET_STATUS_NOT"
+    | "TARGET_HAS_TAG"
+    | "LOCATION_REACHABLE"
+    | "LOCATION_STATUS_IS"
+    | "LOCATION_STATUS_NOT"
+    | "LOCATION_HAS_TAG";
+  status?: string;
+  tag?: string;
+  resource?: string;
+  value?: number;
+  attribute?: string;
+  itemKey?: string;
+  desc?: string;
+};
+
+export type ActionEffect = {
+  type: "CONSUME_RESOURCE" | "RESTORE_RESOURCE";
+  resource?: string;
+  amount?: number;
 };
 
 
