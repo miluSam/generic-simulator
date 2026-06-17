@@ -1,13 +1,16 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::State;
 
+use serde_json::Value;
+
 use crate::{
     app_state::AppState,
     models::{
-        EntityTypeDefinition, RelationTypeDefinition, TransitionRules, WorldStateSchemaDto,
-        WorldStateSchemaInput,
+        EntityTypeDefinition, PayloadSchema, RelationTypeDefinition, TransitionRules,
+        WorldStateSchemaDto, WorldStateSchemaInput,
     },
 };
+
 
 /// 默认实体类型，所有世界共享的基础五元组。
 fn default_entity_types() -> Vec<EntityTypeDefinition> {
@@ -83,7 +86,7 @@ fn default_entity_types() -> Vec<EntityTypeDefinition> {
 }
 
 /// 默认关系类型，所有世界共享的基础关系。
-fn default_relation_types() -> Vec<RelationTypeDefinition> {
+pub fn default_relation_types() -> Vec<RelationTypeDefinition> {
     vec![
         RelationTypeDefinition {
             key: "WORLD_CONTAINS".to_string(),
@@ -170,6 +173,28 @@ fn default_relation_types() -> Vec<RelationTypeDefinition> {
             to_entity_type: Some("ACTOR".to_string()),
         },
     ]
+}
+
+/// 根据 LLM worldDraft 中的 payloadSchema 字段，为默认实体类型注入动态属性定义。
+/// payloadSchema 格式: { "ACTOR": { "attributes": [...] }, "ITEM": { "attributes": [...] } }
+pub fn default_entity_types_with_payload(raw_definition: &Value) -> Vec<EntityTypeDefinition> {
+    let mut types = default_entity_types();
+    if let Some(schema_obj) = raw_definition.get("payloadSchema").and_then(Value::as_object) {
+        for entity_type in types.iter_mut() {
+            if let Some(type_schema) = schema_obj.get(&entity_type.key) {
+                // 尝试解析为 PayloadSchema 结构
+                if let Ok(payload_schema) = serde_json::from_value::<PayloadSchema>(type_schema.clone()) {
+                    if !payload_schema.attributes.is_empty() {
+                        entity_type.payload_schema = Some(serde_json::to_value(&payload_schema).unwrap_or_default());
+                    }
+                } else {
+                    // 如果结构不严格匹配，直接存为 JSON
+                    entity_type.payload_schema = Some(type_schema.clone());
+                }
+            }
+        }
+    }
+    types
 }
 
 #[tauri::command]
