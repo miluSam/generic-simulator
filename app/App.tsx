@@ -784,9 +784,13 @@ function ChatPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const [nodesLoaded, setNodesLoaded] = useState(false);
+  const autoStartedRef = useRef(false);
 
   useEffect(() => {
     if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
+      autoStartedRef.current = false;
+      setNodesLoaded(false);
       setNarrativeDraft((current) => ({ ...current, worldbookId: activeWorldbookId, branchId: null, selectedChoice: null, customInput: null }));
       setNarrativeResult(null);
       setNarrativeNodes([]);
@@ -797,6 +801,7 @@ function ChatPanel({
     async function loadNodes() {
       if (!narrativeDraft.worldbookId) {
         setNarrativeNodes([]);
+        setNodesLoaded(true);
         return;
       }
 
@@ -810,6 +815,7 @@ function ChatPanel({
       } catch {
         setNarrativeNodes([]);
       }
+      setNodesLoaded(true);
     }
 
     void loadNodes();
@@ -818,6 +824,15 @@ function ChatPanel({
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [narrativeNodes, isSubmitting]);
+
+  // 世界创建后自动开始第一段剧情
+  useEffect(() => {
+    if (nodesLoaded && narrativeNodes.length === 0 && !isSubmitting && !autoStartedRef.current && narrativeDraft.worldbookId) {
+      autoStartedRef.current = true;
+      void handleSendAction();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodesLoaded, narrativeNodes.length, isSubmitting, narrativeDraft.worldbookId]);
 
   const selectedWorldbook = useMemo(
     () => worldbookVersions.find((worldbook) => worldbook.worldbookId === narrativeDraft.worldbookId) ?? null,
