@@ -1543,6 +1543,22 @@ pub fn delete_worldbook(
         [worldbook_id],
     ).map_err(|error| format!("删除世界技能包失败：{error}"))?;
 
+    // NarrativeSegment 通过 nodeId 关联到 NarrativeNode
+    connection.execute(
+        r#"DELETE FROM NarrativeSegment WHERE nodeId IN (
+            SELECT id FROM NarrativeNode WHERE worldbookId = ?1
+        )"#,
+        [worldbook_id],
+    ).map_err(|error| format!("删除 NarrativeSegment 数据失败：{error}"))?;
+
+    // WorldStateSchema 通过 worldbookVersionId 关联
+    connection.execute(
+        r#"DELETE FROM WorldStateSchema WHERE worldbookVersionId IN (
+            SELECT id FROM WorldbookVersion WHERE worldbookId = ?1
+        )"#,
+        [worldbook_id],
+    ).map_err(|error| format!("删除 WorldStateSchema 数据失败：{error}"))?;
+
     // 删除直接包含 worldbookId 的表
     let tables_with_worldbook_id = [
         "WorldbookVersion",
@@ -1551,18 +1567,12 @@ pub fn delete_worldbook(
         "SimulationRelation",
         "SimulationEntity",
         "SimulationState",
-        "NarrativeSegment",
         "NarrativeNode",
         "MemoryEntry",
         "LlmCallLog",
         "NarrativeBranch",
         "WorldbookSnapshot",
-        "EvalRunItem",
-        "EvalRun",
-        "EvalCase",
-        "EvalSuite",
         "AsyncTask",
-        "WorldStateSchema",
     ];
 
     for table in &tables_with_worldbook_id {
