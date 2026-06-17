@@ -88,6 +88,8 @@ export const desktopApi = {
     desktopInvoke<NarrativeNodeSummary[]>("list_narrative_nodes", { worldbookId, branchId, limit }),
   generateNarrativeTurn: (input: GenerateNarrativeTurnInput) =>
     desktopInvoke<NarrativeTurnResult>("generate_narrative_turn", { input }),
+  getPlayableActorStatus: (worldbookId: number) =>
+    desktopInvoke<Record<string, unknown>>("get_playable_actor_status", { worldbookId }),
   enqueueMemoryCompressionTask: (input: MemoryCompressionInput) =>
     desktopInvoke<AsyncTaskSummary | null>("enqueue_memory_compression_task", { input }),
   processAsyncTasks: (limit = 10) => desktopInvoke<number>("process_async_tasks", { limit }),
