@@ -2,7 +2,6 @@ import { deriveEventLifecycleState } from "../event-lifecycle";
 import {
   Action,
   ActionAvailability,
-  ActionPrecondition,
   ResolvedAction,
   StateMachineEntity,
   StateMachineRelation,
@@ -10,6 +9,7 @@ import {
   readStringArray,
 } from "../types";
 import { resolveVisibilityState } from "../visibility";
+import type { ActionTemplate, Precondition, TransitionRules } from "../../../app/tauri/types";
 
 export type ActionResolverContext = {
   entities: StateMachineEntity[];
@@ -18,6 +18,7 @@ export type ActionResolverContext = {
   currentScene: string;
   currentTask: string;
   knownRegions?: string[];
+  transitionRules: TransitionRules;
 };
 
 type ResolvedLocation = {
@@ -29,7 +30,6 @@ type ResolvedLocation = {
 
 export function resolveActions(context: ActionResolverContext): ResolvedAction[] {
   const entityById = new Map(context.entities.map((entity) => [entity.id, entity]));
-  const entityByKey = new Map(context.entities.map((entity) => [entity.entityKey, entity]));
   const player = context.entities.find((entity) => entity.entityKey === context.playerEntityKey) ?? null;
   const currentLocation = resolveCurrentLocation(context, entityById, player);
   const visibility = resolveVisibilityState({
@@ -38,170 +38,311 @@ export function resolveActions(context: ActionResolverContext): ResolvedAction[]
     playerEntityKey: context.playerEntityKey,
     currentLocationKey: currentLocation?.entityKey ?? null,
   });
-
   const taskEntity = resolveCurrentTaskEntity(context, entityById, player);
   const eventLifecycle = deriveEventLifecycleState(taskEntity?.payload);
   const connectedLocations = resolveConnectedLocations(context, currentLocation);
-  const currentTaskLabel = context.currentTask.trim() || "当前冲突";
-  const currentSceneLabel = currentLocation?.name ?? context.currentScene;
 
-  const actions: Action[] = [
-    {
-      id: "observe",
-      label: `留在${currentSceneLabel}继续观察，拆解“${truncateTask(currentTaskLabel)}”里的关键线索`,
-      intent: "observe",
-      difficulty: "低",
-      mode: "CHOICE",
-      kind: "OBSERVE",
-      targetLocationKey: currentLocation?.entityKey ?? null,
-      targetLocationName: currentSceneLabel,
-    },
-    {
-      id: "dialogue.free-input",
-      label: `围绕“${truncateTask(currentTaskLabel)}”自由试探、提问或施压`,
-      intent: "dialogue",
-      difficulty: "中",
-      mode: "DIALOGUE",
-      kind: "DIALOGUE",
-      targetLocationKey: currentLocation?.entityKey ?? null,
-      targetLocationName: currentSceneLabel,
-    },
-  ];
+  const templates = context.transitionRules.actionTemplates;
+  const actions: ResolvedAction[] = [];
 
-  for (const entity of context.entities) {
-    if (entity.entityType !== "ACTOR" || entity.entityKey === context.playerEntityKey) {
-      continue;
+  for (const template of templates) {
+    switch (template.kind) {
+      case "SELF": {
+        const availability = evaluatePreconditions(
+          template,
+          player,
+          null,
+          currentLocation,
+          context.relations,
+          entityById,
+          visibility.visibleActorKeys,
+          connectedLocations,
+        );
+        actions.push(buildDynamicAction(template, null, availability));
+        break;
+      }
+      case "INTERACT": {
+        const targetType = template.targetEntityType ?? "ACTOR";
+        for (const entity of context.entities) {
+          if (entity.entityType !== targetType) continue;
+          if (entity.entityKey === context.playerEntityKey) continue;
+          const availability = evaluatePreconditions(
+            template,
+            player,
+            entity,
+            currentLocation,
+            context.relations,
+            entityById,
+            visibility.visibleActorKeys,
+            connectedLocations,
+          );
+          actions.push(buildDynamicAction(template, entity, availability));
+        }
+        break;
+      }
+      case "LOCATION": {
+        for (const location of connectedLocations) {
+          const locationEntity = context.entities.find((e) => e.entityKey === location.key) ?? null;
+          const availability = evaluatePreconditions(
+            template,
+            player,
+            locationEntity,
+            currentLocation,
+            context.relations,
+            entityById,
+            visibility.visibleActorKeys,
+            connectedLocations,
+          );
+          const action = buildDynamicAction(template, locationEntity, availability);
+          action.targetLocationKey = location.key;
+          action.targetLocationName = location.name;
+          actions.push(action);
+        }
+        break;
+      }
+      case "ITEM": {
+        const playerItems = findPlayerItems(context, player);
+        for (const item of playerItems) {
+          const availability = evaluatePreconditions(
+            template,
+            player,
+            item,
+            currentLocation,
+            context.relations,
+            entityById,
+            visibility.visibleActorKeys,
+            connectedLocations,
+          );
+          actions.push(buildDynamicAction(template, item, availability));
+        }
+        break;
+      }
     }
-    if (!visibility.visibleActorKeys.has(entity.entityKey)) {
-      continue;
-    }
-    actions.push({
-      id: `engage:${entity.entityKey}`,
-      label: `主动接触${entity.name}，尝试为“${truncateTask(currentTaskLabel)}”打开突破口`,
-      intent: "engage",
-      difficulty: "中",
-      mode: "CHOICE",
-      kind: "ENGAGE",
-      targetActorKey: entity.entityKey,
-      targetActorName: entity.name,
-    });
   }
 
-  for (const location of connectedLocations) {
-    if (location.key === currentLocation?.entityKey) {
-      continue;
+  // Apply event lifecycle locks
+  const lockedIds = new Set(eventLifecycle.lockedActionIds.map((id) => id.toLowerCase()));
+  for (const action of actions) {
+    if (
+      lockedIds.has(action.id.toLowerCase()) ||
+      lockedIds.has(action.intent.toLowerCase()) ||
+      lockedIds.has(action.kind.toLowerCase())
+    ) {
+      action.availability.available = false;
+      action.availability.reasons.push("当前事件暂时锁定了这类行动");
     }
-    actions.push({
-      id: `${location.unlocked ? "travel" : "risk"}:${location.key}`,
-      label: location.unlocked
-        ? `前往${location.name}推进，主动改变位置以逼近“${truncateTask(currentTaskLabel)}”`
-        : `冒险前往${location.name}，顶着未知阻力逼近“${truncateTask(currentTaskLabel)}”`,
-      intent: location.unlocked ? "travel" : "risk",
-      difficulty: location.unlocked ? "中" : "高",
-      mode: "CHOICE",
-      kind: location.unlocked ? "TRAVEL" : "RISK",
-      targetLocationKey: location.key,
-      targetLocationName: location.name,
-      metadata: {
-        connected: location.connected,
-        unlocked: location.unlocked,
-      },
-    });
   }
 
-  if (!actions.some((action) => action.kind === "RISK")) {
-    actions.push({
-      id: "risk:frontier",
-      label: `主动承担更高风险，强行逼近“${truncateTask(currentTaskLabel)}”的核心真相`,
-      intent: "risk",
-      difficulty: "高",
-      mode: "CHOICE",
-      kind: "RISK",
-      targetLocationKey: currentLocation?.entityKey ?? null,
-      targetLocationName: currentSceneLabel,
-    });
-  }
-
-  return actions.map((action) => ({
-    ...action,
-    availability: resolveActionAvailability(action, {
-      currentLocation,
-      eventLifecycle,
-      visibility,
-      connectedLocations,
-      entityByKey,
-    }),
-  }));
+  return actions;
 }
 
 export function resolveAvailableActions(context: ActionResolverContext): ResolvedAction[] {
   return resolveActions(context).filter((action) => action.availability.available);
 }
 
-function resolveActionAvailability(
-  action: Action,
-  context: {
-    currentLocation: StateMachineEntity | null;
-    eventLifecycle: ReturnType<typeof deriveEventLifecycleState>;
-    visibility: ReturnType<typeof resolveVisibilityState>;
-    connectedLocations: ResolvedLocation[];
-    entityByKey: Map<string, StateMachineEntity>;
-  },
+// ─── 前置条件评估 ───
+
+function evaluatePreconditions(
+  template: ActionTemplate,
+  player: StateMachineEntity | null,
+  target: StateMachineEntity | null,
+  currentLocation: StateMachineEntity | null,
+  relations: StateMachineRelation[],
+  entityById: Map<number, StateMachineEntity>,
+  visibleActorKeys: Set<string>,
+  connectedLocations: ResolvedLocation[],
 ): ActionAvailability {
-  const failedPreconditions: ActionPrecondition[] = [];
-  const lockedActionIds = new Set(context.eventLifecycle.lockedActionIds);
-  const normalizedId = action.id.toLowerCase();
+  const reasons: string[] = [];
 
-  if (
-    lockedActionIds.has(normalizedId) ||
-    lockedActionIds.has(action.intent.toLowerCase()) ||
-    lockedActionIds.has(action.kind.toLowerCase())
-  ) {
-    failedPreconditions.push({
-      kind: "EVENT_NOT_LOCKED",
-      detail: "当前事件暂时锁定了这类行动",
-    });
-  }
+  for (const precondition of template.preconditions) {
+    const playerPayload = asRecord(player?.payload);
+    let failed = false;
 
-  if (action.kind === "ENGAGE" && action.targetActorKey && !context.visibility.visibleActorKeys.has(action.targetActorKey)) {
-    failedPreconditions.push({
-      kind: "TARGET_VISIBLE",
-      targetKey: action.targetActorKey,
-      detail: "目标角色当前不可见，无法直接接触",
-    });
-  }
-
-  if ((action.kind === "TRAVEL" || action.kind === "RISK") && action.targetLocationKey) {
-    const location = context.connectedLocations.find((item) => item.key === action.targetLocationKey);
-    if (!location?.connected) {
-      failedPreconditions.push({
-        kind: "LOCATION_CONNECTED",
-        targetKey: action.targetLocationKey,
-        detail: "当前位置没有通往该地点的可用连接",
-      });
+    switch (precondition.type) {
+      case "PLAYER_FREE": {
+        const status = player?.status ?? "ACTIVE";
+        failed = ["CAPTURED", "DEAD", "ABSENT"].includes(status);
+        break;
+      }
+      case "PLAYER_STATUS_IS": {
+        const required = precondition.status ?? "";
+        failed = (player?.status ?? "").toUpperCase() !== required.toUpperCase();
+        break;
+      }
+      case "PLAYER_STATUS_NOT": {
+        const forbidden = precondition.status ?? "";
+        failed = (player?.status ?? "").toUpperCase() === forbidden.toUpperCase();
+        break;
+      }
+      case "PLAYER_RESOURCE_GTE": {
+        const resourceKey = precondition.resource ?? "";
+        const requiredValue = precondition.value ?? 0;
+        const actual = typeof playerPayload[resourceKey] === "number" ? (playerPayload[resourceKey] as number) : 0;
+        failed = actual < requiredValue;
+        break;
+      }
+      case "PLAYER_ATTRIBUTE_IS": {
+        const attrKey = precondition.attribute ?? "";
+        const requiredVal = precondition.status ?? "";
+        const actual = typeof playerPayload[attrKey] === "string" ? (playerPayload[attrKey] as string) : "";
+        failed = actual.toUpperCase() !== requiredVal.toUpperCase();
+        break;
+      }
+      case "PLAYER_HAS_ITEM": {
+        if (precondition.itemKey) {
+          const has = player
+            ? relations.some(
+                (r) =>
+                  r.relationType === "ACTOR_OWNS_ITEM" &&
+                  r.status === "ACTIVE" &&
+                  r.fromEntityId === player.id &&
+                  entityById.get(r.toEntityId)?.entityKey === precondition.itemKey,
+              )
+            : false;
+          failed = !has;
+        }
+        break;
+      }
+      case "SAME_LOCATION": {
+        if (target && currentLocation) {
+          if (target.entityType === "LOCATION") {
+            failed = target.entityKey !== currentLocation.entityKey;
+          } else {
+            failed = !relations.some(
+              (r) =>
+                r.relationType === "ACTOR_AT" &&
+                r.status === "ACTIVE" &&
+                r.fromEntityId === target.id &&
+                r.toEntityId === currentLocation.id,
+            );
+          }
+        } else {
+          failed = true;
+        }
+        break;
+      }
+      case "TARGET_VISIBLE": {
+        failed = target ? !visibleActorKeys.has(target.entityKey) : true;
+        break;
+      }
+      case "TARGET_STATUS_IS": {
+        const required = precondition.status ?? "";
+        failed = target ? target.status.toUpperCase() !== required.toUpperCase() : true;
+        break;
+      }
+      case "TARGET_STATUS_NOT": {
+        const forbidden = precondition.status ?? "";
+        failed = target ? target.status.toUpperCase() === forbidden.toUpperCase() : false;
+        break;
+      }
+      case "TARGET_HAS_TAG": {
+        const requiredTag = precondition.tag ?? "";
+        if (target) {
+          const targetPayload = asRecord(target.payload);
+          const tags = Array.isArray(targetPayload.tags)
+            ? (targetPayload.tags as string[]).map((t) => (typeof t === "string" ? t.toLowerCase() : ""))
+            : [];
+          failed = !tags.includes(requiredTag.toLowerCase());
+        } else {
+          failed = true;
+        }
+        break;
+      }
+      case "LOCATION_REACHABLE": {
+        failed = target ? !connectedLocations.some((loc) => loc.key === target.entityKey) : true;
+        break;
+      }
+      case "LOCATION_STATUS_IS": {
+        const required = precondition.status ?? "";
+        const loc = target ?? currentLocation;
+        failed = loc ? loc.status.toUpperCase() !== required.toUpperCase() : true;
+        break;
+      }
+      case "LOCATION_STATUS_NOT": {
+        const forbidden = precondition.status ?? "";
+        const loc = target ?? currentLocation;
+        failed = loc ? loc.status.toUpperCase() === forbidden.toUpperCase() : false;
+        break;
+      }
+      case "LOCATION_HAS_TAG": {
+        const requiredTag = precondition.tag ?? "";
+        const loc = currentLocation;
+        if (loc) {
+          const locPayload = asRecord(loc.payload);
+          const tags = Array.isArray(locPayload.tags)
+            ? (locPayload.tags as string[]).map((t) => (typeof t === "string" ? t.toLowerCase() : ""))
+            : [];
+          failed = !tags.includes(requiredTag.toLowerCase());
+        } else {
+          failed = true;
+        }
+        break;
+      }
     }
-    if (action.kind === "TRAVEL" && location && !location.unlocked) {
-      failedPreconditions.push({
-        kind: "LOCATION_UNLOCKED",
-        targetKey: action.targetLocationKey,
-        detail: "该地点尚未解锁，只能以高风险方式接近",
-      });
-    }
-  }
 
-  if (!context.currentLocation) {
-    failedPreconditions.push({
-      kind: "PLAYER_AT_LOCATION",
-      detail: "当前无法确认玩家所处地点",
-    });
+    if (failed) {
+      reasons.push(precondition.desc ?? `${precondition.type} 条件不满足`);
+    }
   }
 
   return {
-    available: failedPreconditions.length === 0,
-    reasons: failedPreconditions.map((item) => item.detail),
-    failedPreconditions,
+    available: reasons.length === 0,
+    reasons,
+    failedPreconditions: reasons.map((r) => ({ kind: template.preconditions[0]?.type ?? "PLAYER_FREE", detail: r })),
   };
 }
+
+function buildDynamicAction(
+  template: ActionTemplate,
+  target: StateMachineEntity | null,
+  availability: ActionAvailability,
+): ResolvedAction {
+  const targetName = target?.name ?? "";
+  const targetKey = target?.entityKey ?? "";
+
+  const label = template.labelTemplate
+    .replace("{targetName}", targetName)
+    .replace("{targetKey}", targetKey)
+    .replace("{itemName}", targetName)
+    .replace("{itemKey}", targetKey);
+
+  const id = template.id
+    .replace("{targetKey}", targetKey)
+    .replace("{itemKey}", targetKey);
+
+  return {
+    id,
+    label,
+    intent: template.intent,
+    difficulty: template.difficulty,
+    kind: template.kind,
+    isDialogueAction: template.isDialogueAction,
+    targetLocationKey: template.kind === "LOCATION" ? targetKey : null,
+    targetLocationName: template.kind === "LOCATION" ? targetName : null,
+    targetActorKey: template.kind === "INTERACT" && template.targetEntityType !== "ITEM" ? targetKey : null,
+    targetActorName: template.kind === "INTERACT" && template.targetEntityType !== "ITEM" ? targetName : null,
+    targetItemKey: template.kind === "ITEM" ? targetKey : null,
+    targetItemName: template.kind === "ITEM" ? targetName : null,
+    availability,
+  };
+}
+
+function findPlayerItems(
+  context: ActionResolverContext,
+  player: StateMachineEntity | null,
+): StateMachineEntity[] {
+  if (!player) return [];
+  const itemIds = new Set(
+    context.relations
+      .filter(
+        (r) => r.relationType === "ACTOR_OWNS_ITEM" && r.status === "ACTIVE" && r.fromEntityId === player.id,
+      )
+      .map((r) => r.toEntityId),
+  );
+  return context.entities.filter((e) => e.entityType === "ITEM" && itemIds.has(e.id));
+}
+
+// ─── 辅助函数 ───
 
 function resolveCurrentLocation(
   context: ActionResolverContext,
@@ -280,9 +421,7 @@ function resolveConnectedLocations(
       continue;
     }
     const target = locationsById.get(relation.toEntityId);
-    if (!target) {
-      continue;
-    }
+    if (!target) continue;
     resolved.set(target.entityKey, {
       key: target.entityKey,
       name: target.name,
@@ -315,9 +454,7 @@ function resolveConnectedLocations(
   if (resolved.size <= 1) {
     for (const region of context.knownRegions ?? []) {
       const trimmed = region.trim();
-      if (!trimmed || trimmed === context.currentScene.trim()) {
-        continue;
-      }
+      if (!trimmed || trimmed === context.currentScene.trim()) continue;
       const target = locationEntities.find((entity) => entity.name === trimmed) ?? null;
       const key = target?.entityKey ?? buildStableTextKey("location", trimmed);
       resolved.set(key, {
@@ -345,10 +482,6 @@ function isLocationUnlocked(entity: StateMachineEntity) {
   return visibility !== "HIDDEN";
 }
 
-function truncateTask(task: string) {
-  return task.length > 28 ? `${task.slice(0, 28)}...` : task;
-}
-
 function buildStableTextKey(prefix: string, value: string) {
   let hash = 0;
   for (const char of value.trim().toLowerCase()) {
@@ -356,4 +489,3 @@ function buildStableTextKey(prefix: string, value: string) {
   }
   return `${prefix}-${hash.toString(16)}`;
 }
-

@@ -3,28 +3,10 @@ use std::hash::{Hash, Hasher};
 
 use serde_json::{json, Value};
 
-use crate::models::{InteractiveEntitySummaryDto, InteractiveRelationDto, NarrativeChoiceDto};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuntimeActionKind {
-    Observe,
-    Engage,
-    Travel,
-    Risk,
-    Dialogue,
-}
-
-impl RuntimeActionKind {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Observe => "OBSERVE",
-            Self::Engage => "ENGAGE",
-            Self::Travel => "TRAVEL",
-            Self::Risk => "RISK",
-            Self::Dialogue => "DIALOGUE",
-        }
-    }
-}
+use crate::models::{
+    ActionTemplate, ActionTemplateKind, InteractiveEntitySummaryDto, InteractiveRelationDto,
+    NarrativeChoiceDto, PreconditionType, TransitionRules,
+};
 
 #[derive(Debug, Clone)]
 pub struct RuntimeActionAvailability {
@@ -38,11 +20,14 @@ pub struct RuntimeResolvedAction {
     pub label: String,
     pub intent: String,
     pub difficulty: String,
-    pub kind: RuntimeActionKind,
+    pub kind: String,
     pub target_location_key: Option<String>,
     pub target_location_name: Option<String>,
     pub target_actor_key: Option<String>,
     pub target_actor_name: Option<String>,
+    pub target_item_key: Option<String>,
+    pub target_item_name: Option<String>,
+    pub is_dialogue_action: bool,
     pub availability: RuntimeActionAvailability,
 }
 
@@ -53,14 +38,21 @@ impl RuntimeResolvedAction {
             "label": self.label,
             "intent": self.intent,
             "difficulty": self.difficulty,
-            "kind": self.kind.as_str(),
+            "kind": self.kind,
             "targetLocationKey": self.target_location_key,
             "targetLocationName": self.target_location_name,
             "targetActorKey": self.target_actor_key,
             "targetActorName": self.target_actor_name,
+            "targetItemKey": self.target_item_key,
+            "targetItemName": self.target_item_name,
+            "isDialogueAction": self.is_dialogue_action,
             "available": self.availability.available,
             "reasons": self.availability.reasons,
         })
+    }
+
+    pub fn allows_location_change(&self) -> bool {
+        matches!(self.intent.as_str(), "travel" | "force_travel" | "risk")
     }
 }
 
@@ -93,6 +85,7 @@ pub struct RuntimeActionResolverContext {
     pub current_scene: String,
     pub current_task: String,
     pub known_regions: Vec<String>,
+    pub transition_rules: TransitionRules,
 }
 
 #[derive(Debug, Clone)]
@@ -103,7 +96,9 @@ pub struct NarrativePatchValidationContext {
     pub selected_action: Option<RuntimeResolvedAction>,
 }
 
-pub fn resolve_action_catalog(context: &RuntimeActionResolverContext) -> Vec<RuntimeResolvedAction> {
+// ─── 动态动作解析器 ───
+
+pub fn resolve_dynamic_actions(context: &RuntimeActionResolverContext) -> Vec<RuntimeResolvedAction> {
     let entity_by_id: HashMap<i64, InteractiveEntitySummaryDto> = context
         .entities
         .iter()
@@ -121,212 +116,117 @@ pub fn resolve_action_catalog(context: &RuntimeActionResolverContext) -> Vec<Run
     let visible_actor_keys = resolve_visible_actor_keys(context, &entity_by_id, current_location.as_ref());
     let connected_locations = resolve_connected_locations(context, current_location.as_ref());
 
-    let current_scene_label = current_location
-        .as_ref()
-        .map(|entity| entity.name.clone())
-        .unwrap_or_else(|| context.current_scene.clone());
-    let current_task_label = normalize_text(context.current_task.as_str(), "当前冲突");
+    let templates = &context.transition_rules.action_templates;
+    let mut actions: Vec<RuntimeResolvedAction> = Vec::new();
 
-    let mut actions = vec![
-        RuntimeResolvedAction {
-            id: "observe".to_string(),
-            label: format!(
-                "留在{}继续观察，拆解“{}”里的关键线索",
-                current_scene_label,
-                truncate_task(current_task_label.as_str())
-            ),
-            intent: "observe".to_string(),
-            difficulty: "低".to_string(),
-            kind: RuntimeActionKind::Observe,
-            target_location_key: current_location.as_ref().map(|entity| entity.entity_key.clone()),
-            target_location_name: Some(current_scene_label.clone()),
-            target_actor_key: None,
-            target_actor_name: None,
-            availability: RuntimeActionAvailability {
-                available: true,
-                reasons: Vec::new(),
-            },
-        },
-        RuntimeResolvedAction {
-            id: "dialogue.free-input".to_string(),
-            label: format!(
-                "围绕“{}”自由试探、提问或施压",
-                truncate_task(current_task_label.as_str())
-            ),
-            intent: "dialogue".to_string(),
-            difficulty: "中".to_string(),
-            kind: RuntimeActionKind::Dialogue,
-            target_location_key: current_location.as_ref().map(|entity| entity.entity_key.clone()),
-            target_location_name: Some(current_scene_label.clone()),
-            target_actor_key: None,
-            target_actor_name: None,
-            availability: RuntimeActionAvailability {
-                available: true,
-                reasons: Vec::new(),
-            },
-        },
-    ];
-
-    for entity in &context.entities {
-        if entity.entity_type != "ACTOR" || entity.entity_key == context.player_entity_key {
-            continue;
+    for template in templates {
+        match template.kind {
+            ActionTemplateKind::ActionSelf => {
+                let availability = evaluate_preconditions(
+                    template,
+                    player.as_ref(),
+                    None,
+                    current_location.as_ref(),
+                    &context.entities,
+                    &context.relations,
+                    &entity_by_id,
+                    &visible_actor_keys,
+                    &connected_locations,
+                );
+                actions.push(build_dynamic_action(template, None, availability));
+            }
+            ActionTemplateKind::Interact => {
+                let target_type = template
+                    .target_entity_type
+                    .as_deref()
+                    .unwrap_or("ACTOR");
+                for entity in &context.entities {
+                    if entity.entity_type != target_type {
+                        continue;
+                    }
+                    if entity.entity_key == context.player_entity_key {
+                        continue;
+                    }
+                    let availability = evaluate_preconditions(
+                        template,
+                        player.as_ref(),
+                        Some(entity),
+                        current_location.as_ref(),
+                        &context.entities,
+                        &context.relations,
+                        &entity_by_id,
+                        &visible_actor_keys,
+                        &connected_locations,
+                    );
+                    actions.push(build_dynamic_action(template, Some(entity), availability));
+                }
+            }
+            ActionTemplateKind::Location => {
+                for location in &connected_locations {
+                    let location_entity = context
+                        .entities
+                        .iter()
+                        .find(|entity| entity.entity_key == location.key);
+                    let availability = evaluate_preconditions(
+                        template,
+                        player.as_ref(),
+                        location_entity,
+                        current_location.as_ref(),
+                        &context.entities,
+                        &context.relations,
+                        &entity_by_id,
+                        &visible_actor_keys,
+                        &connected_locations,
+                    );
+                    let mut action = build_dynamic_action(template, location_entity, availability);
+                    action.target_location_key = Some(location.key.clone());
+                    action.target_location_name = Some(location.name.clone());
+                    actions.push(action);
+                }
+            }
+            ActionTemplateKind::Item => {
+                let player_items = find_player_items(context, player.as_ref());
+                for item in &player_items {
+                    let availability = evaluate_preconditions(
+                        template,
+                        player.as_ref(),
+                        Some(item),
+                        current_location.as_ref(),
+                        &context.entities,
+                        &context.relations,
+                        &entity_by_id,
+                        &visible_actor_keys,
+                        &connected_locations,
+                    );
+                    actions.push(build_dynamic_action(template, Some(item), availability));
+                }
+            }
         }
-        if !visible_actor_keys.contains(entity.entity_key.as_str()) {
-            continue;
-        }
-        actions.push(RuntimeResolvedAction {
-            id: format!("engage:{}", entity.entity_key),
-            label: format!(
-                "主动接触{}，尝试为“{}”打开突破口",
-                entity.name,
-                truncate_task(current_task_label.as_str())
-            ),
-            intent: "engage".to_string(),
-            difficulty: "中".to_string(),
-            kind: RuntimeActionKind::Engage,
-            target_location_key: None,
-            target_location_name: None,
-            target_actor_key: Some(entity.entity_key.clone()),
-            target_actor_name: Some(entity.name.clone()),
-            availability: RuntimeActionAvailability {
-                available: true,
-                reasons: Vec::new(),
-            },
-        });
     }
 
-    for location in &connected_locations {
-        if current_location
-            .as_ref()
-            .map(|entity| entity.entity_key.as_str())
-            == Some(location.key.as_str())
-        {
-            continue;
-        }
-        let kind = if location.unlocked {
-            RuntimeActionKind::Travel
-        } else {
-            RuntimeActionKind::Risk
-        };
-        actions.push(RuntimeResolvedAction {
-            id: format!(
-                "{}:{}",
-                if kind == RuntimeActionKind::Travel {
-                    "travel"
-                } else {
-                    "risk"
-                },
-                location.key
-            ),
-            label: if kind == RuntimeActionKind::Travel {
-                format!(
-                    "前往{}推进，主动改变位置以逼近“{}”",
-                    location.name,
-                    truncate_task(current_task_label.as_str())
-                )
-            } else {
-                format!(
-                    "冒险前往{}，顶着未知阻力逼近“{}”",
-                    location.name,
-                    truncate_task(current_task_label.as_str())
-                )
-            },
-            intent: if kind == RuntimeActionKind::Travel {
-                "travel".to_string()
-            } else {
-                "risk".to_string()
-            },
-            difficulty: if kind == RuntimeActionKind::Travel {
-                "中".to_string()
-            } else {
-                "高".to_string()
-            },
-            kind,
-            target_location_key: Some(location.key.clone()),
-            target_location_name: Some(location.name.clone()),
-            target_actor_key: None,
-            target_actor_name: None,
-            availability: RuntimeActionAvailability {
-                available: true,
-                reasons: Vec::new(),
-            },
-        });
-    }
-
-    if !actions
+    // Apply event lifecycle locks
+    let locked_ids: HashSet<String> = event_lifecycle
+        .locked_action_ids
         .iter()
-        .any(|action| action.kind == RuntimeActionKind::Risk)
-    {
-        actions.push(RuntimeResolvedAction {
-            id: "risk:frontier".to_string(),
-            label: format!(
-                "主动承担更高风险，强行逼近“{}”的核心真相",
-                truncate_task(current_task_label.as_str())
-            ),
-            intent: "risk".to_string(),
-            difficulty: "高".to_string(),
-            kind: RuntimeActionKind::Risk,
-            target_location_key: current_location.as_ref().map(|entity| entity.entity_key.clone()),
-            target_location_name: Some(current_scene_label),
-            target_actor_key: None,
-            target_actor_name: None,
-            availability: RuntimeActionAvailability {
-                available: true,
-                reasons: Vec::new(),
-            },
-        });
-    }
+        .map(|id| id.to_lowercase())
+        .collect();
 
     actions
         .into_iter()
-        .map(|action| {
-            let mut reasons = Vec::new();
-            let locked_action_ids: HashSet<String> =
-                event_lifecycle.locked_action_ids.iter().cloned().collect();
-            if locked_action_ids.contains(action.id.to_lowercase().as_str())
-                || locked_action_ids.contains(action.intent.to_lowercase().as_str())
-                || locked_action_ids.contains(action.kind.as_str().to_lowercase().as_str())
-            {
-                reasons.push("当前事件暂时锁定了这类行动".to_string());
-            }
-
-            if action.kind == RuntimeActionKind::Engage {
-                if let Some(target_actor_key) = action.target_actor_key.as_deref() {
-                    if !visible_actor_keys.contains(target_actor_key) {
-                        reasons.push("目标角色当前不可见，无法直接接触".to_string());
-                    }
+        .map(|mut action| {
+            if !locked_ids.is_empty() {
+                let id_lower = action.id.to_lowercase();
+                let intent_lower = action.intent.to_lowercase();
+                let kind_lower = action.kind.to_lowercase();
+                if locked_ids.contains(&id_lower)
+                    || locked_ids.contains(&intent_lower)
+                    || locked_ids.contains(&kind_lower)
+                {
+                    action.availability.available = false;
+                    action.availability.reasons.push("当前事件暂时锁定了这类行动".to_string());
                 }
             }
-
-            if action.kind == RuntimeActionKind::Travel || action.kind == RuntimeActionKind::Risk {
-                if let Some(target_key) = action.target_location_key.as_deref() {
-                    let target = connected_locations
-                        .iter()
-                        .find(|location| location.key == target_key);
-                    if let Some(location) = target {
-                        if !location.connected {
-                            reasons.push("当前位置没有通往该地点的可用连接".to_string());
-                        }
-                        if action.kind == RuntimeActionKind::Travel && !location.unlocked {
-                            reasons.push("该地点尚未解锁，只能以高风险方式接近".to_string());
-                        }
-                    } else {
-                        reasons.push("目标地点当前不可达".to_string());
-                    }
-                }
-            }
-
-            if current_location.is_none() {
-                reasons.push("当前无法确认玩家所处地点".to_string());
-            }
-
-            RuntimeResolvedAction {
-                availability: RuntimeActionAvailability {
-                    available: reasons.is_empty(),
-                    reasons,
-                },
-                ..action
-            }
+            action
         })
         .collect()
 }
@@ -334,7 +234,7 @@ pub fn resolve_action_catalog(context: &RuntimeActionResolverContext) -> Vec<Run
 pub fn resolve_available_actions(
     context: &RuntimeActionResolverContext,
 ) -> Vec<RuntimeResolvedAction> {
-    resolve_action_catalog(context)
+    resolve_dynamic_actions(context)
         .into_iter()
         .filter(|action| action.availability.available)
         .collect()
@@ -345,7 +245,7 @@ pub fn build_choice_set_from_actions(
 ) -> Vec<NarrativeChoiceDto> {
     actions
         .iter()
-        .filter(|action| action.kind != RuntimeActionKind::Dialogue)
+        .filter(|action| !action.is_dialogue_action)
         .map(|action| NarrativeChoiceDto {
             id: action.id.clone(),
             label: action.label.clone(),
@@ -365,7 +265,7 @@ pub fn ensure_selected_action_allowed(
     if normalized_mode == "DIALOGUE" {
         let dialogue_allowed = actions
             .iter()
-            .find(|action| action.id == "dialogue.free-input");
+            .find(|action| action.is_dialogue_action);
         if custom_input.map(str::trim).unwrap_or_default().is_empty() {
             return Err("自由输入模式下至少需要一段输入".to_string());
         }
@@ -379,13 +279,286 @@ pub fn ensure_selected_action_allowed(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "选择行动模式下必须提供一个允许的动作".to_string())?;
-    // 先尝试匹配状态机动作；如果不匹配，说明用户点击了 LLM 生成的自定义选项，
-    // 此时返回 Ok(None) 允许叙事继续推进（action_text 将使用用户选择的文本）
     Ok(actions
         .iter()
         .find(|action| action.id == selected || action.label == selected)
         .cloned())
 }
+
+// ─── 前置条件评估 ───
+
+fn evaluate_preconditions(
+    template: &ActionTemplate,
+    player: Option<&InteractiveEntitySummaryDto>,
+    target: Option<&InteractiveEntitySummaryDto>,
+    current_location: Option<&InteractiveEntitySummaryDto>,
+    _entities: &[InteractiveEntitySummaryDto],
+    relations: &[InteractiveRelationDto],
+    entity_by_id: &HashMap<i64, InteractiveEntitySummaryDto>,
+    visible_actor_keys: &HashSet<String>,
+    connected_locations: &[ResolvedLocation],
+) -> RuntimeActionAvailability {
+    let mut reasons: Vec<String> = Vec::new();
+
+    for precondition in &template.preconditions {
+        let desc = precondition.desc.clone();
+        let failed = match precondition.condition_type {
+            PreconditionType::PlayerFree => {
+                let status = player
+                    .map(|p| p.status.as_str())
+                    .unwrap_or("ACTIVE");
+                matches!(status, "CAPTURED" | "DEAD" | "ABSENT")
+            }
+            PreconditionType::PlayerStatusIs => {
+                let required = precondition.status.as_deref().unwrap_or("");
+                player
+                    .map(|p| p.status.to_uppercase() != required.to_uppercase())
+                    .unwrap_or(true)
+            }
+            PreconditionType::PlayerStatusNot => {
+                let forbidden = precondition.status.as_deref().unwrap_or("");
+                player
+                    .map(|p| p.status.to_uppercase() == forbidden.to_uppercase())
+                    .unwrap_or(false)
+            }
+            PreconditionType::PlayerResourceGte => {
+                let resource_key = precondition.resource.as_deref().unwrap_or("");
+                let required_value = precondition
+                    .value
+                    .as_ref()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let actual = player
+                    .and_then(|p| p.payload.get(resource_key))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                actual < required_value
+            }
+            PreconditionType::PlayerAttributeIs => {
+                let attr_key = precondition.attribute.as_deref().unwrap_or("");
+                let required_val = precondition.status.as_deref().unwrap_or("");
+                let actual = player
+                    .and_then(|p| p.payload.get(attr_key))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                actual.to_uppercase() != required_val.to_uppercase()
+            }
+            PreconditionType::PlayerHasItem => {
+                if let Some(item_key) = precondition.item_key.as_deref() {
+                    let has = player.map(|p| {
+                        relations.iter().any(|r| {
+                            r.relation_type == "ACTOR_OWNS_ITEM"
+                                && r.status == "ACTIVE"
+                                && r.from_entity_id == p.id
+                                && entity_by_id
+                                    .get(&r.to_entity_id)
+                                    .map(|e| e.entity_key == item_key)
+                                    .unwrap_or(false)
+                        })
+                    }).unwrap_or(false);
+                    !has
+                } else {
+                    false // ITEM kind auto-binds, no explicit check needed
+                }
+            }
+            PreconditionType::SameLocation => {
+                match (target, current_location) {
+                    (Some(t), Some(loc)) => {
+                        if t.entity_type == "LOCATION" {
+                            t.entity_key != loc.entity_key
+                        } else {
+                            // Check if target actor is at same location
+                            !relations.iter().any(|r| {
+                                r.relation_type == "ACTOR_AT"
+                                    && r.status == "ACTIVE"
+                                    && r.from_entity_id == t.id
+                                    && r.to_entity_id == loc.id
+                            })
+                        }
+                    }
+                    _ => true,
+                }
+            }
+            PreconditionType::TargetVisible => {
+                target
+                    .map(|t| !visible_actor_keys.contains(&t.entity_key))
+                    .unwrap_or(true)
+            }
+            PreconditionType::TargetStatusIs => {
+                let required = precondition.status.as_deref().unwrap_or("");
+                target
+                    .map(|t| t.status.to_uppercase() != required.to_uppercase())
+                    .unwrap_or(true)
+            }
+            PreconditionType::TargetStatusNot => {
+                let forbidden = precondition.status.as_deref().unwrap_or("");
+                target
+                    .map(|t| t.status.to_uppercase() == forbidden.to_uppercase())
+                    .unwrap_or(false)
+            }
+            PreconditionType::TargetHasTag => {
+                let required_tag = precondition.tag.as_deref().unwrap_or("");
+                target
+                    .map(|t| {
+                        let tags = t.payload.get("tags")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .any(|tag| tag.eq_ignore_ascii_case(required_tag))
+                            })
+                            .unwrap_or(false);
+                        !tags
+                    })
+                    .unwrap_or(true)
+            }
+            PreconditionType::LocationReachable => {
+                target
+                    .map(|t| {
+                        !connected_locations.iter().any(|loc| loc.key == t.entity_key)
+                    })
+                    .unwrap_or(true)
+            }
+            PreconditionType::LocationStatusIs => {
+                let required = precondition.status.as_deref().unwrap_or("");
+                let loc = target.or(current_location);
+                loc.map(|l| l.status.to_uppercase() != required.to_uppercase())
+                    .unwrap_or(true)
+            }
+            PreconditionType::LocationStatusNot => {
+                let forbidden = precondition.status.as_deref().unwrap_or("");
+                let loc = target.or(current_location);
+                loc.map(|l| l.status.to_uppercase() == forbidden.to_uppercase())
+                    .unwrap_or(false)
+            }
+            PreconditionType::LocationHasTag => {
+                let required_tag = precondition.tag.as_deref().unwrap_or("");
+                let loc = current_location;
+                loc.map(|l| {
+                    let tags = l.payload.get("tags")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str())
+                                .any(|tag| tag.eq_ignore_ascii_case(required_tag))
+                        })
+                        .unwrap_or(false);
+                    !tags
+                })
+                .unwrap_or(true)
+            }
+        };
+
+        if failed {
+            reasons.push(desc.unwrap_or_else(|| format!("{:?} 条件不满足", precondition.condition_type)));
+        }
+    }
+
+    RuntimeActionAvailability {
+        available: reasons.is_empty(),
+        reasons,
+    }
+}
+
+fn build_dynamic_action(
+    template: &ActionTemplate,
+    target: Option<&InteractiveEntitySummaryDto>,
+    availability: RuntimeActionAvailability,
+) -> RuntimeResolvedAction {
+    let target_name = target.map(|t| t.name.clone()).unwrap_or_default();
+    let target_key = target.map(|t| t.entity_key.clone()).unwrap_or_default();
+
+    let label = template
+        .label_template
+        .replace("{targetName}", &target_name)
+        .replace("{targetKey}", &target_key)
+        .replace("{itemName}", &target_name)
+        .replace("{itemKey}", &target_key);
+
+    let id = template
+        .id
+        .replace("{targetKey}", &target_key)
+        .replace("{itemKey}", &target_key);
+
+    let kind_str = match template.kind {
+        ActionTemplateKind::ActionSelf => "SELF",
+        ActionTemplateKind::Interact => "INTERACT",
+        ActionTemplateKind::Location => "LOCATION",
+        ActionTemplateKind::Item => "ITEM",
+    };
+
+    RuntimeResolvedAction {
+        id,
+        label,
+        intent: template.intent.clone(),
+        difficulty: template.difficulty.clone(),
+        kind: kind_str.to_string(),
+        target_location_key: if template.kind == ActionTemplateKind::Location {
+            Some(target_key.clone())
+        } else {
+            None
+        },
+        target_location_name: if template.kind == ActionTemplateKind::Location {
+            Some(target_name.clone())
+        } else {
+            None
+        },
+        target_actor_key: if template.kind == ActionTemplateKind::Interact
+            && template.target_entity_type.as_deref() != Some("ITEM")
+        {
+            Some(target_key.clone())
+        } else {
+            None
+        },
+        target_actor_name: if template.kind == ActionTemplateKind::Interact
+            && template.target_entity_type.as_deref() != Some("ITEM")
+        {
+            Some(target_name.clone())
+        } else {
+            None
+        },
+        target_item_key: if template.kind == ActionTemplateKind::Item {
+            Some(target_key)
+        } else {
+            None
+        },
+        target_item_name: if template.kind == ActionTemplateKind::Item {
+            Some(target_name)
+        } else {
+            None
+        },
+        is_dialogue_action: template.is_dialogue_action,
+        availability,
+    }
+}
+
+fn find_player_items(
+    context: &RuntimeActionResolverContext,
+    player: Option<&InteractiveEntitySummaryDto>,
+) -> Vec<InteractiveEntitySummaryDto> {
+    let Some(player) = player else {
+        return Vec::new();
+    };
+    let item_ids: HashSet<i64> = context
+        .relations
+        .iter()
+        .filter(|r| {
+            r.relation_type == "ACTOR_OWNS_ITEM"
+                && r.status == "ACTIVE"
+                && r.from_entity_id == player.id
+        })
+        .map(|r| r.to_entity_id)
+        .collect();
+
+    context
+        .entities
+        .iter()
+        .filter(|e| e.entity_type == "ITEM" && item_ids.contains(&e.id))
+        .cloned()
+        .collect()
+}
+
+// ─── 事件生命周期 ───
 
 pub fn derive_event_lifecycle(payload: Option<&Value>) -> EventLifecycleState {
     let root = payload.and_then(Value::as_object);
@@ -407,30 +580,20 @@ pub fn derive_event_lifecycle(payload: Option<&Value>) -> EventLifecycleState {
     let active_event_key = nested
         .and_then(|record| record.get("activeEventKey"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            root.and_then(|record| record.get("activeEventKey"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned)
-        });
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
 
     let phase = nested
         .and_then(|record| record.get("phase"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned);
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
 
     let cooldown_until = nested
         .and_then(|record| record.get("cooldownUntil"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned);
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
 
     let locked_action_ids = nested
         .and_then(|record| record.get("lockedActionIds"))
@@ -455,6 +618,8 @@ pub fn derive_event_lifecycle(payload: Option<&Value>) -> EventLifecycleState {
         cooldown_until,
     }
 }
+
+// ─── 叙事状态 patch 校验 ───
 
 pub fn validate_narrative_state_patch(
     context: &NarrativePatchValidationContext,
@@ -553,20 +718,12 @@ pub fn validate_narrative_state_patch(
                 let allowed_targets = context
                     .allowed_actions
                     .iter()
-                    .filter(|action| {
-                        action.kind == RuntimeActionKind::Travel
-                            || action.kind == RuntimeActionKind::Risk
-                    })
+                    .filter(|action| action.allows_location_change())
                     .filter_map(|action| action.target_location_key.clone())
                     .collect::<HashSet<_>>();
 
                 if let Some(selected_action) = &context.selected_action {
-                    if matches!(
-                        selected_action.kind,
-                        RuntimeActionKind::Observe
-                            | RuntimeActionKind::Engage
-                            | RuntimeActionKind::Dialogue
-                    ) {
+                    if !selected_action.allows_location_change() {
                         if selected_action.target_location_key.as_deref() != Some(to_entity_key) {
                             errors.push(format!("当前行动不允许把玩家移动到 {to_entity_key}"));
                         }
@@ -614,7 +771,7 @@ pub fn validate_narrative_state_patch(
                     && context
                         .selected_action
                         .as_ref()
-                        .map(|action| action.kind != RuntimeActionKind::Risk)
+                        .map(|action| !matches!(action.intent.as_str(), "risk" | "force_travel"))
                         .unwrap_or(true)
                 {
                     errors.push(format!("未以高风险行动进入锁定地点：{to_entity_key}"));
@@ -633,7 +790,10 @@ pub fn validate_narrative_state_patch(
     errors
 }
 
+// ─── 辅助函数 ───
+
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct ResolvedLocation {
     key: String,
     name: String,
@@ -919,20 +1079,4 @@ fn stable_text_key(prefix: &str, value: &str) -> String {
     format!("{prefix}-{:x}", hasher.finish())
 }
 
-fn truncate_task(task: &str) -> String {
-    let chars = task.chars().collect::<Vec<_>>();
-    if chars.len() > 28 {
-        chars.into_iter().take(28).collect::<String>() + "..."
-    } else {
-        task.to_string()
-    }
-}
 
-fn normalize_text(value: &str, default: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        default.to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
