@@ -778,16 +778,25 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
   const stats = status.stats as Record<string, unknown> | null;
   const resources = status.resources as Array<Record<string, unknown>> | null;
   const resourceState = status.resourceState as Record<string, unknown> | null;
+  const entityPayload = status.entityPayload as Record<string, unknown> | null;
+  const ownedItems = status.ownedItems as Array<Record<string, unknown>> | null;
 
+  // 合并属性：优先显示实体 payload 中的属性（来自动态状态机），回退到旧的 stats
+  const payloadEntries = entityPayload && typeof entityPayload === "object" && !Array.isArray(entityPayload)
+    ? Object.entries(entityPayload).filter(([k, v]) => v !== null && v !== undefined && k !== "visibility" && k !== "eventStatus")
+    : [];
   const statEntries = stats && typeof stats === "object" && !Array.isArray(stats)
     ? Object.entries(stats).filter(([, v]) => v !== null && v !== undefined)
     : [];
+  const displayAttributes = payloadEntries.length > 0 ? payloadEntries : statEntries;
+
   const resourceItems = Array.isArray(resources) ? resources : [];
+  const ownedItemsList = Array.isArray(ownedItems) ? ownedItems : [];
   const resourceStateEntries = resourceState && typeof resourceState === "object" && !Array.isArray(resourceState)
     ? Object.entries(resourceState).filter(([, v]) => v !== null && v !== undefined && v !== "" && JSON.stringify(v) !== "{}" && JSON.stringify(v) !== "[]")
     : [];
 
-  if (!name && statEntries.length === 0 && resourceItems.length === 0 && resourceStateEntries.length === 0) return null;
+  if (!name && displayAttributes.length === 0 && resourceItems.length === 0 && ownedItemsList.length === 0 && resourceStateEntries.length === 0) return null;
 
   return (
     <div className="flex w-56 shrink-0 flex-col gap-4 overflow-y-auto border-r border-slate-100 bg-slate-50/60 px-4 py-4">
@@ -800,21 +809,45 @@ function ActorStatusSidebar({ status }: { status: Record<string, unknown> }) {
         {role ? <p className="text-xs text-slate-500">{role}</p> : null}
       </div>
 
-      {/* 属性 */}
-      {statEntries.length > 0 ? (
+      {/* 属性（动态 payload 或旧 stats） */}
+      {displayAttributes.length > 0 ? (
         <div className="space-y-1.5">
           <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">属性</h4>
-          {statEntries.map(([key, val]) => (
+          {displayAttributes.map(([key, val]) => (
             <div key={key} className="flex items-center justify-between rounded-md bg-white px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-slate-200/60">
               <span className="text-slate-500">{key}</span>
-              <span className="font-semibold text-slate-700">{String(val)}</span>
+              <span className="font-semibold text-slate-700">{typeof val === "object" ? JSON.stringify(val) : String(val)}</span>
             </div>
           ))}
         </div>
       ) : null}
 
-      {/* 物品 */}
-      {resourceItems.length > 0 ? (
+      {/* 物品（状态图谱 ACTOR_OWNS_ITEM） */}
+      {ownedItemsList.length > 0 ? (
+        <div className="space-y-1.5">
+          <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">物品</h4>
+          {ownedItemsList.map((item, i) => {
+            const itemName = String(item.name ?? item.key ?? `物品${i + 1}`);
+            const itemStatus = String(item.status ?? "");
+            const itemPayload = item.payload as Record<string, unknown> | null;
+            const desc = itemPayload?.description ? String(itemPayload.description) : null;
+            const qty = itemPayload?.quantity ?? itemPayload?.count;
+            return (
+              <div key={`owned-${i}`} className="rounded-md bg-amber-50 px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-amber-200/60">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-amber-800">{itemName}</span>
+                  {qty != null ? <span className="text-amber-600">×{String(qty)}</span> : null}
+                  {itemStatus === "EQUIPPED" ? <span className="text-[9px] text-amber-500">装备中</span> : null}
+                </div>
+                {desc ? <p className="mt-0.5 text-[10px] text-amber-600/70">{desc}</p> : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* 旧版物品（从 Actor.resources 字段） */}
+      {ownedItemsList.length === 0 && resourceItems.length > 0 ? (
         <div className="space-y-1.5">
           <h4 className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">物品</h4>
           {resourceItems.map((item, i) => {
@@ -1091,9 +1124,14 @@ function ChatPanel({
                     <button
                       key={choice.id}
                       type="button"
-                      onClick={() => void handleSendAction(choice.label)}
-                      disabled={isSubmitting}
-                      className="rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
+                      onClick={() => choice.available !== false && void handleSendAction(choice.label)}
+                      disabled={isSubmitting || choice.available === false}
+                      title={choice.available === false && choice.reasons?.length > 0 ? choice.reasons.join("；") : undefined}
+                      className={
+                        choice.available === false
+                          ? "rounded-full border border-slate-200 bg-slate-100 px-4 py-2 text-sm text-slate-400 cursor-not-allowed"
+                          : "rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
+                      }
                     >
                       {choice.label}
                     </button>

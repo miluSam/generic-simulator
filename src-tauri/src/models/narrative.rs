@@ -7,6 +7,14 @@ pub struct NarrativeChoiceDto {
     pub label: String,
     pub intent: String,
     pub difficulty: String,
+    #[serde(default = "default_true")]
+    pub available: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]
