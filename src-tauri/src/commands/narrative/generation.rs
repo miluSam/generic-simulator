@@ -7,6 +7,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::State;
 
+use tauri::{AppHandle, Emitter};
+
 use crate::{
     app_state::{AppPaths, AppState},
     commands::state_machine::graph::{
@@ -19,7 +21,7 @@ use crate::{
     commands::state_machine::schema::get_world_state_schema,
     models::{
         GenerateNarrativeTurnInput, NarrativeChoiceDto, NarrativeNodeSummaryDto,
-        NarrativeTurnResultDto,
+        NarrativeTurnResultDto, StreamNarrativeTurnInput, StreamProgressDto,
     },
     services::{
         desktop_logging::record_command_error,
@@ -30,8 +32,8 @@ use crate::{
             RuntimeResolvedAction,
         },
         world_runtime::{
-            execute_prepared_world_runtime_skill, load_default_chat_model,
-            prepare_world_runtime_skill, PreparedWorldRuntimeSkill,
+            execute_prepared_world_runtime_skill, execute_prepared_world_runtime_skill_streaming,
+            load_default_chat_model, prepare_world_runtime_skill, PreparedWorldRuntimeSkill,
         },
     },
 };
@@ -128,6 +130,564 @@ pub fn generate_narrative_turn(
         }
     }
     result
+}
+
+#[tauri::command]
+pub async fn stream_narrative_turn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: StreamNarrativeTurnInput,
+) -> Result<String, String> {
+    let request_id = input.request_id.clone();
+    let event_name = input.progress_event_name.clone();
+    let app_handle = app.clone();
+    let app_state = state.inner().clone();
+
+    tauri::async_runtime::spawn(async move {
+        let emit = |payload: StreamProgressDto| {
+            let _ = app_handle.emit(event_name.as_str(), payload);
+        };
+
+        emit(StreamProgressDto {
+            request_id: request_id.clone(),
+            stage: "started".to_string(),
+            chunk: None,
+            content: None,
+            error: None,
+        });
+
+        let gen_input = GenerateNarrativeTurnInput {
+            worldbook_id: input.worldbook_id,
+            branch_id: input.branch_id,
+            mode: input.mode,
+            selected_choice: input.selected_choice,
+            custom_input: input.custom_input,
+        };
+
+        let result = stream_narrative_turn_inner(&app_state, gen_input, |chunk| {
+            emit(StreamProgressDto {
+                request_id: request_id.clone(),
+                stage: "chunk".to_string(),
+                chunk: Some(chunk),
+                content: None,
+                error: None,
+            });
+        })
+        .await;
+
+        match result {
+            Ok(dto) => {
+                let content = serde_json::to_string(&dto).unwrap_or_default();
+                emit(StreamProgressDto {
+                    request_id: request_id.clone(),
+                    stage: "done".to_string(),
+                    chunk: None,
+                    content: Some(content),
+                    error: None,
+                });
+            }
+            Err(error) => {
+                emit(StreamProgressDto {
+                    request_id: request_id.clone(),
+                    stage: "error".to_string(),
+                    chunk: None,
+                    content: None,
+                    error: Some(error),
+                });
+            }
+        }
+    });
+
+    Ok(input.request_id)
+}
+
+async fn stream_narrative_turn_inner<F>(
+    state: &AppState,
+    input: GenerateNarrativeTurnInput,
+    on_chunk: F,
+) -> Result<NarrativeTurnResultDto, String>
+where
+    F: FnMut(String) + Send,
+{
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let wb_ctx = load_worldbook_context(&connection, input.worldbook_id)?;
+    let branch = load_branch_context(&connection, input.worldbook_id, input.branch_id)?;
+    let actor = load_playable_actor(&connection, input.worldbook_id)?;
+    let world = load_world_context(&connection, input.worldbook_id)?;
+    let latest_state = load_latest_state(
+        &connection,
+        input.worldbook_id,
+        branch.id,
+        branch.include_legacy,
+    )?
+    .ok_or_else(|| "缺少初始状态，无法推进剧情".to_string())?;
+    let latest_node = load_latest_node(&connection, input.worldbook_id, branch.id)?;
+
+    let has_action = trim_optional_string(input.selected_choice.clone()).is_some()
+        || trim_optional_string(input.custom_input.clone()).is_some();
+    if latest_node.is_some() && !has_action {
+        return Err("继续推进时至少需要一个选项或一段输入".to_string());
+    }
+
+    let context = build_narrative_context(&wb_ctx, &world, &actor, &latest_state);
+    let current_mode = if latest_node.is_none() {
+        normalize_mode(wb_ctx.default_mode.as_str())
+    } else {
+        normalize_mode(input.mode.as_str())
+    };
+    let state_entities = load_entities(&connection, input.worldbook_id, branch.id)?;
+    let state_relations = load_relations(&connection, input.worldbook_id, branch.id)?;
+    let world_schema = latest_state
+        .worldbook_version_id
+        .and_then(|vid| get_world_state_schema(&connection, vid).ok());
+    let transition_rules = world_schema
+        .as_ref()
+        .map(|schema| schema.transition_rules.clone())
+        .unwrap_or_default();
+    let available_actions = resolve_available_actions(&RuntimeActionResolverContext {
+        entities: state_entities.clone(),
+        relations: state_relations.clone(),
+        player_entity_key: format!("actor-{}", actor.id),
+        current_scene: context.current_scene.clone(),
+        current_task: context.current_task.clone(),
+        known_regions: context.regions.clone(),
+        transition_rules: transition_rules.clone(),
+    });
+    let selected_action = if latest_node.is_none() {
+        None
+    } else {
+        ensure_selected_action_allowed(
+            current_mode,
+            input.selected_choice.as_deref(),
+            input.custom_input.as_deref(),
+            &available_actions,
+        )?
+    };
+    let action_text = selected_action
+        .as_ref()
+        .map(|action| action.label.clone())
+        .or_else(|| trim_optional_string(input.selected_choice.clone()))
+        .or_else(|| trim_optional_string(input.custom_input.clone()))
+        .unwrap_or_else(|| "开场生成".to_string());
+
+    let memory_context = load_narrative_memory_context(
+        &connection,
+        input.worldbook_id,
+        branch.id,
+        actor.id,
+        branch.include_legacy,
+    )?;
+    let style_guide = resolve_style_guide(
+        &paths,
+        &connection,
+        latest_state.worldbook_version_id,
+        &world,
+        &context,
+    )?;
+    let loop_guard = resolve_loop_guard(
+        &paths,
+        &connection,
+        input.worldbook_id,
+        branch.id,
+        branch.include_legacy,
+        latest_state.worldbook_version_id,
+        &context,
+        latest_state.current_scene.as_deref(),
+        latest_state.current_task.as_deref(),
+    )?;
+    let event_lifecycle = state_entities
+        .iter()
+        .find(|entity| entity.entity_type == "TASK" && entity.name == context.current_task)
+        .map(|entity| derive_event_lifecycle(Some(&entity.payload)))
+        .unwrap_or_else(|| derive_event_lifecycle(None));
+
+    let narrative_variables = build_narrative_variables(
+        &context,
+        latest_node.as_ref().and_then(|node| node.prose.clone()),
+        current_mode,
+        action_text.as_str(),
+        &available_actions,
+        selected_action.as_ref(),
+        &event_lifecycle,
+        &memory_context,
+        loop_guard.as_str(),
+        style_guide.as_str(),
+        world_schema.as_ref(),
+    );
+    let prepared = latest_state
+        .worldbook_version_id
+        .map(|worldbook_version_id| {
+            prepare_world_runtime_skill(
+                &connection,
+                worldbook_version_id,
+                "NARRATIVE_WRITER",
+                &narrative_variables,
+            )
+        })
+        .transpose()?
+        .flatten()
+        .or_else(|| {
+            build_default_narrative_skill(&connection, &context, &narrative_variables)
+                .ok()
+                .flatten()
+        });
+    let prepared = prepared.ok_or_else(|| {
+        "无可用叙事技能：未发布世界技能且无可用对话模型".to_string()
+    })?;
+
+    // 释放数据库连接，以便跨 await 点
+    drop(connection);
+
+    let runtime_result = execute_prepared_world_runtime_skill_streaming(
+        &paths,
+        prepared,
+        on_chunk,
+    )
+    .await?;
+
+    // 在作用域块内完成所有 DB 写入，确保连接在 await 前释放
+    let (draft, node_id, task_ids) = {
+    let mut connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let parsed_draft = parse_narrative_draft(runtime_result.data.clone(), &context);
+    let guarded_draft =
+        enforce_draft_action_guardrails(parsed_draft, &context, selected_action.as_ref());
+    let next_actions = resolve_dynamic_actions(&RuntimeActionResolverContext {
+        entities: state_entities.clone(),
+        relations: state_relations.clone(),
+        player_entity_key: format!("actor-{}", actor.id),
+        current_scene: guarded_draft.current_scene.clone(),
+        current_task: guarded_draft.current_task.clone(),
+        known_regions: context.regions.clone(),
+        transition_rules: transition_rules.clone(),
+    });
+    let final_choice_set = if guarded_draft.choice_set.is_empty() {
+        let mut actions = build_choice_set_from_actions(&next_actions);
+        actions.truncate(5);
+        actions
+    } else {
+        let mut choices = guarded_draft.choice_set.clone();
+        choices.truncate(3);
+        choices
+    };
+    let draft = NarrativeDraft {
+        choice_set: final_choice_set,
+        ..guarded_draft
+    };
+    let patch_validation_errors = runtime_result
+        .data
+        .get("stateProposal")
+        .map(|proposal| {
+            validate_narrative_state_patch(
+                &NarrativePatchValidationContext {
+                    entities: state_entities.clone(),
+                    player_entity_key: format!("actor-{}", actor.id),
+                    allowed_actions: available_actions.clone(),
+                    selected_action: selected_action.clone(),
+                },
+                proposal,
+            )
+        })
+        .unwrap_or_default();
+
+    let node_mode = current_mode.to_string();
+    let node_type = if latest_node.is_none() {
+        "START".to_string()
+    } else if current_mode == "CHOICE" {
+        "CHOICE".to_string()
+    } else {
+        "DIALOGUE".to_string()
+    };
+    let idempotency_key = format!(
+        "desktop:{}:{}:{}:{}",
+        input.worldbook_id,
+        branch.id,
+        node_mode,
+        current_millis()
+    );
+    let canonical_selected_choice = if current_mode == "CHOICE" {
+        selected_action
+            .as_ref()
+            .map(|action| action.label.clone())
+            .or_else(|| trim_optional_string(input.selected_choice.clone()))
+    } else {
+        None
+    };
+
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("开启剧情推进事务失败：{error}"))?;
+
+    transaction
+    .execute(
+      r#"
+      INSERT INTO NarrativeNode (
+        worldbookId, worldbookVersionId, parentId, actorId, branchId, nodeType, mode, status,
+        inputText, selectedChoice, choiceSet, planningData, stateDelta, idempotencyKey, createdAt, updatedAt
+      )
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'COMPLETED', ?8, ?9, ?10, ?11, ?12, ?13, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        input.worldbook_id,
+        latest_state.worldbook_version_id,
+        latest_node.as_ref().map(|node| node.id),
+        actor.id,
+        branch.id,
+        node_type,
+        node_mode,
+        trim_optional_string(input.custom_input.clone()),
+        canonical_selected_choice,
+        serde_json::to_string_pretty(&draft.choice_set).map_err(|error| format!("序列化选项集合失败：{error}"))?,
+        serde_json::to_string_pretty(&json!({
+          "summary": draft.summary,
+          "actionText": action_text,
+          "selectedActionId": selected_action.as_ref().map(|action| action.id.clone()),
+          "allowedActionIds": available_actions.iter().map(|action| action.id.clone()).collect::<Vec<_>>(),
+          "patchValidationErrors": patch_validation_errors.clone(),
+        }))
+        .map_err(|error| format!("序列化规划数据失败：{error}"))?,
+        serde_json::to_string_pretty(&json!({
+          "sceneChanged": draft.state_delta.scene_changed,
+          "taskChanged": draft.state_delta.task_changed,
+          "roundAdvanced": draft.state_delta.round_advanced,
+        }))
+        .map_err(|error| format!("序列化状态变化失败：{error}"))?,
+        idempotency_key,
+      ],
+    )
+    .map_err(|error| format!("写入叙事节点失败：{error}"))?;
+    let node_id = transaction.last_insert_rowid();
+
+    transaction
+        .execute(
+            r#"
+      INSERT INTO NarrativeSegment (nodeId, prose, structured, createdAt, updatedAt)
+      VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+            params![
+                node_id,
+                draft.prose.as_str(),
+                serde_json::to_string_pretty(&json!({
+                  "summary": draft.summary,
+                  "currentScene": draft.current_scene,
+                  "currentTask": draft.current_task,
+                }))
+                .map_err(|error| format!("序列化叙事结构失败：{error}"))?,
+            ],
+        )
+        .map_err(|error| format!("写入叙事正文失败：{error}"))?;
+
+    let mut next_global_state = latest_state.global_state.clone();
+    if let Value::Object(ref mut global_state) = next_global_state {
+        global_state.insert("lastAction".to_string(), Value::String(action_text.clone()));
+    }
+
+    transaction
+    .execute(
+      r#"
+      INSERT INTO SimulationState (
+        worldbookId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
+      )
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        input.worldbook_id,
+        world.worldbook_id,
+        latest_state.worldbook_version_id,
+        branch.id,
+        draft.current_scene.as_str(),
+        draft.current_task.as_str(),
+        draft.current_time.as_str(),
+        serde_json::to_string_pretty(&next_global_state).map_err(|error| format!("序列化全局状态失败：{error}"))?,
+        serde_json::to_string_pretty(&latest_state.resource_state).map_err(|error| format!("序列化资源状态失败：{error}"))?,
+      ],
+    )
+    .map_err(|error| format!("写入模拟状态失败：{error}"))?;
+
+    let memory_prefix = branch_memory_prefix(branch.id);
+    upsert_branch_memory(
+        &transaction,
+        input.worldbook_id,
+        branch.id,
+        actor.id,
+        node_id,
+        "STORY_STATE",
+        format!("{memory_prefix}active-story-state"),
+        json!({
+          "latestChoice": trim_optional_string(input.selected_choice.clone()),
+          "latestInput": trim_optional_string(input.custom_input.clone()),
+          "currentScene": draft.current_scene,
+          "currentTask": draft.current_task,
+          "sourceNodeId": node_id,
+        }),
+        95,
+    )?;
+    upsert_branch_memory(
+        &transaction,
+        input.worldbook_id,
+        branch.id,
+        actor.id,
+        node_id,
+        "TASK",
+        format!("{memory_prefix}active-task"),
+        json!({
+          "currentTask": draft.current_task,
+          "sourceNodeId": node_id,
+          "latestChoice": trim_optional_string(input.selected_choice.clone()),
+        }),
+        90,
+    )?;
+    upsert_branch_memory(
+        &transaction,
+        input.worldbook_id,
+        branch.id,
+        actor.id,
+        node_id,
+        "LOCATION",
+        format!("{memory_prefix}active-location"),
+        json!({
+          "currentScene": draft.current_scene,
+          "sourceNodeId": node_id,
+        }),
+        88,
+    )?;
+    upsert_branch_memory(
+        &transaction,
+        input.worldbook_id,
+        branch.id,
+        actor.id,
+        node_id,
+        "RECENT_CONTEXT",
+        format!("{memory_prefix}node-{node_id}"),
+        json!({
+          "summary": draft.summary,
+          "currentScene": draft.current_scene,
+          "currentTask": draft.current_task,
+        }),
+        72,
+    )?;
+
+    sync_narrative_state_entities(
+        &transaction,
+        input.worldbook_id,
+        branch.id,
+        node_id,
+        actor.id,
+        actor.name.as_str(),
+        draft.current_scene.as_str(),
+        draft.current_task.as_str(),
+        action_text.as_str(),
+        draft.summary.as_str(),
+    )?;
+
+    if patch_validation_errors.is_empty() {
+        if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
+            let _ = apply_state_change_proposal(
+                &transaction,
+                input.worldbook_id,
+                branch.id,
+                node_id,
+                latest_state.worldbook_version_id,
+                state_proposal,
+            );
+        }
+    }
+
+    transaction
+        .execute(
+            r#"
+      UPDATE NarrativeBranch
+      SET headNodeId = ?2, updatedAt = CURRENT_TIMESTAMP
+      WHERE id = ?1
+      "#,
+            params![branch.id, node_id],
+        )
+        .map_err(|error| format!("更新分支头节点失败：{error}"))?;
+
+    transaction
+        .execute(
+            r#"
+      UPDATE Worldbook
+      SET status = 'ACTIVE', activeBranchId = ?2, updatedAt = CURRENT_TIMESTAMP
+      WHERE id = ?1
+      "#,
+            params![input.worldbook_id, branch.id],
+        )
+        .map_err(|error| format!("更新世界活动分支失败：{error}"))?;
+
+    transaction
+    .execute(
+      r#"
+      INSERT INTO LlmCallLog (
+        worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
+        skillKey, skillVersion, modelName, providerName, skill, response,
+        inputTokens, outputTokens, latencyMs, errorType, errorMessage,
+        generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
+      )
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP)
+      "#,
+      params![
+        input.worldbook_id,
+        latest_state.worldbook_version_id,
+        runtime_result.world_skill_pack_id,
+        runtime_result.world_skill_module_key.as_deref(),
+        runtime_result.world_skill_module_version_id,
+        runtime_result.skill_key.as_str(),
+        runtime_result.skill_version,
+        runtime_result.model_name.as_str(),
+        runtime_result.provider_name.as_deref(),
+        format!(
+          "{}\n\n{}",
+          runtime_result.rendered_system_prompt, runtime_result.rendered_user_prompt
+        ),
+        runtime_result.raw_content.as_str(),
+        runtime_result.input_tokens,
+        runtime_result.output_tokens,
+        runtime_result.latency_ms,
+        runtime_result.error_type.as_deref(),
+        runtime_result.error_message.as_deref(),
+        runtime_result.generated_from_meta_skill_key.as_deref(),
+        runtime_result.generated_from_meta_skill_version,
+        branch.id,
+      ],
+    )
+    .map_err(|error| format!("写入叙事运行日志失败：{error}"))?;
+
+    transaction
+        .commit()
+        .map_err(|error| format!("提交剧情推进事务失败：{error}"))?;
+
+    let mut task_ids = Vec::new();
+    if let Some(task_id) =
+        enqueue_memory_compression_task_internal(&connection, input.worldbook_id, Some(branch.id))?
+    {
+        task_ids.push(task_id);
+    }
+
+    let _ = auto_promote_important_memories(&connection, input.worldbook_id, branch.id);
+
+    (draft, node_id, task_ids)
+    }; // connection 和 transaction 在此作用域结束时释放
+
+    Ok(NarrativeTurnResultDto {
+        node_id,
+        branch_id: branch.id,
+        prose: draft.prose,
+        summary: draft.summary,
+        current_scene: draft.current_scene,
+        current_task: draft.current_task,
+        current_time: draft.current_time,
+        choice_set: draft.choice_set,
+        task_ids,
+        model_name: runtime_result.model_name,
+        provider_name: runtime_result.provider_name,
+        error_type: runtime_result.error_type,
+        error_message: runtime_result.error_message,
+    })
 }
 
 fn generate_narrative_turn_inner(

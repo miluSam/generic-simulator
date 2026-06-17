@@ -7,7 +7,8 @@ use crate::{
     app_state::AppPaths,
     llm::{
         apply_anthropic_cache_control, call_openai_compatible_model, detect_prefix_cache_protocol,
-        extract_json_payload, render_template, PrefixCacheProtocol, ResolvedModelConfig,
+        extract_json_payload, render_template, stream_openai_compatible_model,
+        PrefixCacheProtocol, ResolvedModelConfig,
     },
 };
 
@@ -299,5 +300,62 @@ pub async fn execute_prepared_world_runtime_skill(
             Err(error) => Err(format!("世界技能返回无效 JSON：{error}")),
         },
         Err(error) => Err(format!("世界技能调用失败：{error}")),
+    }
+}
+
+pub async fn execute_prepared_world_runtime_skill_streaming<F>(
+    paths: &AppPaths,
+    prepared: PreparedWorldRuntimeSkill,
+    on_chunk: F,
+) -> Result<RuntimeExecutionResult, String>
+where
+    F: FnMut(String) + Send,
+{
+    let started_at = Instant::now();
+
+    let Some(model) = prepared.selected_model.clone() else {
+        return Err("世界运行技能未绑定可用模型".to_string());
+    };
+
+    let mut messages = prepared.build_messages();
+
+    let protocol = detect_prefix_cache_protocol(&model);
+    if protocol == PrefixCacheProtocol::Anthropic {
+        apply_anthropic_cache_control(&mut messages);
+    }
+
+    match stream_openai_compatible_model(
+        &model,
+        messages,
+        prepared.params.clone(),
+        &paths.encryption_key_path,
+        on_chunk,
+    )
+    .await
+    {
+        Ok(full_text) => match extract_json_payload(full_text.as_str()) {
+            Ok(data) => Ok(RuntimeExecutionResult {
+                data,
+                raw_content: full_text,
+                rendered_system_prompt: prepared.rendered_system_prompt,
+                rendered_user_prompt: prepared.rendered_user_prompt,
+                skill_key: prepared.skill_key,
+                skill_version: prepared.skill_version,
+                model_name: model.name,
+                provider_name: model.provider,
+                input_tokens: None,
+                output_tokens: None,
+                latency_ms: started_at.elapsed().as_millis() as i64,
+                error_type: None,
+                error_message: None,
+                world_skill_pack_id: Some(prepared.world_skill_pack_id),
+                world_skill_module_key: Some(prepared.world_skill_module_key),
+                world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
+                generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
+                generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
+            }),
+            Err(error) => Err(format!("世界技能流式返回无效 JSON：{error}")),
+        },
+        Err(error) => Err(format!("世界技能流式调用失败：{error}")),
     }
 }
