@@ -52,6 +52,8 @@ export const desktopApi = {
   listWorldbookVersions: () => desktopInvoke<WorldbookVersionSummary[]>("list_worldbook_versions"),
   createWorldbook: (input: CreateWorldbookInput) =>
     desktopInvoke<WorldbookVersionSummary>("create_worldbook", { input }),
+  deleteWorldbook: (worldbookId: number) =>
+    desktopInvoke<void>("delete_worldbook", { worldbookId }),
   streamWorldbookGeneration: (input: StreamWorldbookGenerationInput) =>
     desktopInvoke<string>("stream_worldbook_generation", { input }),
   generateWorldbuildingDialogueTurn: (input: GenerateWorldbuildingDialogueTurnInput) =>

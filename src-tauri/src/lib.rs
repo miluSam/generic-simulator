@@ -37,6 +37,7 @@ pub fn run() {
             commands::world_modeling::worldbook::stream_worldbook_generation,
             commands::world_modeling::worldbook::generate_worldbuilding_dialogue_turn,
             commands::world_modeling::worldbook::stream_worldbuilding_dialogue_turn,
+            commands::world_modeling::worldbook::delete_worldbook,
             commands::skill::model::list_models,
             commands::skill::model::save_model,
             commands::skill::model::toggle_model,

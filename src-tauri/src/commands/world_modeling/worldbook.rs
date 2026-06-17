@@ -1314,6 +1314,14 @@ fn build_worldbuilding_dialogue_system_prompt(
 2. 对话节奏：一次最多追问一个最关键的问题。如果用户给了模糊方向（如「科幻」），先主动提出一个具体方案（含核心冲突和主角定位），再追问用户最想调整哪里。\n\
 3. 信息足够时，直接总结世界观亮点并告知用户可以创建世界，不要反复追问已有信息。\n\
 \n\
+## 信息披露原则（极其重要）\n\
+assistantReply 中只告诉用户他作为玩家「该知道」的信息：\n\
+- 可以告知：世界基本设定、背景、地理、主角身份、已知人物关系、公开的势力格局、初始任务概述。\n\
+- 不能告知：worldSecrets、配角的 secrets、隐藏议程(agenda)的具体细节、未触发的关键事件(keyEvents 中标记为隐藏的)、核心冲突的深层真相（如幕后黑手的具体身份和计划）。\n\
+- 这些隐藏信息应该在 worldDraft 的 JSON 中完整记录，但 assistantReply 里必须隐去。\n\
+- 如果用户主动追问某个隐藏内容（如「幕后黑手是谁？」），可以给出模糊暗示但不要直接揭露，让用户在游玩中自己发现。\n\
+- 原则：让用户对世界感到好奇和期待，而不是在创建阶段就知道所有真相。\n\
+\n\
 ## worldDraft 规则\n\
 4. worldDraft 必须始终返回尽可能完整的世界草案，至少包含：meta、world、playableActor、supportingActors、initialState。\n\
 5. 每轮都要维护完整 worldDraft——只增不减，不要丢失已有信息，新信息与已有事实不得矛盾。\n\
@@ -1485,6 +1493,92 @@ fn build_worldbuilding_log_prompt(
         "世界名：{world_name}\n题材：{genre}\n历史对话：\n{history_text}\n\n本轮用户输入：{}",
         user_message.trim()
     )
+}
+
+#[tauri::command]
+pub fn delete_worldbook(
+    state: State<'_, AppState>,
+    worldbook_id: i64,
+) -> Result<(), String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+
+    let exists: bool = connection
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM Worldbook WHERE id = ?1",
+            [worldbook_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("查询世界失败：{error}"))?;
+
+    if !exists {
+        return Err(format!("世界 (id={worldbook_id}) 不存在"));
+    }
+
+    // 先删除世界技能（通过 WorldbookVersion → WorldSkillPack → WorldSkillModule 关联）
+    connection.execute(
+        r#"DELETE FROM WorldSkillModuleVersion WHERE moduleId IN (
+            SELECT wsm.id FROM WorldSkillModule wsm
+            JOIN WorldSkillPack wsp ON wsp.id = wsm.packId
+            JOIN WorldbookVersion wbv ON wbv.id = wsp.worldbookVersionId
+            WHERE wbv.worldbookId = ?1
+        )"#,
+        [worldbook_id],
+    ).map_err(|error| format!("删除世界技能版本失败：{error}"))?;
+
+    connection.execute(
+        r#"DELETE FROM WorldSkillModule WHERE packId IN (
+            SELECT wsp.id FROM WorldSkillPack wsp
+            JOIN WorldbookVersion wbv ON wbv.id = wsp.worldbookVersionId
+            WHERE wbv.worldbookId = ?1
+        )"#,
+        [worldbook_id],
+    ).map_err(|error| format!("删除世界技能模块失败：{error}"))?;
+
+    connection.execute(
+        r#"DELETE FROM WorldSkillPack WHERE worldbookVersionId IN (
+            SELECT id FROM WorldbookVersion WHERE worldbookId = ?1
+        )"#,
+        [worldbook_id],
+    ).map_err(|error| format!("删除世界技能包失败：{error}"))?;
+
+    // 删除直接包含 worldbookId 的表
+    let tables_with_worldbook_id = [
+        "WorldbookVersion",
+        "Actor",
+        "SimulationEntityState",
+        "SimulationRelation",
+        "SimulationEntity",
+        "SimulationState",
+        "NarrativeSegment",
+        "NarrativeNode",
+        "MemoryEntry",
+        "LlmCallLog",
+        "NarrativeBranch",
+        "WorldbookSnapshot",
+        "EvalRunItem",
+        "EvalRun",
+        "EvalCase",
+        "EvalSuite",
+        "AsyncTask",
+        "WorldStateSchema",
+    ];
+
+    for table in &tables_with_worldbook_id {
+        connection
+            .execute(
+                &format!("DELETE FROM \"{table}\" WHERE worldbookId = ?1"),
+                [worldbook_id],
+            )
+            .map_err(|error| format!("删除 {table} 数据失败：{error}"))?;
+    }
+
+    connection
+        .execute("DELETE FROM Worldbook WHERE id = ?1", [worldbook_id])
+        .map_err(|error| format!("删除世界失败：{error}"))?;
+
+    Ok(())
 }
 
 fn chunk_string(content: &str, size: usize) -> Vec<String> {
