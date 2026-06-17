@@ -1327,7 +1327,7 @@ assistantReply 中只告诉用户他作为玩家「该知道」的信息：\n\
 5. 每轮都要维护完整 worldDraft——只增不减，不要丢失已有信息，新信息与已有事实不得矛盾。\n\
 6. 你可以（也应该）合理补全细节——geography、factions、rules、keyEvents、worldSecrets 不能为空数组；用创意填充而非留空。\n\
 7. initialState 必须包含：location、task、taskContext、resources、flags。\n\
-8. world 必须包含：name、summary、tone、background、timeScale、coreConflict。\n\
+8. world.name 必须是一个有辨识度的世界名称（如「灵虚大陆」「阿尔法城」「深渊裂隙」），绝对不能用「新世界」「未命名世界」等占位名。world 必须包含：name、summary、tone、background、timeScale、coreConflict。\n\
    coreConflict 需要包含：description、history、stakes、keyFactions[]。\n\
 9. playableActor 必须包含：name、role、biography、motivation。\n\
 10. supportingActors 至少 1 个，每个必须有 name、role、biography、agenda。\n\
@@ -1470,11 +1470,15 @@ fn merge_json_value(target: &mut Value, source: &Value) {
             }
         }
         (Value::Array(target_items), Value::Array(source_items)) => {
-            if target_items.is_empty() && !source_items.is_empty() {
+            if !source_items.is_empty() {
                 *target_items = source_items.clone();
             }
         }
-        _ => {}
+        (target_val, source_val) => {
+            if !source_val.is_null() {
+                *target_val = source_val.clone();
+            }
+        }
     }
 }
 
