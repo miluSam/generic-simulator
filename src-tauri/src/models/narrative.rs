@@ -60,6 +60,10 @@ pub struct GenerateNarrativeTurnInput {
     pub mode: String,
     pub selected_choice: Option<String>,
     pub custom_input: Option<String>,
+    pub target_entity_type: Option<String>,
+    pub target_entity_key: Option<String>,
+    pub action_id: Option<String>,
+    pub interaction_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -70,6 +74,10 @@ pub struct StreamNarrativeTurnInput {
     pub mode: String,
     pub selected_choice: Option<String>,
     pub custom_input: Option<String>,
+    pub target_entity_type: Option<String>,
+    pub target_entity_key: Option<String>,
+    pub action_id: Option<String>,
+    pub interaction_mode: Option<String>,
     pub request_id: String,
     pub progress_event_name: String,
 }

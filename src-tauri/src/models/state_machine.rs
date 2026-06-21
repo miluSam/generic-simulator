@@ -83,6 +83,61 @@ pub struct SimulationStateGraphDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SceneInteractionsInput {
+    pub worldbook_id: i64,
+    pub branch_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneInteractionModelDto {
+    pub worldbook_id: i64,
+    pub branch_id: i64,
+    pub mode: String,
+    pub location: Option<InteractionEntityDto>,
+    pub visible_actors: Vec<InteractionEntityDto>,
+    pub active_events: Vec<InteractionEntityDto>,
+    pub exits: Vec<InteractionEntityDto>,
+    pub usable_items: Vec<InteractionEntityDto>,
+    pub free_input_allowed: bool,
+    pub locked_reason: Option<String>,
+    pub action_groups: Vec<InteractionActionGroupDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionEntityDto {
+    pub entity_type: String,
+    pub entity_key: String,
+    pub name: String,
+    pub summary: Option<String>,
+    pub status: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionActionGroupDto {
+    pub target_type: String,
+    pub target_key: Option<String>,
+    pub target_name: String,
+    pub actions: Vec<InteractionActionDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionActionDto {
+    pub id: String,
+    pub label: String,
+    pub intent: String,
+    pub difficulty: String,
+    pub kind: String,
+    pub available: bool,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoryCompressionInput {
     pub worldbook_id: i64,
     pub branch_id: Option<i64>,

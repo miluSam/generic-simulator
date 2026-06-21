@@ -160,6 +160,10 @@ pub async fn stream_narrative_turn(
             mode: input.mode,
             selected_choice: input.selected_choice,
             custom_input: input.custom_input,
+            target_entity_type: input.target_entity_type,
+            target_entity_key: input.target_entity_key,
+            action_id: input.action_id,
+            interaction_mode: input.interaction_mode,
         };
 
         let result = stream_narrative_turn_inner(&app_state, gen_input, |chunk| {
@@ -268,6 +272,9 @@ where
             current_mode,
             input.selected_choice.as_deref(),
             input.custom_input.as_deref(),
+            input.action_id.as_deref(),
+            input.target_entity_type.as_deref(),
+            input.target_entity_key.as_deref(),
             &available_actions,
         )?
     };
@@ -326,6 +333,7 @@ where
         action_text.as_str(),
         &available_actions,
         selected_action.as_ref(),
+        input.interaction_mode.as_deref(),
         &event_lifecycle,
         &memory_context,
         loop_guard.as_str(),
@@ -456,13 +464,14 @@ where
         trim_optional_string(input.custom_input.clone()),
         canonical_selected_choice,
         serde_json::to_string_pretty(&draft.choice_set).map_err(|error| format!("序列化选项集合失败：{error}"))?,
-        serde_json::to_string_pretty(&json!({
-          "summary": draft.summary,
-          "actionText": action_text,
-          "selectedActionId": selected_action.as_ref().map(|action| action.id.clone()),
-          "allowedActionIds": available_actions.iter().map(|action| action.id.clone()).collect::<Vec<_>>(),
-          "patchValidationErrors": patch_validation_errors.clone(),
-        }))
+        serde_json::to_string_pretty(&build_planning_data(
+          draft.summary.as_str(),
+          action_text.as_str(),
+          selected_action.as_ref(),
+          &available_actions,
+          &patch_validation_errors,
+          &[],
+        ))
         .map_err(|error| format!("序列化规划数据失败：{error}"))?,
         serde_json::to_string_pretty(&json!({
           "sceneChanged": draft.state_delta.scene_changed,
@@ -504,13 +513,12 @@ where
     .execute(
       r#"
       INSERT INTO SimulationState (
-        worldbookId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
+        worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
       )
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
         input.worldbook_id,
-        world.worldbook_id,
         latest_state.worldbook_version_id,
         branch.id,
         draft.current_scene.as_str(),
@@ -598,17 +606,39 @@ where
             draft.summary.as_str(),
         )?;
 
+        let mut patch_apply_errors = Vec::new();
         if patch_validation_errors.is_empty() {
             if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
-                let _ = apply_state_change_proposal(
+                if let Err(error) = apply_state_change_proposal(
                     &transaction,
                     input.worldbook_id,
                     branch.id,
                     node_id,
                     latest_state.worldbook_version_id,
                     state_proposal,
-                );
+                ) {
+                    patch_apply_errors.push(error);
+                }
             }
+        }
+        if !patch_apply_errors.is_empty() {
+            update_node_patch_apply_errors(
+                &transaction,
+                node_id,
+                draft.summary.as_str(),
+                action_text.as_str(),
+                selected_action.as_ref(),
+                &available_actions,
+                &patch_validation_errors,
+                &patch_apply_errors,
+            )?;
+            insert_patch_apply_error_log(
+                &transaction,
+                input.worldbook_id,
+                latest_state.worldbook_version_id,
+                branch.id,
+                &patch_apply_errors,
+            )?;
         }
 
         transaction
@@ -771,6 +801,9 @@ fn generate_narrative_turn_inner(
             current_mode,
             input.selected_choice.as_deref(),
             input.custom_input.as_deref(),
+            input.action_id.as_deref(),
+            input.target_entity_type.as_deref(),
+            input.target_entity_key.as_deref(),
             &available_actions,
         )?
     };
@@ -829,6 +862,7 @@ fn generate_narrative_turn_inner(
         action_text.as_str(),
         &available_actions,
         selected_action.as_ref(),
+        input.interaction_mode.as_deref(),
         &event_lifecycle,
         &memory_context,
         loop_guard.as_str(),
@@ -949,13 +983,14 @@ fn generate_narrative_turn_inner(
         trim_optional_string(input.custom_input.clone()),
         canonical_selected_choice,
         serde_json::to_string_pretty(&draft.choice_set).map_err(|error| format!("序列化选项集合失败：{error}"))?,
-        serde_json::to_string_pretty(&json!({
-          "summary": draft.summary,
-          "actionText": action_text,
-          "selectedActionId": selected_action.as_ref().map(|action| action.id.clone()),
-          "allowedActionIds": available_actions.iter().map(|action| action.id.clone()).collect::<Vec<_>>(),
-          "patchValidationErrors": patch_validation_errors.clone(),
-        }))
+        serde_json::to_string_pretty(&build_planning_data(
+          draft.summary.as_str(),
+          action_text.as_str(),
+          selected_action.as_ref(),
+          &available_actions,
+          &patch_validation_errors,
+          &[],
+        ))
         .map_err(|error| format!("序列化规划数据失败：{error}"))?,
         serde_json::to_string_pretty(&json!({
           "sceneChanged": draft.state_delta.scene_changed,
@@ -997,13 +1032,12 @@ fn generate_narrative_turn_inner(
     .execute(
       r#"
       INSERT INTO SimulationState (
-        worldbookId, worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
+        worldbookId, worldbookVersionId, branchId, currentScene, currentTask, currentTime, globalState, resourceState, createdAt, updatedAt
       )
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       "#,
       params![
         input.worldbook_id,
-        world.worldbook_id,
         latest_state.worldbook_version_id,
         branch.id,
         draft.current_scene.as_str(),
@@ -1091,18 +1125,40 @@ fn generate_narrative_turn_inner(
         draft.summary.as_str(),
     )?;
 
-    // 如果 LLM 产出了结构化状态变更提案，经 schema 校验后落库
+    // 如果 LLM 产出了结构化状态变更提案，经 schema 校验后落库。
+    let mut patch_apply_errors = Vec::new();
     if patch_validation_errors.is_empty() {
         if let Some(state_proposal) = runtime_result.data.get("stateProposal") {
-            let _ = apply_state_change_proposal(
+            if let Err(error) = apply_state_change_proposal(
                 &transaction,
                 input.worldbook_id,
                 branch.id,
                 node_id,
                 latest_state.worldbook_version_id,
                 state_proposal,
-            );
+            ) {
+                patch_apply_errors.push(error);
+            }
         }
+    }
+    if !patch_apply_errors.is_empty() {
+        update_node_patch_apply_errors(
+            &transaction,
+            node_id,
+            draft.summary.as_str(),
+            action_text.as_str(),
+            selected_action.as_ref(),
+            &available_actions,
+            &patch_validation_errors,
+            &patch_apply_errors,
+        )?;
+        insert_patch_apply_error_log(
+            &transaction,
+            input.worldbook_id,
+            latest_state.worldbook_version_id,
+            branch.id,
+            &patch_apply_errors,
+        )?;
     }
 
     transaction
@@ -1559,6 +1615,8 @@ fn merge_latest_choice_actions(
             target_actor_name: None,
             target_item_key: None,
             target_item_name: None,
+            target_task_key: None,
+            target_task_name: None,
             is_dialogue_action: false,
             availability: RuntimeActionAvailability {
                 available: true,
@@ -1722,6 +1780,83 @@ fn build_playable_actor_identity(actor: &ActorContext) -> Value {
 
     identity.insert("rawProfile".to_string(), actor.profile.clone());
     Value::Object(identity)
+}
+
+fn build_planning_data(
+    summary: &str,
+    action_text: &str,
+    selected_action: Option<&RuntimeResolvedAction>,
+    available_actions: &[RuntimeResolvedAction],
+    patch_validation_errors: &[String],
+    patch_apply_errors: &[String],
+) -> Value {
+    json!({
+      "summary": summary,
+      "actionText": action_text,
+      "selectedActionId": selected_action.map(|action| action.id.clone()),
+      "allowedActionIds": available_actions.iter().map(|action| action.id.clone()).collect::<Vec<_>>(),
+      "patchValidationErrors": patch_validation_errors,
+      "patchApplyErrors": patch_apply_errors,
+    })
+}
+
+fn update_node_patch_apply_errors(
+    connection: &Connection,
+    node_id: i64,
+    summary: &str,
+    action_text: &str,
+    selected_action: Option<&RuntimeResolvedAction>,
+    available_actions: &[RuntimeResolvedAction],
+    patch_validation_errors: &[String],
+    patch_apply_errors: &[String],
+) -> Result<(), String> {
+    let planning_data = build_planning_data(
+        summary,
+        action_text,
+        selected_action,
+        available_actions,
+        patch_validation_errors,
+        patch_apply_errors,
+    );
+    connection
+        .execute(
+            r#"UPDATE NarrativeNode SET planningData = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
+            params![
+                node_id,
+                serde_json::to_string_pretty(&planning_data)
+                    .map_err(|error| format!("序列化 patch 应用错误失败：{error}"))?,
+            ],
+        )
+        .map_err(|error| format!("回写 patch 应用错误失败：{error}"))?;
+    Ok(())
+}
+
+fn insert_patch_apply_error_log(
+    connection: &Connection,
+    worldbook_id: i64,
+    worldbook_version_id: Option<i64>,
+    branch_id: i64,
+    patch_apply_errors: &[String],
+) -> Result<(), String> {
+    connection
+        .execute(
+            r#"
+            INSERT INTO LlmCallLog (
+              worldbookId, worldbookVersionId, modelName, providerName, skillKey, skillVersion,
+              skill, response, errorType, errorMessage, branchId, createdAt
+            )
+            VALUES (?1, ?2, 'desktop-command', 'local', 'state_proposal_apply', 1,
+                    'state_proposal_apply', NULL, 'STATE_PATCH_APPLY_ERROR', ?3, ?4, CURRENT_TIMESTAMP)
+            "#,
+            params![
+                worldbook_id,
+                worldbook_version_id,
+                patch_apply_errors.join("；"),
+                branch_id,
+            ],
+        )
+        .map_err(|error| format!("写入 patch 应用错误日志失败：{error}"))?;
+    Ok(())
 }
 
 fn append_identity_guard(
@@ -2041,6 +2176,7 @@ fn build_narrative_variables(
     action_text: &str,
     available_actions: &[RuntimeResolvedAction],
     selected_action: Option<&RuntimeResolvedAction>,
+    interaction_mode: Option<&str>,
     event_lifecycle: &crate::services::state_machine::EventLifecycleState,
     memory_context: &NarrativeMemoryContext,
     loop_guard: &str,
@@ -2165,6 +2301,12 @@ fn build_narrative_variables(
         "selectedAction".to_string(),
         selected_action
             .map(RuntimeResolvedAction::to_prompt_value)
+            .unwrap_or(Value::Null),
+    );
+    variables.insert(
+        "interactionMode".to_string(),
+        interaction_mode
+            .map(|value| Value::String(value.to_string()))
             .unwrap_or(Value::Null),
     );
     variables.insert(

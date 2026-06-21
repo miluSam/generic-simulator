@@ -27,6 +27,8 @@ pub struct RuntimeResolvedAction {
     pub target_actor_name: Option<String>,
     pub target_item_key: Option<String>,
     pub target_item_name: Option<String>,
+    pub target_task_key: Option<String>,
+    pub target_task_name: Option<String>,
     pub is_dialogue_action: bool,
     pub availability: RuntimeActionAvailability,
 }
@@ -45,6 +47,8 @@ impl RuntimeResolvedAction {
             "targetActorName": self.target_actor_name,
             "targetItemKey": self.target_item_key,
             "targetItemName": self.target_item_name,
+            "targetTaskKey": self.target_task_key,
+            "targetTaskName": self.target_task_name,
             "isDialogueAction": self.is_dialogue_action,
             "available": self.availability.available,
             "reasons": self.availability.reasons,
@@ -266,10 +270,25 @@ pub fn ensure_selected_action_allowed(
     mode: &str,
     selected_choice: Option<&str>,
     custom_input: Option<&str>,
+    action_id: Option<&str>,
+    target_entity_type: Option<&str>,
+    target_entity_key: Option<&str>,
     actions: &[RuntimeResolvedAction],
 ) -> Result<Option<RuntimeResolvedAction>, String> {
     let normalized_mode = mode.trim().to_uppercase();
     let custom_text = custom_input.map(str::trim).unwrap_or_default();
+    if let Some(action) = find_explicit_action(actions, action_id, target_entity_type, target_entity_key) {
+        if !action.availability.available {
+            let reasons = if action.availability.reasons.is_empty() {
+                "当前行动不可用".to_string()
+            } else {
+                action.availability.reasons.join("；")
+            };
+            return Err(format!("当前行动不可用：{}。{}", action.label, reasons));
+        }
+        return Ok(Some(action));
+    }
+
     if !custom_text.is_empty() || normalized_mode == "DIALOGUE" {
         let dialogue_allowed = actions.iter().find(|action| action.is_dialogue_action);
         if custom_text.is_empty() {
@@ -303,6 +322,44 @@ pub fn ensure_selected_action_allowed(
                 format!("当前动作不在允许列表中：{selected}。可用行动：{available}")
             }
         })
+}
+
+fn find_explicit_action(
+    actions: &[RuntimeResolvedAction],
+    action_id: Option<&str>,
+    target_entity_type: Option<&str>,
+    target_entity_key: Option<&str>,
+) -> Option<RuntimeResolvedAction> {
+    let action_id = action_id.map(str::trim).filter(|value| !value.is_empty())?;
+    let target_key = target_entity_key.map(str::trim).filter(|value| !value.is_empty());
+    let target_type = target_entity_type
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_uppercase);
+
+    actions
+        .iter()
+        .find(|action| {
+            if action.id != action_id {
+                return false;
+            }
+            let Some(target_key) = target_key else {
+                return true;
+            };
+            match target_type.as_deref() {
+                Some("ACTOR") => action.target_actor_key.as_deref() == Some(target_key),
+                Some("LOCATION") => action.target_location_key.as_deref() == Some(target_key),
+                Some("TASK") | Some("EVENT") => action.target_task_key.as_deref() == Some(target_key),
+                Some("ITEM") => action.target_item_key.as_deref() == Some(target_key),
+                _ => {
+                    action.target_actor_key.as_deref() == Some(target_key)
+                        || action.target_location_key.as_deref() == Some(target_key)
+                        || action.target_task_key.as_deref() == Some(target_key)
+                        || action.target_item_key.as_deref() == Some(target_key)
+                }
+            }
+        })
+        .cloned()
 }
 
 fn action_matches_selection(
@@ -572,26 +629,40 @@ fn build_dynamic_action(
             None
         },
         target_actor_key: if template.kind == ActionTemplateKind::Interact
-            && template.target_entity_type.as_deref() != Some("ITEM")
+            && template.target_entity_type.as_deref().unwrap_or("ACTOR") == "ACTOR"
         {
             Some(target_key.clone())
         } else {
             None
         },
         target_actor_name: if template.kind == ActionTemplateKind::Interact
-            && template.target_entity_type.as_deref() != Some("ITEM")
+            && template.target_entity_type.as_deref().unwrap_or("ACTOR") == "ACTOR"
         {
             Some(target_name.clone())
         } else {
             None
         },
         target_item_key: if template.kind == ActionTemplateKind::Item {
-            Some(target_key)
+            Some(target_key.clone())
         } else {
             None
         },
         target_item_name: if template.kind == ActionTemplateKind::Item {
-            Some(target_name)
+            Some(target_name.clone())
+        } else {
+            None
+        },
+        target_task_key: if template.kind == ActionTemplateKind::Interact
+            && template.target_entity_type.as_deref() == Some("TASK")
+        {
+            Some(target_key.clone())
+        } else {
+            None
+        },
+        target_task_name: if template.kind == ActionTemplateKind::Interact
+            && template.target_entity_type.as_deref() == Some("TASK")
+        {
+            Some(target_name.clone())
         } else {
             None
         },

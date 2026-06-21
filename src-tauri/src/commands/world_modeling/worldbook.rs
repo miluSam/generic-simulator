@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::{
     app_state::AppState,
     commands::state_machine::graph::sync_world_state_entities,
-    commands::state_machine::schema::default_entity_types_with_payload,
+    commands::state_machine::schema::{default_entity_types_with_payload, default_transition_rules},
     llm::{
         call_openai_compatible_model, estimate_token_count, extract_json_payload, render_template,
         stream_openai_compatible_model, ResolvedModelConfig,
@@ -1932,5 +1932,5 @@ fn extract_transition_rules_from_draft(raw_definition: &Value) -> TransitionRule
             };
         }
     }
-    TransitionRules::default()
+    default_transition_rules()
 }

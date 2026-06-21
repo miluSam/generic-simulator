@@ -289,8 +289,13 @@ CREATE TABLE IF NOT EXISTS WorldbookSnapshot (
   branchId INTEGER NOT NULL,
   sourceNodeId INTEGER,
   sourceStateId INTEGER,
+  saveKind TEXT NOT NULL DEFAULT 'MANUAL',
   title TEXT NOT NULL,
   description TEXT,
+  narrativeSnapshot TEXT,
+  stateSnapshot TEXT,
+  graphSnapshot TEXT,
+  memorySnapshot TEXT,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -398,6 +403,16 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
     ensure_column(&connection, "NarrativeNode", "branchId", "INTEGER")?;
     ensure_column(&connection, "SimulationState", "branchId", "INTEGER")?;
     ensure_column(&connection, "MemoryEntry", "branchId", "INTEGER")?;
+    ensure_column(
+        &connection,
+        "WorldbookSnapshot",
+        "saveKind",
+        "TEXT NOT NULL DEFAULT 'MANUAL'",
+    )?;
+    ensure_column(&connection, "WorldbookSnapshot", "narrativeSnapshot", "TEXT")?;
+    ensure_column(&connection, "WorldbookSnapshot", "stateSnapshot", "TEXT")?;
+    ensure_column(&connection, "WorldbookSnapshot", "graphSnapshot", "TEXT")?;
+    ensure_column(&connection, "WorldbookSnapshot", "memorySnapshot", "TEXT")?;
     ensure_column(
         &connection,
         "MemoryEntry",

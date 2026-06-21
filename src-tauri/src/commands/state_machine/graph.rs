@@ -231,8 +231,186 @@ pub(crate) fn sync_world_state_entities(
         }),
         None,
     )?;
+    ensure_minimum_interaction_graph(
+        connection,
+        worldbook_id,
+        branch_id,
+        world_entity_id,
+        actor_entity_id,
+        location_entity_id,
+        current_scene,
+    )?;
 
     Ok(())
+}
+
+fn ensure_minimum_interaction_graph(
+    connection: &Connection,
+    worldbook_id: i64,
+    branch_id: i64,
+    world_entity_id: i64,
+    playable_actor_entity_id: i64,
+    current_location_entity_id: i64,
+    current_scene: &str,
+) -> Result<(), String> {
+    let nearby_name = build_nearby_location_name(current_scene);
+    let nearby_location_id = upsert_location_entity(
+        connection,
+        worldbook_id,
+        branch_id,
+        nearby_name.as_str(),
+        Some("起始地点附近可探索区域".to_string()),
+        None,
+    )?;
+    upsert_relation(
+        connection,
+        worldbook_id,
+        branch_id,
+        world_entity_id,
+        nearby_location_id,
+        "WORLD_CONTAINS",
+        "ACTIVE",
+        json!({ "reason": "minimum_interaction_location" }),
+        None,
+    )?;
+    upsert_relation(
+        connection,
+        worldbook_id,
+        branch_id,
+        current_location_entity_id,
+        nearby_location_id,
+        "LOCATION_CONNECTS",
+        "ACTIVE",
+        json!({ "kind": "nearby" }),
+        None,
+    )?;
+    upsert_relation(
+        connection,
+        worldbook_id,
+        branch_id,
+        nearby_location_id,
+        current_location_entity_id,
+        "LOCATION_CONNECTS",
+        "ACTIVE",
+        json!({ "kind": "nearby_return" }),
+        None,
+    )?;
+
+    let npc = load_first_supporting_actor(connection, worldbook_id)?;
+    let (npc_key, npc_name, npc_summary, npc_payload) = match npc {
+        Some(actor) => (
+            format!("actor-{}", actor.id),
+            actor.name,
+            Some(format!("{}：{}", actor.role, actor.biography)),
+            json!({
+              "actorId": actor.id,
+              "role": actor.role,
+              "biography": actor.biography,
+              "visibility": "VISIBLE",
+              "interactionTags": ["可交谈"],
+            }),
+        ),
+        None => (
+            format!("actor-guide-{worldbook_id}"),
+            "附近的人".to_string(),
+            Some("一个可以提供当前地点线索的临时交互人物".to_string()),
+            json!({
+              "role": "线索人物",
+              "biography": "系统为保证世界可交互而生成的基础人物",
+              "visibility": "VISIBLE",
+              "interactionTags": ["可交谈", "线索"],
+            }),
+        ),
+    };
+    let npc_entity_id = upsert_entity(
+        connection,
+        worldbook_id,
+        branch_id,
+        "ACTOR",
+        npc_key,
+        npc_name,
+        npc_summary,
+        "ACTIVE",
+        npc_payload,
+        None,
+    )?;
+    upsert_relation(
+        connection,
+        worldbook_id,
+        branch_id,
+        world_entity_id,
+        npc_entity_id,
+        "WORLD_CONTAINS",
+        "ACTIVE",
+        json!({ "reason": "minimum_interaction_actor" }),
+        None,
+    )?;
+    upsert_relation(
+        connection,
+        worldbook_id,
+        branch_id,
+        npc_entity_id,
+        current_location_entity_id,
+        "ACTOR_AT",
+        "ACTIVE",
+        json!({ "reason": "initial_scene_actor" }),
+        None,
+    )?;
+    upsert_relation(
+        connection,
+        worldbook_id,
+        branch_id,
+        playable_actor_entity_id,
+        npc_entity_id,
+        "ACTOR_RELATION",
+        "ACTIVE",
+        json!({ "kind": "initial_contact", "label": "可交互" }),
+        None,
+    )?;
+    Ok(())
+}
+
+struct SupportingActorSeed {
+    id: i64,
+    name: String,
+    role: String,
+    biography: String,
+}
+
+fn load_first_supporting_actor(
+    connection: &Connection,
+    worldbook_id: i64,
+) -> Result<Option<SupportingActorSeed>, String> {
+    connection
+        .query_row(
+            r#"
+            SELECT id, name, role, biography
+            FROM Actor
+            WHERE worldbookId = ?1 AND isPlayable = 0
+            ORDER BY id ASC
+            LIMIT 1
+            "#,
+            [worldbook_id],
+            |row| {
+                Ok(SupportingActorSeed {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    role: row.get(2)?,
+                    biography: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取配角初始化信息失败：{error}"))
+}
+
+fn build_nearby_location_name(current_scene: &str) -> String {
+    let scene = current_scene.trim();
+    if scene.is_empty() || scene == "主场景" {
+        "附近区域".to_string()
+    } else {
+        format!("{scene}附近")
+    }
 }
 
 pub(crate) fn sync_narrative_state_entities(
@@ -1075,7 +1253,7 @@ fn find_entity_id(
         .map_err(|error| format!("读取交互实体 ID 失败：{error}"))
 }
 
-fn resolve_branch_id(
+pub(crate) fn resolve_branch_id(
     connection: &Connection,
     worldbook_id: i64,
     branch_id: Option<i64>,

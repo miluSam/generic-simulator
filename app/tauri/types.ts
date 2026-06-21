@@ -414,6 +414,50 @@ export type NarrativeChoice = {
   reasons: string[];
 };
 
+export type InteractionMode = "FREE_ROAM" | "STORY_LOCKED" | "DIALOGUE" | "EVENT_LOCKED";
+
+export type InteractionTargetType = "ACTOR" | "LOCATION" | "TASK" | "ITEM" | "SELF";
+
+export type InteractionEntity = {
+  entityType: string;
+  entityKey: string;
+  name: string;
+  summary: string | null;
+  status: string;
+  payload: unknown;
+};
+
+export type InteractionAction = {
+  id: string;
+  label: string;
+  intent: string;
+  difficulty: string;
+  kind: string;
+  available: boolean;
+  reasons: string[];
+};
+
+export type InteractionActionGroup = {
+  targetType: InteractionTargetType;
+  targetKey: string | null;
+  targetName: string;
+  actions: InteractionAction[];
+};
+
+export type SceneInteractionModel = {
+  worldbookId: number;
+  branchId: number;
+  mode: InteractionMode;
+  location: InteractionEntity | null;
+  visibleActors: InteractionEntity[];
+  activeEvents: InteractionEntity[];
+  exits: InteractionEntity[];
+  usableItems: InteractionEntity[];
+  freeInputAllowed: boolean;
+  lockedReason: string | null;
+  actionGroups: InteractionActionGroup[];
+};
+
 export type NarrativeNodeSummary = {
   id: number;
   worldbookId: number;
@@ -435,6 +479,10 @@ export type GenerateNarrativeTurnInput = {
   mode: string;
   selectedChoice: string | null;
   customInput: string | null;
+  targetEntityType?: InteractionTargetType | null;
+  targetEntityKey?: string | null;
+  actionId?: string | null;
+  interactionMode?: InteractionMode | null;
 };
 
 export type StreamNarrativeGenerationInput = {
@@ -443,6 +491,10 @@ export type StreamNarrativeGenerationInput = {
   mode: string;
   selectedChoice: string | null;
   customInput: string | null;
+  targetEntityType?: InteractionTargetType | null;
+  targetEntityKey?: string | null;
+  actionId?: string | null;
+  interactionMode?: InteractionMode | null;
   requestId: string;
   progressEventName: string;
 };

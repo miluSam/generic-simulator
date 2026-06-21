@@ -1,4 +1,4 @@
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { listen } from "@tauri-apps/api/event";
@@ -16,6 +16,9 @@ import type {
   EvalRunSummary,
   GenerateWorldSkillInput,
   GenerateNarrativeTurnInput,
+  InteractionAction,
+  InteractionActionGroup,
+  InteractionEntity,
   InteractiveRelation,
   InteractiveEntitySummary,
   NarrativeChoice,
@@ -24,6 +27,7 @@ import type {
   RunWorldbookEvalInput,
   ModelSummary,
   RuntimeLogSummary,
+  SceneInteractionModel,
   TokenUsageSummary,
   SaveModelInput,
   SectionKey,
@@ -128,8 +132,6 @@ const navSections: Array<{
   group: "main" | "config" | "system";
 }> = [
   { key: "worldPlay", label: "对话", icon: "◐", group: "main" },
-  { key: "stateMachine", label: "状态", icon: "◎", group: "main" },
-  { key: "branches", label: "分支", icon: "⌁", group: "main" },
   { key: "models", label: "模型", icon: "🤖", group: "config" },
   { key: "skills", label: "技能", icon: "✨", group: "config" },
   { key: "worldSkills", label: "世界技能", icon: "🎯", group: "config" },
@@ -582,6 +584,7 @@ export function App() {
               worldbooks={data.worldbooks}
               worldbookVersions={data.worldbookVersions}
               branches={data.branches}
+              snapshots={data.snapshots}
               isLoading={isLoading}
               reloadDashboard={loadDashboard}
               onNavigate={setActiveSection}
@@ -1143,6 +1146,7 @@ function ChatPanel({
   worldbooks,
   worldbookVersions,
   branches,
+  snapshots,
   isLoading,
   reloadDashboard,
   onNavigate,
@@ -1151,6 +1155,7 @@ function ChatPanel({
   worldbooks: WorldbookVersionSummary[];
   worldbookVersions: WorldbookVersionSummary[];
   branches: BranchSummary[];
+  snapshots: SnapshotSummary[];
   isLoading: boolean;
   reloadDashboard: () => Promise<void>;
   onNavigate: (section: SectionKey) => void;
@@ -1173,6 +1178,14 @@ function ChatPanel({
   const [narrativeStreamText, setNarrativeStreamText] = useState("");
   const narrativeRawStreamRef = useRef("");
   const narrativeStreamFlushTimerRef = useRef<number | null>(null);
+  const [savePanelMode, setSavePanelMode] = useState<"save" | "load" | "tree" | "status" | null>(null);
+  const [saveTitle, setSaveTitle] = useState("");
+  const [saveDescription, setSaveDescription] = useState("");
+  const [isSaveActionSubmitting, setIsSaveActionSubmitting] = useState(false);
+  const [stateGraph, setStateGraph] = useState<SimulationStateGraph | null>(null);
+  const [stateGraphMessage, setStateGraphMessage] = useState("状态图谱加载中...");
+  const [sceneInteractions, setSceneInteractions] = useState<SceneInteractionModel | null>(null);
+  const [sceneInteractionsMessage, setSceneInteractionsMessage] = useState("地点交互加载中...");
 
   useEffect(() => {
     if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
@@ -1180,6 +1193,10 @@ function ChatPanel({
       setNodesLoaded(false);
       setActorStatus(null);
       setActorStatusMessage("角色状态加载中...");
+      setStateGraph(null);
+      setStateGraphMessage("状态图谱加载中...");
+      setSceneInteractions(null);
+      setSceneInteractionsMessage("地点交互加载中...");
       setNarrativeDraft((current) => ({ ...current, worldbookId: activeWorldbookId, branchId: null, selectedChoice: null, customInput: null }));
       setNarrativeResult(null);
       setNarrativeNodes([]);
@@ -1199,6 +1216,60 @@ function ChatPanel({
         setActorStatusMessage(formatError("角色状态加载失败", error));
       });
   }, [narrativeDraft.worldbookId, narrativeNodes.length]);
+
+  useEffect(() => {
+    if (!narrativeDraft.worldbookId) {
+      setStateGraph(null);
+      setStateGraphMessage("还没有选择世界。");
+      return;
+    }
+
+    const branchId = narrativeResult?.branchId ?? narrativeDraft.branchId;
+    let cancelled = false;
+    setStateGraphMessage("状态图谱加载中...");
+    desktopApi.getSimulationStateGraph(narrativeDraft.worldbookId, branchId)
+      .then((graph) => {
+        if (cancelled) return;
+        setStateGraph(graph);
+        setStateGraphMessage("");
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setStateGraph(null);
+        setStateGraphMessage(formatError("状态图谱加载失败", error));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [narrativeDraft.branchId, narrativeDraft.worldbookId, narrativeNodes.length, narrativeResult?.branchId]);
+
+  useEffect(() => {
+    if (!narrativeDraft.worldbookId) {
+      setSceneInteractions(null);
+      setSceneInteractionsMessage("还没有选择世界。");
+      return;
+    }
+
+    const branchId = narrativeResult?.branchId ?? narrativeDraft.branchId;
+    let cancelled = false;
+    setSceneInteractionsMessage("地点交互加载中...");
+    desktopApi.getSceneInteractions(narrativeDraft.worldbookId, branchId)
+      .then((model) => {
+        if (cancelled) return;
+        setSceneInteractions(model);
+        setSceneInteractionsMessage("");
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setSceneInteractions(null);
+        setSceneInteractionsMessage(formatError("地点交互加载失败", error));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [narrativeDraft.branchId, narrativeDraft.worldbookId, narrativeNodes.length, narrativeResult?.branchId]);
 
   useEffect(() => {
     async function loadNodes() {
@@ -1248,10 +1319,33 @@ function ChatPanel({
     () => narrativeResult?.choiceSet ?? latestNode?.choiceSet ?? [],
     [latestNode?.choiceSet, narrativeResult?.choiceSet],
   );
+  const currentBranch = useMemo(
+    () =>
+      branches.find((branch) => branch.id === (narrativeResult?.branchId ?? narrativeDraft.branchId)) ??
+      branches.find((branch) => branch.worldbookId === narrativeDraft.worldbookId && branch.key === "main") ??
+      null,
+    [branches, narrativeDraft.branchId, narrativeDraft.worldbookId, narrativeResult?.branchId],
+  );
+  const worldSnapshots = useMemo(
+    () => snapshots.filter((snapshot) => snapshot.worldbookId === narrativeDraft.worldbookId),
+    [narrativeDraft.worldbookId, snapshots],
+  );
+  const freeInputLocked = Boolean(sceneInteractions && sceneInteractions.freeInputAllowed === false && timelineNodes.length > 0);
 
-  async function handleSendAction(choice?: NarrativeChoice) {
+  useEffect(() => {
+    if (savePanelMode !== "save") return;
+    const scene = narrativeResult?.currentScene ?? latestNode?.currentScene ?? "当前进度";
+    const timeText = new Date().toLocaleString("zh-CN", { hour12: false });
+    setSaveTitle(`${scene} / ${timeText}`);
+    setSaveDescription(latestNode?.selectedChoice ?? latestNode?.inputText ?? narrativeResult?.summary ?? "");
+  }, [latestNode, narrativeResult, savePanelMode]);
+
+  async function handleSendAction(choice?: NarrativeChoice, interaction?: {
+    group: InteractionActionGroup;
+    action: InteractionAction;
+  }) {
     const choiceValue = choice?.id || choice?.label;
-    const inputText = choice?.label ?? chatInput.trim();
+    const inputText = interaction?.action.label ?? choice?.label ?? chatInput.trim();
     const isFirstTurn = timelineNodes.length === 0;
 
     if (!isFirstTurn && !inputText) {
@@ -1324,9 +1418,13 @@ function ChatPanel({
       await desktopApi.streamNarrativeTurn({
         worldbookId: narrativeDraft.worldbookId,
         branchId: narrativeDraft.branchId,
-        mode: choice ? "CHOICE" : "DIALOGUE",
-        selectedChoice: choiceValue ?? null,
-        customInput: choice ? null : (inputText || null),
+        mode: choice || interaction ? "CHOICE" : "DIALOGUE",
+        selectedChoice: interaction?.action.label ?? choiceValue ?? null,
+        customInput: choice || interaction ? null : (inputText || null),
+        targetEntityType: interaction?.group.targetType ?? null,
+        targetEntityKey: interaction?.group.targetKey ?? null,
+        actionId: interaction?.action.id ?? null,
+        interactionMode: sceneInteractions?.mode ?? null,
         requestId,
         progressEventName: eventName,
       });
@@ -1339,27 +1437,107 @@ function ChatPanel({
     }
   }
 
+  async function handleCreatePlaySnapshot() {
+    if (!narrativeDraft.worldbookId) return;
+    setIsSaveActionSubmitting(true);
+    setMessage(null);
+    try {
+      await desktopApi.createSnapshot({
+        worldbookId: narrativeDraft.worldbookId,
+        branchId: narrativeResult?.branchId ?? narrativeDraft.branchId,
+        title: saveTitle.trim() || "未命名存档",
+        description: emptyToNull(saveDescription),
+      });
+      setSavePanelMode(null);
+      setMessage("存档已保存。");
+      await reloadDashboard();
+    } catch (error) {
+      setMessage(formatError("存档失败", error));
+    } finally {
+      setIsSaveActionSubmitting(false);
+    }
+  }
+
+  async function handleLoadSnapshot(snapshot: SnapshotSummary) {
+    setIsSaveActionSubmitting(true);
+    setMessage(null);
+    try {
+      const branch = await desktopApi.createBranchFromSnapshot({
+        snapshotId: snapshot.id,
+        key: `save-${snapshot.id}-${Date.now().toString(36)}`,
+        name: `${snapshot.title} 的新时间线`,
+      });
+      await desktopApi.switchActiveBranch(snapshot.worldbookId, branch.id);
+      setNarrativeDraft((current) => ({
+        ...current,
+        branchId: branch.id,
+        selectedChoice: null,
+        customInput: null,
+      }));
+      const nodes = await desktopApi.listNarrativeNodes(snapshot.worldbookId, branch.id, 50);
+      setNarrativeNodes(nodes);
+      setNarrativeResult(null);
+      setSavePanelMode(null);
+      setMessage("已从存档开启新时间线。");
+      await reloadDashboard();
+    } catch (error) {
+      setMessage(formatError("读档失败", error));
+    } finally {
+      setIsSaveActionSubmitting(false);
+    }
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Header */}
       <div className="shrink-0 border-b border-[var(--glass-border)] px-6 py-3">
-        <div className="flex items-center justify-between">
-        <div>
+        <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-[var(--text-primary)]">
             {selectedWorldbook ? selectedWorldbook.worldbookName : "剧情对话"}
           </h2>
           {selectedWorldbook?.summary ? (
             <p className="mt-0.5 max-w-xl truncate text-xs text-[var(--text-faint)]">{selectedWorldbook.summary}</p>
           ) : null}
+          {currentBranch ? (
+            <p className="mt-1 text-[11px] text-[var(--text-faint)]">当前时间线：{currentBranch.name}</p>
+          ) : null}
         </div>
-        {(narrativeResult || latestNode) ? (
-          <div className="flex gap-4 text-xs text-[var(--text-muted)]">
-            <span>📍 {narrativeResult?.currentScene ?? latestNode?.currentScene ?? "—"}</span>
-            <span>📋 {narrativeResult?.currentTask ?? latestNode?.currentTask ?? "—"}</span>
-          </div>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-2">
+          {(narrativeResult || latestNode) ? (
+            <div className="hidden gap-4 text-xs text-[var(--text-muted)] xl:flex">
+              <span>📍 {narrativeResult?.currentScene ?? latestNode?.currentScene ?? "—"}</span>
+              <span>📋 {narrativeResult?.currentTask ?? latestNode?.currentTask ?? "—"}</span>
+            </div>
+          ) : null}
+          <ArchiveHeaderButton onClick={() => setSavePanelMode("save")}>存档</ArchiveHeaderButton>
+          <ArchiveHeaderButton onClick={() => setSavePanelMode("load")}>读档</ArchiveHeaderButton>
+          <ArchiveHeaderButton onClick={() => setSavePanelMode("tree")}>世界树</ArchiveHeaderButton>
+          <ArchiveHeaderButton onClick={() => setSavePanelMode("status")}>状态</ArchiveHeaderButton>
+        </div>
         </div>
       </div>
+
+      {savePanelMode ? (
+        <PlayArchivePanel
+          mode={savePanelMode}
+          snapshots={worldSnapshots}
+          branches={branches.filter((branch) => branch.worldbookId === narrativeDraft.worldbookId)}
+          timelineNodes={timelineNodes}
+          saveTitle={saveTitle}
+          saveDescription={saveDescription}
+          actorStatus={actorStatus}
+          actorStatusMessage={actorStatusMessage}
+          stateGraph={stateGraph}
+          stateGraphMessage={stateGraphMessage}
+          isSubmitting={isSaveActionSubmitting}
+          onTitleChange={setSaveTitle}
+          onDescriptionChange={setSaveDescription}
+          onClose={() => setSavePanelMode(null)}
+          onCreateSnapshot={() => void handleCreatePlaySnapshot()}
+          onLoadSnapshot={(snapshot) => void handleLoadSnapshot(snapshot)}
+        />
+      ) : null}
 
       {!canEnterNarrative ? (
         <div className="flex flex-1 items-center justify-center">
@@ -1374,14 +1552,6 @@ function ChatPanel({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* 左侧角色状态面板 */}
-          {actorStatus ? (
-            <ActorStatusSidebar status={actorStatus} />
-          ) : (
-            <ActorStatusPlaceholder message={actorStatusMessage} />
-          )}
-
-          {/* 右侧聊天区域 */}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {/* Chat messages area */}
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-28">
@@ -1465,11 +1635,16 @@ function ChatPanel({
 
             {/* 输入框固定在页面底边，按钮区留在上方消息流里。 */}
             <div className="shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 shadow-[0_-18px_45px_rgba(15,23,42,0.06)] backdrop-blur-xl">
+              {freeInputLocked ? (
+                <div className="mx-auto mb-2 max-w-2xl rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800">
+                  {sceneInteractions?.lockedReason ?? "当前事件暂时锁定自由输入，请从右侧地点交互选择行动。"}
+                </div>
+              ) : null}
               <div className="mx-auto flex max-w-2xl gap-2">
                 <textarea
                   className="flex-1 resize-none rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] shadow-sm outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100"
                   rows={2}
-                  placeholder={timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "输入你的行动..."}
+                  placeholder={freeInputLocked ? "当前事件锁定中，请使用右侧交互行动..." : timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "输入你的行动..."}
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -1478,12 +1653,12 @@ function ChatPanel({
                       void handleSendAction();
                     }
                   }}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || freeInputLocked}
                 />
                 <button
                   type="button"
                   className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || freeInputLocked}
                   onClick={() => void handleSendAction()}
                 >
                 {isSubmitting ? "推进中..." : timelineNodes.length === 0 ? "开始剧情" : "发送"}
@@ -1491,8 +1666,672 @@ function ChatPanel({
             </div>
           </div>
           </div>
+          <SceneInteractionPanel
+            model={sceneInteractions}
+            message={sceneInteractionsMessage}
+            disabled={isSubmitting}
+            onAction={(group, action) => void handleSendAction(undefined, { group, action })}
+          />
         </div>
       )}
+    </div>
+  );
+}
+
+function SceneInteractionPanel({
+  model,
+  message,
+  disabled,
+  onAction,
+}: {
+  model: SceneInteractionModel | null;
+  message: string;
+  disabled: boolean;
+  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
+}) {
+  const groupsByTarget = useMemo(() => {
+    const map = new Map<string, InteractionActionGroup>();
+    for (const group of model?.actionGroups ?? []) {
+      map.set(`${group.targetType}:${group.targetKey ?? ""}`, group);
+    }
+    return map;
+  }, [model?.actionGroups]);
+
+  function groupFor(entity: InteractionEntity, fallbackType: InteractionActionGroup["targetType"]) {
+    return groupsByTarget.get(`${fallbackType}:${entity.entityKey}`) ?? null;
+  }
+
+  return (
+    <aside className="hidden h-full w-[320px] shrink-0 flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] backdrop-blur-2xl xl:flex">
+      <div className="shrink-0 border-b border-[var(--glass-border)] px-4 py-3">
+        <div className="text-sm font-semibold text-[var(--text-primary)]">当前地点</div>
+        <div className="mt-1 truncate text-xs text-[var(--text-muted)]">
+          {model?.location?.name ?? "地点未同步"}
+        </div>
+        {model ? (
+          <div className="mt-2 flex items-center gap-2">
+            <span className="rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+              {interactionModeLabel(model.mode)}
+            </span>
+            <span className={`rounded-full px-2 py-0.5 text-[10px] ${
+              model.freeInputAllowed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"
+            }`}>
+              {model.freeInputAllowed ? "可自由行动" : "行动锁定"}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+        {!model ? (
+          <EmptyState text={message || "地点交互加载中..."} />
+        ) : (
+          <div className="space-y-4">
+            {model.lockedReason ? <Notice text={model.lockedReason} /> : null}
+            <InteractionEntitySection
+              title="人物"
+              emptyText="当前地点暂无可见人物"
+              entities={model.visibleActors}
+              targetType="ACTOR"
+              disabled={disabled}
+              groupFor={groupFor}
+              onAction={onAction}
+            />
+            <InteractionEntitySection
+              title="事件"
+              emptyText="当前地点暂无事件"
+              entities={model.activeEvents}
+              targetType="TASK"
+              disabled={disabled}
+              groupFor={groupFor}
+              onAction={onAction}
+            />
+            <InteractionEntitySection
+              title="前往"
+              emptyText="暂无可前往地点"
+              entities={model.exits}
+              targetType="LOCATION"
+              disabled={disabled}
+              groupFor={groupFor}
+              onAction={onAction}
+            />
+            <InteractionEntitySection
+              title="物品"
+              emptyText="暂无可用物品"
+              entities={model.usableItems}
+              targetType="ITEM"
+              disabled={disabled}
+              groupFor={groupFor}
+              onAction={onAction}
+            />
+            {model.location ? (
+              <InteractionSelfSection
+                location={model.location}
+                group={groupsByTarget.get(`SELF:${model.location.entityKey}`) ?? groupsByTarget.get("SELF:") ?? null}
+                disabled={disabled}
+                onAction={onAction}
+              />
+            ) : null}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function InteractionEntitySection({
+  title,
+  emptyText,
+  entities,
+  targetType,
+  disabled,
+  groupFor,
+  onAction,
+}: {
+  title: string;
+  emptyText: string;
+  entities: InteractionEntity[];
+  targetType: InteractionActionGroup["targetType"];
+  disabled: boolean;
+  groupFor: (entity: InteractionEntity, fallbackType: InteractionActionGroup["targetType"]) => InteractionActionGroup | null;
+  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
+}) {
+  return (
+    <section>
+      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">{title}</div>
+      <div className="space-y-2">
+        {entities.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--glass-border)] px-3 py-4 text-center text-[11px] text-[var(--text-faint)]">
+            {emptyText}
+          </div>
+        ) : entities.map((entity) => (
+          <InteractionTargetCard
+            key={`${targetType}-${entity.entityKey}`}
+            entity={entity}
+            group={groupFor(entity, targetType)}
+            disabled={disabled}
+            onAction={onAction}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function InteractionSelfSection({
+  location,
+  group,
+  disabled,
+  onAction,
+}: {
+  location: InteractionEntity;
+  group: InteractionActionGroup | null;
+  disabled: boolean;
+  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
+}) {
+  if (!group || group.actions.length === 0) return null;
+  return (
+    <section>
+      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">当前地点行动</div>
+      <InteractionTargetCard entity={location} group={group} disabled={disabled} onAction={onAction} />
+    </section>
+  );
+}
+
+function InteractionTargetCard({
+  entity,
+  group,
+  disabled,
+  onAction,
+}: {
+  entity: InteractionEntity;
+  group: InteractionActionGroup | null;
+  disabled: boolean;
+  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
+}) {
+  return (
+    <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-3 shadow-sm">
+      <div className="flex items-start gap-2">
+        <span className="mt-0.5 text-base">{interactionEntityIcon(entity.entityType)}</span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{entity.name}</div>
+          <div className="mt-0.5 text-[10px] text-[var(--text-faint)]">{entity.status}</div>
+          {entity.summary ? (
+            <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-[var(--text-muted)]">{entity.summary}</div>
+          ) : null}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {!group || group.actions.length === 0 ? (
+          <span className="text-[11px] text-[var(--text-faint)]">暂无行动</span>
+        ) : group.actions.map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            disabled={disabled || !action.available}
+            title={!action.available && action.reasons.length > 0 ? action.reasons.join("；") : undefined}
+            onClick={() => onAction(group, action)}
+            className={
+              action.available
+                ? "rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                : "cursor-not-allowed rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1 text-[11px] text-[var(--text-faint)] opacity-60"
+            }
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function interactionEntityIcon(entityType: string) {
+  switch (entityType) {
+    case "ACTOR":
+      return "🧑";
+    case "LOCATION":
+      return "📍";
+    case "TASK":
+      return "⚡";
+    case "ITEM":
+      return "🎒";
+    default:
+      return "◌";
+  }
+}
+
+function interactionModeLabel(mode: string) {
+  switch (mode) {
+    case "EVENT_LOCKED":
+      return "事件锁定";
+    case "STORY_LOCKED":
+      return "剧情锁定";
+    case "DIALOGUE":
+      return "对话中";
+    case "FREE_ROAM":
+    default:
+      return "自由活动";
+  }
+}
+
+function ArchiveHeaderButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
+    >
+      {children}
+    </button>
+  );
+}
+
+function PlayArchivePanel({
+  mode,
+  snapshots,
+  branches,
+  timelineNodes,
+  saveTitle,
+  saveDescription,
+  actorStatus,
+  actorStatusMessage,
+  stateGraph,
+  stateGraphMessage,
+  isSubmitting,
+  onTitleChange,
+  onDescriptionChange,
+  onClose,
+  onCreateSnapshot,
+  onLoadSnapshot,
+}: {
+  mode: "save" | "load" | "tree" | "status";
+  snapshots: SnapshotSummary[];
+  branches: BranchSummary[];
+  timelineNodes: NarrativeNodeSummary[];
+  saveTitle: string;
+  saveDescription: string;
+  actorStatus: Record<string, unknown> | null;
+  actorStatusMessage: string;
+  stateGraph: SimulationStateGraph | null;
+  stateGraphMessage: string;
+  isSubmitting: boolean;
+  onTitleChange: (value: string) => void;
+  onDescriptionChange: (value: string) => void;
+  onClose: () => void;
+  onCreateSnapshot: () => void;
+  onLoadSnapshot: (snapshot: SnapshotSummary) => void;
+}) {
+  const title = mode === "save"
+    ? "保存当前世界线"
+    : mode === "load"
+      ? "读取存档"
+      : mode === "tree"
+        ? "世界树"
+        : "当前状态";
+  const description = mode === "save"
+    ? "保存当前剧情、状态图谱、记忆和分支上下文。"
+    : mode === "load"
+      ? "读档会从该存档开启一条新时间线，不覆盖已有世界线。"
+      : mode === "tree"
+        ? "查看这条时间线上曾经做出的选择和剧情节点。"
+        : "查看当前角色、地点、任务和关系图谱。状态会跟随当前世界线自动更新。";
+  const panelWidth = mode === "tree" ? "max-w-[1120px]" : mode === "status" ? "max-w-[860px]" : "max-w-[460px]";
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end bg-black/20 backdrop-blur-sm">
+      <button type="button" className="flex-1 cursor-default" aria-label="关闭存档面板" onClick={onClose} />
+      <aside className={`flex h-full w-full ${panelWidth} flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-2xl backdrop-blur-2xl`}>
+        <div className="flex shrink-0 items-start justify-between border-b border-[var(--glass-border)] px-5 py-4">
+          <div>
+            <div className="text-base font-semibold text-[var(--text-primary)]">{title}</div>
+            <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{description}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full px-2 py-1 text-sm text-[var(--text-muted)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {mode === "save" ? (
+            <div className="space-y-4">
+              <FormInput label="存档标题" value={saveTitle} onChange={onTitleChange} />
+              <FormTextArea label="备注" rows={4} value={saveDescription} onChange={onDescriptionChange} />
+              <PrimaryButton disabled={isSubmitting || !saveTitle.trim()} onClick={onCreateSnapshot}>
+                {isSubmitting ? "保存中..." : "保存当前进度"}
+              </PrimaryButton>
+              <Notice text="这会冻结当前叙事节点、状态、图谱和记忆。后续从这里派生的新时间线不会被当前线之后的推进污染。" />
+            </div>
+          ) : null}
+
+          {mode === "load" ? (
+            <ArchiveSnapshotList
+              snapshots={snapshots}
+              isSubmitting={isSubmitting}
+              actionLabel="开启新时间线"
+              emptyText="暂无存档。先在剧情页点击「存档」保存当前进度。"
+              onAction={onLoadSnapshot}
+            />
+          ) : null}
+
+          {mode === "tree" ? (
+            <WorldTreeView
+              snapshots={snapshots}
+              branches={branches}
+              timelineNodes={timelineNodes}
+              isSubmitting={isSubmitting}
+              onLoadSnapshot={onLoadSnapshot}
+            />
+          ) : null}
+
+          {mode === "status" ? (
+            <PlayStateView
+              actorStatus={actorStatus}
+              actorStatusMessage={actorStatusMessage}
+              stateGraph={stateGraph}
+              stateGraphMessage={stateGraphMessage}
+            />
+          ) : null}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function ArchiveSnapshotList({
+  snapshots,
+  isSubmitting,
+  actionLabel,
+  emptyText,
+  onAction,
+}: {
+  snapshots: SnapshotSummary[];
+  isSubmitting: boolean;
+  actionLabel: string;
+  emptyText: string;
+  onAction: (snapshot: SnapshotSummary) => void;
+}) {
+  if (snapshots.length === 0) {
+    return <EmptyState text={emptyText} />;
+  }
+  return (
+    <div className="space-y-3">
+      {snapshots.map((snapshot) => (
+        <div key={snapshot.id} className="rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-4 shadow-sm">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{snapshot.title}</div>
+              <div className="mt-1 text-xs text-[var(--text-faint)]">
+                分支 {snapshot.branchId} / 节点 {snapshot.sourceNodeId ?? "—"} / {toLocalTime(snapshot.createdAt) || "—"}
+              </div>
+            </div>
+            <SecondaryButton disabled={isSubmitting} onClick={() => onAction(snapshot)}>
+              {actionLabel}
+            </SecondaryButton>
+          </div>
+          {snapshot.description ? (
+            <p className="mt-3 whitespace-pre-wrap text-xs leading-5 text-[var(--text-muted)]">{snapshot.description}</p>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function WorldTreeView({
+  snapshots,
+  branches,
+  timelineNodes,
+  isSubmitting,
+  onLoadSnapshot,
+}: {
+  snapshots: SnapshotSummary[];
+  branches: BranchSummary[];
+  timelineNodes: NarrativeNodeSummary[];
+  isSubmitting: boolean;
+  onLoadSnapshot: (snapshot: SnapshotSummary) => void;
+}) {
+  const snapshotsByNode = useMemo(() => {
+    const map = new Map<number, SnapshotSummary[]>();
+    for (const snapshot of snapshots) {
+      if (!snapshot.sourceNodeId) continue;
+      map.set(snapshot.sourceNodeId, [...(map.get(snapshot.sourceNodeId) ?? []), snapshot]);
+    }
+    return map;
+  }, [snapshots]);
+  const mapRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ isDragging: boolean; startX: number; scrollLeft: number }>({
+    isDragging: false,
+    startX: 0,
+    scrollLeft: 0,
+  });
+
+  useEffect(() => {
+    const el = mapRef.current;
+    if (!el) return;
+    el.scrollTo({ left: el.scrollWidth, behavior: "smooth" });
+  }, [timelineNodes.length]);
+
+  function handleMapPointerDown(event: PointerEvent<HTMLDivElement>) {
+    if ((event.target as HTMLElement).closest("button")) return;
+    const el = mapRef.current;
+    if (!el) return;
+    dragRef.current = {
+      isDragging: true,
+      startX: event.clientX,
+      scrollLeft: el.scrollLeft,
+    };
+    el.setPointerCapture(event.pointerId);
+  }
+
+  function handleMapPointerMove(event: PointerEvent<HTMLDivElement>) {
+    if (!dragRef.current.isDragging || !mapRef.current) return;
+    const delta = event.clientX - dragRef.current.startX;
+    mapRef.current.scrollLeft = dragRef.current.scrollLeft - delta;
+  }
+
+  function handleMapPointerEnd(event: PointerEvent<HTMLDivElement>) {
+    if (mapRef.current?.hasPointerCapture(event.pointerId)) {
+      mapRef.current.releasePointerCapture(event.pointerId);
+    }
+    dragRef.current.isDragging = false;
+  }
+
+  const currentBranch = branches.find((branch) => branch.headNodeId === timelineNodes.at(-1)?.id) ?? branches[0] ?? null;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
+            {currentBranch?.name ?? "当前世界线"}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[var(--text-faint)]">
+            {timelineNodes.length} 节点 / {snapshots.length} 存档 / 拖动地图移动
+          </div>
+        </div>
+        <div className="rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-1 text-[11px] text-[var(--text-muted)]">
+          ← 过去　现在 →
+        </div>
+      </div>
+
+      {timelineNodes.length === 0 ? (
+        <EmptyState text="暂无剧情节点" />
+      ) : (
+        <div
+          ref={mapRef}
+          className="world-tree-map h-[520px] cursor-grab overflow-auto rounded-3xl border border-[var(--glass-border)] bg-[var(--control-bg)] p-6 active:cursor-grabbing"
+          onPointerDown={handleMapPointerDown}
+          onPointerMove={handleMapPointerMove}
+          onPointerUp={handleMapPointerEnd}
+          onPointerCancel={handleMapPointerEnd}
+          onPointerLeave={handleMapPointerEnd}
+        >
+          <div className="relative flex min-w-max items-center gap-16 px-8 py-44">
+            <div className="absolute left-8 right-8 top-1/2 h-px -translate-y-1/2 bg-[var(--glass-border)]" />
+            {timelineNodes.map((node, index) => {
+              const nodeSnapshots = snapshotsByNode.get(node.id) ?? [];
+              const action = node.selectedChoice ?? node.inputText ?? "开场";
+              const isLatest = index === timelineNodes.length - 1;
+              return (
+                <div key={node.id} className="relative z-10 flex w-52 shrink-0 flex-col items-center">
+                  <div className={`h-4 w-4 rounded-full border shadow-sm ${
+                    isLatest
+                      ? "border-emerald-300 bg-emerald-400 ring-4 ring-emerald-200/60"
+                      : nodeSnapshots.length > 0
+                        ? "border-indigo-300 bg-indigo-400"
+                        : "border-[var(--glass-border)] bg-[var(--card-bg)]"
+                  }`} />
+                  <div className={`mt-4 w-full rounded-2xl border p-3 shadow-sm backdrop-blur-xl ${
+                    isLatest
+                      ? "border-emerald-200 bg-emerald-50"
+                      : "border-[var(--glass-border)] bg-[var(--card-bg)]"
+                  }`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[var(--text-faint)]">#{index + 1}</span>
+                      <span className="truncate text-[11px] text-[var(--text-faint)]">{toLocalTime(node.createdAt).slice(5, 16) || "—"}</span>
+                    </div>
+                    <div className="mt-2 truncate text-sm font-semibold text-[var(--text-primary)]">
+                      {node.currentScene ?? "未知场景"}
+                    </div>
+                    <div className="mt-2 line-clamp-2 min-h-10 text-xs leading-5 text-[var(--text-muted)]">
+                      {action}
+                    </div>
+                    {nodeSnapshots.length > 0 ? (
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        {nodeSnapshots.map((snapshot) => (
+                          <button
+                            key={snapshot.id}
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => onLoadSnapshot(snapshot)}
+                            title={snapshot.title}
+                            className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            存档
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  {nodeSnapshots.length > 0 ? (
+                    <div className="absolute top-[calc(50%+118px)] h-10 w-px bg-emerald-200" />
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlayStateView({
+  actorStatus,
+  actorStatusMessage,
+  stateGraph,
+  stateGraphMessage,
+}: {
+  actorStatus: Record<string, unknown> | null;
+  actorStatusMessage: string;
+  stateGraph: SimulationStateGraph | null;
+  stateGraphMessage: string;
+}) {
+  const statusEntries = useMemo(() => Object.entries(actorStatus ?? {}).filter(([, value]) => value !== null && value !== undefined), [actorStatus]);
+  const coreIdentityKeys = ["name", "role", "species", "bodyForm", "currentForm", "desiredForm"];
+  const coreIdentity = statusEntries.filter(([key]) => coreIdentityKeys.includes(key));
+  const otherStatus = statusEntries.filter(([key]) => !coreIdentityKeys.includes(key) && key !== "items");
+  const items = Array.isArray(actorStatus?.items) ? actorStatus.items : [];
+
+  return (
+    <div className="space-y-5">
+      <Card>
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <CardLabel>主控角色状态</CardLabel>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">每轮剧情推进后自动刷新。</p>
+          </div>
+          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-medium text-emerald-700">
+            实时状态
+          </span>
+        </div>
+
+        {!actorStatus ? (
+          <div className="mt-4">
+            <EmptyState text={actorStatusMessage || "角色状态暂未生成。"} />
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
+            <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] p-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--nav-active-bg)] text-2xl">
+                🧑
+              </div>
+              <div className="mt-3 text-lg font-semibold text-[var(--text-primary)]">
+                {formatStatusValue(actorStatus.name) || "主控角色"}
+              </div>
+              <div className="mt-1 text-xs text-[var(--text-muted)]">
+                {formatStatusValue(actorStatus.role) || "局中人"}
+              </div>
+              {coreIdentity.length > 0 ? (
+                <div className="mt-4 space-y-2">
+                  {coreIdentity.map(([key, value]) => (
+                    <div key={key} className="flex items-center justify-between gap-3 text-xs">
+                      <span className="text-[var(--text-faint)]">{key}</span>
+                      <span className="max-w-[8rem] truncate font-medium text-[var(--text-primary)]">{formatStatusValue(value)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-4">
+              {otherStatus.length > 0 ? (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {otherStatus.map(([key, value]) => (
+                    <div key={key} className="rounded-xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2">
+                      <div className="text-[11px] text-[var(--text-faint)]">{key}</div>
+                      <div className="mt-1 whitespace-pre-wrap text-sm font-medium text-[var(--text-primary)]">{formatStatusValue(value)}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState text="暂无额外状态字段。" />
+              )}
+
+              {items.length > 0 ? (
+                <div>
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-faint)]">物品</div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {items.map((item, index) => (
+                      <div key={`item-${index}`} className="rounded-xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)]">
+                        {formatStatusValue(item)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </Card>
+
+      <div>
+        {!stateGraph ? (
+          <Card>
+            <EmptyState text={stateGraphMessage || "状态图谱暂未生成。"} />
+          </Card>
+        ) : stateGraph.entities.length === 0 ? (
+          <Card>
+            <EmptyState text="当前世界线还没有交互实体。继续推进剧情后会逐步生成地点、人物、任务和关系。" />
+          </Card>
+        ) : (
+          <RelationGraphVisualization graph={stateGraph} />
+        )}
+      </div>
     </div>
   );
 }
@@ -1808,6 +2647,7 @@ const ENTITY_ICON: Record<string, string> = {
   ACTOR: "🧑",
   LOCATION: "📍",
   TASK: "📋",
+  EVENT: "⚡",
 };
 const ENTITY_COLOR: Record<string, { bg: string; border: string; text: string }> = {
   WORLD: { bg: "bg-purple-50", border: "border-purple-300", text: "text-purple-700" },
@@ -2025,6 +2865,175 @@ function GraphVisualization({ graph }: { graph: SimulationStateGraph }) {
   );
 }
 
+function RelationGraphVisualization({ graph }: { graph: SimulationStateGraph }) {
+  const entities = graph.entities;
+  const relations = graph.relations;
+  const entityById = useMemo(() => new Map(entities.map((entity) => [entity.id, entity])), [entities]);
+  const relationGroups = useMemo(() => {
+    const groups = {
+      actorActor: [] as InteractiveRelation[],
+      actorLocation: [] as InteractiveRelation[],
+      actorEvent: [] as InteractiveRelation[],
+      other: [] as InteractiveRelation[],
+    };
+
+    for (const relation of relations) {
+      const from = entityById.get(relation.fromEntityId);
+      const to = entityById.get(relation.toEntityId);
+      if (!from || !to) continue;
+
+      const types = new Set([from.entityType, to.entityType]);
+      if (from.entityType === "ACTOR" && to.entityType === "ACTOR") {
+        groups.actorActor.push(relation);
+      } else if (types.has("ACTOR") && types.has("LOCATION")) {
+        groups.actorLocation.push(relation);
+      } else if (types.has("ACTOR") && (types.has("TASK") || types.has("EVENT"))) {
+        groups.actorEvent.push(relation);
+      } else {
+        groups.other.push(relation);
+      }
+    }
+
+    return groups;
+  }, [entityById, relations]);
+  const actorCount = entities.filter((entity) => entity.entityType === "ACTOR").length;
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <div className="flex items-center justify-between gap-3">
+          <CardLabel>关系视图</CardLabel>
+          <div className="text-[11px] text-[var(--text-faint)]">
+            {actorCount} 人物 / {relations.length} 关系
+          </div>
+        </div>
+        <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <RelationSummaryCard title="人物关系" value={relationGroups.actorActor.length} />
+          <RelationSummaryCard title="人物-地点" value={relationGroups.actorLocation.length} />
+          <RelationSummaryCard title="人物-事件" value={relationGroups.actorEvent.length} />
+          <RelationSummaryCard title="其他" value={relationGroups.other.length} />
+        </div>
+      </Card>
+
+      <RelationSection
+        title="人物与人物"
+        emptyText="暂无人物间关系"
+        relations={relationGroups.actorActor}
+        entityById={entityById}
+      />
+      <RelationSection
+        title="人物与地点"
+        emptyText="暂无人物地点关系"
+        relations={relationGroups.actorLocation}
+        entityById={entityById}
+      />
+      <RelationSection
+        title="人物与事件/任务"
+        emptyText="暂无人物事件关系"
+        relations={relationGroups.actorEvent}
+        entityById={entityById}
+      />
+      {relationGroups.other.length > 0 ? (
+        <RelationSection
+          title="其他关系"
+          emptyText="暂无其他关系"
+          relations={relationGroups.other}
+          entityById={entityById}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function RelationSummaryCard({ title, value }: { title: string; value: number }) {
+  return (
+    <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3">
+      <div className="text-[11px] text-[var(--text-faint)]">{title}</div>
+      <div className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">{value}</div>
+    </div>
+  );
+}
+
+function RelationSection({
+  title,
+  emptyText,
+  relations,
+  entityById,
+}: {
+  title: string;
+  emptyText: string;
+  relations: InteractiveRelation[];
+  entityById: Map<number, InteractiveEntitySummary>;
+}) {
+  return (
+    <Card>
+      <div className="flex items-center justify-between">
+        <CardLabel>{title}</CardLabel>
+        <span className="text-[11px] text-[var(--text-faint)]">{relations.length}</span>
+      </div>
+      <div className="mt-3 grid gap-3 xl:grid-cols-2">
+        {relations.length === 0 ? (
+          <EmptyState text={emptyText} />
+        ) : relations.map((relation) => {
+          const from = entityById.get(relation.fromEntityId);
+          const to = entityById.get(relation.toEntityId);
+          if (!from || !to) return null;
+          return <RelationEdgeCard key={relation.id} relation={relation} from={from} to={to} />;
+        })}
+      </div>
+    </Card>
+  );
+}
+
+function RelationEdgeCard({
+  relation,
+  from,
+  to,
+}: {
+  relation: InteractiveRelation;
+  from: InteractiveEntitySummary;
+  to: InteractiveEntitySummary;
+}) {
+  const isActive = relation.status === "ACTIVE";
+  return (
+    <div className={`rounded-2xl border bg-[var(--control-bg)] p-3 ${isActive ? "border-[var(--glass-border)]" : "border-dashed border-[var(--glass-border)] opacity-60"}`}>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+        <RelationEntityPill entity={from} />
+        <div className="flex flex-col items-center">
+          <span className="rounded-full border border-[var(--glass-border)] bg-[var(--card-bg)] px-2 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+            {formatRelationType(relation.relationType)}
+          </span>
+          <span className="mt-1 text-[10px] text-[var(--text-faint)]">{relation.status}</span>
+        </div>
+        <RelationEntityPill entity={to} />
+      </div>
+    </div>
+  );
+}
+
+function RelationEntityPill({ entity }: { entity: InteractiveEntitySummary }) {
+  const icon = ENTITY_ICON[entity.entityType] ?? "◌";
+  return (
+    <div className="min-w-0 rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-3 py-2">
+      <div className="flex items-center gap-2">
+        <span className="text-base">{icon}</span>
+        <span className="truncate text-sm font-semibold text-[var(--text-primary)]">{entity.name}</span>
+      </div>
+      <div className="mt-1 truncate text-[10px] text-[var(--text-faint)]">{entity.entityType} / {entity.status}</div>
+      {entity.summary ? (
+        <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-[var(--text-muted)]">{entity.summary}</div>
+      ) : null}
+    </div>
+  );
+}
+
+function formatRelationType(value: string) {
+  return value
+    .replace(/^ACTOR_/, "")
+    .replace(/_/g, " ")
+    .toLowerCase();
+}
+
 // ─── State Machine Panel ───
 
 function StateMachinePanel({
@@ -2113,7 +3122,7 @@ function StateMachinePanel({
           ) : !graph || graph.entities.length === 0 ? (
             <Card><EmptyState text="当前分支还没有交互实体。先推进剧情一轮。" /></Card>
           ) : (
-            <GraphVisualization graph={graph} />
+            <RelationGraphVisualization graph={graph} />
           )}
         </div>
       </div>

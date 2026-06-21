@@ -6,8 +6,9 @@ use serde_json::Value;
 use crate::{
     app_state::AppState,
     models::{
-        EntityTypeDefinition, PayloadSchema, RelationTypeDefinition, TransitionRules,
-        WorldStateSchemaDto, WorldStateSchemaInput,
+        ActionTemplate, ActionTemplateKind, EntityTypeDefinition, PayloadSchema, Precondition,
+        PreconditionType, RelationTypeDefinition, TransitionRules, WorldStateSchemaDto,
+        WorldStateSchemaInput,
     },
 };
 
@@ -179,6 +180,143 @@ pub fn default_relation_types() -> Vec<RelationTypeDefinition> {
     ]
 }
 
+/// 默认行动模板，保证世界草案没有 actionTemplates 时也具备最低可玩交互。
+pub fn default_transition_rules() -> TransitionRules {
+    TransitionRules {
+        action_templates: vec![
+            ActionTemplate {
+                id: "observe_current_scene".to_string(),
+                name: "观察当前地点".to_string(),
+                intent: "observe".to_string(),
+                kind: ActionTemplateKind::ActionSelf,
+                preconditions: vec![player_free_precondition()],
+                label_template: "观察当前地点".to_string(),
+                difficulty: "低".to_string(),
+                effects: Vec::new(),
+                is_dialogue_action: false,
+                target_entity_type: None,
+            },
+            ActionTemplate {
+                id: "free_dialogue".to_string(),
+                name: "自由输入".to_string(),
+                intent: "dialogue".to_string(),
+                kind: ActionTemplateKind::ActionSelf,
+                preconditions: vec![player_free_precondition()],
+                label_template: "自由行动".to_string(),
+                difficulty: "中".to_string(),
+                effects: Vec::new(),
+                is_dialogue_action: true,
+                target_entity_type: None,
+            },
+            ActionTemplate {
+                id: "talk_{targetKey}".to_string(),
+                name: "与人物交谈".to_string(),
+                intent: "talk".to_string(),
+                kind: ActionTemplateKind::Interact,
+                preconditions: vec![
+                    player_free_precondition(),
+                    Precondition {
+                        condition_type: PreconditionType::SameLocation,
+                        status: None,
+                        tag: None,
+                        resource: None,
+                        value: None,
+                        attribute: None,
+                        item_key: None,
+                        desc: Some("目标人物不在当前地点".to_string()),
+                    },
+                    Precondition {
+                        condition_type: PreconditionType::TargetVisible,
+                        status: None,
+                        tag: None,
+                        resource: None,
+                        value: None,
+                        attribute: None,
+                        item_key: None,
+                        desc: Some("目标人物当前不可见".to_string()),
+                    },
+                ],
+                label_template: "与{targetName}交谈".to_string(),
+                difficulty: "低".to_string(),
+                effects: Vec::new(),
+                is_dialogue_action: false,
+                target_entity_type: Some("ACTOR".to_string()),
+            },
+            ActionTemplate {
+                id: "inspect_{targetKey}".to_string(),
+                name: "调查事件".to_string(),
+                intent: "inspect_task".to_string(),
+                kind: ActionTemplateKind::Interact,
+                preconditions: vec![player_free_precondition()],
+                label_template: "调查{targetName}".to_string(),
+                difficulty: "中".to_string(),
+                effects: Vec::new(),
+                is_dialogue_action: false,
+                target_entity_type: Some("TASK".to_string()),
+            },
+            ActionTemplate {
+                id: "travel_{targetKey}".to_string(),
+                name: "前往地点".to_string(),
+                intent: "travel".to_string(),
+                kind: ActionTemplateKind::Location,
+                preconditions: vec![
+                    player_free_precondition(),
+                    Precondition {
+                        condition_type: PreconditionType::LocationReachable,
+                        status: None,
+                        tag: None,
+                        resource: None,
+                        value: None,
+                        attribute: None,
+                        item_key: None,
+                        desc: Some("目标地点当前不可达".to_string()),
+                    },
+                    Precondition {
+                        condition_type: PreconditionType::LocationStatusNot,
+                        status: Some("LOCKED".to_string()),
+                        tag: None,
+                        resource: None,
+                        value: None,
+                        attribute: None,
+                        item_key: None,
+                        desc: Some("目标地点被锁定".to_string()),
+                    },
+                ],
+                label_template: "前往{targetName}".to_string(),
+                difficulty: "低".to_string(),
+                effects: Vec::new(),
+                is_dialogue_action: false,
+                target_entity_type: Some("LOCATION".to_string()),
+            },
+            ActionTemplate {
+                id: "use_{itemKey}".to_string(),
+                name: "使用物品".to_string(),
+                intent: "use_item".to_string(),
+                kind: ActionTemplateKind::Item,
+                preconditions: vec![player_free_precondition()],
+                label_template: "使用{itemName}".to_string(),
+                difficulty: "中".to_string(),
+                effects: Vec::new(),
+                is_dialogue_action: false,
+                target_entity_type: Some("ITEM".to_string()),
+            },
+        ],
+    }
+}
+
+fn player_free_precondition() -> Precondition {
+    Precondition {
+        condition_type: PreconditionType::PlayerFree,
+        status: None,
+        tag: None,
+        resource: None,
+        value: None,
+        attribute: None,
+        item_key: None,
+        desc: Some("主控角色当前无法自由行动".to_string()),
+    }
+}
+
 /// 根据 LLM worldDraft 中的 payloadSchema 字段，为默认实体类型注入动态属性定义。
 /// payloadSchema 格式: { "ACTOR": { "attributes": [...] }, "ITEM": { "attributes": [...] } }
 pub fn default_entity_types_with_payload(raw_definition: &Value) -> Vec<EntityTypeDefinition> {
@@ -316,7 +454,7 @@ pub(crate) fn get_world_state_schema(
             worldbook_version_id,
             entity_types: default_entity_types(),
             relation_types: default_relation_types(),
-            transition_rules: TransitionRules::default(),
+            transition_rules: default_transition_rules(),
             created_at: None,
         }),
     }

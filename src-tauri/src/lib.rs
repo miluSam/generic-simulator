@@ -70,6 +70,7 @@ pub fn run() {
             commands::runtime::eval::list_eval_runs,
             commands::runtime::eval::run_worldbook_eval,
             commands::state_machine::graph::get_simulation_state_graph,
+            commands::state_machine::interaction::get_scene_interactions,
             commands::state_machine::branch::list_branches,
             commands::state_machine::branch::list_snapshots,
             commands::state_machine::branch::create_snapshot,

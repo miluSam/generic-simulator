@@ -28,6 +28,7 @@ import type {
   TokenUsageSummary,
   RunWorldbookEvalInput,
   SaveModelInput,
+  SceneInteractionModel,
   SkillSummary,
   SkillTemplateDetail,
   SimulationStateGraph,
@@ -113,6 +114,8 @@ export const desktopApi = {
     desktopInvoke<BranchSummary>("switch_active_branch", { worldbookId, branchId }),
   getSimulationStateGraph: (worldbookId: number, branchId?: number | null) =>
     desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { worldbookId, branchId }),
+  getSceneInteractions: (worldbookId: number, branchId?: number | null) =>
+    desktopInvoke<SceneInteractionModel>("get_scene_interactions", { input: { worldbookId, branchId } }),
   // 永久记忆
   createPermanentMemory: (input: CreatePermanentMemoryInput) =>
     desktopInvoke<MemoryEntrySummary>("create_permanent_memory", { input }),

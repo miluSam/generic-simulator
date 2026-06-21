@@ -83,6 +83,16 @@ select {
   color: var(--text-primary);
 }
 
+.world-tree-map {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  user-select: none;
+}
+
+.world-tree-map::-webkit-scrollbar {
+  display: none;
+}
+
 /* 暗色模式兜底：旧页面里残留的 Tailwind 浅色工具类统一映射到主题变量。 */
 :root[data-theme="dark"] .bg-white,
 :root[data-theme="dark"] .bg-white\/95,
