@@ -554,3 +554,25 @@ pub(crate) fn validate_entity_status(
         None => true,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_transition_rules_cover_minimum_galgame_actions() {
+        let rules = default_transition_rules();
+        let ids = rules
+            .action_templates
+            .iter()
+            .map(|template| template.id.as_str())
+            .collect::<Vec<_>>();
+
+        assert!(ids.contains(&"observe_current_scene"));
+        assert!(ids.contains(&"free_dialogue"));
+        assert!(ids.contains(&"talk_{targetKey}"));
+        assert!(ids.contains(&"inspect_{targetKey}"));
+        assert!(ids.contains(&"travel_{targetKey}"));
+        assert!(ids.contains(&"use_{itemKey}"));
+    }
+}

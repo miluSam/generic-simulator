@@ -13,7 +13,7 @@ use crate::{
     models::{
         InteractionActionDto, InteractionActionGroupDto, InteractionEntityDto,
         InteractiveEntitySummaryDto, InteractiveRelationDto, SceneInteractionModelDto,
-        SceneInteractionsInput, TransitionRules,
+        SceneInteractionsInput,
     },
     services::state_machine::{
         derive_event_lifecycle, resolve_dynamic_actions, RuntimeActionResolverContext,
