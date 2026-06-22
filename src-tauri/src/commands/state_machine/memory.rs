@@ -415,7 +415,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     let key_facts = normalized.iter().take(4).cloned().collect::<Vec<_>>();
 
     let worldbook_name = load_worldbook_name(&connection, worldbook_id)?
-        .unwrap_or_else(|| "通用模拟器世界".to_string());
+        .unwrap_or_else(|| "伊甸世界".to_string());
     let actor_name = actor_id
         .and_then(|id| load_actor_name(&connection, id).ok().flatten())
         .unwrap_or_else(|| "主控角色".to_string());

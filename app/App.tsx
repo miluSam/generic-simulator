@@ -463,7 +463,7 @@ export function App() {
             {" >_".trim()}
           </div>
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-[var(--text-primary)]">通用模拟器</div>
+            <div className="truncate text-sm font-semibold text-[var(--text-primary)]">伊甸</div>
             <div className="text-[11px] text-[var(--text-muted)]">Local narrative agent</div>
           </div>
         </div>
@@ -722,7 +722,7 @@ function DesktopTitleBar({
         className="flex h-full flex-1 cursor-default select-none items-center px-4 text-xs font-medium text-[var(--text-muted)]"
         onPointerDown={handleStartDragging}
       >
-        <span>通用模拟器</span>
+        <span>伊甸</span>
       </div>
       <div className="relative z-10 flex h-full items-center gap-2 px-3">
         <ThemeCoin themeMode={themeMode} resolvedTheme={resolvedTheme} onThemeModeChange={onThemeModeChange} />
@@ -1167,6 +1167,7 @@ function ChatPanel({
   });
   const [narrativeResult, setNarrativeResult] = useState<NarrativeTurnResult | null>(null);
   const [narrativeNodes, setNarrativeNodes] = useState<NarrativeNodeSummary[]>([]);
+  const [worldTreeNodes, setWorldTreeNodes] = useState<NarrativeNodeSummary[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
@@ -1200,6 +1201,7 @@ function ChatPanel({
       setNarrativeDraft((current) => ({ ...current, worldbookId: activeWorldbookId, branchId: null, selectedChoice: null, customInput: null }));
       setNarrativeResult(null);
       setNarrativeNodes([]);
+      setWorldTreeNodes([]);
     }
   }, [activeWorldbookId, narrativeDraft.worldbookId]);
 
@@ -1275,6 +1277,7 @@ function ChatPanel({
     async function loadNodes() {
       if (!narrativeDraft.worldbookId) {
         setNarrativeNodes([]);
+        setWorldTreeNodes([]);
         setNodesLoaded(true);
         return;
       }
@@ -1294,6 +1297,42 @@ function ChatPanel({
 
     void loadNodes();
   }, [narrativeDraft.branchId, narrativeDraft.worldbookId]);
+
+  useEffect(() => {
+    async function loadWorldTreeNodes() {
+      if (!narrativeDraft.worldbookId) {
+        setWorldTreeNodes([]);
+        return;
+      }
+
+      const worldBranches = branches.filter((branch) => branch.worldbookId === narrativeDraft.worldbookId);
+      if (worldBranches.length === 0) {
+        setWorldTreeNodes([...narrativeNodes].reverse());
+        return;
+      }
+
+      try {
+        const branchNodeGroups = await Promise.all(
+          worldBranches.map((branch) => desktopApi.listNarrativeNodes(narrativeDraft.worldbookId, branch.id, 120)),
+        );
+        const nodesById = new Map<number, NarrativeNodeSummary>();
+        for (const node of branchNodeGroups.flat()) {
+          nodesById.set(node.id, node);
+        }
+        setWorldTreeNodes(
+          [...nodesById.values()].sort((a, b) => {
+            const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+            const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+            return aTime - bTime || a.id - b.id;
+          }),
+        );
+      } catch {
+        setWorldTreeNodes([...narrativeNodes].reverse());
+      }
+    }
+
+    void loadWorldTreeNodes();
+  }, [branches, narrativeDraft.worldbookId, narrativeNodes]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -1527,7 +1566,7 @@ function ChatPanel({
           mode={savePanelMode}
           snapshots={worldSnapshots}
           branches={branches.filter((branch) => branch.worldbookId === narrativeDraft.worldbookId)}
-          timelineNodes={timelineNodes}
+          timelineNodes={worldTreeNodes.length > 0 ? worldTreeNodes : timelineNodes}
           saveTitle={saveTitle}
           saveDescription={saveDescription}
           actorStatus={actorStatus}
@@ -2041,6 +2080,9 @@ function PlayArchivePanel({
   onCreateSnapshot: () => void;
   onLoadSnapshot: (snapshot: SnapshotSummary) => void;
 }) {
+  void onTitleChange;
+  void onDescriptionChange;
+
   const title = mode === "save"
     ? "保存当前世界线"
     : mode === "load"
@@ -2055,7 +2097,11 @@ function PlayArchivePanel({
       : mode === "tree"
         ? "查看这条时间线上曾经做出的选择和剧情节点。"
         : "查看当前角色、地点、任务和关系图谱。状态会跟随当前世界线自动更新。";
-  const panelWidth = mode === "tree" ? "max-w-[1120px]" : mode === "status" ? "max-w-[860px]" : "max-w-[460px]";
+  const panelWidth = mode === "tree"
+    ? "max-w-[1120px]"
+    : mode === "status"
+      ? "max-w-[860px]"
+      : "max-w-[980px]";
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/20 backdrop-blur-sm">
@@ -2077,19 +2123,20 @@ function PlayArchivePanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {mode === "save" ? (
-            <div className="space-y-4">
-              <FormInput label="存档标题" value={saveTitle} onChange={onTitleChange} />
-              <FormTextArea label="备注" rows={4} value={saveDescription} onChange={onDescriptionChange} />
-              <PrimaryButton disabled={isSubmitting || !saveTitle.trim()} onClick={onCreateSnapshot}>
-                {isSubmitting ? "保存中..." : "保存当前进度"}
-              </PrimaryButton>
-              <Notice text="这会冻结当前叙事节点、状态、图谱和记忆。后续从这里派生的新时间线不会被当前线之后的推进污染。" />
-            </div>
+            <ArchiveSaveGrid
+              snapshots={snapshots}
+              timelineNodes={timelineNodes}
+              saveTitle={saveTitle}
+              saveDescription={saveDescription}
+              isSubmitting={isSubmitting}
+              onCreateSnapshot={onCreateSnapshot}
+            />
           ) : null}
 
           {mode === "load" ? (
             <ArchiveSnapshotList
               snapshots={snapshots}
+              timelineNodes={timelineNodes}
               isSubmitting={isSubmitting}
               actionLabel="开启新时间线"
               emptyText="暂无存档。先在剧情页点击「存档」保存当前进度。"
@@ -2121,42 +2168,206 @@ function PlayArchivePanel({
   );
 }
 
+function ArchiveSaveGrid({
+  snapshots,
+  timelineNodes,
+  saveTitle,
+  saveDescription,
+  isSubmitting,
+  onCreateSnapshot,
+}: {
+  snapshots: SnapshotSummary[];
+  timelineNodes: NarrativeNodeSummary[];
+  saveTitle: string;
+  saveDescription: string;
+  isSubmitting: boolean;
+  onCreateSnapshot: () => void;
+}) {
+  const latestNode = timelineNodes[0] ?? null;
+  const scene = latestNode?.currentScene ?? saveTitle.split("/")[0]?.trim() ?? "当前场景";
+  const excerpt = saveDescription || latestNode?.prosePreview || "将当前剧情、状态图谱、记忆和世界线冻结到一个新槽位。";
+
+  return (
+    <div className="space-y-5">
+      <button
+        type="button"
+        disabled={isSubmitting || !saveTitle.trim()}
+        onClick={onCreateSnapshot}
+        className="group grid w-full grid-cols-[180px_1fr_auto] gap-4 rounded-[28px] border border-[var(--glass-border)] bg-[var(--card-bg)] p-4 text-left shadow-[0_22px_60px_rgba(0,0,0,0.12)] transition hover:-translate-y-0.5 hover:border-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <ArchiveSlotThumbnail label="NOW" scene={scene} active />
+        <div className="min-w-0 py-1">
+          <div className="flex items-center gap-2 text-xs uppercase tracking-[0.24em] text-[var(--text-faint)]">
+            <span>New Save</span>
+            <span className="h-px flex-1 bg-[var(--glass-border)]" />
+          </div>
+          <div className="mt-3 truncate text-xl font-semibold text-[var(--text-primary)]">{saveTitle || "当前进度"}</div>
+          <p className="mt-3 line-clamp-3 text-sm leading-6 text-[var(--text-secondary)]">{excerpt}</p>
+          <div className="mt-4 text-xs text-[var(--text-muted)]">
+            保存会冻结当前节点、状态图谱、记忆和分支上下文。
+          </div>
+        </div>
+        <div className="flex h-full items-center">
+          <span className="rounded-full bg-[var(--control-active-bg)] px-4 py-2 text-xs font-semibold text-[var(--control-active-text)] shadow-sm">
+            {isSubmitting ? "保存中" : "写入新槽"}
+          </span>
+        </div>
+      </button>
+
+      <div>
+        <div className="mb-3 flex items-end justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">已有存档</div>
+            <div className="mt-1 text-xs text-[var(--text-muted)]">像 Galgame 一样从槽位辨认进度，不再填写表单。</div>
+          </div>
+          <div className="text-xs text-[var(--text-faint)]">{snapshots.length} slots</div>
+        </div>
+        <ArchiveSnapshotList
+          snapshots={snapshots}
+          timelineNodes={timelineNodes}
+          isSubmitting={isSubmitting}
+          actionLabel="从此读档"
+          emptyText="还没有存档。点击上方「写入新槽」保存当前进度。"
+          onAction={() => undefined}
+          readOnly
+        />
+      </div>
+    </div>
+  );
+}
+
 function ArchiveSnapshotList({
   snapshots,
+  timelineNodes,
   isSubmitting,
   actionLabel,
   emptyText,
   onAction,
+  readOnly = false,
 }: {
   snapshots: SnapshotSummary[];
+  timelineNodes: NarrativeNodeSummary[];
   isSubmitting: boolean;
   actionLabel: string;
   emptyText: string;
   onAction: (snapshot: SnapshotSummary) => void;
+  readOnly?: boolean;
 }) {
-  if (snapshots.length === 0) {
-    return <EmptyState text={emptyText} />;
-  }
+  const nodesById = useMemo(() => {
+    const map = new Map<number, NarrativeNodeSummary>();
+    for (const node of timelineNodes) map.set(node.id, node);
+    return map;
+  }, [timelineNodes]);
+  const slotCount = Math.max(8, snapshots.length + (snapshots.length % 2 === 0 ? 0 : 1));
+  const slots = Array.from({ length: slotCount }, (_, index) => snapshots[index] ?? null);
+
   return (
-    <div className="space-y-3">
-      {snapshots.map((snapshot) => (
-        <div key={snapshot.id} className="rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-4 shadow-sm">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{snapshot.title}</div>
-              <div className="mt-1 text-xs text-[var(--text-faint)]">
-                分支 {snapshot.branchId} / 节点 {snapshot.sourceNodeId ?? "—"} / {toLocalTime(snapshot.createdAt) || "—"}
-              </div>
-            </div>
+    <div className="grid gap-3 md:grid-cols-2">
+      {slots.map((snapshot, index) => (
+        snapshot ? (
+          <ArchiveSlotCard
+            key={snapshot.id}
+            slotNumber={index + 1}
+            snapshot={snapshot}
+            sourceNode={snapshot.sourceNodeId ? nodesById.get(snapshot.sourceNodeId) ?? null : null}
+            isSubmitting={isSubmitting}
+            actionLabel={actionLabel}
+            onAction={onAction}
+            readOnly={readOnly}
+          />
+        ) : (
+          <ArchiveEmptySlot key={`empty-${index}`} slotNumber={index + 1} emptyText={emptyText} />
+        )
+      ))}
+    </div>
+  );
+}
+
+function ArchiveSlotCard({
+  slotNumber,
+  snapshot,
+  sourceNode,
+  isSubmitting,
+  actionLabel,
+  onAction,
+  readOnly,
+}: {
+  slotNumber: number;
+  snapshot: SnapshotSummary;
+  sourceNode: NarrativeNodeSummary | null;
+  isSubmitting: boolean;
+  actionLabel: string;
+  onAction: (snapshot: SnapshotSummary) => void;
+  readOnly: boolean;
+}) {
+  const scene = sourceNode?.currentScene ?? snapshot.title;
+  const excerpt = snapshot.description || sourceNode?.prosePreview || sourceNode?.selectedChoice || sourceNode?.inputText || "这个槽位保存了当时的世界状态。";
+  const action = sourceNode?.selectedChoice ?? sourceNode?.inputText ?? null;
+
+  return (
+    <article className="group grid min-h-[154px] grid-cols-[132px_1fr] gap-3 rounded-[24px] border border-[var(--glass-border)] bg-[var(--card-bg)] p-3 shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--text-primary)] hover:shadow-[0_18px_50px_rgba(0,0,0,0.12)]">
+      <ArchiveSlotThumbnail label={slotNumber.toString().padStart(2, "0")} scene={scene} />
+      <div className="flex min-w-0 flex-col">
+        <div className="flex items-center justify-between gap-3">
+          <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{scene}</div>
+          <div className="shrink-0 text-[10px] uppercase tracking-[0.18em] text-[var(--text-faint)]">Slot {slotNumber}</div>
+        </div>
+        <div className="mt-1 text-xs text-[var(--text-faint)]">
+          {toLocalTime(snapshot.createdAt) || "未知时间"} / 节点 {snapshot.sourceNodeId ?? "—"}
+        </div>
+        {action ? (
+          <div className="mt-2 truncate rounded-full border border-[var(--glass-border)] px-2 py-1 text-[11px] text-[var(--text-muted)]">
+            {action}
+          </div>
+        ) : null}
+        <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">{excerpt}</p>
+        <div className="mt-auto flex items-center justify-between gap-3 pt-3">
+          <div className="text-[11px] text-[var(--text-faint)]">分支 {snapshot.branchId}</div>
+          {readOnly ? (
+            <span className="rounded-full border border-[var(--glass-border)] px-3 py-1 text-xs text-[var(--text-muted)]">已保存</span>
+          ) : (
             <SecondaryButton disabled={isSubmitting} onClick={() => onAction(snapshot)}>
               {actionLabel}
             </SecondaryButton>
-          </div>
-          {snapshot.description ? (
-            <p className="mt-3 whitespace-pre-wrap text-xs leading-5 text-[var(--text-muted)]">{snapshot.description}</p>
-          ) : null}
+          )}
         </div>
-      ))}
+      </div>
+    </article>
+  );
+}
+
+function ArchiveEmptySlot({ slotNumber, emptyText }: { slotNumber: number; emptyText: string }) {
+  return (
+    <div className="grid min-h-[154px] grid-cols-[132px_1fr] gap-3 rounded-[24px] border border-dashed border-[var(--glass-border)] bg-[var(--control-bg)]/60 p-3 opacity-80">
+      <ArchiveSlotThumbnail label={slotNumber.toString().padStart(2, "0")} scene="NO DATA" empty />
+      <div className="flex min-w-0 flex-col justify-center">
+        <div className="text-sm font-semibold text-[var(--text-muted)]">空槽位</div>
+        <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--text-faint)]">{emptyText}</p>
+      </div>
+    </div>
+  );
+}
+
+function ArchiveSlotThumbnail({ label, scene, active = false, empty = false }: { label: string; scene: string; active?: boolean; empty?: boolean }) {
+  return (
+    <div className={`relative flex h-full min-h-[126px] overflow-hidden rounded-[18px] border border-[var(--glass-border)] ${empty ? "bg-[var(--app-bg)]" : "bg-[var(--control-bg)]"}`}>
+      <div className="absolute inset-0 opacity-70" style={{
+        background: empty
+          ? "repeating-linear-gradient(135deg, transparent 0 10px, rgba(128,128,128,0.08) 10px 20px)"
+          : "linear-gradient(135deg, rgba(255,255,255,0.22), transparent 45%), radial-gradient(circle at 20% 15%, rgba(255,255,255,0.28), transparent 34%)",
+      }} />
+      <div className="relative flex w-full flex-col justify-between p-3">
+        <div className="flex items-center justify-between">
+          <span className={`rounded-full px-2 py-1 text-[10px] font-semibold tracking-[0.18em] ${active ? "bg-[var(--control-active-bg)] text-[var(--control-active-text)]" : "bg-[var(--card-bg)] text-[var(--text-muted)]"}`}>
+            {label}
+          </span>
+          {empty ? <span className="text-[10px] text-[var(--text-faint)]">empty</span> : null}
+        </div>
+        <div>
+          <div className="line-clamp-2 text-xs font-semibold text-[var(--text-primary)]">{scene}</div>
+          <div className="mt-2 h-1 w-12 rounded-full bg-[var(--glass-border)]" />
+        </div>
+      </div>
     </div>
   );
 }
@@ -2220,17 +2431,49 @@ function WorldTreeView({
     dragRef.current.isDragging = false;
   }
 
-  const currentBranch = branches.find((branch) => branch.headNodeId === timelineNodes.at(-1)?.id) ?? branches[0] ?? null;
+  const branchRows = useMemo(() => {
+    const nodesByBranch = new Map<number, NarrativeNodeSummary[]>();
+    for (const node of timelineNodes) {
+      if (!node.branchId) continue;
+      nodesByBranch.set(node.branchId, [...(nodesByBranch.get(node.branchId) ?? []), node]);
+    }
+
+    const rows = branches
+      .map((branch) => ({
+        branch,
+        nodes: nodesByBranch.get(branch.id) ?? [],
+      }))
+      .filter((row) => row.nodes.length > 0);
+
+    const knownBranchIds = new Set(branches.map((branch) => branch.id));
+    for (const [branchId, nodes] of nodesByBranch) {
+      if (knownBranchIds.has(branchId)) continue;
+      rows.push({
+        branch: {
+          id: branchId,
+          worldbookId: nodes[0]?.worldbookId ?? 0,
+          key: `branch-${branchId}`,
+          name: `时间线 ${branchId}`,
+          sourceSnapshotId: null,
+          headNodeId: nodes.at(-1)?.id ?? null,
+          createdAt: null,
+        },
+        nodes,
+      });
+    }
+
+    return rows;
+  }, [branches, timelineNodes]);
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="truncate text-sm font-semibold text-[var(--text-primary)]">
-            {currentBranch?.name ?? "当前世界线"}
+            世界树
           </div>
           <div className="mt-0.5 text-[11px] text-[var(--text-faint)]">
-            {timelineNodes.length} 节点 / {snapshots.length} 存档 / 拖动地图移动
+            {branchRows.length} 分支 / {timelineNodes.length} 节点 / {snapshots.length} 存档 / 拖动地图移动
           </div>
         </div>
         <div className="rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-1 text-[11px] text-[var(--text-muted)]">
@@ -2238,7 +2481,7 @@ function WorldTreeView({
         </div>
       </div>
 
-      {timelineNodes.length === 0 ? (
+      {branchRows.length === 0 ? (
         <EmptyState text="暂无剧情节点" />
       ) : (
         <div
@@ -2250,59 +2493,72 @@ function WorldTreeView({
           onPointerCancel={handleMapPointerEnd}
           onPointerLeave={handleMapPointerEnd}
         >
-          <div className="relative flex min-w-max items-center gap-16 px-8 py-44">
-            <div className="absolute left-8 right-8 top-1/2 h-px -translate-y-1/2 bg-[var(--glass-border)]" />
-            {timelineNodes.map((node, index) => {
-              const nodeSnapshots = snapshotsByNode.get(node.id) ?? [];
-              const action = node.selectedChoice ?? node.inputText ?? "开场";
-              const isLatest = index === timelineNodes.length - 1;
-              return (
-                <div key={node.id} className="relative z-10 flex w-52 shrink-0 flex-col items-center">
-                  <div className={`h-4 w-4 rounded-full border shadow-sm ${
-                    isLatest
-                      ? "border-emerald-300 bg-emerald-400 ring-4 ring-emerald-200/60"
-                      : nodeSnapshots.length > 0
-                        ? "border-indigo-300 bg-indigo-400"
-                        : "border-[var(--glass-border)] bg-[var(--card-bg)]"
-                  }`} />
-                  <div className={`mt-4 w-full rounded-2xl border p-3 shadow-sm backdrop-blur-xl ${
-                    isLatest
-                      ? "border-emerald-200 bg-emerald-50"
-                      : "border-[var(--glass-border)] bg-[var(--card-bg)]"
-                  }`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-[var(--text-faint)]">#{index + 1}</span>
-                      <span className="truncate text-[11px] text-[var(--text-faint)]">{toLocalTime(node.createdAt).slice(5, 16) || "—"}</span>
-                    </div>
-                    <div className="mt-2 truncate text-sm font-semibold text-[var(--text-primary)]">
-                      {node.currentScene ?? "未知场景"}
-                    </div>
-                    <div className="mt-2 line-clamp-2 min-h-10 text-xs leading-5 text-[var(--text-muted)]">
-                      {action}
-                    </div>
-                    {nodeSnapshots.length > 0 ? (
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {nodeSnapshots.map((snapshot) => (
-                          <button
-                            key={snapshot.id}
-                            type="button"
-                            disabled={isSubmitting}
-                            onClick={() => onLoadSnapshot(snapshot)}
-                            title={snapshot.title}
-                            className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
-                          >
-                            存档
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
+          <div className="min-w-max space-y-12 px-8 py-8">
+            {branchRows.map((row) => (
+              <div key={row.branch.id} className="grid grid-cols-[160px_minmax(0,1fr)] gap-8">
+                <div className="sticky left-6 z-20 h-fit rounded-2xl border border-[var(--glass-border)] bg-[var(--sidebar-bg)] p-3 shadow-sm backdrop-blur-xl">
+                  <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{row.branch.name}</div>
+                  <div className="mt-1 text-[11px] text-[var(--text-faint)]">
+                    {row.nodes.length} 节点{row.branch.sourceSnapshotId ? ` / 源存档 ${row.branch.sourceSnapshotId}` : ""}
                   </div>
-                  {nodeSnapshots.length > 0 ? (
-                    <div className="absolute top-[calc(50%+118px)] h-10 w-px bg-emerald-200" />
-                  ) : null}
                 </div>
-              );
-            })}
+
+                <div className="relative flex items-start gap-14 pb-6 pt-2">
+                  <div className="absolute left-0 right-0 top-[17px] h-px bg-[var(--glass-border)]" />
+                  {row.nodes.map((node, index) => {
+                    const nodeSnapshots = snapshotsByNode.get(node.id) ?? [];
+                    const action = node.selectedChoice ?? node.inputText ?? "开场";
+                    const isHead = row.branch.headNodeId === node.id || index === row.nodes.length - 1;
+                    return (
+                      <div key={node.id} className="relative z-10 flex w-52 shrink-0 flex-col items-center">
+                        <div className={`h-4 w-4 rounded-full border shadow-sm ${
+                          isHead
+                            ? "border-[var(--text-primary)] bg-[var(--text-primary)] ring-4 ring-[var(--glass-border)]"
+                            : nodeSnapshots.length > 0
+                              ? "border-[var(--text-primary)] bg-[var(--card-bg)]"
+                              : "border-[var(--glass-border)] bg-[var(--card-bg)]"
+                        }`} />
+                        <div className={`mt-4 w-full rounded-2xl border p-3 shadow-sm backdrop-blur-xl ${
+                          isHead
+                            ? "border-[var(--text-primary)] bg-[var(--card-bg)]"
+                            : "border-[var(--glass-border)] bg-[var(--card-bg)]"
+                        }`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-[var(--text-faint)]">#{index + 1}</span>
+                            <span className="truncate text-[11px] text-[var(--text-faint)]">{toLocalTime(node.createdAt).slice(5, 16) || "—"}</span>
+                          </div>
+                          <div className="mt-2 truncate text-sm font-semibold text-[var(--text-primary)]">
+                            {node.currentScene ?? "未知场景"}
+                          </div>
+                          <div className="mt-2 line-clamp-2 min-h-10 text-xs leading-5 text-[var(--text-muted)]">
+                            {action}
+                          </div>
+                          {nodeSnapshots.length > 0 ? (
+                            <div className="mt-3 flex flex-wrap gap-1.5">
+                              {nodeSnapshots.map((snapshot) => (
+                                <button
+                                  key={snapshot.id}
+                                  type="button"
+                                  disabled={isSubmitting}
+                                  onClick={() => onLoadSnapshot(snapshot)}
+                                  title={snapshot.title}
+                                  className="rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] disabled:opacity-50"
+                                >
+                                  存档
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                        {nodeSnapshots.length > 0 ? (
+                          <div className="absolute top-[132px] h-10 w-px bg-[var(--glass-border)]" />
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

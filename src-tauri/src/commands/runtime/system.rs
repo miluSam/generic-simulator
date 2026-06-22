@@ -12,7 +12,7 @@ pub fn get_system_state(state: State<'_, AppState>) -> Result<SystemStateDto, St
     let settings = state.get_settings()?;
 
     Ok(SystemStateDto {
-        product_name: "通用模拟器".to_string(),
+        product_name: "伊甸".to_string(),
         app_data_dir: paths.app_data_dir.display().to_string(),
         database_path: paths.database_path.display().to_string(),
         vector_dir: paths.vector_dir.display().to_string(),
