@@ -457,14 +457,14 @@ export function App() {
   return (
     <div className={`theme-${resolvedTheme} flex h-screen overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)] transition-colors duration-300`}>
       {/* ─── Sidebar ─── */}
-      <aside className="flex h-full w-[258px] shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[0_24px_80px_rgba(15,23,42,0.10)] backdrop-blur-2xl transition-all duration-300 ease-out">
+      <aside className="flex h-full w-[258px] shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[12px_0_40px_rgba(0,0,0,0.04)] backdrop-blur-xl transition-all duration-300 ease-out">
         <div className="flex h-14 items-center gap-3 border-b border-[var(--glass-border)] px-5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--brand)] text-xs font-bold text-white shadow-sm">
-            GS
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--glass-border)] bg-[var(--control-active-bg)] text-xs font-semibold text-[var(--control-active-text)] shadow-sm">
+            {" >_".trim()}
           </div>
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold text-[var(--text-primary)]">通用模拟器</div>
-            <div className="text-[11px] text-[var(--text-muted)]">Narrative Desktop</div>
+            <div className="text-[11px] text-[var(--text-muted)]">Local narrative agent</div>
           </div>
         </div>
 
@@ -1344,8 +1344,12 @@ function ChatPanel({
     group: InteractionActionGroup;
     action: InteractionAction;
   }) {
+    const inferredInteraction = !choice && !interaction
+      ? inferSceneInteraction(chatInput.trim(), sceneInteractions)
+      : null;
+    const resolvedInteraction = interaction ?? inferredInteraction ?? undefined;
     const choiceValue = choice?.id || choice?.label;
-    const inputText = interaction?.action.label ?? choice?.label ?? chatInput.trim();
+    const inputText = resolvedInteraction?.action.label ?? choice?.label ?? chatInput.trim();
     const isFirstTurn = timelineNodes.length === 0;
 
     if (!isFirstTurn && !inputText) {
@@ -1418,12 +1422,12 @@ function ChatPanel({
       await desktopApi.streamNarrativeTurn({
         worldbookId: narrativeDraft.worldbookId,
         branchId: narrativeDraft.branchId,
-        mode: choice || interaction ? "CHOICE" : "DIALOGUE",
-        selectedChoice: interaction?.action.label ?? choiceValue ?? null,
-        customInput: choice || interaction ? null : (inputText || null),
-        targetEntityType: interaction?.group.targetType ?? null,
-        targetEntityKey: interaction?.group.targetKey ?? null,
-        actionId: interaction?.action.id ?? null,
+        mode: choice || resolvedInteraction ? "CHOICE" : "DIALOGUE",
+        selectedChoice: resolvedInteraction?.action.label ?? choiceValue ?? null,
+        customInput: choice || resolvedInteraction ? null : (inputText || null),
+        targetEntityType: resolvedInteraction?.group.targetType ?? null,
+        targetEntityKey: resolvedInteraction?.group.targetKey ?? null,
+        actionId: resolvedInteraction?.action.id ?? null,
         interactionMode: sceneInteractions?.mode ?? null,
         requestId,
         progressEventName: eventName,
@@ -1702,19 +1706,26 @@ function SceneInteractionPanel({
   }
 
   return (
-    <aside className="hidden h-full w-[320px] shrink-0 flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] backdrop-blur-2xl xl:flex">
+    <aside className="hidden h-full w-[340px] shrink-0 flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[-12px_0_40px_rgba(0,0,0,0.035)] backdrop-blur-xl xl:flex">
       <div className="shrink-0 border-b border-[var(--glass-border)] px-4 py-3">
-        <div className="text-sm font-semibold text-[var(--text-primary)]">当前地点</div>
-        <div className="mt-1 truncate text-xs text-[var(--text-muted)]">
-          {model?.location?.name ?? "地点未同步"}
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--text-faint)]">Scene</div>
+            <div className="mt-1 truncate text-sm font-semibold text-[var(--text-primary)]">
+              {model?.location?.name ?? "地点未同步"}
+            </div>
+          </div>
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] text-[11px] text-[var(--text-muted)]">
+            {model ? model.actionGroups.length : "?"}
+          </span>
         </div>
         {model ? (
           <div className="mt-2 flex items-center gap-2">
-            <span className="rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+            <span className="rounded-md border border-[var(--glass-border)] bg-[var(--control-bg)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
               {interactionModeLabel(model.mode)}
             </span>
-            <span className={`rounded-full px-2 py-0.5 text-[10px] ${
-              model.freeInputAllowed ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"
+            <span className={`rounded-md px-2 py-0.5 text-[10px] ${
+              model.freeInputAllowed ? "border border-[var(--glass-border)] bg-[var(--control-bg)] text-[var(--text-muted)]" : "bg-amber-50 text-amber-800"
             }`}>
               {model.freeInputAllowed ? "可自由行动" : "行动锁定"}
             </span>
@@ -1726,7 +1737,7 @@ function SceneInteractionPanel({
         {!model ? (
           <EmptyState text={message || "地点交互加载中..."} />
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3">
             {model.lockedReason ? <Notice text={model.lockedReason} /> : null}
             <InteractionEntitySection
               title="人物"
@@ -1798,10 +1809,13 @@ function InteractionEntitySection({
 }) {
   return (
     <section>
-      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">{title}</div>
+      <div className="mb-2 flex items-center justify-between">
+        <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-faint)]">{title}</div>
+        <div className="text-[10px] text-[var(--text-faint)]">{entities.length}</div>
+      </div>
       <div className="space-y-2">
         {entities.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--glass-border)] px-3 py-4 text-center text-[11px] text-[var(--text-faint)]">
+          <div className="rounded-lg border border-dashed border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-4 text-center text-[11px] text-[var(--text-faint)]">
             {emptyText}
           </div>
         ) : entities.map((entity) => (
@@ -1832,7 +1846,7 @@ function InteractionSelfSection({
   if (!group || group.actions.length === 0) return null;
   return (
     <section>
-      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">当前地点行动</div>
+      <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-faint)]">当前地点行动</div>
       <InteractionTargetCard entity={location} group={group} disabled={disabled} onAction={onAction} />
     </section>
   );
@@ -1850,18 +1864,23 @@ function InteractionTargetCard({
   onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
 }) {
   return (
-    <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-3 shadow-sm">
+    <div className="group rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-3 shadow-sm transition duration-150 hover:border-[var(--brand-soft)] hover:bg-[var(--control-bg)]">
       <div className="flex items-start gap-2">
-        <span className="mt-0.5 text-base">{interactionEntityIcon(entity.entityType)}</span>
+        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--glass-border)] bg-[var(--control-bg)] text-[10px] font-semibold text-[var(--text-muted)]">
+          {interactionEntityIcon(entity.entityType)}
+        </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{entity.name}</div>
-          <div className="mt-0.5 text-[10px] text-[var(--text-faint)]">{entity.status}</div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--text-faint)]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-faint)]" />
+            <span>{entity.status}</span>
+          </div>
           {entity.summary ? (
             <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-[var(--text-muted)]">{entity.summary}</div>
           ) : null}
         </div>
       </div>
-      <div className="mt-3 flex flex-wrap gap-1.5">
+      <div className="mt-3 grid gap-1.5">
         {!group || group.actions.length === 0 ? (
           <span className="text-[11px] text-[var(--text-faint)]">暂无行动</span>
         ) : group.actions.map((action) => (
@@ -1873,11 +1892,12 @@ function InteractionTargetCard({
             onClick={() => onAction(group, action)}
             className={
               action.available
-                ? "rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                : "cursor-not-allowed rounded-full border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1 text-[11px] text-[var(--text-faint)] opacity-60"
+                ? "flex items-center justify-between rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1.5 text-left text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--brand-soft)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                : "flex cursor-not-allowed items-center justify-between rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1.5 text-left text-[11px] text-[var(--text-faint)] opacity-60"
             }
           >
-            {action.label}
+            <span className="truncate">{action.label}</span>
+            <span className="ml-2 text-[10px] text-[var(--text-faint)]">{action.difficulty}</span>
           </button>
         ))}
       </div>
@@ -1888,13 +1908,13 @@ function InteractionTargetCard({
 function interactionEntityIcon(entityType: string) {
   switch (entityType) {
     case "ACTOR":
-      return "🧑";
+      return "A";
     case "LOCATION":
-      return "📍";
+      return "L";
     case "TASK":
-      return "⚡";
+      return "E";
     case "ITEM":
-      return "🎒";
+      return "I";
     default:
       return "◌";
   }
@@ -1912,6 +1932,66 @@ function interactionModeLabel(mode: string) {
     default:
       return "自由活动";
   }
+}
+
+function inferSceneInteraction(input: string, model: SceneInteractionModel | null): {
+  group: InteractionActionGroup;
+  action: InteractionAction;
+} | null {
+  const text = input.trim();
+  if (!text || !model) return null;
+
+  const candidates = [
+    ...model.visibleActors.map((entity) => ({ entity, targetType: "ACTOR" as const })),
+    ...model.activeEvents.map((entity) => ({ entity, targetType: "TASK" as const })),
+    ...model.exits.map((entity) => ({ entity, targetType: "LOCATION" as const })),
+    ...model.usableItems.map((entity) => ({ entity, targetType: "ITEM" as const })),
+  ];
+
+  for (const candidate of candidates) {
+    if (!text.includes(candidate.entity.name)) continue;
+    const group = model.actionGroups.find(
+      (item) => item.targetType === candidate.targetType && item.targetKey === candidate.entity.entityKey,
+    );
+    if (!group) continue;
+    const action = chooseInteractionAction(text, candidate.targetType, group.actions);
+    if (action?.available) {
+      return { group, action };
+    }
+  }
+
+  return null;
+}
+
+function chooseInteractionAction(
+  input: string,
+  targetType: InteractionActionGroup["targetType"],
+  actions: InteractionAction[],
+) {
+  const available = actions.filter((action) => action.available);
+  if (available.length === 0) return null;
+  const keywordIntent = resolveInputIntent(input, targetType);
+  return (
+    available.find((action) => action.intent === keywordIntent) ??
+    available.find((action) => action.intent.includes(keywordIntent)) ??
+    available[0]
+  );
+}
+
+function resolveInputIntent(input: string, targetType: InteractionActionGroup["targetType"]) {
+  if (targetType === "LOCATION" || /^(去|前往|进入|离开|走到|移动到)/.test(input)) {
+    return "travel";
+  }
+  if (targetType === "ITEM" || /(用|使用|拿出|打开|装备)/.test(input)) {
+    return "use_item";
+  }
+  if (targetType === "TASK" || /(调查|查看|观察|检查|追查|研究)/.test(input)) {
+    return "inspect_task";
+  }
+  if (/(问|询问|聊天|交谈|说|告诉|打听)/.test(input)) {
+    return "talk";
+  }
+  return targetType === "ACTOR" ? "talk" : "observe";
 }
 
 function ArchiveHeaderButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
