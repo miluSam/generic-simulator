@@ -6,9 +6,8 @@ use serde_json::Value;
 use crate::{
     app_state::AppState,
     models::{
-        ActionTemplate, ActionTemplateKind, EntityTypeDefinition, PayloadSchema, Precondition,
-        PreconditionType, RelationTypeDefinition, TransitionRules, WorldStateSchemaDto,
-        WorldStateSchemaInput,
+        ActionTemplate, ActionTemplateKind, EntityTypeDefinition, Precondition, PreconditionType,
+        RelationTypeDefinition, TransitionRules, WorldStateSchemaDto, WorldStateSchemaInput,
     },
 };
 
@@ -319,41 +318,61 @@ fn player_free_precondition() -> Precondition {
 
 /// 根据 LLM worldDraft 中的 payloadSchema 字段，为默认实体类型注入动态属性定义。
 /// payloadSchema 格式: { "ACTOR": { "attributes": [...] }, "ITEM": { "attributes": [...] } }
-pub fn default_entity_types_with_payload(raw_definition: &Value) -> Vec<EntityTypeDefinition> {
+pub fn default_entity_types_with_payload(
+    raw_definition: &Value,
+) -> Result<Vec<EntityTypeDefinition>, String> {
     let mut types = default_entity_types();
-    if let Some(schema_obj) = raw_definition
-        .get("payloadSchema")
-        .and_then(Value::as_object)
-    {
+    if let Some(value) = raw_definition.get("payloadSchema") {
+        let schema_obj = value.as_object().ok_or("payloadSchema 必须是对象")?;
+        for key in schema_obj.keys() {
+            if !types.iter().any(|entity_type| &entity_type.key == key) {
+                return Err(format!("属性定义引用了未知实体类型：{key}"));
+            }
+        }
         for entity_type in types.iter_mut() {
             if let Some(type_schema) = schema_obj.get(&entity_type.key) {
-                // 尝试解析为 PayloadSchema 结构
-                if let Ok(payload_schema) =
-                    serde_json::from_value::<PayloadSchema>(type_schema.clone())
-                {
-                    if !payload_schema.attributes.is_empty() {
-                        entity_type.payload_schema =
-                            Some(serde_json::to_value(&payload_schema).unwrap_or_default());
-                    }
-                } else {
-                    // 如果结构不严格匹配，直接存为 JSON
-                    entity_type.payload_schema = Some(type_schema.clone());
-                }
+                entity_type.payload_schema = Some(normalize_declared_payload_schema(
+                    &entity_type.key,
+                    type_schema,
+                )?);
             }
         }
     }
-    types
+    Ok(types)
+}
+
+pub(crate) fn normalize_declared_payload_schema(
+    entity_type: &str,
+    value: &Value,
+) -> Result<Value, String> {
+    let mut schema = crate::services::world_properties::parse_property_schema(value)
+        .map_err(|error| format!("{entity_type} 属性定义：{error}"))?;
+    // Quantity is inventory state, never a second mutable custom attribute.
+    if entity_type == "ITEM" {
+        schema
+            .attributes
+            .retain(|attribute| attribute.key != "quantity");
+    }
+    serde_json::to_value(schema)
+        .map_err(|error| format!("序列化 {entity_type} 属性定义失败：{error}"))
 }
 
 #[tauri::command]
 pub fn save_world_state_schema(
     state: State<'_, AppState>,
-    input: WorldStateSchemaInput,
+    mut input: WorldStateSchemaInput,
 ) -> Result<WorldStateSchemaDto, String> {
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
+    for entity_type in &mut input.entity_types {
+        if let Some(value) = &entity_type.payload_schema {
+            entity_type.payload_schema =
+                Some(normalize_declared_payload_schema(&entity_type.key, value)?);
+        }
+    }
+    crate::services::world_properties::schema_map(&input.entity_types)?;
     let entity_types_json = serde_json::to_string_pretty(&input.entity_types)
         .map_err(|error| format!("序列化实体类型失败：{error}"))?;
     let relation_types_json = serde_json::to_string_pretty(&input.relation_types)
@@ -558,6 +577,49 @@ pub(crate) fn validate_entity_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn declared_properties_preserve_inventory_metadata_and_normalize_builtin_quantity() {
+        let types = default_entity_types_with_payload(&json!({"payloadSchema":{
+            "ACTOR":{"tags":["人类"],"inventoryEnabled":true,"inventorySlots":8},
+            "ITEM":{"attributes":[
+                {"key":"quantity","name":"数量","type":"number","default":1},
+                {"key":"quality","name":"品质","type":"enum","options":["普通","稀有"],"default":"普通"}
+            ]}
+        }})).unwrap();
+        let actor = types
+            .iter()
+            .find(|item| item.key == "ACTOR")
+            .unwrap()
+            .payload_schema
+            .as_ref()
+            .unwrap();
+        assert_eq!(actor["tags"], json!(["人类"]));
+        assert_eq!(actor["inventoryEnabled"], true);
+        assert_eq!(actor["inventorySlots"], 8);
+        let item = types
+            .iter()
+            .find(|item| item.key == "ITEM")
+            .unwrap()
+            .payload_schema
+            .as_ref()
+            .unwrap();
+        assert_eq!(item["attributes"].as_array().unwrap().len(), 1);
+        assert_eq!(item["attributes"][0]["values"], json!(["普通", "稀有"]));
+        assert!(item["attributes"][0].get("options").is_none());
+    }
+
+    #[test]
+    fn declared_property_conflicts_and_unknown_entity_types_are_not_silently_dropped() {
+        for schema in [
+            json!({"ACTOR":{"attributes":[{"key":"quality","name":"品质","type":"enum","values":["普通"],"options":["稀有"]}]}}),
+            json!({"TYPO":{"attributes":[]}}),
+            json!({"ITEM":{"attributes":"invalid"}}),
+        ] {
+            assert!(default_entity_types_with_payload(&json!({"payloadSchema":schema})).is_err());
+        }
+    }
 
     #[test]
     fn default_transition_rules_cover_minimum_galgame_actions() {

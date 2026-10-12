@@ -13,6 +13,7 @@ pub struct ModelSummaryDto {
     pub region: Option<String>,
     pub model_type: String,
     pub is_active: bool,
+    pub is_default_chat: bool,
     pub has_api_key: bool,
     pub has_access_key_id: bool,
     pub has_secret_access_key: bool,
@@ -37,6 +38,15 @@ pub struct SaveModelInput {
     pub region: Option<String>,
     pub model_type: String,
     pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConnectionTestResultDto {
+    pub model_id: i64,
+    pub model_name: String,
+    pub latency_ms: i64,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveActions, resolveAvailableActions } from "@core/state-machine/action-resolver";
 import { validatePatch } from "@core/state-machine/patch-validator";
 import type { StateMachineEntity, StateMachineRelation } from "@core/state-machine/types";
-import type { TransitionRules } from "../../app/tauri/types";
+import type { Precondition, TransitionRules } from "../../app/tauri/types";
 
 function buildTransitionRules(): TransitionRules {
   return {
@@ -170,6 +170,46 @@ function buildFixture() {
 }
 
 describe("resolveActions (动态模板)", () => {
+  it("TARGET_ITEM_IS binds an action to exactly one item while PLAYER_HAS_ITEM keeps its tool meaning", () => {
+    const { entities, relations, transitionRules } = buildFixture();
+    for (const [id, key, name] of [[7, "tea", "温茶"], [8, "rope", "绳索"]] as const) {
+      entities.push({ id, entityType: "ITEM", entityKey: key, name, status: "AVAILABLE", payload: { quantity: 1 } });
+      relations.push({ id: 20 + id, fromEntityId: 1, toEntityId: id, relationType: "ACTOR_OWNS_ITEM", status: "ACTIVE", payload: {} });
+    }
+    transitionRules.actionTemplates = [{ id: "drink:{itemKey}", name: "喝茶", intent: "use", kind: "ITEM",
+      preconditions: [{ type: "PLAYER_HAS_ITEM", itemKey: "tea" }, { type: "TARGET_ITEM_IS", itemKey: "tea" }],
+      labelTemplate: "饮用{itemName}", difficulty: "低", effects: [], isDialogueAction: false }];
+    const context = { entities, relations, transitionRules, playerEntityKey: "actor-1", currentScene: "大厅", currentTask: "确认失窃线索" };
+    const actions = resolveActions(context);
+    expect(actions).toHaveLength(2);
+    expect(actions.find((action) => action.targetItemKey === "tea")?.availability.available).toBe(true);
+    expect(actions.find((action) => action.targetItemKey === "rope")?.availability).toMatchObject({ available: false, reasons: ["此行动只适用于指定物品"] });
+    transitionRules.actionTemplates[0].preconditions.pop();
+    expect(resolveActions(context).every((action) => action.availability.available)).toBe(true);
+
+    for (const itemKey of [undefined, "", " ", " tea ", "TEA"]) {
+      transitionRules.actionTemplates[0].preconditions = [{ type: "TARGET_ITEM_IS", itemKey }];
+      expect(resolveActions(context).every((action) => !action.availability.available)).toBe(true);
+    }
+    transitionRules.actionTemplates[0].preconditions = [{ type: "UNSUPPORTED_CONDITION" } as unknown as Precondition];
+    expect(resolveActions(context).every((action) => !action.availability.available)).toBe(true);
+  });
+
+  it("TARGET_ITEM_IS rejects matching keys on non-items and actions without a target", () => {
+    const fixture = buildFixture();
+    fixture.transitionRules.actionTemplates = [{ id: "use:{targetKey}", name: "使用", intent: "use", kind: "INTERACT",
+      targetEntityType: "ACTOR", preconditions: [{ type: "TARGET_ITEM_IS", itemKey: "actor-guard" }],
+      labelTemplate: "使用{targetName}", difficulty: "低", effects: [], isDialogueAction: false }];
+    const context = { ...fixture, playerEntityKey: "actor-1", currentScene: "大厅", currentTask: "确认失窃线索" };
+    const actor = resolveActions(context);
+    expect(actor).toHaveLength(1);
+    expect(actor[0].availability.available).toBe(false);
+    fixture.transitionRules.actionTemplates[0].kind = "SELF";
+    const self = resolveActions(context);
+    expect(self).toHaveLength(1);
+    expect(self[0].availability.available).toBe(false);
+  });
+
   it("根据 actionTemplates 动态生成动作", () => {
     const { entities, relations, transitionRules } = buildFixture();
     const actions = resolveAvailableActions({

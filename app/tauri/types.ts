@@ -1,3 +1,7 @@
+import type { ActorStatusDisplay } from "../../core/state-machine/actor-status-view";
+
+export type PlayableActorStatus = { display?: ActorStatusDisplay | null };
+
 export type SectionKey =
   | "worldPlay"
   | "overview"
@@ -116,12 +120,20 @@ export type ModelSummary = {
   region: string | null;
   modelType: string;
   isActive: boolean;
+  isDefaultChat: boolean;
   hasApiKey: boolean;
   hasAccessKeyId: boolean;
   hasSecretAccessKey: boolean;
   updatedAt: string | null;
   skillRefCount: number;
   worldSkillRefCount: number;
+};
+
+export type ModelConnectionTestResult = {
+  modelId: number;
+  modelName: string;
+  latencyMs: number;
+  message: string;
 };
 
 export type SaveModelInput = {
@@ -392,6 +404,72 @@ export type SimulationStateGraph = {
   relations: InteractiveRelation[];
 };
 
+export type BranchNpcProfileFields = {
+  personality: string;
+  speechStyle: string;
+  agenda: string;
+  reactivity: number;
+  forgiveness: number;
+  knownFacts: string[];
+};
+
+export type BranchNpcProfileDto = {
+  worldbookId: number;
+  branchId: number;
+  worldName: string;
+  branchName: string;
+  entityKey: string;
+  npcName: string;
+  revision: string;
+  expectedHeadNodeId: number | null;
+  fields: BranchNpcProfileFields;
+  lockedFactIndices: number[];
+  readOnlyFields: string[];
+  readOnlyReasons: string[];
+};
+
+export type SaveBranchNpcProfileInput = {
+  worldbookId: number;
+  branchId: number;
+  entityKey: string;
+  revision: string;
+  expectedHeadNodeId: number | null;
+  fields: BranchNpcProfileFields;
+};
+
+export type WorldKnowledgeEntry = {
+  id: string;
+  title: string;
+  content: string;
+  keywords: string[];
+  enabled: boolean;
+  activation: "ALWAYS" | "KEYWORD";
+  audience: "PUBLIC" | "NPC";
+  npcEntityKeys: string[];
+  priority: number;
+};
+
+export type BranchWorldKnowledgeDto = {
+  worldbookId: number;
+  branchId: number;
+  worldName: string;
+  branchName: string;
+  revision: string;
+  expectedHeadNodeId: number | null;
+  entries: WorldKnowledgeEntry[];
+  npcOptions: { entityKey: string; name: string }[];
+  readOnly: boolean;
+  readOnlyReason: string | null;
+};
+
+export type SaveBranchWorldKnowledgeInput = {
+  worldbookId: number;
+  branchId: number;
+  revision: string;
+  expectedHeadNodeId: number | null;
+  entries: WorldKnowledgeEntry[];
+};
+
 export type CreateSnapshotInput = {
   worldbookId: number;
   branchId: number | null;
@@ -471,6 +549,20 @@ export type NarrativeNodeSummary = {
   inputText: string | null;
   choiceSet: NarrativeChoice[];
   createdAt: string | null;
+  progress?: NarrativeProgress | null;
+};
+
+export type NarrativeNodePage = {
+  worldbookId: number;
+  branchId: number;
+  nodes: NarrativeNodeSummary[];
+  nextBeforeNodeId: number | null;
+};
+
+export type NarrativeProgress = {
+  summary: string;
+  changes: { kind: string; label: string }[];
+  currentObjective?: string | null;
 };
 
 export type GenerateNarrativeTurnInput = {
@@ -513,6 +605,17 @@ export type NarrativeTurnResult = {
   providerName: string | null;
   errorType: string | null;
   errorMessage: string | null;
+  progress?: NarrativeProgress | null;
+};
+
+export type NarrativeGenerationStatus = {
+  worldbookId: number;
+  branchId: number;
+  running: boolean;
+  requestId: string | null;
+  startedAtMs: number | null;
+  stage: "IDLE" | "GENERATING" | "STREAMING" | "SUCCEEDED" | "FAILED";
+  resultNodeId: number | null;
 };
 
 export type MemoryCompressionInput = {
@@ -650,6 +753,7 @@ export type Precondition = {
     | "PLAYER_RESOURCE_GTE"
     | "PLAYER_ATTRIBUTE_IS"
     | "PLAYER_HAS_ITEM"
+    | "TARGET_ITEM_IS"
     | "SAME_LOCATION"
     | "TARGET_VISIBLE"
     | "TARGET_STATUS_IS"

@@ -17,8 +17,8 @@
   --nav-hover-bg: rgba(23, 23, 23, 0.045);
   --text-primary: #171717;
   --text-secondary: #4b4b45;
-  --text-muted: #77776f;
-  --text-faint: #a0a097;
+  --text-muted: #66665f;
+  --text-faint: #6f6f67;
   background: var(--app-bg);
   color: var(--text-primary);
   font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
@@ -42,7 +42,7 @@
   --text-primary: #f5f5f5;
   --text-secondary: #d1d1ca;
   --text-muted: #a0a097;
-  --text-faint: #6f6f68;
+  --text-faint: #9a9a92;
   background: var(--app-bg);
   color: var(--text-primary);
 }
@@ -65,7 +65,7 @@ body {
 button,
 input,
 textarea {
-  font: inherit;
+  font-family: inherit;
 }
 
 input,
@@ -99,6 +99,11 @@ select {
 
 :root[data-theme="dark"] .bg-indigo-50 {
   background-color: rgba(67, 56, 202, 0.18) !important;
+}
+
+:root[data-theme="dark"] .bg-sky-50,
+:root[data-theme="dark"] .bg-sky-100 {
+  background-color: rgba(2, 132, 199, 0.16) !important;
 }
 
 :root[data-theme="dark"] .bg-emerald-50 {
@@ -140,6 +145,10 @@ select {
   color: #c7d2fe !important;
 }
 
+:root[data-theme="dark"] .text-sky-700 {
+  color: #bae6fd !important;
+}
+
 :root[data-theme="dark"] .text-emerald-700,
 :root[data-theme="dark"] .text-emerald-600 {
   color: #a7f3d0 !important;
@@ -156,6 +165,10 @@ select {
 
 :root[data-theme="dark"] .border-indigo-200 {
   border-color: rgba(165, 180, 252, 0.28) !important;
+}
+
+:root[data-theme="dark"] .border-sky-200 {
+  border-color: rgba(125, 211, 252, 0.28) !important;
 }
 
 :root[data-theme="dark"] .border-emerald-200,

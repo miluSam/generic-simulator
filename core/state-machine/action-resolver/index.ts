@@ -203,6 +203,11 @@ function evaluatePreconditions(
         }
         break;
       }
+      case "TARGET_ITEM_IS": {
+        failed = !precondition.itemKey?.trim() || target?.entityType !== "ITEM"
+          || target.entityKey !== precondition.itemKey;
+        break;
+      }
       case "SAME_LOCATION": {
         if (target && currentLocation) {
           if (target.entityType === "LOCATION") {
@@ -278,10 +283,14 @@ function evaluatePreconditions(
         }
         break;
       }
+      default:
+        // Unknown conditions from imported/older data must not silently allow an action.
+        failed = true;
     }
 
     if (failed) {
-      reasons.push(precondition.desc ?? `${precondition.type} 条件不满足`);
+      reasons.push(precondition.desc ?? (precondition.type === "TARGET_ITEM_IS"
+        ? "此行动只适用于指定物品" : `${precondition.type} 条件不满足`));
     }
   }
 

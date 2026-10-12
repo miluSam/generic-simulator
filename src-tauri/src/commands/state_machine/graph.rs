@@ -43,113 +43,68 @@ pub(crate) fn sync_world_state_entities(
     playable_actor_biography: &str,
     current_scene: &str,
     current_task: &str,
+    seed: &crate::services::world_seed::WorldSeed,
 ) -> Result<(), String> {
+    // Initial authored data is never replayed over a running/restored branch.
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM SimulationEntity WHERE worldbookId = ?1 AND branchId = ?2)",
+        params![worldbook_id, branch_id], |row| row.get(0),
+    ).map_err(|error| format!("检查初始图谱失败：{error}"))?;
+    if exists {
+        return Err("分支已有状态，不能用世界模板重新初始化；请新建世界或从存档恢复".into());
+    }
     let world_entity_id = upsert_entity(
         connection,
         worldbook_id,
         branch_id,
         "WORLD",
         format!("world-{worldbook_id}"),
-        world_name.to_string(),
-        Some(world_summary.to_string()),
+        world_name.into(),
+        Some(world_summary.into()),
         "ACTIVE",
-        json!({
-          "worldbookId": worldbook_id,
-          "summary": world_summary,
-        }),
+        json!({"worldbookId":worldbook_id,"summary":world_summary,
+            "initialGraphVersion":if seed.structured { 1 } else { 0 }}),
         None,
     )?;
-    append_state_snapshot(
+    append_initial_snapshot(
         connection,
         world_entity_id,
         worldbook_id,
         branch_id,
-        None,
         "WORLD_BASELINE",
-        Some("世界观初始化".to_string()),
-        json!({
-          "summary": world_summary,
-        }),
-        Some("worldbook_created".to_string()),
     )?;
-
+    let playable_profile = connection
+        .query_row(
+            "SELECT profile FROM Actor WHERE id = ?1 AND worldbookId = ?2",
+            params![playable_actor_id, worldbook_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取主角初始化资料失败：{error}"))?
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
     let actor_entity_id = upsert_entity(
         connection,
         worldbook_id,
         branch_id,
         "ACTOR",
         format!("actor-{playable_actor_id}"),
-        playable_actor_name.to_string(),
+        playable_actor_name.into(),
         Some(format!("{playable_actor_role}：{playable_actor_biography}")),
         "ACTIVE",
-        json!({
-          "actorId": playable_actor_id,
-          "role": playable_actor_role,
-          "biography": playable_actor_biography,
-          "isPlayable": true,
-        }),
+        json!({"actorId":playable_actor_id,"role":playable_actor_role,"biography":playable_actor_biography,
+            "profile":playable_profile,"isPlayable":true,"inventoryInitialized":true,
+            "attributes":seed.actor_attributes.get(playable_actor_name).cloned().unwrap_or_else(||json!({}))}),
         None,
     )?;
-    append_state_snapshot(
+    append_initial_snapshot(
         connection,
         actor_entity_id,
         worldbook_id,
         branch_id,
-        None,
         "ACTOR_BASELINE",
-        Some("主控角色初始化".to_string()),
-        json!({
-          "role": playable_actor_role,
-          "biography": playable_actor_biography,
-        }),
-        Some("worldbook_created".to_string()),
     )?;
-
-    let location_entity_id = upsert_location_entity(
-        connection,
-        worldbook_id,
-        branch_id,
-        current_scene,
-        Some("开场地点".to_string()),
-        None,
-    )?;
-    append_state_snapshot(
-        connection,
-        location_entity_id,
-        worldbook_id,
-        branch_id,
-        None,
-        "LOCATION_BASELINE",
-        Some("开场地点".to_string()),
-        json!({
-          "scene": current_scene,
-        }),
-        Some("worldbook_created".to_string()),
-    )?;
-
-    let task_entity_id = upsert_task_entity(
-        connection,
-        worldbook_id,
-        branch_id,
-        current_task,
-        Some("开场任务".to_string()),
-        None,
-    )?;
-    append_state_snapshot(
-        connection,
-        task_entity_id,
-        worldbook_id,
-        branch_id,
-        None,
-        "TASK_BASELINE",
-        Some("开场任务".to_string()),
-        json!({
-          "task": current_task,
-          "phase": "opening",
-        }),
-        Some("worldbook_created".to_string()),
-    )?;
-
     upsert_relation(
         connection,
         worldbook_id,
@@ -158,43 +113,287 @@ pub(crate) fn sync_world_state_entities(
         actor_entity_id,
         "WORLD_CONTAINS",
         "ACTIVE",
-        json!({
-          "reason": "playable_actor",
-        }),
+        json!({"reason":"playable_actor"}),
         None,
     )?;
+    let mut location_ids = std::collections::HashMap::new();
+    for location in &seed.locations {
+        let mut payload = location.payload.clone();
+        payload["scene"] = json!(location.name);
+        payload["unlocked"] = json!(location.unlocked);
+        // Edges are canonical. Do not leave unchecked display-name fallbacks in payload.
+        if let Some(object) = payload.as_object_mut() {
+            object.remove("connections");
+            object.remove("connectedLocationKeys");
+            object.remove("connectedLocationNames");
+        }
+        let id = upsert_entity(
+            connection,
+            worldbook_id,
+            branch_id,
+            "LOCATION",
+            stable_text_key("location", &location.name),
+            location.name.clone(),
+            location.description.clone(),
+            if location.unlocked {
+                "ACTIVE"
+            } else {
+                "LOCKED"
+            },
+            payload,
+            None,
+        )?;
+        location_ids.insert(location.name.clone(), id);
+        append_initial_snapshot(connection, id, worldbook_id, branch_id, "LOCATION_BASELINE")?;
+        upsert_relation(
+            connection,
+            worldbook_id,
+            branch_id,
+            world_entity_id,
+            id,
+            "WORLD_CONTAINS",
+            "ACTIVE",
+            json!({"reason":"authored_location"}),
+            None,
+        )?;
+    }
+    for location in &seed.locations {
+        for target in &location.connections {
+            let from = *location_ids
+                .get(&location.name)
+                .ok_or_else(|| "初始路线缺少起点".to_string())?;
+            let to = *location_ids
+                .get(target)
+                .ok_or_else(|| "初始路线缺少终点".to_string())?;
+            for (from, to) in [(from, to), (to, from)] {
+                upsert_relation(
+                    connection,
+                    worldbook_id,
+                    branch_id,
+                    from,
+                    to,
+                    "LOCATION_CONNECTS",
+                    "ACTIVE",
+                    json!({"kind":"authored_route"}),
+                    None,
+                )?;
+            }
+        }
+    }
+    let current_location = *location_ids
+        .get(current_scene)
+        .ok_or_else(|| "初始图谱缺少开场地点".to_string())?;
     upsert_relation(
         connection,
         worldbook_id,
         branch_id,
-        world_entity_id,
-        location_entity_id,
-        "WORLD_CONTAINS",
+        actor_entity_id,
+        current_location,
+        "ACTOR_AT",
         "ACTIVE",
-        json!({
-          "reason": "initial_scene",
-        }),
+        json!({"scene":current_scene}),
         None,
     )?;
+    let mut actor_ids = std::collections::HashMap::new();
+    actor_ids.insert(playable_actor_name.to_string(), actor_entity_id);
+    for actor in load_supporting_actors(connection, worldbook_id)? {
+        let location = seed.actor_locations.get(&actor.name);
+        let payload = json!({"actorId":actor.id,"role":actor.role,"biography":actor.biography,"profile":actor.profile,
+            "isPlayable":false,"inventoryInitialized":true,"visibility":"VISIBLE","interactionTags":["可交谈"],
+            "attributes":seed.actor_attributes.get(&actor.name).cloned().unwrap_or_else(||json!({})),
+            "initialPlacement":if location.is_some() {"AUTHORED"} else {"UNSPECIFIED"}});
+        let id = upsert_entity(
+            connection,
+            worldbook_id,
+            branch_id,
+            "ACTOR",
+            format!("actor-{}", actor.id),
+            actor.name.clone(),
+            Some(format!("{}：{}", actor.role, actor.biography)),
+            "ACTIVE",
+            payload,
+            None,
+        )?;
+        actor_ids.insert(actor.name.clone(), id);
+        append_initial_snapshot(connection, id, worldbook_id, branch_id, "ACTOR_BASELINE")?;
+        upsert_relation(
+            connection,
+            worldbook_id,
+            branch_id,
+            world_entity_id,
+            id,
+            "WORLD_CONTAINS",
+            "ACTIVE",
+            json!({"reason":"authored_actor"}),
+            None,
+        )?;
+        if let Some(location_name) = location {
+            let location_id = *location_ids
+                .get(location_name)
+                .ok_or_else(|| "配角初始位置不存在".to_string())?;
+            upsert_relation(
+                connection,
+                worldbook_id,
+                branch_id,
+                id,
+                location_id,
+                "ACTOR_AT",
+                "ACTIVE",
+                json!({"reason":"authored_initial_location","scene":location_name}),
+                None,
+            )?;
+            if location_id == current_location {
+                upsert_relation(
+                    connection,
+                    worldbook_id,
+                    branch_id,
+                    actor_entity_id,
+                    id,
+                    "ACTOR_RELATION",
+                    "ACTIVE",
+                    json!({"kind":"initial_contact","label":"同场"}),
+                    None,
+                )?;
+            }
+        }
+    }
+    for item in &seed.items {
+        let owner_id = *actor_ids
+            .get(&item.owner_name)
+            .ok_or_else(|| format!("初始物品 {} 的拥有者不存在：{}", item.name, item.owner_name))?;
+        let id = upsert_entity(
+            connection,
+            worldbook_id,
+            branch_id,
+            "ITEM",
+            item.key.clone(),
+            item.name.clone(),
+            item.description.clone(),
+            if item.quantity == 0 {
+                "CONSUMED"
+            } else {
+                "AVAILABLE"
+            },
+            json!({"description":item.description,"quantity":item.quantity,"tags":item.tags,
+                "attributes":item.attributes,"initialPlacement":"AUTHORED_INVENTORY"}),
+            None,
+        )?;
+        append_initial_snapshot(connection, id, worldbook_id, branch_id, "ITEM_BASELINE")?;
+        upsert_relation(
+            connection,
+            worldbook_id,
+            branch_id,
+            owner_id,
+            id,
+            "ACTOR_OWNS_ITEM",
+            if item.quantity == 0 {
+                "INACTIVE"
+            } else {
+                "ACTIVE"
+            },
+            json!({"reason":"authored_initial_inventory"}),
+            None,
+        )?;
+        upsert_relation(
+            connection,
+            worldbook_id,
+            branch_id,
+            world_entity_id,
+            id,
+            "WORLD_CONTAINS",
+            "ACTIVE",
+            json!({"reason":"authored_item"}),
+            None,
+        )?;
+    }
+    let mut task_ids = std::collections::HashMap::new();
+    for (index, quest) in seed.quests.iter().enumerate() {
+        let mut objectives = Vec::new();
+        for objective in &quest.objectives {
+            let target_key = match objective.kind.as_str() {
+                "TALK" => {
+                    let id = actor_ids
+                        .get(&objective.target_name)
+                        .ok_or_else(|| "任务交谈目标未初始化".to_string())?;
+                    connection
+                        .query_row(
+                            "SELECT entityKey FROM SimulationEntity WHERE id = ?1",
+                            [id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .map_err(|error| format!("读取任务目标标识失败：{error}"))?
+                }
+                "TRAVEL" => stable_text_key("location", &objective.target_name),
+                "INSPECT" if objective.target_name == quest.name => {
+                    stable_text_key("task", &objective.target_name)
+                }
+                "INSPECT" => stable_text_key("location", &objective.target_name),
+                _ => return Err("初始任务目标类型无效".into()),
+            };
+            let mut value = json!({"id":objective.id,"kind":objective.kind,"targetKey":target_key,"description":objective.description});
+            if let Some(anchor) = &objective.required_reply_text {
+                value["requiredReplyText"] = json!(anchor);
+            }
+            objectives.push(value);
+        }
+        let next_task_key = seed
+            .quests
+            .get(index + 1)
+            .map(|next| stable_text_key("task", &next.name));
+        let payload = json!({"task":quest.name,"summary":quest.description,"progression":{
+            "version":1,"objectives":objectives,"completedObjectiveIds":[],
+            "unlockLocationKeys":quest.unlock_locations.iter().map(|name|stable_text_key("location",name)).collect::<Vec<_>>(),
+            "nextTaskKey":next_task_key}});
+        let id = upsert_entity(
+            connection,
+            worldbook_id,
+            branch_id,
+            "TASK",
+            stable_text_key("task", &quest.name),
+            quest.name.clone(),
+            Some(quest.description.clone()),
+            if index == 0 { "ACTIVE" } else { "OPEN" },
+            payload,
+            None,
+        )?;
+        task_ids.insert(quest.name.clone(), id);
+        append_initial_snapshot(connection, id, worldbook_id, branch_id, "TASK_BASELINE")?;
+        upsert_relation(
+            connection,
+            worldbook_id,
+            branch_id,
+            world_entity_id,
+            id,
+            "WORLD_CONTAINS",
+            "ACTIVE",
+            json!({"reason":"authored_quest"}),
+            None,
+        )?;
+    }
+    let task_id = match task_ids.get(current_task) {
+        Some(id) => *id,
+        None => {
+            let id = upsert_task_entity(
+                connection,
+                worldbook_id,
+                branch_id,
+                current_task,
+                Some("开场任务".into()),
+                None,
+            )?;
+            append_initial_snapshot(connection, id, worldbook_id, branch_id, "TASK_BASELINE")?;
+            id
+        }
+    };
     upsert_relation(
         connection,
         worldbook_id,
         branch_id,
-        location_entity_id,
-        task_entity_id,
+        current_location,
+        task_id,
         "LOCATION_HOSTS_TASK",
         "ACTIVE",
-        json!({
-          "kind": "opening",
-        }),
-        None,
-    )?;
-    reset_relation_family(
-        connection,
-        worldbook_id,
-        branch_id,
-        actor_entity_id,
-        "ACTOR_AT",
+        json!({"kind":"opening"}),
         None,
     )?;
     upsert_relation(
@@ -202,172 +401,33 @@ pub(crate) fn sync_world_state_entities(
         worldbook_id,
         branch_id,
         actor_entity_id,
-        location_entity_id,
-        "ACTOR_AT",
-        "ACTIVE",
-        json!({
-          "scene": current_scene,
-        }),
-        None,
-    )?;
-    reset_relation_family(
-        connection,
-        worldbook_id,
-        branch_id,
-        actor_entity_id,
-        "ACTOR_FOCUS_ON",
-        None,
-    )?;
-    upsert_relation(
-        connection,
-        worldbook_id,
-        branch_id,
-        actor_entity_id,
-        task_entity_id,
+        task_id,
         "ACTOR_FOCUS_ON",
         "ACTIVE",
-        json!({
-          "task": current_task,
-        }),
+        json!({"task":current_task}),
         None,
     )?;
-    ensure_minimum_interaction_graph(
-        connection,
-        worldbook_id,
-        branch_id,
-        world_entity_id,
-        actor_entity_id,
-        location_entity_id,
-        current_scene,
-    )?;
-
     Ok(())
 }
 
-fn ensure_minimum_interaction_graph(
+fn append_initial_snapshot(
     connection: &Connection,
+    entity_id: i64,
     worldbook_id: i64,
     branch_id: i64,
-    world_entity_id: i64,
-    playable_actor_entity_id: i64,
-    current_location_entity_id: i64,
-    current_scene: &str,
+    kind: &str,
 ) -> Result<(), String> {
-    let nearby_name = build_nearby_location_name(current_scene);
-    let nearby_location_id = upsert_location_entity(
+    append_state_snapshot(
         connection,
+        entity_id,
         worldbook_id,
         branch_id,
-        nearby_name.as_str(),
-        Some("起始地点附近可探索区域".to_string()),
         None,
-    )?;
-    upsert_relation(
-        connection,
-        worldbook_id,
-        branch_id,
-        world_entity_id,
-        nearby_location_id,
-        "WORLD_CONTAINS",
-        "ACTIVE",
-        json!({ "reason": "minimum_interaction_location" }),
-        None,
-    )?;
-    upsert_relation(
-        connection,
-        worldbook_id,
-        branch_id,
-        current_location_entity_id,
-        nearby_location_id,
-        "LOCATION_CONNECTS",
-        "ACTIVE",
-        json!({ "kind": "nearby" }),
-        None,
-    )?;
-    upsert_relation(
-        connection,
-        worldbook_id,
-        branch_id,
-        nearby_location_id,
-        current_location_entity_id,
-        "LOCATION_CONNECTS",
-        "ACTIVE",
-        json!({ "kind": "nearby_return" }),
-        None,
-    )?;
-
-    let npc = load_first_supporting_actor(connection, worldbook_id)?;
-    let (npc_key, npc_name, npc_summary, npc_payload) = match npc {
-        Some(actor) => (
-            format!("actor-{}", actor.id),
-            actor.name,
-            Some(format!("{}：{}", actor.role, actor.biography)),
-            json!({
-              "actorId": actor.id,
-              "role": actor.role,
-              "biography": actor.biography,
-              "visibility": "VISIBLE",
-              "interactionTags": ["可交谈"],
-            }),
-        ),
-        None => (
-            format!("actor-guide-{worldbook_id}"),
-            "附近的人".to_string(),
-            Some("一个可以提供当前地点线索的临时交互人物".to_string()),
-            json!({
-              "role": "线索人物",
-              "biography": "系统为保证世界可交互而生成的基础人物",
-              "visibility": "VISIBLE",
-              "interactionTags": ["可交谈", "线索"],
-            }),
-        ),
-    };
-    let npc_entity_id = upsert_entity(
-        connection,
-        worldbook_id,
-        branch_id,
-        "ACTOR",
-        npc_key,
-        npc_name,
-        npc_summary,
-        "ACTIVE",
-        npc_payload,
-        None,
-    )?;
-    upsert_relation(
-        connection,
-        worldbook_id,
-        branch_id,
-        world_entity_id,
-        npc_entity_id,
-        "WORLD_CONTAINS",
-        "ACTIVE",
-        json!({ "reason": "minimum_interaction_actor" }),
-        None,
-    )?;
-    upsert_relation(
-        connection,
-        worldbook_id,
-        branch_id,
-        npc_entity_id,
-        current_location_entity_id,
-        "ACTOR_AT",
-        "ACTIVE",
-        json!({ "reason": "initial_scene_actor" }),
-        None,
-    )?;
-    upsert_relation(
-        connection,
-        worldbook_id,
-        branch_id,
-        playable_actor_entity_id,
-        npc_entity_id,
-        "ACTOR_RELATION",
-        "ACTIVE",
-        json!({ "kind": "initial_contact", "label": "可交互" }),
-        None,
-    )?;
-    Ok(())
+        kind,
+        Some("世界创建时的作者设定".into()),
+        load_entity_payload(connection, entity_id)?,
+        Some("worldbook_created".into()),
+    )
 }
 
 struct SupportingActorSeed {
@@ -375,42 +435,30 @@ struct SupportingActorSeed {
     name: String,
     role: String,
     biography: String,
+    profile: Value,
 }
-
-fn load_first_supporting_actor(
+fn load_supporting_actors(
     connection: &Connection,
     worldbook_id: i64,
-) -> Result<Option<SupportingActorSeed>, String> {
-    connection
-        .query_row(
-            r#"
-            SELECT id, name, role, biography
-            FROM Actor
-            WHERE worldbookId = ?1 AND isPlayable = 0
-            ORDER BY id ASC
-            LIMIT 1
-            "#,
-            [worldbook_id],
-            |row| {
-                Ok(SupportingActorSeed {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                    biography: row.get(3)?,
-                })
-            },
-        )
-        .optional()
+) -> Result<Vec<SupportingActorSeed>, String> {
+    let mut statement = connection.prepare("SELECT id,name,COALESCE(role,''),COALESCE(biography,''),profile FROM Actor WHERE worldbookId = ?1 AND isPlayable = 0 ORDER BY id")
+        .map_err(|error|format!("准备配角初始化查询失败：{error}"))?;
+    let rows = statement
+        .query_map([worldbook_id], |row| {
+            Ok(SupportingActorSeed {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                role: row.get(2)?,
+                biography: row.get(3)?,
+                profile: serde_json::from_str::<Value>(&row.get::<_, String>(4)?)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({})),
+            })
+        })
+        .map_err(|error| format!("读取配角初始化信息失败：{error}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("读取配角初始化信息失败：{error}"))
-}
-
-fn build_nearby_location_name(current_scene: &str) -> String {
-    let scene = current_scene.trim();
-    if scene.is_empty() || scene == "主场景" {
-        "附近区域".to_string()
-    } else {
-        format!("{scene}附近")
-    }
 }
 
 pub(crate) fn sync_narrative_state_entities(
@@ -476,11 +524,7 @@ pub(crate) fn sync_narrative_state_entities(
         Some(node_id),
         "LOCATION_RUNTIME",
         Some("地点状态推进".to_string()),
-        json!({
-          "scene": current_scene,
-          "summary": summary,
-          "trigger": action_text,
-        }),
+        load_entity_payload(connection, location_entity_id)?,
         Some("narrative_turn".to_string()),
     )?;
 
@@ -500,11 +544,7 @@ pub(crate) fn sync_narrative_state_entities(
         Some(node_id),
         "TASK_RUNTIME",
         Some("任务状态推进".to_string()),
-        json!({
-          "task": current_task,
-          "summary": summary,
-          "trigger": action_text,
-        }),
+        load_entity_payload(connection, task_entity_id)?,
         Some("narrative_turn".to_string()),
     )?;
 
@@ -754,10 +794,30 @@ pub(crate) fn apply_state_change_proposal(
                 .get("summary")
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_string());
-            let payload = entity_proposal
+            let mut payload = entity_proposal
                 .get("payload")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if payload.get("authoredKnowledge").is_some() {
+                result.rejected.push("世界知识只能通过创作入口编辑，不能由叙事提案写入或删除".into());
+                continue;
+            }
+            if matches!(entity_type.as_str(), "ACTOR" | "ITEM" | "WORLD") && !payload.is_object() {
+                result
+                    .rejected
+                    .push("角色、物品或世界提案 payload 必须为对象".to_string());
+                continue;
+            }
+            if let Err(error) = validate_entity_property_payload(
+                connection,
+                worldbook_version_id,
+                &entity_type,
+                &status,
+                &payload,
+            ) {
+                result.rejected.push(error);
+                continue;
+            }
 
             let existing = find_entity_id(
                 connection,
@@ -766,6 +826,34 @@ pub(crate) fn apply_state_change_proposal(
                 &entity_type,
                 &entity_key,
             )?;
+            if entity_type == "WORLD" {
+                let Some(existing_id) = existing else {
+                    result.rejected.push("叙事提案不能新建世界状态节点".into());
+                    continue;
+                };
+                // WORLD updates historically replace their payload. Preserve the
+                // separately authored document even when a model changes other fields.
+                let current = load_entity_payload(connection, existing_id)?;
+                if let Some(knowledge) = current.get("authoredKnowledge") {
+                    payload["authoredKnowledge"] = knowledge.clone();
+                }
+            }
+            if entity_type == "ACTOR" {
+                if let Some(existing_id) = existing {
+                    let current = load_entity_payload(connection, existing_id)?;
+                    if current.get("isPlayable").and_then(Value::as_bool) != Some(true) {
+                        let fields =
+                            crate::services::npc_state::protected_npc_fields(&payload, false);
+                        if !fields.is_empty() {
+                            result.rejected.push(format!(
+                                "NPC 人格、知识与心理状态由本地规则管理，不能由叙事提案修改：{}",
+                                fields.join("、")
+                            ));
+                            continue;
+                        }
+                    }
+                }
+            }
 
             let entity_id = upsert_entity(
                 connection,
@@ -781,6 +869,8 @@ pub(crate) fn apply_state_change_proposal(
             )?;
 
             let state_kind = format!("{entity_type}_RUNTIME");
+            // NPC 提案是局部更新；快照必须保存合并后的完整状态。
+            let payload = load_entity_payload(connection, entity_id)?;
             append_state_snapshot(
                 connection,
                 entity_id,
@@ -870,6 +960,22 @@ pub(crate) fn apply_state_change_proposal(
                 .get("payload")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if relation_type == "ACTOR_RELATION" && !payload.is_object() {
+                result
+                    .rejected
+                    .push("人物关系提案 payload 必须为对象".to_string());
+                continue;
+            }
+            if relation_type == "ACTOR_RELATION" {
+                let fields = crate::services::npc_state::protected_npc_fields(&payload, true);
+                if !fields.is_empty() {
+                    result.rejected.push(format!(
+                        "NPC 关系数值由本地规则管理，不能由叙事提案修改：{}",
+                        fields.join("、")
+                    ));
+                    continue;
+                }
+            }
 
             if status == "REMOVED" || status == "INACTIVE" {
                 // 删除关系
@@ -1030,6 +1136,17 @@ fn upsert_location_entity(
     summary: Option<String>,
     source_node_id: Option<i64>,
 ) -> Result<i64, String> {
+    // Runtime synchronization selects an existing place; only an explicit
+    // validated proposal may change its authored description or lock state.
+    if let Some(id) = find_entity_id(
+        connection,
+        worldbook_id,
+        branch_id,
+        "LOCATION",
+        &stable_text_key("location", scene_name),
+    )? {
+        return Ok(id);
+    }
     upsert_entity(
         connection,
         worldbook_id,
@@ -1055,6 +1172,34 @@ fn upsert_task_entity(
     summary: Option<String>,
     source_node_id: Option<i64>,
 ) -> Result<i64, String> {
+    // A completed task must never be resurrected just because it still appears
+    // in the previous turn's currentTask string.
+    if let Some(id) = find_entity_id(
+        connection,
+        worldbook_id,
+        branch_id,
+        "TASK",
+        &stable_text_key("task", task_name),
+    )? {
+        return Ok(id);
+    }
+    // Continuations use node-derived keys. Reuse their branch-local identity
+    // instead of inventing a second, unmanaged task from the display name.
+    let mut statement = connection
+        .prepare("SELECT id FROM SimulationEntity WHERE worldbookId=?1 AND branchId=?2 AND entityType='TASK' AND name=?3 ORDER BY id LIMIT 2")
+        .map_err(|error| format!("准备既有任务身份查询失败：{error}"))?;
+    let matches = statement
+        .query_map(params![worldbook_id, branch_id, task_name], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(|error| format!("查询既有任务身份失败：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取既有任务身份失败：{error}"))?;
+    match matches.as_slice() {
+        [id] => return Ok(*id),
+        [] => {}
+        _ => return Err("当前分支有多个同名任务，无法确定剧情焦点".into()),
+    }
     upsert_entity(
         connection,
         worldbook_id,
@@ -1084,6 +1229,8 @@ fn upsert_entity(
     payload: Value,
     source_node_id: Option<i64>,
 ) -> Result<i64, String> {
+    // NPC 更新只覆盖提交的字段；嵌套对象递归合并，显式 null 删除字段。
+    // 角色和物品承载持久属性，局部变化不得抹掉其余字段；事件等仍沿用整体替换语义。
     connection
         .execute(
             r#"
@@ -1095,7 +1242,9 @@ fn upsert_entity(
               name = excluded.name,
               summary = excluded.summary,
               status = excluded.status,
-              payload = excluded.payload,
+              payload = CASE WHEN excluded.entityType IN ('ACTOR', 'ITEM')
+                THEN json_patch(SimulationEntity.payload, excluded.payload)
+                ELSE excluded.payload END,
               sourceNodeId = COALESCE(excluded.sourceNodeId, SimulationEntity.sourceNodeId),
               updatedAt = CURRENT_TIMESTAMP
             "#,
@@ -1159,6 +1308,71 @@ fn append_state_snapshot(
     Ok(())
 }
 
+fn validate_entity_property_payload(
+    connection: &Connection,
+    worldbook_version_id: Option<i64>,
+    entity_type: &str,
+    status: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    if entity_type == "ITEM" {
+        if let Some(quantity) = payload.get("quantity") {
+            let quantity = quantity
+                .as_i64()
+                .filter(|value| *value >= 0)
+                .ok_or("物品 quantity 必须是非负整数")?;
+            if quantity == 0 && status != "CONSUMED" {
+                return Err("库存为 0 的物品必须标记为 CONSUMED".into());
+            }
+        }
+    }
+    let Some(attributes) = payload.get("attributes") else {
+        return Ok(());
+    };
+    let raw_types: Option<String> = match worldbook_version_id {
+        Some(version_id) => connection
+            .query_row(
+                "SELECT entityTypes FROM WorldStateSchema WHERE worldbookVersionId=?1",
+                [version_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("读取属性定义失败：{error}"))?,
+        None => None,
+    };
+    let types: Vec<crate::models::EntityTypeDefinition> = raw_types
+        .map(|text| {
+            serde_json::from_str(&text).map_err(|error| format!("解析属性定义失败：{error}"))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let raw_schema = types
+        .iter()
+        .find(|definition| definition.key == entity_type)
+        .and_then(|definition| definition.payload_schema.as_ref())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut schema = crate::services::world_properties::parse_property_schema(&raw_schema)?;
+    if entity_type == "ITEM" {
+        schema
+            .attributes
+            .retain(|attribute| attribute.key != "quantity");
+    }
+    crate::services::world_properties::validate_attributes_patch(&schema, attributes)
+        .map_err(|error| format!("{entity_type} 当前属性无效：{error}"))
+}
+
+fn load_entity_payload(connection: &Connection, entity_id: i64) -> Result<Value, String> {
+    let payload: String = connection
+        .query_row(
+            "SELECT payload FROM SimulationEntity WHERE id = ?1",
+            [entity_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("读取实体载荷失败：{error}"))?;
+    serde_json::from_str(&payload).map_err(|error| format!("解析实体载荷失败：{error}"))
+}
+
 fn upsert_relation(
     connection: &Connection,
     worldbook_id: i64,
@@ -1170,6 +1384,7 @@ fn upsert_relation(
     payload: Value,
     source_node_id: Option<i64>,
 ) -> Result<(), String> {
+    // 人物关系的局部变更应保留未提及的信任、好感等其他维度。
     connection
         .execute(
             r#"
@@ -1179,7 +1394,9 @@ fn upsert_relation(
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT(worldbookId, branchId, fromEntityId, toEntityId, relationType) DO UPDATE SET
               status = excluded.status,
-              payload = excluded.payload,
+              payload = CASE WHEN excluded.relationType = 'ACTOR_RELATION'
+                THEN json_patch(SimulationRelation.payload, excluded.payload)
+                ELSE excluded.payload END,
               sourceNodeId = COALESCE(excluded.sourceNodeId, SimulationRelation.sourceNodeId),
               updatedAt = CURRENT_TIMESTAMP
             "#,
@@ -1279,4 +1496,686 @@ fn stable_text_key(prefix: &str, value: &str) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     normalized.hash(&mut hasher);
     format!("{prefix}-{:x}", hasher.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_database() -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(r#"
+            CREATE TABLE Actor (
+                id INTEGER PRIMARY KEY, worldbookId INTEGER, isPlayable INTEGER,
+                name TEXT, role TEXT, biography TEXT, profile TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE SimulationEntity (
+                id INTEGER PRIMARY KEY, worldbookId INTEGER, branchId INTEGER,
+                entityType TEXT, entityKey TEXT, name TEXT, summary TEXT, status TEXT,
+                payload TEXT, sourceNodeId INTEGER, createdAt TEXT, updatedAt TEXT,
+                UNIQUE(worldbookId, branchId, entityType, entityKey)
+            );
+            CREATE TABLE SimulationRelation (
+                id INTEGER PRIMARY KEY, worldbookId INTEGER, branchId INTEGER,
+                fromEntityId INTEGER, toEntityId INTEGER, relationType TEXT, status TEXT,
+                payload TEXT, sourceNodeId INTEGER, createdAt TEXT, updatedAt TEXT,
+                UNIQUE(worldbookId, branchId, fromEntityId, toEntityId, relationType)
+            );
+            CREATE TABLE SimulationEntityState (
+                id INTEGER PRIMARY KEY, entityId INTEGER, worldbookId INTEGER, branchId INTEGER,
+                nodeId INTEGER, stateKind TEXT, stateLabel TEXT, payload TEXT, causedBy TEXT, createdAt TEXT
+            );
+        "#).unwrap();
+        connection
+    }
+
+    #[test]
+    fn new_inventory_and_canonical_attributes_have_owned_branch_snapshots_and_cannot_reseed() {
+        let connection = test_database();
+        connection.execute_batch("INSERT INTO Actor (id,worldbookId,isPlayable,name,profile) VALUES (1,1,1,'旅人','{}'),(2,1,0,'老板','{}');").unwrap();
+        let draft = json!({"playableActor":{"name":"旅人","stats":{"体力":80},"initialResources":[{"key":"tea","name":"茶叶","quantity":2,"tags":["饮品"],"attributes":{"quality":"稀有"}}]},
+            "supportingActors":[{"name":"老板","initialResources":[{"key":"key","name":"钥匙"}]}],
+            "payloadSchema":{"ACTOR":{"attributes":[{"key":"stamina","name":"体力","type":"number","default":40}]},
+                "ITEM":{"attributes":[{"key":"quality","name":"品质","type":"enum","values":["普通","稀有"],"default":"普通"}]}}});
+        let seed = crate::services::world_seed::prepare_world_seed(&draft, "茶馆", false).unwrap();
+        sync_world_state_entities(
+            &connection,
+            1,
+            1,
+            1,
+            "小镇",
+            "",
+            "旅人",
+            "过客",
+            "",
+            "茶馆",
+            "散步",
+            &seed,
+        )
+        .unwrap();
+        let entities = load_entities(&connection, 1, 1).unwrap();
+        let actor = entities
+            .iter()
+            .find(|item| item.entity_key == "actor-1")
+            .unwrap();
+        let npc = entities
+            .iter()
+            .find(|item| item.entity_key == "actor-2")
+            .unwrap();
+        let tea = entities
+            .iter()
+            .find(|item| item.entity_key == "tea")
+            .unwrap();
+        let key = entities
+            .iter()
+            .find(|item| item.entity_key == "key")
+            .unwrap();
+        assert_eq!(actor.payload["attributes"], json!({"stamina":80}));
+        assert_eq!(npc.payload["attributes"], json!({"stamina":40}));
+        assert_eq!(npc.payload["inventoryInitialized"], true);
+        assert_eq!(tea.payload["quantity"], 2);
+        assert_eq!(tea.payload["attributes"], json!({"quality":"稀有"}));
+        let relations = load_relations(&connection, 1, 1).unwrap();
+        for (owner, item) in [(actor, tea), (npc, key)] {
+            assert!(relations
+                .iter()
+                .any(|relation| relation.relation_type == "ACTOR_OWNS_ITEM"
+                    && relation.from_entity_id == owner.id
+                    && relation.to_entity_id == item.id
+                    && relation.status == "ACTIVE"));
+            let snapshot: String = connection
+                .query_row(
+                    "SELECT payload FROM SimulationEntityState WHERE entityId=?1",
+                    [item.id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&snapshot).unwrap(),
+                item.payload
+            );
+        }
+        connection.execute("UPDATE SimulationEntity SET payload=json_set(payload,'$.quantity',0),status='CONSUMED' WHERE id=?1",[tea.id]).unwrap();
+        assert!(sync_world_state_entities(
+            &connection,
+            1,
+            1,
+            1,
+            "小镇",
+            "",
+            "旅人",
+            "过客",
+            "",
+            "茶馆",
+            "散步",
+            &seed
+        )
+        .is_err());
+        assert_eq!(
+            load_entity_payload(&connection, tea.id).unwrap()["quantity"],
+            0
+        );
+        assert!(load_entities(&connection, 1, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn runtime_property_and_quantity_patches_reject_bad_types_and_keep_existing_values() {
+        let mut connection = crate::db::model_test_database();
+        let types = crate::commands::state_machine::schema::default_entity_types_with_payload(&json!({"payloadSchema":{"ACTOR":{"attributes":[{"key":"stamina","name":"体力","type":"number","min":0,"max":100}]}}})).unwrap();
+        connection.execute("INSERT INTO WorldStateSchema (worldbookVersionId,entityTypes,relationTypes,transitionRules) VALUES (1,?1,'[]','{}')",[serde_json::to_string(&types).unwrap()]).unwrap();
+        let actor = upsert_entity(
+            &connection,
+            1,
+            1,
+            "ACTOR",
+            "player".into(),
+            "玩家".into(),
+            None,
+            "ACTIVE",
+            json!({"isPlayable":true,"attributes":{"stamina":50}}),
+            None,
+        )
+        .unwrap();
+        for values in [
+            json!(null),
+            json!([]),
+            json!({"stamina":"80"}),
+            json!({"stamina":101}),
+            json!({"体力":80}),
+            json!({"missing":1}),
+        ] {
+            let result = apply_state_change_proposal(&connection,1,1,10,Some(1),&json!({"entities":[{"entityType":"ACTOR","entityKey":"player","name":"玩家","payload":{"attributes":values}}]})).unwrap();
+            assert_eq!(result.rejected.len(), 1);
+            assert_eq!(
+                load_entity_payload(&connection, actor).unwrap()["attributes"],
+                json!({"stamina":50})
+            );
+        }
+        for (quantity, status, valid) in [
+            (json!(-1), "AVAILABLE", false),
+            (json!(1.5), "AVAILABLE", false),
+            (json!(0), "AVAILABLE", false),
+            (json!(0), "CONSUMED", true),
+        ] {
+            let result = apply_state_change_proposal(&connection,1,1,10,Some(1),&json!({"entities":[{"entityType":"ITEM","entityKey":"tea","name":"茶叶","status":status,"payload":{"quantity":quantity}}]})).unwrap();
+            assert_eq!(result.rejected.is_empty(), valid);
+        }
+        // A caller's transaction makes a mixed valid/invalid proposal atomic.
+        {
+            let transaction = connection.transaction().unwrap();
+            let result = apply_state_change_proposal(&transaction,1,1,11,Some(1),&json!({"entities":[
+                {"entityType":"ACTOR","entityKey":"player","name":"玩家","payload":{"attributes":{"stamina":30}}},
+                {"entityType":"ITEM","entityKey":"bad","name":"错误物品","payload":{"quantity":-1}}
+            ]})).unwrap();
+            assert_eq!(result.entities_updated, 1);
+            assert_eq!(result.rejected.len(), 1);
+        }
+        assert_eq!(
+            load_entity_payload(&connection, actor).unwrap()["attributes"]["stamina"],
+            50
+        );
+        let snapshots: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM SimulationEntityState WHERE nodeId=11",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(snapshots, 0);
+    }
+
+    #[test]
+    fn quantity_only_item_updates_preserve_features_and_snapshot_full_result() {
+        let connection = test_database();
+        let original = json!({"quantity":2,"description":"耐水纸袋","tags":["饮品"],"attributes":{"quality":"稀有","weight":2}});
+        let id = upsert_entity(
+            &connection,
+            1,
+            1,
+            "ITEM",
+            "tea".into(),
+            "茶叶".into(),
+            None,
+            "AVAILABLE",
+            original.clone(),
+            None,
+        )
+        .unwrap();
+        for (node, quantity, status) in [(10, 1, "AVAILABLE"), (11, 0, "CONSUMED")] {
+            let result = apply_state_change_proposal(&connection,1,1,node,None,&json!({"entities":[{"entityType":"ITEM","entityKey":"tea","name":"茶叶","status":status,"payload":{"quantity":quantity}}]})).unwrap();
+            assert!(result.rejected.is_empty());
+            let payload = load_entity_payload(&connection, id).unwrap();
+            assert_eq!(payload["quantity"], quantity);
+            assert_eq!(payload["description"], original["description"]);
+            assert_eq!(payload["tags"], original["tags"]);
+            assert_eq!(payload["attributes"], original["attributes"]);
+            let snapshot: String = connection
+                .query_row(
+                    "SELECT payload FROM SimulationEntityState WHERE entityId=?1 AND nodeId=?2",
+                    params![id, node],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&snapshot).unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn npc_profile_survives_partial_turn_updates_and_snapshots_are_complete() {
+        let connection = test_database();
+        connection.execute(
+            "INSERT INTO Actor (id, worldbookId, isPlayable, name, profile) VALUES (2, 1, 0, '老陈', ?1)",
+            [json!({"personality": "谨慎", "secrets": ["旧案"]}).to_string()],
+        ).unwrap();
+        let seed =
+            crate::services::world_seed::prepare_world_seed(&json!({}), "堂屋", false).unwrap();
+        sync_world_state_entities(
+            &connection,
+            1,
+            1,
+            1,
+            "测试世界",
+            "",
+            "玩家",
+            "旅人",
+            "",
+            "堂屋",
+            "开场",
+            &seed,
+        )
+        .unwrap();
+        let npc_id = find_entity_id(&connection, 1, 1, "ACTOR", "actor-2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            load_entity_payload(&connection, npc_id).unwrap()["profile"]["personality"],
+            "谨慎"
+        );
+        let other_branch_id = upsert_entity(
+            &connection,
+            1,
+            2,
+            "ACTOR",
+            "actor-2".into(),
+            "老陈".into(),
+            None,
+            "ACTIVE",
+            json!({"emotion": {"anger": 80}, "profile": {"personality": "谨慎"}}),
+            None,
+        )
+        .unwrap();
+
+        let result = apply_state_change_proposal(
+            &connection,
+            1,
+            1,
+            10,
+            None,
+            &json!({
+                "entities": [{"entityType": "ACTOR", "entityKey": "actor-2", "name": "老陈",
+                    "payload": {"visibility": "HIDDEN", "sceneStatus": {"sitting": true}}}]
+            }),
+        )
+        .unwrap();
+        assert!(result.rejected.is_empty());
+        assert_eq!(result.entities_updated, 1);
+        let payload = load_entity_payload(&connection, npc_id).unwrap();
+        assert_eq!(payload["profile"]["personality"], "谨慎");
+        assert_eq!(payload["profile"]["secrets"], json!(["旧案"]));
+        assert_eq!(payload["visibility"], "HIDDEN");
+        assert_eq!(payload["sceneStatus"]["sitting"], true);
+        assert_eq!(
+            load_entity_payload(&connection, other_branch_id).unwrap()["emotion"]["anger"],
+            80
+        );
+        let snapshot: String = connection
+            .query_row(
+                "SELECT payload FROM SimulationEntityState WHERE entityId = ?1 AND nodeId = 10",
+                [npc_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&snapshot).unwrap(), payload);
+
+        let rejected = apply_state_change_proposal(&connection, 1, 1, 11, None, &json!({
+            "entities": [{"entityType": "ACTOR", "entityKey": "actor-2", "name": "老陈", "payload": []}]
+        })).unwrap();
+        assert_eq!(rejected.rejected.len(), 1);
+        assert_eq!(load_entity_payload(&connection, npc_id).unwrap(), payload);
+
+        let protected = apply_state_change_proposal(
+            &connection,
+            1,
+            1,
+            12,
+            None,
+            &json!({
+                "entities": [{"entityType": "ACTOR", "entityKey": "actor-2", "name": "老陈",
+                    "payload": {"profile": null, "npcState": {"anger": 0}}}]
+            }),
+        )
+        .unwrap();
+        assert_eq!(protected.rejected.len(), 1);
+        assert_eq!(load_entity_payload(&connection, npc_id).unwrap(), payload);
+    }
+
+    #[test]
+    fn relationship_partial_updates_keep_other_dimensions_and_direction() {
+        let connection = test_database();
+        upsert_relation(
+            &connection,
+            1,
+            1,
+            1,
+            2,
+            "ACTOR_RELATION",
+            "ACTIVE",
+            json!({"trust": 30, "affinity": 10, "details": {"promise": "守密", "obsolete": true}}),
+            None,
+        )
+        .unwrap();
+        upsert_relation(
+            &connection,
+            1,
+            1,
+            2,
+            1,
+            "ACTOR_RELATION",
+            "ACTIVE",
+            json!({"trust": 5}),
+            None,
+        )
+        .unwrap();
+        upsert_relation(
+            &connection,
+            1,
+            1,
+            1,
+            2,
+            "ACTOR_RELATION",
+            "ACTIVE",
+            json!({"affinity": 15, "details": {"obsolete": null}}),
+            Some(10),
+        )
+        .unwrap();
+        let payload: String = connection
+            .query_row(
+                "SELECT payload FROM SimulationRelation WHERE fromEntityId = 1 AND toEntityId = 2",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            json!({"trust": 30, "affinity": 15, "details": {"promise": "守密"}})
+        );
+        let reverse: String = connection
+            .query_row(
+                "SELECT payload FROM SimulationRelation WHERE fromEntityId = 2 AND toEntityId = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reverse).unwrap(),
+            json!({"trust": 5})
+        );
+    }
+
+    fn initialized_world() -> (Connection, crate::services::world_seed::WorldSeed) {
+        let connection = test_database();
+        connection.execute_batch("INSERT INTO Actor (id,worldbookId,isPlayable,name,profile) VALUES
+            (1,1,1,'旅人','{}'),(2,1,0,'老板','{\"knownFacts\":[\"药铺留下包裹\"],\"personality\":\"谨慎\"}'),
+            (3,1,0,'学徒','{\"personality\":\"开朗\"}');").unwrap();
+        let draft = json!({
+            "locations":[{"name":"茶馆","description":"旧木桌与雨窗","connections":["药铺"]},
+                {"name":"药铺","description":"药柜林立","connections":["后院"]},{"name":"后院","unlocked":false}],
+            "supportingActors":[{"name":"老板","initialLocation":"茶馆","knownFacts":["药铺留下包裹"]},
+                {"name":"学徒","initialLocation":"药铺"}],
+            "initialState":{"location":"茶馆","task":"询问去向"},
+            "initialQuest":{"name":"询问去向","description":"向老板打听故友",
+                "objectives":[{"id":"clue","kind":"TALK","targetName":"老板","description":"得知药铺线索","requiredReplyText":"药铺"}],
+                "nextQuest":{"name":"前往药铺","description":"按线索找去药铺",
+                    "objectives":[{"id":"travel","kind":"TRAVEL","targetName":"药铺","description":"到达药铺"}],
+                    "nextQuest":{"name":"检查药铺","description":"查看药铺的包裹","unlockLocations":["后院"],
+                        "objectives":[{"id":"inspect","kind":"INSPECT","targetName":"药铺","description":"观察药铺"}]}}}
+        });
+        let seed = crate::services::world_seed::prepare_world_seed(&draft, "茶馆", true).unwrap();
+        sync_world_state_entities(
+            &connection,
+            1,
+            1,
+            1,
+            "山间小镇",
+            "雨夜",
+            "旅人",
+            "过客",
+            "",
+            "茶馆",
+            "询问去向",
+            &seed,
+        )
+        .unwrap();
+        (connection, seed)
+    }
+
+    #[test]
+    fn initialization_tracks_all_npcs_and_only_authored_locations_and_routes() {
+        let (connection, _) = initialized_world();
+        let entities = load_entities(&connection, 1, 1).unwrap();
+        assert_eq!(
+            entities
+                .iter()
+                .filter(|entity| entity.entity_type == "ACTOR")
+                .count(),
+            3
+        );
+        assert_eq!(
+            entities
+                .iter()
+                .filter(|entity| entity.entity_type == "LOCATION")
+                .count(),
+            3
+        );
+        assert!(!entities.iter().any(|entity| entity.name.contains("附近")));
+        let actor_location = |name: &str| {
+            connection.query_row(
+            "SELECT target.name FROM SimulationRelation r JOIN SimulationEntity actor ON actor.id=r.fromEntityId
+             JOIN SimulationEntity target ON target.id=r.toEntityId WHERE actor.name=?1 AND r.relationType='ACTOR_AT' AND r.status='ACTIVE'",
+            [name],|row|row.get::<_,String>(0)).unwrap()
+        };
+        assert_eq!(actor_location("旅人"), "茶馆");
+        assert_eq!(actor_location("老板"), "茶馆");
+        assert_eq!(actor_location("学徒"), "药铺");
+        let routes: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM SimulationRelation WHERE relationType='LOCATION_CONNECTS'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(routes, 4);
+        let yard = entities
+            .iter()
+            .find(|entity| entity.name == "后院")
+            .unwrap();
+        assert_eq!(yard.status, "LOCKED");
+        assert_eq!(yard.payload["unlocked"], false);
+        let owner = entities
+            .iter()
+            .find(|entity| entity.name == "老板")
+            .unwrap();
+        assert_eq!(
+            owner.payload["profile"]["knownFacts"],
+            json!(["药铺留下包裹"])
+        );
+    }
+
+    #[test]
+    fn initial_quest_references_are_resolved_to_branch_entity_keys() {
+        let (connection, _) = initialized_world();
+        let entities = load_entities(&connection, 1, 1).unwrap();
+        let opening = entities
+            .iter()
+            .find(|entity| entity.name == "询问去向")
+            .unwrap();
+        assert_eq!(opening.status, "ACTIVE");
+        assert_eq!(
+            opening.payload["progression"]["objectives"][0]["targetKey"],
+            "actor-2"
+        );
+        assert_eq!(
+            opening.payload["progression"]["nextTaskKey"],
+            stable_text_key("task", "前往药铺")
+        );
+        let travel = entities
+            .iter()
+            .find(|entity| entity.name == "前往药铺")
+            .unwrap();
+        assert_eq!(travel.status, "OPEN");
+        assert_eq!(
+            travel.payload["progression"]["objectives"][0]["targetKey"],
+            stable_text_key("location", "药铺")
+        );
+        let inspect = entities
+            .iter()
+            .find(|entity| entity.name == "检查药铺")
+            .unwrap();
+        assert_eq!(
+            inspect.payload["progression"]["unlockLocationKeys"],
+            json!([stable_text_key("location", "后院")])
+        );
+        assert!(inspect.payload["progression"]["nextTaskKey"].is_null());
+    }
+
+    #[test]
+    fn narrative_sync_preserves_terminal_task_progress_and_authored_scene_summary() {
+        let (connection, _) = initialized_world();
+        let task_id = find_entity_id(
+            &connection,
+            1,
+            1,
+            "TASK",
+            &stable_text_key("task", "询问去向"),
+        )
+        .unwrap()
+        .unwrap();
+        connection.execute("UPDATE SimulationEntity SET status='COMPLETED',payload=json_set(payload,'$.progression.completedObjectiveIds',json('[\"clue\"]')) WHERE id=?1",[task_id]).unwrap();
+        let before = load_entity_payload(&connection, task_id).unwrap();
+        sync_narrative_state_entities(
+            &connection,
+            1,
+            1,
+            10,
+            1,
+            "旅人",
+            "茶馆",
+            "询问去向",
+            "道谢",
+            "一段新叙事摘要",
+        )
+        .unwrap();
+        let entities = load_entities(&connection, 1, 1).unwrap();
+        let task = entities.iter().find(|entity| entity.id == task_id).unwrap();
+        assert_eq!(task.status, "COMPLETED");
+        assert_eq!(task.payload, before);
+        assert_eq!(task.summary.as_deref(), Some("向老板打听故友"));
+        let scene = entities
+            .iter()
+            .find(|entity| entity.name == "茶馆")
+            .unwrap();
+        assert_eq!(scene.summary.as_deref(), Some("旧木桌与雨窗"));
+        let snapshot: String = connection
+            .query_row(
+                "SELECT payload FROM SimulationEntityState WHERE entityId=?1 AND nodeId=10",
+                [task_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&snapshot).unwrap(), before);
+    }
+
+    #[test]
+    fn narrative_sync_reuses_node_keyed_tasks_without_reviving_or_duplicating_them() {
+        let (connection, _) = initialized_world();
+        let task_id = find_entity_id(
+            &connection,
+            1,
+            1,
+            "TASK",
+            &stable_text_key("task", "询问去向"),
+        )
+        .unwrap()
+        .unwrap();
+        connection.execute("UPDATE SimulationEntity SET entityKey='chapter-node-20',status='COMPLETED' WHERE id=?1", [task_id]).unwrap();
+        let before = load_entity_payload(&connection, task_id).unwrap();
+        clone_state_graph_to_branch(&connection, 1, 1, 2).unwrap();
+        sync_narrative_state_entities(
+            &connection,
+            1,
+            1,
+            21,
+            1,
+            "旅人",
+            "茶馆",
+            "询问去向",
+            "回顾线索",
+            "新的摘要",
+        )
+        .unwrap();
+        let entities = load_entities(&connection, 1, 1).unwrap();
+        let matches = entities
+            .iter()
+            .filter(|entity| entity.entity_type == "TASK" && entity.name == "询问去向")
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, task_id);
+        assert_eq!(matches[0].entity_key, "chapter-node-20");
+        assert_eq!(matches[0].status, "COMPLETED");
+        assert_eq!(matches[0].payload, before);
+        let focused: i64 = connection.query_row("SELECT toEntityId FROM SimulationRelation WHERE worldbookId=1 AND branchId=1 AND relationType='ACTOR_FOCUS_ON' AND status='ACTIVE'", [], |row| row.get(0)).unwrap();
+        assert_eq!(focused, task_id);
+    }
+
+    #[test]
+    fn name_fallback_rejects_ambiguous_task_identity() {
+        let (connection, _) = initialized_world();
+        upsert_entity(
+            &connection,
+            1,
+            1,
+            "TASK",
+            "chapter-node-20".into(),
+            "续章".into(),
+            None,
+            "ACTIVE",
+            json!({}),
+            None,
+        )
+        .unwrap();
+        upsert_entity(
+            &connection,
+            1,
+            1,
+            "TASK",
+            "chapter-node-21".into(),
+            "续章".into(),
+            None,
+            "ACTIVE",
+            json!({}),
+            None,
+        )
+        .unwrap();
+        assert!(upsert_task_entity(&connection, 1, 1, "续章", None, None)
+            .unwrap_err()
+            .contains("多个同名任务"));
+        assert!(
+            find_entity_id(&connection, 1, 1, "TASK", &stable_text_key("task", "续章"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn cloned_or_running_branch_cannot_be_reseeded_from_global_actor_templates() {
+        let (connection, seed) = initialized_world();
+        clone_state_graph_to_branch(&connection, 1, 1, 2).unwrap();
+        connection
+            .execute(
+                "UPDATE Actor SET profile='{\"personality\":\"被全局修改\"}' WHERE id=2",
+                [],
+            )
+            .unwrap();
+        let before = load_entities(&connection, 1, 2).unwrap();
+        let error = sync_world_state_entities(
+            &connection,
+            1,
+            2,
+            1,
+            "覆盖",
+            "",
+            "旅人",
+            "过客",
+            "",
+            "茶馆",
+            "询问去向",
+            &seed,
+        )
+        .unwrap_err();
+        assert!(error.contains("分支已有状态"));
+        let after = load_entities(&connection, 1, 2).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(
+            after
+                .iter()
+                .find(|entity| entity.name == "老板")
+                .unwrap()
+                .payload["profile"]["personality"],
+            "谨慎"
+        );
+        assert_eq!(
+            load_relations(&connection, 1, 1).unwrap().len(),
+            load_relations(&connection, 1, 2).unwrap().len()
+        );
+    }
 }

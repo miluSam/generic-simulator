@@ -1,0 +1,149 @@
+{
+  "worldbookId": 12,
+  "branchId": 27,
+  "mode": "FREE_ROAM",
+  "location": {
+    "entityType": "LOCATION",
+    "entityKey": "location-a083f1cd4aae1c56",
+    "name": "山岚书店·柜台",
+    "summary": null,
+    "status": "ACTIVE",
+    "payload": {}
+  },
+  "visibleActors": [
+    {
+      "entityType": "ACTOR",
+      "entityKey": "actor-37",
+      "name": "阿榆",
+      "summary": null,
+      "status": "ACTIVE",
+      "payload": {}
+    },
+    {
+      "entityType": "ACTOR",
+      "entityKey": "actor-36",
+      "name": "林青",
+      "summary": null,
+      "status": "ACTIVE",
+      "payload": {}
+    }
+  ],
+  "activeEvents": [
+    {
+      "entityType": "TASK",
+      "entityKey": "task-e369692bd02942e1",
+      "name": "先问清楚今晚要什么",
+      "summary": null,
+      "status": "ACTIVE",
+      "payload": {}
+    }
+  ],
+  "exits": [],
+  "usableItems": [],
+  "freeInputAllowed": true,
+  "lockedReason": null,
+  "actionGroups": [
+    {
+      "targetType": "SELF",
+      "targetKey": "location-a083f1cd4aae1c56",
+      "targetName": "山岚书店·柜台",
+      "actions": [
+        {
+          "id": "observe",
+          "label": "看看四周",
+          "intent": "observe",
+          "difficulty": "低",
+          "kind": "SELF",
+          "available": true,
+          "reasons": []
+        },
+        {
+          "id": "dialogue",
+          "label": "说点什么",
+          "intent": "dialogue",
+          "difficulty": "低",
+          "kind": "SELF",
+          "available": true,
+          "reasons": []
+        },
+        {
+          "id": "tidy_desk",
+          "label": "整理柜台（体力 −2）",
+          "intent": "arrange",
+          "difficulty": "低",
+          "kind": "SELF",
+          "available": true,
+          "reasons": []
+        }
+      ]
+    },
+    {
+      "targetType": "ACTOR",
+      "targetKey": "actor-36",
+      "targetName": "林青",
+      "actions": [
+        {
+          "id": "engage",
+          "label": "和林青说话",
+          "intent": "talk",
+          "difficulty": "低",
+          "kind": "INTERACT",
+          "available": true,
+          "reasons": []
+        }
+      ]
+    },
+    {
+      "targetType": "ACTOR",
+      "targetKey": "actor-37",
+      "targetName": "阿榆",
+      "actions": [
+        {
+          "id": "engage",
+          "label": "和阿榆说话",
+          "intent": "talk",
+          "difficulty": "低",
+          "kind": "INTERACT",
+          "available": true,
+          "reasons": []
+        }
+      ]
+    },
+    {
+      "targetType": "LOCATION",
+      "targetKey": "location-cfb382a265572b36",
+      "targetName": "山岚书店·储藏间",
+      "actions": [
+        {
+          "id": "travel",
+          "label": "去山岚书店·储藏间",
+          "intent": "travel",
+          "difficulty": "低",
+          "kind": "LOCATION",
+          "available": false,
+          "reasons": [
+            "目标地点尚未解锁"
+          ]
+        }
+      ]
+    },
+    {
+      "targetType": "LOCATION",
+      "targetKey": "location-71679433b5799b17",
+      "targetName": "山岚书店·阅读角",
+      "actions": [
+        {
+          "id": "travel",
+          "label": "去山岚书店·阅读角",
+          "intent": "travel",
+          "difficulty": "低",
+          "kind": "LOCATION",
+          "available": false,
+          "reasons": [
+            "目标地点尚未解锁"
+          ]
+        }
+      ]
+    }
+  ]
+}

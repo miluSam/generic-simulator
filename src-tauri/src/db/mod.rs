@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS ModelConfig (
   region TEXT,
   modelType TEXT NOT NULL DEFAULT 'CHAT',
   isActive BOOLEAN NOT NULL DEFAULT 1,
+  isDefaultChat BOOLEAN NOT NULL DEFAULT 0,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -394,12 +395,25 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
     let connection = Connection::open(database_path)
         .map_err(|error| format!("打开 SQLite 数据库失败：{error}"))?;
 
+    initialize_database_schema(&connection)?;
+    seed_main_branches(&connection)?;
+    seed_builtin_skills(&connection)?;
+    backfill_placeholder_world_names(&connection)?;
+
+    log::info!("数据库初始化完成：{}", database_path.display());
+    Ok(())
+}
+
+/// Keep every table, column migration and index shared by production and
+/// disposable validation databases. Application data seeding stays outside.
+fn initialize_database_schema(connection: &Connection) -> Result<(), String> {
     // 1. 创建表结构（不含索引）
     connection
         .execute_batch(CORE_SCHEMA_SQL)
         .map_err(|error| format!("初始化桌面数据库结构失败：{error}"))?;
 
     // 2. 列迁移（必须在索引创建之前，因为索引引用 worldbookId 列）
+    migrate_default_chat_model(&connection)?;
     ensure_column(&connection, "NarrativeNode", "branchId", "INTEGER")?;
     ensure_column(&connection, "SimulationState", "branchId", "INTEGER")?;
     ensure_column(&connection, "MemoryEntry", "branchId", "INTEGER")?;
@@ -409,7 +423,12 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
         "saveKind",
         "TEXT NOT NULL DEFAULT 'MANUAL'",
     )?;
-    ensure_column(&connection, "WorldbookSnapshot", "narrativeSnapshot", "TEXT")?;
+    ensure_column(
+        &connection,
+        "WorldbookSnapshot",
+        "narrativeSnapshot",
+        "TEXT",
+    )?;
     ensure_column(&connection, "WorldbookSnapshot", "stateSnapshot", "TEXT")?;
     ensure_column(&connection, "WorldbookSnapshot", "graphSnapshot", "TEXT")?;
     ensure_column(&connection, "WorldbookSnapshot", "memorySnapshot", "TEXT")?;
@@ -441,12 +460,75 @@ pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {
         .execute_batch(INDEX_SQL)
         .map_err(|error| format!("创建数据库索引失败：{error}"))?;
 
-    seed_main_branches(&connection)?;
-    seed_builtin_skills(&connection)?;
-    backfill_placeholder_world_names(&connection)?;
-
-    log::info!("数据库初始化完成：{}", database_path.display());
     Ok(())
+}
+
+/// Disposable validation database with the real migrated schema. No path,
+/// credentials, model bindings, built-in skills or persisted worlds are read.
+pub(crate) fn open_ephemeral_database() -> Result<Connection, String> {
+    let connection = Connection::open_in_memory()
+        .map_err(|error| format!("打开临时内存校验数据库失败：{error}"))?;
+    initialize_database_schema(&connection)?;
+    Ok(connection)
+}
+
+#[cfg(test)]
+mod ephemeral_database_tests {
+    use super::*;
+
+    #[test]
+    fn preview_database_has_full_migrations_without_application_data_seeding() {
+        let connection = open_ephemeral_database().unwrap();
+        for (table, columns) in [
+            ("SimulationState", vec!["branchId", "worldbookId"]),
+            ("NarrativeNode", vec!["branchId", "worldbookId"]),
+            ("MemoryEntry", vec!["branchId", "compressionGeneration"]),
+            ("LlmCallLog", vec!["branchId", "worldbookId"]),
+            ("Worldbook", vec!["genre", "status", "activeBranchId"]),
+            (
+                "WorldbookSnapshot",
+                vec![
+                    "saveKind",
+                    "narrativeSnapshot",
+                    "stateSnapshot",
+                    "graphSnapshot",
+                    "memorySnapshot",
+                ],
+            ),
+        ] {
+            for column in columns {
+                assert!(
+                    column_exists(&connection, table, column).unwrap(),
+                    "{table}.{column}"
+                );
+            }
+        }
+        for table in [
+            "ModelConfig",
+            "SkillTemplate",
+            "SkillVersion",
+            "Worldbook",
+            "WorldbookVersion",
+            "Actor",
+            "NarrativeBranch",
+            "SimulationState",
+            "SimulationEntity",
+            "MemoryEntry",
+        ] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "preview must not seed {table}");
+        }
+        let indexes: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_state_entity_worldbook_branch','idx_memory_permanent','ModelConfig_default_chat_unique')",
+            [], |row|row.get(0)
+        ).unwrap();
+        assert_eq!(indexes, 3);
+        assert!(!table_exists(&connection, "SimulationProject").unwrap());
+    }
 }
 
 /// 仅用于调试：临时删除旧数据库并重建（如果迁移失败可在桌面设置中调用）
@@ -455,6 +537,94 @@ pub fn reset_database(database_path: &Path) -> Result<(), String> {
         fs::remove_file(database_path).map_err(|error| format!("删除旧数据库失败：{error}"))?;
     }
     bootstrap_database(database_path)
+}
+
+fn migrate_default_chat_model(connection: &Connection) -> Result<(), String> {
+    let legacy = !column_exists(connection, "ModelConfig", "isDefaultChat")?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("开启默认模型迁移失败：{error}"))?;
+    ensure_column(
+        &transaction,
+        "ModelConfig",
+        "isDefaultChat",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    )?;
+    if legacy {
+        // Preserve the model the old selector would use, once. Subsequent edits
+        // must never silently switch the chosen provider through updatedAt.
+        transaction
+            .execute(
+                r#"UPDATE ModelConfig SET isDefaultChat = 1 WHERE id = (
+                SELECT id FROM ModelConfig WHERE isActive = 1 AND modelType = 'CHAT'
+                AND TRIM(COALESCE(apiUrl, '')) <> ''
+                ORDER BY updatedAt DESC, id DESC LIMIT 1
+            )"#,
+                [],
+            )
+            .map_err(|error| format!("迁移默认文本模型失败：{error}"))?;
+    }
+    transaction.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ModelConfig_default_chat_unique ON ModelConfig(isDefaultChat) WHERE isDefaultChat = 1;",
+    ).map_err(|error| format!("创建默认模型唯一索引失败：{error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("提交默认模型迁移失败：{error}"))
+}
+
+#[cfg(test)]
+pub(crate) fn model_test_database() -> Connection {
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(CORE_SCHEMA_SQL).unwrap();
+    migrate_default_chat_model(&connection).unwrap();
+    connection
+}
+
+#[cfg(test)]
+mod default_model_migration_tests {
+    use super::*;
+
+    #[test]
+    fn migration_pins_the_legacy_default_once_and_enforces_uniqueness() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                &CORE_SCHEMA_SQL.replace("  isDefaultChat BOOLEAN NOT NULL DEFAULT 0,", ""),
+            )
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO ModelConfig (id,name,apiUrl,updatedAt) VALUES
+             (1,'first','https://first.invalid','2025-01-01'),
+             (2,'legacy-current','https://second.invalid','2025-01-02');
+             INSERT INTO ModelConfig (name,apiUrl,updatedAt,isActive) VALUES
+             ('disabled','https://disabled.invalid','2025-01-03',0);",
+            )
+            .unwrap();
+        migrate_default_chat_model(&connection).unwrap();
+        let default_id = || {
+            connection
+                .query_row(
+                    "SELECT id FROM ModelConfig WHERE isDefaultChat = 1",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(default_id(), 2);
+        connection
+            .execute(
+                "UPDATE ModelConfig SET updatedAt = '2030-01-01' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        migrate_default_chat_model(&connection).unwrap();
+        assert_eq!(default_id(), 2);
+        assert!(connection
+            .execute("UPDATE ModelConfig SET isDefaultChat = 1 WHERE id = 1", [])
+            .is_err());
+        assert_eq!(default_id(), 2);
+    }
 }
 
 fn ensure_column(
@@ -1125,7 +1295,7 @@ fn builtin_skill_seeds() -> &'static [BuiltinSkillSeed] {
                 "- currentTask: 当前主线任务描述（可能因剧情变化）\n",
                 "- currentTime: 当前时间进度描述\n",
                 "- choiceSet: 玩家可选行动数组，每项 { id, label, intent, difficulty(easy/medium/hard/extreme) }\n",
-                "- stateProposal: 可选的状态变更提案 { entities[], relations[], flags{} }（如果本轮有实体/关系变化）",
+                "- stateProposal: 可选的状态变更提案 { entities[], relations[] }（如果本轮有实体/关系变化；不要输出未实现的 flags 或 transitions）",
             ),
             output_schema: r#"{"prose":"string","summary":"string","currentScene":"string","currentTask":"string","currentTime":"string","choiceSet":"array<{id,label,intent,difficulty}>","stateProposal":"object|null"}"#,
         },

@@ -26,6 +26,7 @@ export type ActionPreconditionKind =
   | "PLAYER_RESOURCE_GTE"
   | "PLAYER_ATTRIBUTE_IS"
   | "PLAYER_HAS_ITEM"
+  | "TARGET_ITEM_IS"
   | "SAME_LOCATION"
   | "TARGET_VISIBLE"
   | "TARGET_STATUS_IS"

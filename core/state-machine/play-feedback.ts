@@ -1,0 +1,257 @@
+import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeProgress, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
+import { isCurrentSceneObservation, isNpcDialogueInteraction, type SceneInteraction } from "./interaction-inference";
+import { asRecord } from "./types";
+
+/** Compact only text already visible in this node's prose; keep the persisted
+ * summary and journal unchanged, including any additional summary information. */
+export function turnProgressPresentation(progress: NarrativeProgress, prose = "") {
+  const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
+  const visibleProse = normalize(prose);
+  const alreadyVisible = (text: string) => Boolean(normalize(text)) && visibleProse.includes(normalize(text));
+  const summary = alreadyVisible(progress.summary) ? "" : progress.summary.split(/\r?\n/u)
+    .map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph && !alreadyVisible(paragraph)).join("\n");
+  return {
+    title: progress.changes.some((change) => change.kind === "CHAPTER_STARTED") ? "新一段剧情已开启"
+      : progress.changes.some((change) => change.kind === "CHAPTER_RESOLVED") ? "本章已完成" : "本轮结果",
+    summary,
+    changes: progress.changes.map((change) => change.kind === "CHAPTER_RESOLVED" && alreadyVisible(change.label)
+      ? { ...change, label: "本章结果已记入剧情与任务。" } : change),
+  };
+}
+
+export function interactionKey({ group, action }: SceneInteraction): string {
+  return JSON.stringify([group.targetType, group.targetKey, action.id]);
+}
+
+export function distinctSceneEntities(entities: InteractionEntity[], excludedKey?: string): InteractionEntity[] {
+  return [...new Map(entities.filter((entity) => entity.entityKey !== excludedKey)
+    .map((entity) => [`${entity.entityType}:${entity.entityKey}`, entity])).values()];
+}
+
+export function npcDialogueTargets(model: SceneInteractionModel | null): SceneInteraction[] {
+  const visible = new Set(model?.visibleActors.map((actor) => actor.entityKey));
+  return (model?.actionGroups ?? []).flatMap((group) => group.actions.map((action) => ({ group, action })))
+    .filter((item) => item.action.available && visible.has(item.group.targetKey ?? "") && isNpcDialogueInteraction(item));
+}
+
+export type NarrativeHistoryLoad = {
+  worldbookId: number;
+  branchId: number | null;
+  status: "loading" | "ready" | "error";
+  error?: string;
+};
+
+/** An empty list is an opening only after history and both scene reads agree. */
+export function narrativeReadiness({ worldbookId, activeWorldbookId, branchId, history, scene, graph, refreshing }: {
+  worldbookId: number; activeWorldbookId: number; branchId: number | null;
+  history: NarrativeHistoryLoad | null; scene: SceneInteractionModel | null;
+  graph: SimulationStateGraph | null; refreshing: boolean;
+}): "loading" | "error" | "ready" {
+  if (!worldbookId || worldbookId !== activeWorldbookId || refreshing || !history
+    || history.worldbookId !== worldbookId || history.branchId !== branchId || history.status === "loading") return "loading";
+  if (history.status === "error" || !scene || !graph) return "error";
+  if (scene.worldbookId !== worldbookId || graph.worldbookId !== worldbookId
+    || scene.branchId !== graph.branchId || (branchId !== null && graph.branchId !== branchId)
+    || graph.entities.some((entity) => entity.worldbookId !== worldbookId || entity.branchId !== graph.branchId)) return "error";
+  return "ready";
+}
+
+export type PublicTaskObjective = {
+  id: string;
+  description: string;
+  status: "completed" | "next" | "pending";
+  kind: string;
+  targetKey: string | null;
+  heardClue: string | null;
+  observedFinding: { title: string; content: string } | null;
+};
+export type PublicTaskRecord = {
+  key: string; name: string; completed: number; total: number; objectives: PublicTaskObjective[];
+  resolution: { question: string; summary: string; nextHook: string } | null;
+};
+export type StoryJournal = { current: PublicTaskRecord | null; completed: PublicTaskRecord[] };
+
+/** A whitelist view of this branch's public task history. Never return payloads,
+ * reply gates, semantic receipts, unopened tasks or NPC-private state. */
+export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: {
+  graph: SimulationStateGraph | null; worldbookId: number; branchId: number | null; currentTaskName?: string | null;
+}): StoryJournal {
+  const empty = { current: null, completed: [] };
+  if (!storyChapterFeedback({ graph, worldbookId, branchId }).ready || !graph) return empty;
+  const tasks = graph.entities.filter((entity) => entity.entityType === "TASK" && taskObjectiveProgress(entity));
+  const active = tasks.filter((task) => ["ACTIVE", "IN_PROGRESS"].includes(task.status));
+  const current = active.find((task) => task.name === currentTaskName?.trim()) ?? active[0];
+  function publicTask(task: typeof tasks[number]): PublicTaskRecord {
+    const progression = asRecord(asRecord(task.payload).progression);
+    const completedIds = new Set(Array.isArray(progression.completedObjectiveIds) ? progression.completedObjectiveIds.filter((id): id is string => typeof id === "string") : []);
+    const evidenceById = asRecord(progression.objectiveEvidence);
+    const rawObjectives = (progression.objectives as unknown[]).map(asRecord);
+    const positiveNode = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+    const nonempty = (value: unknown): value is string => typeof value === "string" && Boolean(value.trim());
+    const findings = (Array.isArray(progression.confirmedFindings) ? progression.confirmedFindings : []).map(asRecord).filter((finding) => {
+      const objective = rawObjectives.find((item) => item.id === finding.objectiveId);
+      if (!objective || !completedIds.has(objective.id as string)) return false;
+      const evidence = asRecord(evidenceById[objective.id as string]);
+      const authored = asRecord(objective.authoredFinding);
+      return finding.taskKey === task.entityKey && finding.claimScope === "OBSERVED_ARTIFACT" && objective.kind === "INSPECT"
+        && nonempty(objective.targetKey) && finding.locationKey === objective.targetKey
+        && evidence.kind === "INSPECT" && evidence.targetKey === objective.targetKey && asRecord(evidence.evidence).source === "ACTION"
+        && nonempty(asRecord(evidence.evidence).actionId)
+        && positiveNode(finding.sourceNodeId) && evidence.sourceNodeId === finding.sourceNodeId
+        && ["id", "title", "content"].every((key) => nonempty(finding[key]) && finding[key] === authored[key]);
+    });
+    let nextFound = false;
+    const objectives = rawObjectives.map((objective): PublicTaskObjective => {
+      const id = objective.id as string;
+      const done = completedIds.has(id);
+      const status = done ? "completed" : !nextFound && task.status !== "COMPLETED" ? "next" : "pending";
+      if (!done) nextFound = true;
+      const evidence = asRecord(evidenceById[id]);
+      const source = asRecord(evidence.evidence);
+      const heard = done && objective.kind === "TALK" && typeof objective.targetKey === "string" && objective.targetKey.trim()
+        && evidence.kind === "TALK" && evidence.targetKey === objective.targetKey
+        && source.source === "NPC_REPLY" && source.claimScope === "NPC_SAID" && typeof source.text === "string" ? source.text.trim() : "";
+      const quote = Array.from(heard);
+      const finding = findings.find((item) => item.objectiveId === id);
+      return {
+        id, description: typeof objective.description === "string" && objective.description.trim() ? objective.description.trim() : "未命名目标",
+        status, kind: typeof objective.kind === "string" ? objective.kind : "",
+        targetKey: typeof objective.targetKey === "string" ? objective.targetKey : null,
+        heardClue: heard ? quote.slice(0, 240).join("") + (quote.length > 240 ? "…" : "") : null,
+        observedFinding: finding ? { title: finding.title as string, content: finding.content as string } : null,
+      };
+    });
+    const completed = objectives.filter((objective) => objective.status === "completed").length;
+    const resolution = asRecord(progression.chapterResolution);
+    const authoredChapter = asRecord(progression.chapter);
+    const nextHook = asRecord(resolution.nextHook);
+    const findingIds = findings.map((finding) => finding.id);
+    const resolutionIds = Array.isArray(resolution.findingIds) ? resolution.findingIds : [];
+    const validResolution = task.status === "COMPLETED" && completed === objectives.length && findingIds.length > 0
+      && resolution.taskKey === task.entityKey && resolution.claimScope === "EVIDENCE_SUMMARY"
+      && positiveNode(resolution.sourceNodeId) && asRecord(evidenceById[objectives[objectives.length - 1].id]).sourceNodeId === resolution.sourceNodeId
+      && resolutionIds.length === findingIds.length && new Set(resolutionIds).size === resolutionIds.length && resolutionIds.every((id) => findingIds.includes(id))
+      && nonempty(resolution.question) && resolution.question === authoredChapter.question
+      && nonempty(resolution.summary) && resolution.summary === authoredChapter.resolution
+      && nextHook.status === "UNVERIFIED_LEAD" && nonempty(nextHook.text) && nextHook.text === authoredChapter.nextHook;
+    return { key: task.entityKey, name: task.name, completed, total: objectives.length, objectives,
+      resolution: validResolution ? { question: resolution.question as string, summary: resolution.summary as string, nextHook: nextHook.text as string } : null };
+  }
+  return { current: current ? publicTask(current) : null, completed: tasks.filter((task) => task.status === "COMPLETED").map(publicTask).reverse() };
+}
+
+/** Keep the complete target with each recommendation: template IDs repeat across NPCs. */
+export function currentObjectiveActions(journal: StoryJournal, model: SceneInteractionModel | null): SceneInteraction[] {
+  const objective = journal.current?.objectives.find((item) => item.status === "next");
+  if (!objective?.targetKey || !model || model.mode === "STORY_LOCKED") return [];
+  const visible = new Set(model.visibleActors.map((actor) => actor.entityKey));
+  return model.actionGroups.flatMap((group) => group.actions.map((action) => ({ group, action }))).filter((item) => {
+    const { group, action } = item;
+    if (!action.available) return false;
+    const intent = action.intent.toLowerCase();
+    if (objective.kind === "TALK") return group.targetKey === objective.targetKey && visible.has(objective.targetKey!) && isNpcDialogueInteraction(item);
+    if (objective.kind === "TRAVEL") return group.targetType === "LOCATION" && group.targetKey === objective.targetKey
+      && group.targetKey !== model.location?.entityKey && ["travel", "move", "force_travel", "risk"].includes(intent);
+    if (objective.kind === "INSPECT") return (objective.targetKey === model.location?.entityKey && isCurrentSceneObservation(item, model))
+      || (group.targetKey === objective.targetKey && group.targetKey === journal.current?.key && group.targetType === "TASK" && intent === "inspect_task");
+    return false;
+  });
+}
+
+export function taskObjectiveProgress(entity: InteractionEntity): { completed: number; total: number; currentObjective: string | null } | null {
+  if (entity.entityType !== "TASK") return null;
+  const progression = asRecord(asRecord(entity.payload).progression);
+  if (progression.version !== 1 || !Array.isArray(progression.objectives)) return null;
+  const objectives = progression.objectives.map(asRecord);
+  if (!objectives.length || objectives.some((objective) => typeof objective.id !== "string" || !objective.id.trim())
+    || new Set(objectives.map((objective) => objective.id)).size !== objectives.length) return null;
+  const completedIds = new Set(Array.isArray(progression.completedObjectiveIds) ? progression.completedObjectiveIds.filter((id): id is string => typeof id === "string") : []);
+  const completed = objectives.filter((objective) => completedIds.has(objective.id as string)).length;
+  const pending = objectives.find((objective) => !completedIds.has(objective.id as string));
+  // Only the current public description is shown. Reply gates, evidence and
+  // future objectives may contain information the player has not learned.
+  const description = ["ACTIVE", "IN_PROGRESS"].includes(entity.status) && typeof pending?.description === "string" ? pending.description.trim() : null;
+  return { completed, total: objectives.length, currentObjective: description || null };
+}
+
+/** Completion belongs to the entire managed chain in the confirmed graph,
+ * never to the last narrative node's (possibly already completed) task. */
+export function storyChapterFeedback({ graph, worldbookId, branchId, currentTaskName }: {
+  graph: SimulationStateGraph | null;
+  worldbookId: number;
+  branchId: number | null;
+  currentTaskName?: string | null;
+}): {
+  ready: boolean;
+  chainCompleted: boolean;
+  managedTaskCount: number;
+  currentObjective: string | null;
+  activeProgress: ReturnType<typeof taskObjectiveProgress>;
+} {
+  const unavailable = { ready: false, chainCompleted: false, managedTaskCount: 0, currentObjective: null, activeProgress: null };
+  if (!graph || graph.worldbookId !== worldbookId || (branchId !== null && graph.branchId !== branchId)) return unavailable;
+  if (graph.entities.some((entity) => entity.worldbookId !== worldbookId || entity.branchId !== graph.branchId)) return unavailable;
+  const tasks = graph.entities.filter((entity) => entity.entityType === "TASK");
+  // A malformed contract must not disappear and make the remaining chain look complete.
+  const managed = tasks.filter((task) => Object.prototype.hasOwnProperty.call(asRecord(task.payload), "progression"));
+  const chainCompleted = managed.length > 0 && managed.every((task) => task.status === "COMPLETED");
+  const active = tasks.filter((task) => ["ACTIVE", "IN_PROGRESS"].includes(task.status));
+  const taskName = currentTaskName?.trim();
+  const current = active.find((task) => task.name === taskName) ?? active.find((task) => managed.includes(task)) ?? active[0];
+  const activeProgress = current ? taskObjectiveProgress(current) : null;
+  // Legacy nodes may have a textual objective without a managed contract. A known
+  // inactive task must still never be resurrected by that old node text.
+  const legacyObjective = managed.length === 0 && !tasks.some((task) => task.name === taskName) ? taskName || null : null;
+  return {
+    ready: true,
+    chainCompleted,
+    managedTaskCount: managed.length,
+    currentObjective: chainCompleted ? null : activeProgress?.currentObjective || current?.name || legacyObjective,
+    activeProgress: chainCompleted ? null : activeProgress,
+  };
+}
+
+export function buildStoryContinuationSubmission(direction = ""): Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId"> {
+  return {
+    mode: "CONTINUE_STORY",
+    selectedChoice: null,
+    customInput: direction.trim() || null,
+    actionId: null,
+    targetEntityType: null,
+    targetEntityKey: null,
+    interactionMode: null,
+  };
+}
+
+export function choiceHasAmbiguousTarget(choice: NarrativeChoice, model: SceneInteractionModel | null): boolean {
+  return model?.mode !== "STORY_LOCKED" && (model?.actionGroups.flatMap((group) => group.actions)
+    .filter((action) => action.id === choice.id && action.label === choice.label && action.intent === choice.intent).length ?? 0) > 1;
+}
+
+/** Choice IDs can be shared by an action template's targets. Never pick by ID alone. */
+export function resolveChoiceInteraction(choice: NarrativeChoice, model: SceneInteractionModel | null): SceneInteraction | null {
+  if (!model || model.mode === "STORY_LOCKED") return null;
+  const matches = model.actionGroups.flatMap((group) => group.actions
+    .filter((action) => action.id === choice.id && action.label === choice.label && action.intent === choice.intent)
+    .map((action) => ({ group, action })));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function visibleNarrativeChoices(choices: NarrativeChoice[], model: SceneInteractionModel | null): NarrativeChoice[] {
+  if (!model) return [];
+  const interactions = model.actionGroups.flatMap((group) => group.actions.map((action) => ({ group, action })));
+  const seen = new Set<string>();
+  return choices.flatMap((choice) => {
+    const key = JSON.stringify([choice.id, choice.label, choice.intent]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    // Stored model intentions are not executable recommendations. Match the
+    // current target as well as the template ID, including while story-locked.
+    const matches = interactions.filter(({ action }) => action.id === choice.id && action.label === choice.label && action.intent === choice.intent);
+    if (matches.length !== 1) return [];
+    const { group, action } = matches[0];
+    if (group.targetType === "LOCATION" && group.targetKey === model.location?.entityKey
+      && ["travel", "move"].includes(action.intent.toLowerCase())) return [];
+    return [{ ...choice, difficulty: action.difficulty, available: action.available, reasons: [...action.reasons] }];
+  });
+}

@@ -1,4 +1,16 @@
+pub(crate) mod action_effect_commit;
+pub(crate) mod action_effects;
 pub mod desktop_logging;
+pub(crate) mod narrative_call_audit;
+pub(crate) mod narrative_generation;
+pub(crate) mod narrative_mechanics;
+pub(crate) mod narrative_patch_contract;
+pub mod npc_state;
 pub mod state_machine;
+pub mod story_continuation;
+pub mod story_progression;
 pub mod support;
+pub mod world_knowledge;
+pub(crate) mod world_properties;
 pub mod world_runtime;
+pub(crate) mod world_seed;

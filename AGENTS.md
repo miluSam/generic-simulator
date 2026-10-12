@@ -4,11 +4,40 @@
 
 ## 项目概述
 
-伊甸是一个 **Windows 原生桌面端** 的多题材文本模拟器，名字取自传说中的最初世界。项目核心目标是把世界生成、剧情推进、任务演化、人物关系、地点状态、记忆压缩和评估统一收束为：
+伊甸是一个 **Windows 原生桌面端的多模态交互世界与生成流平台**，名字取自传说中的最初世界。用户可以创造世界、定制 NPC，并编排文字、图片、语音和角色表现的生成流程。项目核心目标是把世界生成、剧情推进、任务演化、人物关系、地点状态、个人记忆、媒体生成和评估统一收束为：
 
 - **技能驱动**
 - **状态机约束**
 - **本地优先**
+- **用户可编排生成流**
+
+2026-10-10 确认的产品方向：借鉴 SillyTavern 的角色卡、世界书与上下文组织，AIRI 的人格配置和情绪动作协议；接入 Open-LLM-VTuber 的语音与角色表现能力、ComfyUI 自定义生成工作流，并提供可选的 Jev 判定适配器。当前已实现文字世界、NPC 状态和 Jev 原生判定接线；语音、Live2D、ComfyUI 与完整角色卡/世界书能力仍待实现。详细边界见 [多模态生成流与角色表现架构](docs/多模态生成流与角色表现架构.md)。
+
+## 当前实施顺序与范围
+
+当前先完成文字流，按以下顺序交付：
+
+1. 文字主链路、目标 NPC 上下文、自由输入与动作校验。
+2. NPC 稳定人格、短期情绪、长期关系、个人记忆与存读档。
+3. 可选 Jev Choice / Score / Noul 原生适配已接入，继续验证实际服务与中文场景效果。
+4. 语音与 Live2D 角色表现。
+5. 最后接入 ComfyUI、媒体资产及跨模态生成流。
+
+五类能力保留为整体方向。前两阶段采用模块化单体 Tauri + Rust + SQLite，复用现有领域模块；流式和非流式调用共享每轮文字管线。当前不引入通用 DAG、插件平台或媒体任务底座，服务适配器在对应阶段按需添加。
+
+文字输入与目标校验、NPC 文字闭环第一版已落地：六类话语刺激、本地情绪与定向关系规则、NPC 私有回忆、同事务提交与快照分支恢复。新共创世界还要求结构化地点、全部 NPC 初始位置及至少两段可达任务链；本地规则依据实际获准行动和 NPC 原话推进目标、解锁地点，界面显示当前目标与本轮变化。旧世界不自动补剧情或迁移，不从全局模板覆盖已有分支。
+
+Jev 使用 `DECISION` 用途与 `jev-systemone` 协议，支持三类严格响应校验和连接探针。NPC 实际使用 Choice / Noul 判定刺激、直接表达及原文证据；Score 没有被用作情绪强度或关系增量。刺激判定失败或未配置 Jev 时使用原文字模型分类。已使用官方真实服务完成三类型探针、NPC 调用与中文小样本检查；具体效果及保守词表限制见桌面 API 测试记录，不以本地 mock 或少量样本代表全面语义质量。
+
+配置 Jev 时，当前 `TALK` 任务还对 NPC 本轮原话进行 Noul 线索语义核验。匹配到本人 `knownFacts` / `profile.knownFacts` 的单条事实时发送 `requiredClue`、`requiredInformation`、`npcReply`，其中短标签不额外定义比具体事实更强的命题；无匹配事实时保留原两字段请求。结果须与任务、目标、线索、具体事实及完整回复严格绑定，本地复核获准行动与同地条件后推进，并同事务保存审计。未配置时保留有限词法后备，自然改写可能漏判；核验失败或确定性不足时保留对白与本轮 NPC 交互，提示任务目标未推进，可继续追问。
+
+2026-10-11 已用真实 DeepSeek + Jev 完成一条 3 任务、5 目标的有限剧情链，并只读核对两位 NPC 的私有回忆、合格判定收据及最终持久状态；详见[桌面 API 测试](docs/桌面API测试.md)。这项验收不代表任意世界或无限剧情均可完成。
+
+显式续章已实现并完成构建：当前分支全部受管任务完成且无剧情锁时，玩家可选择继续剧情，并可填写续章方向。`CONTINUE_STORY` 每次只提出一个含 2–4 个有序目标的新任务，本地按现有人物、地点、路线、本人平铺事实和逐步可用动作校验；不跳过失败或未完成任务，不创建人物/地点。续章上下文不含 NPC 私有回忆或任意 profile 秘密；新任务、正文、状态与任务焦点同事务提交，提交前比较分支头、活动分支、状态和图谱基线（CAS）。界面显示已完成/总目标数；一个真实世界的两段续章（新增 7 目标）及途中存读档已通过，范围与已知瑕疵见[桌面 API 测试](docs/桌面API测试.md)。
+
+这些能力覆盖有限显式任务链，不等于无限剧情导演、通用语义理解或完整长期记忆。`NPC_SAID` 仅证明角色曾说出线索，不证明线索为真。
+
+NPC 运行规则：`ACTOR.payload.npcState` 与 `ACTOR_RELATION.payload.npcRelationship` 由本地规则维护，叙事模型不得直接写数值或覆盖已有 NPC 的 profile。`NPC_EPISODE` 仅按世界、分支与 ownerEntityKey 读取，不混入玩家永久记忆或压缩。针对 NPC 的对话先判定刺激、计算候选状态、生成受限上下文的对白，再将节点、状态、关系、记忆一起提交；对白生成失败或结果过期时不更新 NPC。
 
 当前技术主线：
 
@@ -16,13 +45,13 @@
 - `Rust` 命令层与事件流
 - `Vite + React + TypeScript + Tailwind CSS v4`
 - `SQLite`
-- `LanceDB`
+- `LanceDB` / embedding（后续按记忆检索需要接入，当前实现与效果需验证）
 
 不再保留 Web 发布能力，不再以 `Next.js / App Router / Server Action / Electron` 为产品主线。
 
 ## 开发命令
 
-所有命令都通过 `scripts/run-local-bin.cjs` 包装器执行，该脚本会将 `HOME/TEMP` 重定向到 `.codex-home` / `.codex-tmp`：
+Tauri 与 Rust 测试命令通过 `scripts/run-local-bin.cjs` 包装器执行，该脚本会将 `HOME/TEMP` 重定向到 `.codex-home` / `.codex-tmp`，并保留原用户目录下的 `.cargo` / `.rustup` 或显式指定的 `CARGO_HOME` / `RUSTUP_HOME`：
 
 ```bash
 pnpm dev              # 启动 Tauri 桌面开发模式
@@ -32,10 +61,13 @@ pnpm desktop:build    # 同 pnpm build
 pnpm desktop:pack     # 打 Windows 安装包（NSIS）
 pnpm typecheck        # TypeScript 类型检查（tsc --noEmit）
 pnpm test             # 运行 vitest 测试
+pnpm test:rust        # 运行真实 Rust crate 的库测试
 pnpm desktop:debug-build # 构建可双击运行的 Debug 桌面 exe
 ```
 
-测试位于 `tests/` 目录。纯 TypeScript 的领域逻辑已经收敛到 `core/`，避免再回到旧的 Web/Prisma 目录结构。
+Windows GNU 工具链可通过 `YIDIAN_GNU_TOOLCHAIN_DIR` 指定便携 GCC 根目录；包装器仅在项目子进程内配置编译器与 Rust 自带运行库，不设置全局 `CC` / `LIBRARY_PATH`。MSVC 用户沿用官方 Tauri 的 MSVC / Windows SDK 环境。Windows 应用与测试的 manifest 由 `src-tauri/build.rs` 自动嵌入，不需要手工补 DLL。
+
+前端测试位于 `tests/` 目录，Rust 库测试位于对应 Rust 模块。纯 TypeScript 的领域逻辑已经收敛到 `core/`，避免再回到旧的 Web/Prisma 目录结构。编译与测试结果和人工界面验证应分别报告。
 
 ## 环境变量
 
@@ -64,6 +96,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - 模型
 - 技能
 - 世界技能
+- 生成流与素材库（规划中）
 - 运行观测
 - Eval
 - 剧情分支
@@ -87,10 +120,12 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - 叙事规划
 - 记忆压缩
 - Eval 判定
+- NPC 上下文、语义刺激判定与专用对白；表现规划留待媒体阶段
+- 图片、语音与其他媒体生成工作流（规划中）
 
 ### 2. 世界技能
 
-世界技能是发布到具体世界版本上的运行模块。运行期应读取已发布世界技能，而不是临时拼接旧式提示词。
+世界技能是发布到具体世界版本上的运行模块。运行期优先读取已发布模块；`NPC_STIMULUS` / `NPC_DIALOGUE` 缺失时使用受限的内置提示词和当前文字模型。Jev 作为可选刺激判定及当前交谈任务的线索核验提供方，不接管对白或状态提交。
 
 ## 交互状态机
 
@@ -110,6 +145,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - 每轮推进都允许更新实体状态与实体关系
 - 人物、地点、任务必须是可交互节点，而不是叙事文本里的装饰词
 - 分支创建时需要复制状态图谱基线，保证分支隔离
+- 新世界使用 `locations`、NPC `initialLocation` 和 `initialQuest.nextQuest` 初始化；`services/world_seed.rs` 校验引用、位置、线索归属与按解锁顺序的可达性
+- 受管任务使用 `TASK.payload.progression`，只有 `services/story_progression.rs` 可依据实际行动推进；普通 LLM patch 不得改完成状态、预定义解锁或玩家任务焦点
+- 同轮叙事、NPC 状态/记忆、任务推进与完整快照原子提交；提交后从新图谱重新计算可用行动，常规场景同步不得复活终态任务
 
 设计时优先考虑：
 
@@ -135,7 +173,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - `src-tauri/src/models/`：按领域拆分的命令 DTO
 - `src-tauri/src/app_state.rs`：应用数据目录与运行路径装配
 - `src-tauri/src/db/`：SQLite 表结构初始化
-- `src-tauri/src/llm/`：OpenAI-compatible 模型调用层
+- `src-tauri/src/llm/`：OpenAI 兼容、Claude/Gemini/Ollama 原生文字协议及 Jev 原生判定适配
 - `src-tauri/src/services/`：Rust 业务服务与命令共用能力
 - `docs/桌面状态机与交互图谱设计.md`：状态机设计说明
 
@@ -144,7 +182,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ### 1. 本地优先
 
 - 数据目录落在应用数据目录
-- 不依赖 `localhost`
+- 桌面核心业务走 Tauri `invoke / event`，无需本地 HTTP 服务壳
+- 允许由 Rust 适配器通过 HTTP / WebSocket 连接用户配置的本机、局域网或远程生成服务，包括 ComfyUI 和 Open-LLM-VTuber；这与桌面核心无服务壳依赖并不冲突
+- 外部生成服务不可用时保留已生成素材与可用交互，报告具体节点错误
 - 不依赖 Redis
 - 不依赖远程 Web 服务壳
 
@@ -168,3 +208,11 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 4. 这能否被分支复制与回放？
 
 只有这四个问题明确之后，再考虑 LLM 如何生成更好的表达。
+
+### 5. NPC 与多模态生成
+
+- NPC 的稳定人格、短期情绪、定向关系和个人记忆分别建模；显示表情不等于更新内在情绪。
+- 本地状态图谱是世界事实来源。Jev 或 LLM 提供语义判定和表达；状态更新、数值计算和合法性校验由本地规则执行。
+- 当前文字轮次绑定世界、分支、目标角色和叙事节点，流式/非流式路径共享解析、上下文与校验。媒体任务、工作流版本和资产绑定在最后阶段按实际需求增加；届时迟到结果不得覆盖当前场景。
+- 最后阶段由 ComfyUI 执行媒体节点，伊甸按需求增加跨模型生成流。生成图片和可驱动 Live2D 模型是不同资产类型，后者需要已制作的模型与绑定。
+- 参考或复用外部项目时核对具体模块的许可证；待实现接口不得写成已具备的上游能力。

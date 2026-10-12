@@ -3,6 +3,10 @@ import type {
   AppSettings,
   AsyncTaskSummary,
   BranchSummary,
+  BranchNpcProfileDto,
+  SaveBranchNpcProfileInput,
+  BranchWorldKnowledgeDto,
+  SaveBranchWorldKnowledgeInput,
   CreatePermanentMemoryInput,
   CreateBranchFromSnapshotInput,
   CreateSnapshotInput,
@@ -21,8 +25,12 @@ import type {
   StreamWorldbuildingDialogueTurnInput,
   MemoryCompressionInput,
   ModelSummary,
+  ModelConnectionTestResult,
   NarrativeNodeSummary,
+  NarrativeNodePage,
   NarrativeTurnResult,
+  NarrativeGenerationStatus,
+  PlayableActorStatus,
   PromoteToPermanentMemoryInput,
   RuntimeLogSummary,
   TokenUsageSummary,
@@ -65,6 +73,8 @@ export const desktopApi = {
     desktopInvoke<string>("stream_worldbuilding_dialogue_turn", { input }),
   listModels: () => desktopInvoke<ModelSummary[]>("list_models"),
   saveModel: (input: SaveModelInput) => desktopInvoke<ModelSummary>("save_model", { input }),
+  setDefaultChatModel: (modelId: number) => desktopInvoke<ModelSummary>("set_default_chat_model", { modelId }),
+  testModelConnection: (modelId: number) => desktopInvoke<ModelConnectionTestResult>("test_model_connection", { modelId }),
   toggleModel: (modelId: number) => desktopInvoke<void>("toggle_model", { modelId }),
   deleteModel: (modelId: number) => desktopInvoke<void>("delete_model", { modelId }),
   listSkillTemplates: () => desktopInvoke<SkillSummary[]>("list_skill_templates"),
@@ -89,12 +99,16 @@ export const desktopApi = {
     desktopInvoke<WorldSkillModuleDetail>("publish_world_skill_version", { moduleId, versionId }),
   listNarrativeNodes: (worldbookId: number, branchId?: number | null, limit = 12) =>
     desktopInvoke<NarrativeNodeSummary[]>("list_narrative_nodes", { worldbookId, branchId, limit }),
+  listNarrativeNodePage: (worldbookId: number, branchId: number | null, beforeNodeId: number | null = null, limit = 50) =>
+    desktopInvoke<NarrativeNodePage>("list_narrative_node_page", { worldbookId, branchId, beforeNodeId, limit }),
   generateNarrativeTurn: (input: GenerateNarrativeTurnInput) =>
     desktopInvoke<NarrativeTurnResult>("generate_narrative_turn", { input }),
   streamNarrativeTurn: (input: StreamNarrativeGenerationInput) =>
     desktopInvoke<string>("stream_narrative_turn", { input }),
-  getPlayableActorStatus: (worldbookId: number) =>
-    desktopInvoke<Record<string, unknown>>("get_playable_actor_status", { worldbookId }),
+  getNarrativeGenerationStatus: (worldbookId: number, branchId?: number | null) =>
+    desktopInvoke<NarrativeGenerationStatus>("get_narrative_generation_status", { worldbookId, branchId: branchId ?? null }),
+  getPlayableActorStatus: (worldbookId: number, branchId?: number | null) =>
+    desktopInvoke<PlayableActorStatus>("get_playable_actor_status", { worldbookId, branchId: branchId ?? null }),
   enqueueMemoryCompressionTask: (input: MemoryCompressionInput) =>
     desktopInvoke<AsyncTaskSummary | null>("enqueue_memory_compression_task", { input }),
   processAsyncTasks: (limit = 10) => desktopInvoke<number>("process_async_tasks", { limit }),
@@ -114,6 +128,14 @@ export const desktopApi = {
     desktopInvoke<BranchSummary>("switch_active_branch", { worldbookId, branchId }),
   getSimulationStateGraph: (worldbookId: number, branchId?: number | null) =>
     desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { worldbookId, branchId }),
+  getBranchNpcProfile: (worldbookId: number, branchId: number, entityKey: string) =>
+    desktopInvoke<BranchNpcProfileDto>("get_branch_npc_profile", { worldbookId, branchId, entityKey }),
+  saveBranchNpcProfile: (input: SaveBranchNpcProfileInput) =>
+    desktopInvoke<BranchNpcProfileDto>("save_branch_npc_profile", { input }),
+  getBranchWorldKnowledge: (worldbookId: number, branchId: number) =>
+    desktopInvoke<BranchWorldKnowledgeDto>("get_branch_world_knowledge", { worldbookId, branchId }),
+  saveBranchWorldKnowledge: (input: SaveBranchWorldKnowledgeInput) =>
+    desktopInvoke<BranchWorldKnowledgeDto>("save_branch_world_knowledge", { input }),
   getSceneInteractions: (worldbookId: number, branchId?: number | null) =>
     desktopInvoke<SceneInteractionModel>("get_scene_interactions", { input: { worldbookId, branchId } }),
   // 永久记忆

@@ -9,7 +9,14 @@ use serde_json::{json, Value};
 const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const LLM_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
+mod anthropic;
+pub mod jev;
+mod gemini;
+mod ollama;
+mod response;
 mod security;
+
+use self::response::{message_content, SseTextDecoder};
 
 pub(crate) use self::security::{
     decrypt_if_present, encrypt_if_present, has_secret, normalize_optional_string,
@@ -21,6 +28,53 @@ pub struct ResolvedModelConfig {
     pub provider: Option<String>,
     pub api_url: String,
     pub api_key: Option<String>,
+    /// Stored in ModelConfig.callMethod; old values retain automatic detection.
+    pub protocol: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelProtocol {
+    OpenAiChat,
+    AnthropicMessages,
+    GeminiNative,
+    OllamaNative,
+}
+
+pub fn model_protocol(model: &ResolvedModelConfig) -> ModelProtocol {
+    match model
+        .protocol
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "openai-chat" | "openai" | "openai-compatible" | "chat-completions" => {
+            return ModelProtocol::OpenAiChat
+        }
+        "anthropic-messages" | "anthropic" => return ModelProtocol::AnthropicMessages,
+        "gemini-native" | "gemini" => return ModelProtocol::GeminiNative,
+        "ollama-native" | "ollama" => return ModelProtocol::OllamaNative,
+        _ => {}
+    }
+    if let Ok(url) = reqwest::Url::parse(&model.api_url) {
+        let path = url.path().trim_end_matches('/');
+        // Explicit compatible endpoints always keep their existing wire format.
+        if path.ends_with("/chat/completions") || path.split('/').any(|part| part == "openai") {
+            return ModelProtocol::OpenAiChat;
+        }
+        match url.host_str().unwrap_or("") {
+            "api.anthropic.com" => return ModelProtocol::AnthropicMessages,
+            "generativelanguage.googleapis.com" => return ModelProtocol::GeminiNative,
+            "localhost" | "127.0.0.1" | "[::1]"
+                if url.port() == Some(11434) && !path.ends_with("/v1") =>
+            {
+                return ModelProtocol::OllamaNative
+            }
+            _ => {}
+        }
+    }
+    ModelProtocol::OpenAiChat
 }
 
 /// 检测模型提供商是否支持前缀缓存，以及使用哪种协议
@@ -36,16 +90,19 @@ pub enum PrefixCacheProtocol {
 }
 
 pub fn detect_prefix_cache_protocol(model: &ResolvedModelConfig) -> PrefixCacheProtocol {
+    match model_protocol(model) {
+        ModelProtocol::AnthropicMessages => return PrefixCacheProtocol::Anthropic,
+        ModelProtocol::GeminiNative | ModelProtocol::OllamaNative => {
+            return PrefixCacheProtocol::None
+        }
+        ModelProtocol::OpenAiChat => {}
+    }
     let signature = format!(
         "{} {} {}",
         model.name.to_lowercase(),
         model.api_url.to_lowercase(),
         model.provider.as_deref().unwrap_or("").to_lowercase()
     );
-
-    if signature.contains("anthropic") || signature.contains("claude") {
-        return PrefixCacheProtocol::Anthropic;
-    }
 
     // OpenAI / DeepSeek / 通义千问 等自动支持前缀缓存
     if signature.contains("openai")
@@ -119,7 +176,7 @@ pub fn extract_json_payload(content: &str) -> Result<Value, String> {
 
     Err(format!(
         "模型输出中没有可解析的 JSON（原始输出前 500 字符：{}）",
-        &trimmed[..trimmed.len().min(500)]
+        trimmed.chars().take(500).collect::<String>()
     ))
 }
 
@@ -194,8 +251,58 @@ pub async fn call_openai_compatible_model(
     params: Option<Value>,
     encryption_key_path: &Path,
 ) -> Result<ModelCallResult, String> {
+    if model.protocol.as_deref() == Some("jev-systemone") {
+        return Err("Jev 是判定模型，请为文字生成选择文本模型".into());
+    }
+    match model_protocol(model) {
+        ModelProtocol::AnthropicMessages => {
+            anthropic::call(model, messages, params, encryption_key_path).await
+        }
+        ModelProtocol::GeminiNative => {
+            gemini::call(model, messages, params, encryption_key_path).await
+        }
+        ModelProtocol::OllamaNative => {
+            ollama::call(model, messages, params, encryption_key_path).await
+        }
+        ModelProtocol::OpenAiChat => {
+            call_chat_completions(model, messages, params, encryption_key_path).await
+        }
+    }
+}
+
+pub(super) fn http_status_error(status: u16) -> String {
+    let detail = match status {
+        401 | 403 => "认证失败或无模型访问权限，请检查 API Key",
+        402 => "账户余额或计费额度不足，请检查服务商账户，或切换可用模型",
+        404 => "接口地址或模型 ID 不存在",
+        429 => "服务限流或额度不足",
+        500..=599 => "模型服务暂时不可用",
+        _ => "模型服务拒绝请求，请检查协议与参数配置",
+    };
+    format!("模型调用失败：{status} {detail}")
+}
+
+pub(super) fn transport_error(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        format!(
+            "模型请求超时（{}秒），请稍后重试或检查模型响应速度",
+            LLM_REQUEST_TIMEOUT.as_secs()
+        )
+    } else if error.is_connect() {
+        "无法连接到模型服务，请检查 API 地址与网络".to_string()
+    } else {
+        "模型 HTTP 请求或响应读取失败，请检查协议与服务状态".to_string()
+    }
+}
+
+async fn call_chat_completions(
+    model: &ResolvedModelConfig,
+    messages: Vec<Value>,
+    params: Option<Value>,
+    encryption_key_path: &Path,
+) -> Result<ModelCallResult, String> {
     let api_key = decrypt_if_present(&model.api_key, encryption_key_path)?;
-    let endpoint = build_chat_completions_endpoint(model.api_url.as_str());
+    let endpoint = build_chat_completions_endpoint(model.api_url.as_str())?;
     let body = build_request_body(
         model.name.as_str(),
         model.api_url.as_str(),
@@ -206,50 +313,29 @@ pub async fn call_openai_compatible_model(
     let client = Client::builder()
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         .timeout(LLM_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
+        .map_err(|error| transport_error(&error))?;
 
     let mut request = client.post(endpoint).json(&body);
     if let Some(key) = api_key {
         request = request.bearer_auth(key);
     }
 
-    let response = request.send().await.map_err(|error| {
-        if error.is_timeout() {
-            format!(
-                "模型请求超时（{}秒），请检查网络连接或尝试更换模型",
-                LLM_REQUEST_TIMEOUT.as_secs()
-            )
-        } else if error.is_connect() {
-            format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
-        } else {
-            format!("发送模型请求失败：{error}")
-        }
-    })?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| transport_error(&error))?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "模型调用失败：{} {}",
-            status.as_u16(),
-            body.chars().take(300).collect::<String>()
-        ));
+        return Err(http_status_error(response.status().as_u16()));
     }
 
     let parsed: Value = response
         .json()
         .await
-        .map_err(|error| format!("解析模型响应失败：{error}"))?;
-    let content = parsed
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|choices| choices.first())
-        .and_then(|choice| choice.get("message"))
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_str)
-        .unwrap_or("{}")
-        .to_string();
+        .map_err(|_| "解析模型响应失败：服务未返回兼容的 JSON".to_string())?;
+    let content = message_content(&parsed)?;
     let prompt_tokens = parsed
         .get("usage")
         .and_then(|usage| usage.get("prompt_tokens"))
@@ -271,13 +357,42 @@ pub async fn stream_openai_compatible_model<F>(
     messages: Vec<Value>,
     params: Option<Value>,
     encryption_key_path: &std::path::Path,
+    on_chunk: F,
+) -> Result<String, String>
+where
+    F: FnMut(String) + Send,
+{
+    if model.protocol.as_deref() == Some("jev-systemone") {
+        return Err("Jev 是判定模型，不提供文字流".into());
+    }
+    match model_protocol(model) {
+        ModelProtocol::AnthropicMessages => {
+            anthropic::stream(model, messages, params, encryption_key_path, on_chunk).await
+        }
+        ModelProtocol::GeminiNative => {
+            gemini::stream(model, messages, params, encryption_key_path, on_chunk).await
+        }
+        ModelProtocol::OllamaNative => {
+            ollama::stream(model, messages, params, encryption_key_path, on_chunk).await
+        }
+        ModelProtocol::OpenAiChat => {
+            stream_chat_completions(model, messages, params, encryption_key_path, on_chunk).await
+        }
+    }
+}
+
+async fn stream_chat_completions<F>(
+    model: &ResolvedModelConfig,
+    messages: Vec<Value>,
+    params: Option<Value>,
+    encryption_key_path: &Path,
     mut on_chunk: F,
 ) -> Result<String, String>
 where
     F: FnMut(String) + Send,
 {
     let api_key = decrypt_if_present(&model.api_key, encryption_key_path)?;
-    let endpoint = build_chat_completions_endpoint(model.api_url.as_str());
+    let endpoint = build_chat_completions_endpoint(model.api_url.as_str())?;
     let body = build_request_body(
         model.name.as_str(),
         model.api_url.as_str(),
@@ -288,96 +403,50 @@ where
     let client = Client::builder()
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         .timeout(LLM_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
+        .map_err(|error| transport_error(&error))?;
 
     let mut request = client.post(endpoint).json(&body);
     if let Some(key) = api_key {
         request = request.bearer_auth(key);
     }
 
-    let response = request.send().await.map_err(|error| {
-        if error.is_timeout() {
-            format!(
-                "模型连接超时（{}秒），请检查网络连接或尝试更换模型",
-                LLM_CONNECT_TIMEOUT.as_secs()
-            )
-        } else if error.is_connect() {
-            format!("无法连接到模型服务，请检查 API 地址是否正确：{error}")
-        } else {
-            format!("发送模型流式请求失败：{error}")
-        }
-    })?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| transport_error(&error))?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "模型流式调用失败：{} {}",
-            status.as_u16(),
-            body.chars().take(300).collect::<String>()
-        ));
+        return Err(http_status_error(response.status().as_u16()));
     }
 
     let mut full_text = String::new();
-    let mut buffer = String::new();
+    let mut decoder = SseTextDecoder::default();
     let mut chunk_buffer = String::new();
     let mut last_emit_at = Instant::now();
     let mut stream = response.bytes_stream();
 
     while let Some(item) = stream.next().await {
-        let bytes = item.map_err(|error| {
-            if error.is_timeout() {
-                format!(
-                    "模型流式响应超时（{}秒），请检查网络连接或尝试更换模型",
-                    LLM_REQUEST_TIMEOUT.as_secs()
-                )
-            } else {
-                format!("读取模型流式响应失败：{error}")
-            }
-        })?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-        while let Some(pos) = buffer.find('\n') {
-            let line = buffer[..pos].trim().to_string();
-            buffer = buffer[pos + 1..].to_string();
-
-            if !line.starts_with("data:") {
-                continue;
-            }
-
-            let data = line.trim_start_matches("data:").trim();
-            if data == "[DONE]" {
-                if !chunk_buffer.is_empty() {
-                    on_chunk(std::mem::take(&mut chunk_buffer));
-                }
-                return Ok(full_text);
-            }
-
-            let parsed: Value = match serde_json::from_str(data) {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            let delta = parsed
-                .get("choices")
-                .and_then(Value::as_array)
-                .and_then(|choices| choices.first())
-                .and_then(|choice| choice.get("delta"))
-                .and_then(|delta| delta.get("content"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-
-            if !delta.is_empty() {
-                full_text.push_str(delta);
-                chunk_buffer.push_str(delta);
-                if chunk_buffer.chars().count() >= 24
-                    || last_emit_at.elapsed() >= Duration::from_millis(40)
-                {
-                    on_chunk(std::mem::take(&mut chunk_buffer));
-                    last_emit_at = Instant::now();
-                }
+        let bytes = item.map_err(|error| transport_error(&error))?;
+        for delta in decoder.push(&bytes)? {
+            full_text.push_str(&delta);
+            chunk_buffer.push_str(&delta);
+            if chunk_buffer.chars().count() >= 24
+                || last_emit_at.elapsed() >= Duration::from_millis(40)
+            {
+                on_chunk(std::mem::take(&mut chunk_buffer));
+                last_emit_at = Instant::now();
             }
         }
+        if decoder.is_done() {
+            break;
+        }
+    }
+
+    for delta in decoder.finish()? {
+        full_text.push_str(&delta);
+        chunk_buffer.push_str(&delta);
     }
 
     if !chunk_buffer.is_empty() {
@@ -387,13 +456,28 @@ where
     Ok(full_text)
 }
 
-fn build_chat_completions_endpoint(api_url: &str) -> String {
-    let normalized = api_url.trim().trim_end_matches('/');
-    if normalized.ends_with("/chat/completions") {
-        normalized.to_string()
-    } else {
-        format!("{normalized}/chat/completions")
+fn build_chat_completions_endpoint(api_url: &str) -> Result<String, String> {
+    let mut url =
+        reqwest::Url::parse(api_url.trim()).map_err(|_| "模型 API 地址无效".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("模型 API 地址必须为 HTTP 或 HTTPS".to_string());
     }
+    let path = url.path().trim_end_matches('/');
+    if path.ends_with("/responses") {
+        return Err(
+            "当前文字适配使用 Chat Completions，请填写 /v1 或 /chat/completions 地址".to_string(),
+        );
+    }
+    let path = if path.ends_with("/chat/completions") {
+        path.to_string()
+    } else if path.is_empty() && url.host_str() == Some("api.openai.com") {
+        "/v1/chat/completions".to_string()
+    } else {
+        format!("{path}/chat/completions")
+    };
+    url.set_path(&path);
+    url.set_fragment(None);
+    Ok(url.to_string())
 }
 
 fn build_request_body(
@@ -404,16 +488,20 @@ fn build_request_body(
     stream: bool,
 ) -> Value {
     let mut body = serde_json::Map::new();
-    body.insert("model".to_string(), Value::String(model_name.to_string()));
-    body.insert("messages".to_string(), Value::Array(messages));
-
     if let Some(Value::Object(object)) = params {
         for (key, value) in object {
             body.insert(key, value);
         }
     }
+    // Parameters may tune generation, but cannot replace the selected model,
+    // scoped NPC messages, or the caller's transport mode.
+    body.insert("model".to_string(), Value::String(model_name.to_string()));
+    body.insert("messages".to_string(), Value::Array(messages));
 
-    if !body.contains_key("temperature") {
+    let official_openai = reqwest::Url::parse(api_url)
+        .ok()
+        .is_some_and(|url| url.host_str() == Some("api.openai.com"));
+    if !body.contains_key("temperature") && !official_openai {
         body.insert("temperature".to_string(), json!(0.7));
     }
 
@@ -422,6 +510,40 @@ fn build_request_body(
             body.insert("top_p".to_string(), top_p);
         }
         body.remove("topP");
+    }
+
+    if official_openai {
+        if let Some(limit) = body.remove("max_tokens") {
+            body.entry("max_completion_tokens").or_insert(limit);
+        }
+        // Official documented reasoning families do not accept sampling
+        // controls while reasoning. Never infer this from a proxy's model name.
+        let is_family =
+            |prefix: &str| model_name == prefix || model_name.starts_with(&format!("{prefix}-"));
+        let always_reasoning = [
+            "o1",
+            "o3",
+            "o4-mini",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5-pro",
+        ]
+        .iter()
+        .any(|name| is_family(name));
+        let optional_reasoning = [
+            "gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.5", "gpt-5.6", "gpt-6", "gpt-6.1",
+        ]
+        .iter()
+        .any(|name| is_family(name));
+        if always_reasoning
+            || (optional_reasoning
+                && body.get("reasoning_effort").and_then(Value::as_str) != Some("none"))
+        {
+            for key in ["temperature", "top_p", "logprobs", "top_logprobs"] {
+                body.remove(key);
+            }
+        }
     }
 
     let qwen_compatible = format!("{model_name} {api_url}")
@@ -437,9 +559,7 @@ fn build_request_body(
         body.insert("enable_thinking".to_string(), Value::Bool(false));
     }
 
-    if stream {
-        body.insert("stream".to_string(), Value::Bool(true));
-    }
+    body.insert("stream".to_string(), Value::Bool(stream));
 
     Value::Object(body)
 }
@@ -515,7 +635,7 @@ pub fn compute_prefix_cache_key(messages: &[Value]) -> Option<String> {
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     // 只取前 512 字符参与哈希，保证稳定性
-    let prefix = &system_content[..system_content.len().min(512)];
+    let prefix = system_content.chars().take(512).collect::<String>();
     prefix.hash(&mut hasher);
     Some(format!("{:016x}", hasher.finish()))
 }
@@ -525,5 +645,157 @@ fn value_to_template_text(value: &Value) -> String {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
         _ => serde_json::to_string_pretty(value).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    fn model(url: &str, protocol: Option<&str>) -> ResolvedModelConfig {
+        ResolvedModelConfig {
+            name: "claude-via-proxy".into(),
+            provider: Some("Anthropic".into()),
+            api_url: url.into(),
+            api_key: None,
+            protocol: protocol.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn protocol_selection_preserves_custom_compatible_urls_and_respects_explicit_selection() {
+        for (url, protocol, expected) in [
+            ("https://api.deepseek.com", None, ModelProtocol::OpenAiChat),
+            (
+                "https://api.anthropic.com",
+                None,
+                ModelProtocol::AnthropicMessages,
+            ),
+            (
+                "https://generativelanguage.googleapis.com",
+                Some("legacy"),
+                ModelProtocol::GeminiNative,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                None,
+                ModelProtocol::OpenAiChat,
+            ),
+            ("http://localhost:11434", None, ModelProtocol::OllamaNative),
+            ("http://localhost:11434/v1", None, ModelProtocol::OpenAiChat),
+            ("https://proxy.invalid", None, ModelProtocol::OpenAiChat),
+            (
+                "https://proxy.invalid",
+                Some("anthropic-messages"),
+                ModelProtocol::AnthropicMessages,
+            ),
+            (
+                "https://api.anthropic.com",
+                Some("openai-chat"),
+                ModelProtocol::OpenAiChat,
+            ),
+        ] {
+            assert_eq!(model_protocol(&model(url, protocol)), expected, "{url}");
+        }
+        assert_eq!(
+            detect_prefix_cache_protocol(&model("https://proxy.invalid", Some("openai-chat"))),
+            PrefixCacheProtocol::OpenAiAutomatic
+        );
+        assert_eq!(
+            detect_prefix_cache_protocol(&model("https://proxy.invalid", Some("gemini-native"))),
+            PrefixCacheProtocol::None
+        );
+    }
+
+    #[test]
+    fn compatible_endpoint_handles_root_base_full_path_and_query_without_duplicate_suffix() {
+        for (input, expected) in [
+            (
+                "https://api.openai.com",
+                "https://api.openai.com/v1/chat/completions",
+            ),
+            (
+                "https://api.deepseek.com/",
+                "https://api.deepseek.com/chat/completions",
+            ),
+            (
+                "https://proxy.invalid/custom/v1/",
+                "https://proxy.invalid/custom/v1/chat/completions",
+            ),
+            (
+                "https://proxy.invalid/v1/chat/completions?region=test",
+                "https://proxy.invalid/v1/chat/completions?region=test",
+            ),
+        ] {
+            assert_eq!(build_chat_completions_endpoint(input).unwrap(), expected);
+        }
+        assert!(build_chat_completions_endpoint("https://api.openai.com/v1/responses").is_err());
+    }
+
+    #[test]
+    fn parameters_cannot_replace_scoped_context_model_or_transport() {
+        let messages = vec![json!({"role":"user","content":"scoped NPC context"})];
+        let body = build_request_body(
+            "selected-model",
+            "https://proxy.invalid",
+            messages.clone(),
+            Some(json!({"model":"other","messages":[],"stream":true,"temperature":0.4,"topP":0.6})),
+            false,
+        );
+        assert_eq!(body["model"], "selected-model");
+        assert_eq!(body["messages"], json!(messages));
+        assert_eq!(body["stream"], false);
+        assert_eq!(body["temperature"], 0.4);
+        assert_eq!(body["top_p"], 0.6);
+    }
+
+    #[test]
+    fn chinese_error_and_cache_prefix_truncation_never_split_utf8() {
+        let text = "中".repeat(600);
+        let error = extract_json_payload(&text).unwrap_err();
+        assert!(error.contains(&"中".repeat(500)));
+        assert!(compute_prefix_cache_key(&[json!({"role":"system","content":text})]).is_some());
+    }
+
+    #[test]
+    fn official_openai_request_builder_maps_token_budget_without_reintroducing_sampling() {
+        for name in ["o3", "gpt-5-mini", "gpt-5.2", "gpt-6-astra"] {
+            let body = build_request_body(
+                name,
+                "https://api.openai.com/v1",
+                vec![],
+                Some(json!({"max_tokens":2048,"temperature":0.7,"topP":0.9})),
+                false,
+            );
+            assert_eq!(body["max_completion_tokens"], 2048);
+            for key in ["temperature", "top_p", "max_tokens"] {
+                assert!(body.get(key).is_none());
+            }
+        }
+        let probe = build_request_body(
+            "unknown-future-model",
+            "https://api.openai.com/v1",
+            vec![],
+            Some(json!({"max_completion_tokens":2048})),
+            false,
+        );
+        assert!(probe.get("temperature").is_none());
+        let non_reasoning = build_request_body(
+            "gpt-5.2",
+            "https://api.openai.com/v1",
+            vec![],
+            Some(json!({"reasoning_effort":"none","temperature":0.4})),
+            false,
+        );
+        assert_eq!(non_reasoning["temperature"], 0.4);
+        let proxy = build_request_body(
+            "gpt-5.2",
+            "https://proxy.invalid",
+            vec![],
+            Some(json!({"temperature":0.7,"max_tokens":100})),
+            false,
+        );
+        assert_eq!(proxy["temperature"], 0.7);
+        assert_eq!(proxy["max_tokens"], 100);
     }
 }

@@ -1,5 +1,28 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NarrativeGenerationStage {
+    Idle,
+    Generating,
+    Streaming,
+    Succeeded,
+    Failed,
+}
+
+/// A bounded, process-local receipt. IDLE is not evidence that a turn succeeded.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeGenerationStatusDto {
+    pub worldbook_id: i64,
+    pub branch_id: i64,
+    pub running: bool,
+    pub request_id: Option<String>,
+    pub started_at_ms: Option<u64>,
+    pub stage: NarrativeGenerationStage,
+    pub result_node_id: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NarrativeChoiceDto {
@@ -17,6 +40,21 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeProgressChangeDto {
+    pub kind: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeProgressDto {
+    pub summary: String,
+    pub changes: Vec<NarrativeProgressChangeDto>,
+    pub current_objective: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NarrativeNodeSummaryDto {
@@ -32,6 +70,16 @@ pub struct NarrativeNodeSummaryDto {
     pub input_text: Option<String>,
     pub choice_set: Vec<NarrativeChoiceDto>,
     pub created_at: Option<String>,
+    pub progress: Option<NarrativeProgressDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrativeNodePageDto {
+    pub worldbook_id: i64,
+    pub branch_id: i64,
+    pub nodes: Vec<NarrativeNodeSummaryDto>,
+    pub next_before_node_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +98,7 @@ pub struct NarrativeTurnResultDto {
     pub provider_name: Option<String>,
     pub error_type: Option<String>,
     pub error_message: Option<String>,
+    pub progress: Option<NarrativeProgressDto>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

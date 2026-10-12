@@ -1,13 +1,19 @@
+pub mod branch_world_knowledge;
 pub mod narrative;
+pub mod npc_profile;
 pub mod quality;
 pub mod runtime;
 pub mod skill;
 pub mod state_machine;
+pub mod world_knowledge;
 pub mod world_modeling;
 
+pub use branch_world_knowledge::*;
 pub use narrative::*;
+pub use npc_profile::*;
 pub use quality::*;
 pub use runtime::*;
 pub use skill::*;
 pub use state_machine::*;
+pub use world_knowledge::*;
 pub use world_modeling::*;

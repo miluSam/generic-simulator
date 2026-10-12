@@ -109,6 +109,18 @@ impl AppState {
             .map(|paths| paths.clone())
     }
 
+    /// Keep an in-flight request on the database and support paths it acquired.
+    /// Later settings edits affect new requests, not this independent path view.
+    pub(crate) fn freeze_paths_for_request(&self) -> Result<Self, String> {
+        let mut paths = self.current_paths()?;
+        paths.database_path = fs::canonicalize(&paths.database_path)
+            .map_err(|error| format!("固定剧情数据库路径失败：{error}"))?;
+        Ok(Self {
+            app: self.app.clone(),
+            paths: Arc::new(RwLock::new(paths)),
+        })
+    }
+
     pub fn get_settings(&self) -> Result<AppSettingsDto, String> {
         let paths = self.current_paths()?;
         let content = fs::read_to_string(&paths.settings_path)

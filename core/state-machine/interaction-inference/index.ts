@@ -1,0 +1,410 @@
+import type {
+  GenerateNarrativeTurnInput,
+  InteractionAction,
+  InteractionActionGroup,
+  InteractionEntity,
+  InteractionTargetType,
+  NarrativeChoice,
+  SceneInteractionModel,
+} from "../../../app/tauri/types";
+import { asRecord } from "../types";
+
+export type SceneInteraction = { group: InteractionActionGroup; action: InteractionAction };
+export function isNpcDialogueInteraction(interaction: SceneInteraction): boolean {
+  return interaction.group.targetType === "ACTOR"
+    && ["talk", "dialogue", "ask", "chat"].includes(interaction.action.intent.toLowerCase());
+}
+
+/** Mirrors the native INSPECT gate: a SELF observation belongs to the player's
+ * current place, while a LOCATION action must explicitly target that place. */
+export function isCurrentSceneObservation({ group, action }: SceneInteraction, model: SceneInteractionModel): boolean {
+  return Boolean(model.location) && ["inspect", "observe", "investigate", "inspect_location"].includes(action.intent.toLowerCase())
+    && (group.targetType === "SELF" || (group.targetType === "LOCATION" && group.targetKey === model.location!.entityKey));
+}
+
+function currentLocationTravel(interaction: SceneInteraction, model: SceneInteractionModel | null): string | null {
+  return interaction.group.targetType === "LOCATION"
+    && interaction.group.targetKey === model?.location?.entityKey
+    && ["travel", "move"].includes(interaction.action.intent.toLowerCase())
+    ? `你已经在${model.location.name}，请选择其他地点或当前地点行动。` : null;
+}
+export type InteractionInference =
+  | ({ status: "matched" } & SceneInteraction)
+  | { status: "blocked"; message: string }
+  | { status: "ambiguous"; message: string }
+  | { status: "no-match" };
+
+type IntentRule = { words: RegExp; types: InteractionTargetType[]; intents: string[] };
+const intentRules: IntentRule[] = [
+  { words: /前往|进入|走到|移动到|去(?!问|询问|追问|提问|发问|找|和|跟|聊天|交谈|打听)/g, types: ["LOCATION"], intents: ["travel", "move"] },
+  { words: /询问|追问|提问|发问|问问|问|打听|聊天|交谈|对话|告诉|说|聊/g, types: ["ACTOR"], intents: ["talk", "dialogue", "ask", "chat"] },
+  { words: /调查|查看|观察|检查|追查|研究|看看|看一看/g, types: ["TASK", "LOCATION", "ITEM", "ACTOR"], intents: ["inspect_task", "inspect", "investigate", "observe", "inspect_location"] },
+  { words: /使用|拿出|打开|装备|用/g, types: ["ITEM"], intents: ["use_item", "use"] },
+  { words: /攻击|袭击|殴打|打倒/g, types: ["ACTOR"], intents: ["attack"] },
+  { words: /交易|买卖|购买/g, types: ["ACTOR"], intents: ["trade"] },
+  { words: /接触|接近|找/g, types: ["ACTOR"], intents: ["engage"] },
+];
+
+function normalize(value: string): string {
+  return value.replace(/\s+/g, "").toLowerCase();
+}
+
+/** Read only explicit name fields, never descriptions or arbitrary payload strings. */
+export function interactionEntityNames(entity: InteractionEntity): string[] {
+  const payload = asRecord(entity.payload);
+  const values: unknown[] = [entity.name];
+  for (const key of ["alias", "aliases", "nickname", "nicknames"]) {
+    const value = payload[key];
+    values.push(...(Array.isArray(value) ? value : [value]));
+  }
+  return [...new Set(values.filter((value): value is string => typeof value === "string")
+    .map(normalize).filter(Boolean))];
+}
+
+export function sceneFreeInputBlockReason(model: SceneInteractionModel | null): string | null {
+  if (model?.mode === "STORY_LOCKED") return model.lockedReason || "当前剧情锁定，请选择剧情选项。";
+  if (model?.freeInputAllowed === false) return model.lockedReason || "当前事件暂时锁定自由输入，请选择可用行动。";
+  return null;
+}
+
+type Mention = { entity: InteractionEntity; type: InteractionTargetType; start: number; end: number };
+
+function namedTargets(model: SceneInteractionModel): { entity: InteractionEntity; type: InteractionTargetType }[] {
+  const entities: { entity: InteractionEntity; type: InteractionTargetType }[] = [
+    ...model.visibleActors.map((entity) => ({ entity, type: "ACTOR" as const })),
+    ...model.activeEvents.map((entity) => ({ entity, type: "TASK" as const })),
+    ...model.exits.map((entity) => ({ entity, type: "LOCATION" as const })),
+    ...model.usableItems.map((entity) => ({ entity, type: "ITEM" as const })),
+    ...(model.location ? [{ entity: model.location, type: "LOCATION" as const }] : []),
+  ];
+  // The native scene exposes locked destinations as disabled action groups,
+  // while exits contains only unlocked destinations. Use those already-public
+  // names too, so typing a disabled chip cannot fall through to free dialogue.
+  const keys = new Set(entities.map(({ entity, type }) => `${type}:${entity.entityKey}`));
+  for (const group of model.actionGroups) {
+    if (group.targetType === "SELF" || !group.targetKey || !group.targetName.trim()) continue;
+    const key = `${group.targetType}:${group.targetKey}`;
+    if (keys.has(key)) continue;
+    entities.push({ type: group.targetType, entity: {
+      entityType: group.targetType, entityKey: group.targetKey, name: group.targetName,
+      summary: null, status: "UNKNOWN", payload: {},
+    } });
+    keys.add(key);
+  }
+  return entities;
+}
+
+function mentionsIn(text: string, model: SceneInteractionModel): Mention[] {
+  const entities = namedTargets(model);
+  const mentions = entities.flatMap(({ entity, type }) => interactionEntityNames(entity).flatMap((name) => {
+    const found: Mention[] = [];
+    let start = text.indexOf(name);
+    while (start >= 0) {
+      found.push({ entity, type, start, end: start + name.length });
+      start = text.indexOf(name, start + name.length);
+    }
+    return found;
+  }));
+  // A shorter name embedded in a longer one is not a second target. Identical
+  // aliases on different entities remain ambiguous.
+  return mentions.filter((mention) => !mentions.some((other) => other.start <= mention.start
+    && other.end >= mention.end && other.end - other.start > mention.end - mention.start));
+}
+
+function distinctTargets(mentions: Mention[]): Mention[] {
+  return [...new Map(mentions.map((mention) => [`${mention.type}:${mention.entity.entityKey}`, mention])).values()];
+}
+
+// A quoted instruction is speech, not permission to consume an item. Quoted
+// entity names remain usable (使用“温茶”); offsets stay aligned for targeting.
+function withoutQuotedInstructions(text: string, model: SceneInteractionModel): string {
+  const names = new Set(namedTargets(model).flatMap(({ entity }) => interactionEntityNames(entity)));
+  return text.replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/g, (quoted) => {
+    const content = quoted.slice(1, -1);
+    return names.has(content) ? ` ${content} ` : " ".repeat(quoted.length);
+  });
+}
+
+const routineWords = /饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾/;
+const routineStart = /^(饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾)/;
+const routineIntents: Record<string, string[]> = {
+  喝: ["drink", "consume", "use", "use_item"], 饮用: ["drink", "consume", "use", "use_item"],
+  吃: ["eat", "consume", "use", "use_item"], 服用: ["eat", "consume", "use", "use_item"], 吞服: ["eat", "consume", "use", "use_item"],
+  使用: ["use", "use_item", "drink", "eat", "consume"], 用: ["use", "use_item", "drink", "eat", "consume"],
+  休息: ["rest", "recover", "relax"], 歇息: ["rest", "recover", "relax"], 歇会儿: ["rest", "recover", "relax"],
+  调息: ["recover", "rest", "meditate"], 打坐: ["meditate", "recover", "rest"],
+  整理: ["arrange", "tidy", "organize"], 收拾: ["arrange", "tidy", "organize"],
+};
+
+function actionCommand(text: string): string {
+  return text.trim().replace(/^(?:我(?:想要|想|要|准备)?|现在|先|接着|然后|再|请)+/, "")
+    .replace(/^(?:稍微|稍作|坐下来|坐下)(?=休息|歇息|歇一会)/, "")
+    .replace(/^歇一会儿?/, "休息一会儿")
+    .replace(/^(整理|收拾)一下/, "$1")
+    .replace(/[。！!，,\s]+$/, "").trim();
+}
+
+function actionLabelCommand(label: string): string {
+  // A terminal signed resource display is button decoration. Parentheses that
+  // identify an object or condition remain part of the authored command.
+  const text = normalize(label).replace(/[（(][\p{L}_][\p{L}\p{N}_]*[:：]?[+＋−-]\d+(?:\.\d+)?(?:[，,、/][\p{L}_][\p{L}\p{N}_]*[:：]?[+＋−-]\d+(?:\.\d+)?)*[）)]$/u, "");
+  return actionCommand(text);
+}
+
+function isUnconfirmedAction(text: string): boolean {
+  return /[？?]|(?:吗|么|呢)[。！!，,]*$|会不会|能不能|可不可以|是否|能否|可否|是不是|为什么|怎么办|多少|多久/.test(text)
+    || /(?:先不|暂不|暂时不|不要|不用|不必|别急着|稍后再|以后再|回头再)|(?:这件事|这个行动).*?(?:不做|不执行)|(?:之前|以前|前)[，,]?(?:我)?(?:先)?(?:去|问|询问|喝|吃|使用|休息|整理)/.test(text);
+}
+
+function hasCompoundActions(text: string): boolean {
+  return /(?:然后|接着|再|并且|并|且|顺便|同时|和|以及|[，,；;])(?:我)?(?:先)?(?:喝|饮用|吃|服用|使用|休息|调息|打坐|整理|收拾|去|问|观察|查看|检查|调查|看看|看一看)/.test(text);
+}
+
+function inferCurrentSceneObservation(text: string, model: SceneInteractionModel, mentions: Mention[]): InteractionInference | null {
+  if (!model.location) return null;
+  if (mentions.some((mention) => mention.type !== "LOCATION" || mention.entity.entityKey !== model.location!.entityKey)) return null;
+  const command = normalize(actionCommand(text));
+  const match = /^(?:观察|查看|检查|调查|看看|看一看)(?:一下|一眼)?(.+?)(?:一下|一眼|吧)*$/.exec(command);
+  if (!match) return null;
+  const target = match[1];
+  const deictic = /^(?:周围|四周|这里|此处|现场|当前地点|当前场景|附近|当前房间)$/.test(target);
+  const explicit = interactionEntityNames(model.location).includes(target);
+  if (!deictic && !explicit) return null;
+  const candidates = model.actionGroups.flatMap((group) => group.actions.map((action) => ({ group, action })))
+    .filter((item) => isCurrentSceneObservation(item, model));
+  // For an explicit place name its own authored action is more specific. Never
+  // skip a disabled place action in favor of a generic SELF alternative.
+  const locationActions = candidates.filter((item) => item.group.targetType === "LOCATION");
+  return chooseRoutine(explicit && locationActions.length ? locationActions : candidates);
+}
+
+function chooseRoutine(candidates: SceneInteraction[]): InteractionInference {
+  if (!candidates.length) return { status: "blocked", message: "当前没有匹配的日常行动，请从人物与地点或角色与背包选择可用行动。" };
+  if (candidates.length > 1) return { status: "ambiguous", message: `有多个匹配行动：${candidates.map(({ action }) => action.label).join("、")}。请明确选择一个。` };
+  const selected = candidates[0];
+  return selected.action.available ? { status: "matched", ...selected }
+    : { status: "blocked", message: selected.action.reasons.filter(Boolean).join("；") || "这个行动当前不可用。" };
+}
+
+/** Bind ordinary text to the same authored action as its button. Never invent
+ * an action from a verb, or discard unavailable candidates in favor of chat. */
+function inferRoutineInteraction(text: string, model: SceneInteractionModel, mentions: Mention[]): InteractionInference | null {
+  // An addressed NPC keeps the whole utterance, including suggestions to rest
+  // or eat. This must run before matching names of the player's own actions.
+  const addressed = distinctTargets(mentions.filter((mention) => mention.type === "ACTOR" && (
+    (mention.start === 0 && /^[，,:：]/.test(text.slice(mention.end)))
+    || (/^(?:我)?(?:向|对)$/.test(text.slice(0, mention.start)) && /^(?:说|说道|表示|说声)/.test(text.slice(mention.end)))
+  )));
+  if (addressed.length) {
+    if (addressed.length > 1) return { status: "ambiguous", message: "这句话可能指向多个人物，请明确交谈对象。" };
+    return chooseRoutine(model.actionGroups.filter((group) => group.targetType === "ACTOR" && group.targetKey === addressed[0].entity.entityKey)
+      .flatMap((group) => group.actions.map((action) => ({ group, action }))).filter(isNpcDialogueInteraction));
+  }
+  if (mentions.some((mention) => mention.type === "ACTOR" && mention.start === 0)
+    && routineWords.test(text)) return { status: "no-match" };
+  if (mentions.some((mention) => mention.type === "ACTOR" && (
+    mention.start === 0
+    || /^(?:我)?(?:向|对|和|跟|问|询问|追问|告诉)$/.test(text.slice(0, mention.start))
+  ))) return null;
+  const command = actionCommand(text);
+  const ordinary = model.actionGroups.filter((group) => group.targetType === "SELF" || group.targetType === "ITEM")
+    .flatMap((group) => group.actions.filter((action) => !["dialogue", "talk", "ask", "chat"].includes(action.intent.toLowerCase()))
+      .map((action) => ({ group, action })));
+  const exact = ordinary.filter(({ action }) => actionLabelCommand(action.label) === command
+    || actionCommand(normalize(action.label)) === command);
+  const verb = routineStart.exec(command)?.[1];
+  if (!exact.length && !verb) {
+    const mentionedVerb = routineWords.exec(command);
+    const prefix = mentionedVerb ? command.slice(0, mentionedVerb.index) : "";
+    if (mentionedVerb && /不|别|没|未|如果|假如|假设|要是|是否|能否|能不能|可以|能|昨天|前天|刚才|已经|曾经|上次/.test(prefix)) {
+      return { status: "blocked", message: "这句话是否执行行动尚不明确，请明确本次要做的动作；否定、假设或询问不会直接结算。" };
+    }
+    if (mentionedVerb && /^(?:他|她|它|他们|她们|它们|有人|别人|对方)/.test(prefix)) return { status: "no-match" };
+    return null;
+  }
+  // A leading verb is not enough to authorize settlement: the rest may ask
+  // about the action, defer it, or require another action first.
+  if (isUnconfirmedAction(command)) {
+    return { status: "blocked", message: "这句话是否现在执行尚不明确，请明确本次动作；询问、暂缓或有前置步骤时不会直接结算。" };
+  }
+  if (hasCompoundActions(command)) {
+    return { status: "ambiguous", message: "请明确一次要执行的一个行动；问题或多个连续行动不会一起结算。" };
+  }
+  if (exact.length) return chooseRoutine(exact);
+  const intents = routineIntents[verb!];
+  const isItem = ["喝", "饮用", "吃", "服用", "吞服", "使用", "用"].includes(verb!);
+  if (isItem) {
+    const targets = distinctTargets(mentions.filter((mention) => mention.type === "ITEM"));
+    if (targets.length > 1) return { status: "ambiguous", message: "这句话包含多个物品，请选择本次实际使用的一个。" };
+    if (!targets.length) return { status: "blocked", message: "请明确当前持有的物品名称，不能使用未确认持有的物品。" };
+    if (mentions.some((mention) => mention.type === "ACTOR" && mention.end <= targets[0].start
+      && text.slice(mention.end, targets[0].start).includes("的"))) {
+      return { status: "blocked", message: "描述中的物品归属不明确，不能用自己的同名物品代替他人物品。请明确选择当前持有的物品。" };
+    }
+    return chooseRoutine(ordinary.filter(({ group, action }) => group.targetType === "ITEM"
+      && group.targetKey === targets[0].entity.entityKey && intents.includes(action.intent.toLowerCase())));
+  }
+  const candidates = ordinary.filter(({ group, action }) => group.targetType === "SELF" && intents.includes(action.intent.toLowerCase()));
+  // For named chores, a verb alone must not choose a different object. A full
+  // label prefix may have a harmless purpose suffix; otherwise require choice.
+  const named = candidates.filter(({ action }) => command.startsWith(actionLabelCommand(action.label)));
+  if (named.length) return chooseRoutine(named);
+  const remainder = command.slice(verb!.length);
+  if (!/^(?:一下|一会儿?|会儿?|片刻|一阵|吧|一下吧)*$/.test(remainder)) {
+    return { status: "blocked", message: "这次描述未匹配明确的日常行动，请选择对应动作，避免操作错误对象。" };
+  }
+  return chooseRoutine(candidates);
+}
+
+function directTargets(text: string, mentions: Mention[], start: number, end: number): Mention[] {
+  const after = mentions.filter((mention) => mention.start >= end)
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+  const first = after.find((mention) => /^(?:一下|一问|向|对|和|跟|到|往|那位|这位|那个|这个)*$/.test(text.slice(end, mention.start)));
+  if (first) {
+    const direct = after.filter((mention) => mention.start === first.start);
+    let cursor = Math.max(...direct.map((mention) => mention.end));
+    for (const mention of after) {
+      if (mention.start >= cursor && /^(?:和|与|及|、|还有|以及|或者|或|跟)$/.test(text.slice(cursor, mention.start))) {
+        direct.push(...after.filter((other) => other.start === mention.start));
+        cursor = mention.end;
+      }
+    }
+    return distinctTargets(direct);
+  }
+  const before = mentions.filter((mention) => mention.end <= start)
+    .sort((a, b) => b.end - a.end || a.start - b.start);
+  const last = before.find((mention) => /^[，,：:]*$/.test(text.slice(mention.end, start)));
+  if (!last) return distinctTargets(mentions);
+  const direct = before.filter((mention) => mention.end === last.end);
+  let cursor = Math.min(...direct.map((mention) => mention.start));
+  for (const mention of before) {
+    if (mention.end <= cursor && /^(?:和|与|及|、|还有|以及|或者|或|跟)$/.test(text.slice(mention.end, cursor))) {
+      direct.push(...before.filter((other) => other.end === mention.end));
+      cursor = mention.start;
+    }
+  }
+  return distinctTargets(direct);
+}
+
+export function inferSceneInteraction(input: string, model: SceneInteractionModel | null): InteractionInference {
+  const original = normalize(input);
+  if (!original || !model) return { status: "no-match" };
+  const locked = sceneFreeInputBlockReason(model);
+  if (locked) return { status: "blocked", message: locked };
+  const text = withoutQuotedInstructions(original, model);
+  const mentions = mentionsIn(text, model);
+  const routine = inferRoutineInteraction(text, model, mentions);
+  if (routine) return routine;
+  const observation = inferCurrentSceneObservation(text, model, mentions);
+  if (observation) return observation;
+  // Match the earliest action verb, not a noun's type. "问老陈怎么去院子"
+  // targets the person being asked, rather than turning into travel.
+  const verbs = intentRules.flatMap((rule) => [...text.matchAll(rule.words)]
+    .filter((match) => !mentions.some((mention) => match.index! >= mention.start && match.index! < mention.end))
+    .map((match) => ({ rule, start: match.index!, end: match.index! + match[0].length })));
+  verbs.sort((a, b) => a.start - b.start || b.end - a.end);
+  const verb = verbs[0];
+  if (verb && !verb.rule.intents.some((intent) => ["talk", "dialogue", "ask", "chat"].includes(intent))) {
+    const prefix = text.slice(0, verb.start);
+    if (/不|别|没|未|如果|假如|假设|要是|能否|能不能|可以|昨天|前天|刚才|已经|曾经|上次/.test(prefix)
+      || isUnconfirmedAction(text)) {
+      return { status: "blocked", message: "这句话是否现在执行尚不明确；否定、询问或假设不会直接触发行动。" };
+    }
+    if (hasCompoundActions(text)) return { status: "ambiguous", message: "请一次明确执行一个行动，多个步骤不会部分结算。" };
+    if (/^(?:他|她|它|他们|她们|它们|有人|别人|对方)/.test(prefix)
+      || mentions.some((mention) => mention.type === "ACTOR" && mention.end <= verb.start)) return { status: "no-match" };
+  }
+  if (!mentions.length) {
+    return verb && !verb.rule.intents.some((intent) => ["talk", "dialogue", "ask", "chat"].includes(intent))
+      ? { status: "blocked", message: "当前场景没有与这次行动匹配的已知目标，请从人物与地点选择实际可用的行动。" }
+      : { status: "no-match" };
+  }
+  const actorGreeting = !verb && mentions.some((mention) => mention.type === "ACTOR" && mention.start === 0);
+  const candidates = verb
+    ? directTargets(text, mentions.filter((mention) => verb.rule.types.includes(mention.type)), verb.start, verb.end)
+    : distinctTargets(mentions.filter((mention) => actorGreeting ? mention.type === "ACTOR" : true));
+  if (!candidates.length) return verb && !verb.rule.intents.some((intent) => ["talk", "dialogue", "ask", "chat"].includes(intent))
+    ? { status: "blocked", message: "这次动作没有匹配的目标，请选择当前场景中的实际行动。" }
+    : { status: "no-match" };
+  if (candidates.length > 1) {
+    return { status: "ambiguous", message: `这句话可能指向多个目标：${candidates.map(({ entity }) => entity.name).join("、")}。请明确本次行动的目标。` };
+  }
+  const { entity, type } = candidates[0];
+  if (type === "LOCATION" && entity.entityKey === model.location?.entityKey
+    && verb?.rule.intents.some((intent) => ["travel", "move"].includes(intent))) {
+    return { status: "blocked", message: `你已经在${entity.name}，请选择其他地点或当前地点行动。` };
+  }
+  const groups = model.actionGroups.filter((group) => group.targetType === type && group.targetKey === entity.entityKey);
+  const allActions = groups.flatMap((group) => group.actions.map((action) => ({ group, action })));
+  const intents = verb?.rule.intents ?? (actorGreeting ? ["talk", "dialogue", "ask", "chat"] : []);
+  if (!intents.length && allActions.some(({ action }) => action.available)) return { status: "no-match" };
+  const actions = allActions.filter(({ action }) => intents.includes(action.intent.toLowerCase()));
+  if (!actions.length) {
+    return { status: "blocked", message: `当前没有与“${entity.name}”及这次意图匹配的行动，请选择该目标的可用行动。` };
+  }
+  if (actions.length > 1) {
+    return { status: "ambiguous", message: `“${entity.name}”有多个匹配行动：${actions.map(({ action }) => action.label).join("、")}。请直接选择一个行动。` };
+  }
+  const selected = actions[0];
+  if (!selected.action.available) {
+    return { status: "blocked", message: selected.action.reasons.filter(Boolean).join("；") || `当前无法${selected.action.label}。` };
+  }
+  return { status: "matched", ...selected };
+}
+
+type SubmissionFields = Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId">;
+export type PreparedSceneSubmission =
+  | { status: "ready"; submission: SubmissionFields }
+  | { status: "blocked" | "ambiguous"; message: string };
+
+/** The same guard and payload builder is used by typing, choices and buttons. */
+export function prepareSceneSubmission({ input, model, choice, interaction, dialogueTarget, isFirstTurn = false }: {
+  input: string;
+  model: SceneInteractionModel | null;
+  choice?: NarrativeChoice;
+  interaction?: SceneInteraction;
+  dialogueTarget?: SceneInteraction;
+  isFirstTurn?: boolean;
+}): PreparedSceneSubmission {
+  let resolved: SceneInteraction | undefined;
+  if (!choice && !interaction) {
+    const locked = sceneFreeInputBlockReason(model);
+    if (locked) return { status: "blocked", message: locked };
+  }
+  if (choice) {
+    if (!choice.available) return { status: "blocked", message: choice.reasons.join("；") || "当前选项不可用。" };
+  } else if (interaction || dialogueTarget) {
+    const selected = interaction ?? dialogueTarget!;
+    if (model?.mode === "STORY_LOCKED") return { status: "blocked", message: sceneFreeInputBlockReason(model)! };
+    if (dialogueTarget && !interaction) {
+      if (!isNpcDialogueInteraction(dialogueTarget)) return { status: "blocked", message: "请选择一个可交谈的人物。" };
+      if (!input.trim()) return { status: "blocked", message: `请输入想对${dialogueTarget.group.targetName}说的话。` };
+    }
+    const group = model?.actionGroups.find((group) => group.targetType === selected.group.targetType && group.targetKey === selected.group.targetKey);
+    const action = group?.actions.find((action) => action.id === selected.action.id);
+    if (!group || !action) return { status: "blocked", message: "当前场景已没有这个行动，请重新选择。" };
+    if (!action.available) return { status: "blocked", message: action.reasons.join("；") || "当前行动不可用。" };
+    resolved = { group, action };
+    if (dialogueTarget && !interaction && !isNpcDialogueInteraction(resolved)) return { status: "blocked", message: "当前行动已不再是人物交谈，请重新选择。" };
+    const travelBlock = currentLocationTravel(resolved, model);
+    if (travelBlock) return { status: "blocked", message: travelBlock };
+  } else if (input.trim() || !isFirstTurn) {
+    if (!model) return { status: "blocked", message: "地点交互尚未加载，请稍后再试。" };
+    if (!input.trim()) return { status: "blocked", message: "请选择一个选项或输入你的行动。" };
+    const inference = inferSceneInteraction(input, model);
+    if (inference.status === "blocked" || inference.status === "ambiguous") return inference;
+    if (inference.status === "matched") resolved = inference;
+  }
+  return {
+    status: "ready",
+    submission: {
+      mode: choice || resolved ? "CHOICE" : "DIALOGUE",
+      selectedChoice: resolved?.action.label ?? (choice ? choice.id || choice.label : null),
+      customInput: choice || interaction ? null : input.trim() ? input : null,
+      targetEntityType: resolved?.group.targetType === "SELF" ? null : resolved?.group.targetType ?? null,
+      targetEntityKey: resolved?.group.targetType === "SELF" ? null : resolved?.group.targetKey ?? null,
+      actionId: resolved?.action.id ?? null,
+      interactionMode: model?.mode ?? null,
+    },
+  };
+}

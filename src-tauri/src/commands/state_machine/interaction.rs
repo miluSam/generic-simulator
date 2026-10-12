@@ -32,7 +32,7 @@ pub fn get_scene_interactions(
     build_scene_interactions(&connection, input.worldbook_id, input.branch_id)
 }
 
-fn build_scene_interactions(
+pub(crate) fn build_scene_interactions(
     connection: &Connection,
     worldbook_id: i64,
     branch_id: Option<i64>,
@@ -58,13 +58,15 @@ fn build_scene_interactions(
     let active_events = resolve_active_events(&entities, &relations, &entity_by_id, player.as_ref(), current_location.as_ref(), &latest_state.current_task);
     let exits = resolve_exits(&entities, &relations, current_location.as_ref());
     let usable_items = resolve_usable_items(&entities, &relations, &entity_by_id, player.as_ref());
-    let transition_rules = latest_state
+    let world_schema = latest_state
         .worldbook_version_id
-        .and_then(|version_id| get_world_state_schema(connection, version_id).ok())
-        .map(|schema| schema.transition_rules)
+        .and_then(|version_id| get_world_state_schema(connection, version_id).ok());
+    let transition_rules = world_schema.as_ref()
+        .map(|schema| schema.transition_rules.clone())
         .unwrap_or_else(default_transition_rules);
 
     let actions = resolve_dynamic_actions(&RuntimeActionResolverContext {
+        property_schemas: world_schema.as_ref().and_then(|schema| crate::services::world_properties::schema_map(&schema.entity_types).ok()).unwrap_or_default(),
         entities: entities.clone(),
         relations: relations.clone(),
         player_entity_key: player_key,
@@ -291,7 +293,7 @@ fn resolve_exits(
 }
 
 fn resolve_usable_items(
-    entities: &[InteractiveEntitySummaryDto],
+    _entities: &[InteractiveEntitySummaryDto],
     relations: &[InteractiveRelationDto],
     entity_by_id: &HashMap<i64, InteractiveEntitySummaryDto>,
     player: Option<&InteractiveEntitySummaryDto>,
@@ -299,7 +301,7 @@ fn resolve_usable_items(
     let Some(player) = player else {
         return Vec::new();
     };
-    let owned_items = relations
+    relations
         .iter()
         .filter(|relation| {
             relation.relation_type == "ACTOR_OWNS_ITEM"
@@ -307,15 +309,7 @@ fn resolve_usable_items(
                 && relation.from_entity_id == player.id
         })
         .filter_map(|relation| entity_by_id.get(&relation.to_entity_id))
-        .filter(|entity| entity.entity_type == "ITEM")
-        .cloned()
-        .collect::<Vec<_>>();
-    if !owned_items.is_empty() {
-        return owned_items;
-    }
-    entities
-        .iter()
-        .filter(|entity| entity.entity_type == "ITEM" && entity.status != "CONSUMED")
+        .filter(|entity| crate::services::state_machine::is_usable_item(entity))
         .cloned()
         .collect()
 }

@@ -1,5 +1,6 @@
 use std::{collections::HashMap, time::Instant};
 
+use super::narrative_call_audit::{CallFailure, CallMetadata, NarrativeCallAudit};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -7,8 +8,8 @@ use crate::{
     app_state::AppPaths,
     llm::{
         apply_anthropic_cache_control, call_openai_compatible_model, detect_prefix_cache_protocol,
-        estimate_token_count, extract_json_payload, render_template, stream_openai_compatible_model,
-        PrefixCacheProtocol, ResolvedModelConfig,
+        estimate_token_count, extract_json_payload, render_template,
+        stream_openai_compatible_model, PrefixCacheProtocol, ResolvedModelConfig,
     },
 };
 
@@ -148,12 +149,13 @@ pub fn prepare_world_runtime_skill(
         mc.provider,
         mc.apiUrl,
         mc.apiKey,
-        mc.isActive
+        mc.isActive,
+        mc.callMethod
       FROM WorldSkillModule wsm
       JOIN WorldSkillPack wsp ON wsp.id = wsm.packId
       JOIN WorldSkillModuleVersion wsmv
         ON wsmv.moduleId = wsm.id AND wsmv.isPublished = 1
-      LEFT JOIN ModelConfig mc ON mc.id = wsmv.selectedModelId
+      LEFT JOIN ModelConfig mc ON mc.id = wsmv.selectedModelId AND mc.modelType = 'CHAT'
       WHERE wsp.worldbookVersionId = ?1
         AND wsp.status = 'PUBLISHED'
         AND wsm.moduleKey = ?2
@@ -183,6 +185,7 @@ pub fn prepare_world_runtime_skill(
                         provider: model_provider,
                         api_url,
                         api_key: model_api_key,
+                        protocol: row.get(14)?,
                     }),
                     _ => None,
                 };
@@ -235,12 +238,12 @@ pub fn load_default_chat_model(
     connection
         .query_row(
             r#"
-      SELECT name, provider, apiUrl, apiKey
+      SELECT name, provider, apiUrl, apiKey, callMethod
       FROM ModelConfig
-      WHERE isActive = 1
+      WHERE isDefaultChat = 1
+        AND isActive = 1
         AND modelType = 'CHAT'
         AND TRIM(COALESCE(apiUrl, '')) <> ''
-      ORDER BY updatedAt DESC, id DESC
       LIMIT 1
       "#,
             [],
@@ -250,6 +253,7 @@ pub fn load_default_chat_model(
                     provider: row.get(1)?,
                     api_url: row.get(2)?,
                     api_key: row.get(3)?,
+                    protocol: row.get(4)?,
                 })
             },
         )
@@ -260,6 +264,19 @@ pub fn load_default_chat_model(
 pub async fn execute_prepared_world_runtime_skill(
     paths: &AppPaths,
     prepared: PreparedWorldRuntimeSkill,
+) -> Result<RuntimeExecutionResult, String> {
+    execute_prepared_world_runtime_skill_audited(
+        paths,
+        prepared,
+        &mut NarrativeCallAudit::default(),
+    )
+    .await
+}
+
+pub(crate) async fn execute_prepared_world_runtime_skill_audited(
+    paths: &AppPaths,
+    prepared: PreparedWorldRuntimeSkill,
+    audit: &mut NarrativeCallAudit,
 ) -> Result<RuntimeExecutionResult, String> {
     let started_at = Instant::now();
 
@@ -275,6 +292,7 @@ pub async fn execute_prepared_world_runtime_skill(
         apply_anthropic_cache_control(&mut messages);
     }
 
+    let attempt = audit.begin(CallMetadata::prepared(&prepared, &model));
     match call_openai_compatible_model(
         &model,
         messages,
@@ -283,30 +301,45 @@ pub async fn execute_prepared_world_runtime_skill(
     )
     .await
     {
-        Ok(result) => match extract_json_payload(result.content.as_str()) {
-            Ok(data) => Ok(RuntimeExecutionResult {
-                data,
-                raw_content: result.content,
-                rendered_system_prompt: prepared.rendered_system_prompt,
-                rendered_user_prompt: prepared.rendered_user_prompt,
-                skill_key: prepared.skill_key,
-                skill_version: prepared.skill_version,
-                model_name: model.name,
-                provider_name: model.provider,
-                input_tokens: result.prompt_tokens,
-                output_tokens: result.completion_tokens,
-                latency_ms: started_at.elapsed().as_millis() as i64,
-                error_type: None,
-                error_message: None,
-                world_skill_pack_id: Some(prepared.world_skill_pack_id),
-                world_skill_module_key: Some(prepared.world_skill_module_key),
-                world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
-                generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
-                generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
-            }),
-            Err(error) => Err(format!("世界技能返回无效 JSON：{error}")),
-        },
-        Err(error) => Err(format!("世界技能调用失败：{error}")),
+        Ok(result) => {
+            audit.response(
+                attempt,
+                &result.content,
+                result.prompt_tokens,
+                result.completion_tokens,
+                None,
+            );
+            match extract_json_payload(result.content.as_str()) {
+                Ok(data) => Ok(RuntimeExecutionResult {
+                    data,
+                    raw_content: result.content,
+                    rendered_system_prompt: prepared.rendered_system_prompt,
+                    rendered_user_prompt: prepared.rendered_user_prompt,
+                    skill_key: prepared.skill_key,
+                    skill_version: prepared.skill_version,
+                    model_name: model.name,
+                    provider_name: model.provider,
+                    input_tokens: result.prompt_tokens,
+                    output_tokens: result.completion_tokens,
+                    latency_ms: started_at.elapsed().as_millis() as i64,
+                    error_type: None,
+                    error_message: None,
+                    world_skill_pack_id: Some(prepared.world_skill_pack_id),
+                    world_skill_module_key: Some(prepared.world_skill_module_key),
+                    world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
+                    generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
+                    generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
+                }),
+                Err(error) => {
+                    audit.fail(attempt, CallFailure::Json);
+                    Err(format!("世界技能返回无效 JSON：{error}"))
+                }
+            }
+        }
+        Err(error) => {
+            audit.provider_failure(attempt, &error);
+            Err(format!("世界技能调用失败：{error}"))
+        }
     }
 }
 
@@ -314,6 +347,24 @@ pub async fn execute_prepared_world_runtime_skill_streaming<F>(
     paths: &AppPaths,
     prepared: PreparedWorldRuntimeSkill,
     on_chunk: F,
+) -> Result<RuntimeExecutionResult, String>
+where
+    F: FnMut(String) + Send,
+{
+    execute_prepared_world_runtime_skill_streaming_audited(
+        paths,
+        prepared,
+        on_chunk,
+        &mut NarrativeCallAudit::default(),
+    )
+    .await
+}
+
+pub(crate) async fn execute_prepared_world_runtime_skill_streaming_audited<F>(
+    paths: &AppPaths,
+    prepared: PreparedWorldRuntimeSkill,
+    mut on_chunk: F,
+    audit: &mut NarrativeCallAudit,
 ) -> Result<RuntimeExecutionResult, String>
 where
     F: FnMut(String) + Send,
@@ -331,49 +382,29 @@ where
         apply_anthropic_cache_control(&mut messages);
     }
 
+    let attempt = audit.begin(CallMetadata::prepared(&prepared, &model));
+    let mut partial_response = String::new();
+    let mut remaining_chars = 64_000;
     match stream_openai_compatible_model(
         &model,
         messages,
         prepared.params.clone(),
         &paths.encryption_key_path,
-        on_chunk,
+        |chunk| {
+            let retained: String = chunk.chars().take(remaining_chars).collect();
+            remaining_chars -= retained.chars().count();
+            partial_response.push_str(&retained);
+            on_chunk(chunk);
+        },
     )
     .await
     {
-        Ok(full_text) => match extract_json_payload(full_text.as_str()) {
-            Ok(data) => {
-                let input_tokens = estimate_token_count(
-                    format!(
-                        "{}\n\n{}",
-                        prepared.rendered_system_prompt, prepared.rendered_user_prompt
-                    )
-                    .as_str(),
-                );
-                let output_tokens = estimate_token_count(full_text.as_str());
-
-                Ok(RuntimeExecutionResult {
-                data,
-                raw_content: full_text,
-                rendered_system_prompt: prepared.rendered_system_prompt,
-                rendered_user_prompt: prepared.rendered_user_prompt,
-                skill_key: prepared.skill_key,
-                skill_version: prepared.skill_version,
-                model_name: model.name,
-                provider_name: model.provider,
-                input_tokens: Some(input_tokens),
-                output_tokens: Some(output_tokens),
-                latency_ms: started_at.elapsed().as_millis() as i64,
-                error_type: None,
-                error_message: None,
-                world_skill_pack_id: Some(prepared.world_skill_pack_id),
-                world_skill_module_key: Some(prepared.world_skill_module_key),
-                world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
-                generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
-                generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
-                })
-            }
-            Err(error) => {
-                if is_narrative_writer_skill(&prepared) && !full_text.trim().is_empty() {
+        Ok(full_text) => {
+            // The existing streaming API returns text only. Failure receipts
+            // must not present the successful-log estimates as provider usage.
+            audit.response(attempt, &full_text, None, None, None);
+            match extract_json_payload(full_text.as_str()) {
+                Ok(data) => {
                     let input_tokens = estimate_token_count(
                         format!(
                             "{}\n\n{}",
@@ -382,20 +413,9 @@ where
                         .as_str(),
                     );
                     let output_tokens = estimate_token_count(full_text.as_str());
-                    let prose = full_text.trim().to_string();
-                    let summary = prose.chars().take(80).collect::<String>();
 
                     Ok(RuntimeExecutionResult {
-                        data: json!({
-                          "prose": prose,
-                          "summary": summary,
-                          "currentScene": null,
-                          "currentTask": null,
-                          "currentTime": null,
-                          "choiceSet": [],
-                          "stateProposal": null,
-                          "fallbackReason": format!("模型未返回 JSON，已按纯正文兜底解析：{error}"),
-                        }),
+                        data,
                         raw_content: full_text,
                         rendered_system_prompt: prepared.rendered_system_prompt,
                         rendered_user_prompt: prepared.rendered_user_prompt,
@@ -412,14 +432,69 @@ where
                         world_skill_module_key: Some(prepared.world_skill_module_key),
                         world_skill_module_version_id: Some(prepared.world_skill_module_version_id),
                         generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
-                        generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
+                        generated_from_meta_skill_version: prepared
+                            .generated_from_meta_skill_version,
                     })
-                } else {
-                    Err(format!("世界技能流式返回无效 JSON：{error}"))
+                }
+                Err(error) => {
+                    if is_narrative_writer_skill(&prepared) && !full_text.trim().is_empty() {
+                        let input_tokens = estimate_token_count(
+                            format!(
+                                "{}\n\n{}",
+                                prepared.rendered_system_prompt, prepared.rendered_user_prompt
+                            )
+                            .as_str(),
+                        );
+                        let output_tokens = estimate_token_count(full_text.as_str());
+                        let prose = full_text.trim().to_string();
+                        let summary = prose.chars().take(80).collect::<String>();
+
+                        Ok(RuntimeExecutionResult {
+                            data: json!({
+                              "prose": prose,
+                              "summary": summary,
+                              "currentScene": null,
+                              "currentTask": null,
+                              "currentTime": null,
+                              "choiceSet": [],
+                              "stateProposal": null,
+                              "fallbackReason": format!("模型未返回 JSON，已按纯正文兜底解析：{error}"),
+                            }),
+                            raw_content: full_text,
+                            rendered_system_prompt: prepared.rendered_system_prompt,
+                            rendered_user_prompt: prepared.rendered_user_prompt,
+                            skill_key: prepared.skill_key,
+                            skill_version: prepared.skill_version,
+                            model_name: model.name,
+                            provider_name: model.provider,
+                            input_tokens: Some(input_tokens),
+                            output_tokens: Some(output_tokens),
+                            latency_ms: started_at.elapsed().as_millis() as i64,
+                            error_type: None,
+                            error_message: None,
+                            world_skill_pack_id: Some(prepared.world_skill_pack_id),
+                            world_skill_module_key: Some(prepared.world_skill_module_key),
+                            world_skill_module_version_id: Some(
+                                prepared.world_skill_module_version_id,
+                            ),
+                            generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
+                            generated_from_meta_skill_version: prepared
+                                .generated_from_meta_skill_version,
+                        })
+                    } else {
+                        audit.fail(attempt, CallFailure::Json);
+                        Err(format!("世界技能流式返回无效 JSON：{error}"))
+                    }
                 }
             }
-        },
-        Err(error) => Err(format!("世界技能流式调用失败：{error}")),
+        }
+        Err(error) => {
+            if !partial_response.is_empty() {
+                audit.response(attempt, &partial_response, None, None, None);
+            }
+            audit.provider_failure(attempt, &error);
+            Err(format!("世界技能流式调用失败：{error}"))
+        }
     }
 }
 

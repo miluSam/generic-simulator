@@ -8,6 +8,8 @@
     "build": "node scripts/run-local-bin.cjs tauri build --no-bundle",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
+    "test:desktop-api": "node --test tests/desktop/native-api.test.cjs",
+    "test:rust": "node scripts/run-local-bin.cjs cargo test --manifest-path src-tauri/Cargo.toml --lib --locked",
     "desktop:dev": "node scripts/run-local-bin.cjs tauri dev",
     "desktop:debug-build": "node scripts/run-local-bin.cjs tauri build --debug --no-bundle",
     "desktop:build": "node scripts/run-local-bin.cjs tauri build --no-bundle",

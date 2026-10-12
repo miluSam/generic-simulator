@@ -1,0 +1,1328 @@
+//! Explicit continuation of a completed authored chain on the existing branch map.
+//! The caller owns CONTINUE_STORY authorization and an atomic graph/head CAS.
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use serde_json::{json, Value};
+
+use super::{
+    action_effects::simulate_action_effects,
+    state_machine::{
+        derive_event_lifecycle, resolve_dynamic_actions, RuntimeActionResolverContext,
+        RuntimeResolvedAction,
+    },
+    story_progression::{
+        authored_chapter, authored_finding, completed_story_resolution, confirmed_story_findings,
+        owned_npc_facts,
+    },
+};
+use crate::models::InteractiveEntitySummaryDto;
+
+#[derive(Debug, Clone)]
+pub struct StoryContinuationPlan {
+    pub task_name: String,
+    pub prose: String,
+    pub summary: String,
+    pub current_objective: String,
+    /// Only one new TASK. The caller resets player focus through normal graph sync.
+    pub state_proposal: Value,
+}
+
+fn text(value: &Value, field: &str) -> String {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn required_text(value: &Value, field: &str, limit: usize) -> Result<String, String> {
+    let text = text(value, field);
+    if text.is_empty() || text.chars().count() > limit {
+        return Err(format!("续章 {field} 为空或超出长度限制"));
+    }
+    Ok(text)
+}
+
+fn exact_fields(value: &Value, allowed: &[&str]) -> Result<(), String> {
+    let object = value.as_object().ok_or("续章内容必须为 JSON 对象")?;
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err("续章包含未许可字段，不能创建人物、地点或自由修改状态".into());
+    }
+    Ok(())
+}
+
+fn key_entity<'a>(
+    context: &'a RuntimeActionResolverContext,
+    key: &str,
+) -> Option<&'a InteractiveEntitySummaryDto> {
+    context
+        .entities
+        .iter()
+        .find(|entity| entity.entity_key == key)
+}
+
+fn open_location(entity: &InteractiveEntitySummaryDto) -> bool {
+    entity.entity_type == "LOCATION"
+        && entity.status == "ACTIVE"
+        && entity.payload.get("unlocked").and_then(Value::as_bool) != Some(false)
+        && entity.payload.get("isUnlocked").and_then(Value::as_bool) != Some(false)
+        && entity
+            .payload
+            .get("visibility")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_uppercase()
+            != "HIDDEN"
+}
+
+fn actor_location<'a>(
+    context: &'a RuntimeActionResolverContext,
+    actor_id: i64,
+) -> Option<&'a InteractiveEntitySummaryDto> {
+    let positions = context
+        .relations
+        .iter()
+        .filter(|relation| {
+            relation.relation_type == "ACTOR_AT"
+                && relation.status == "ACTIVE"
+                && relation.from_entity_id == actor_id
+        })
+        .collect::<Vec<_>>();
+    if positions.len() != 1 {
+        return None;
+    }
+    context
+        .entities
+        .iter()
+        .find(|entity| entity.id == positions[0].to_entity_id && entity.entity_type == "LOCATION")
+}
+
+fn signature(objective: &Value) -> (String, String, String) {
+    (
+        text(objective, "kind").to_ascii_uppercase(),
+        text(objective, "targetKey"),
+        if text(objective, "kind") == "INSPECT" {
+            text(&objective["authoredFinding"], "content")
+        } else {
+            text(objective, "requiredReplyText")
+        }
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect(),
+    )
+}
+
+fn check_completed_task(task: &InteractiveEntitySummaryDto) -> Result<(), String> {
+    if task.status != "COMPLETED" {
+        return Err("请先完成全部现有受管任务，失败或锁定任务不能跳过".into());
+    }
+    let progression = &task.payload["progression"];
+    if progression["version"].as_u64() != Some(1) {
+        return Err("现有任务进度版本无效，不能续章".into());
+    }
+    let objectives = progression["objectives"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .ok_or("现有任务缺少目标，不能续章")?;
+    let completed = progression["completedObjectiveIds"]
+        .as_array()
+        .ok_or("现有任务完成记录无效")?;
+    let mut ids = HashSet::new();
+    for objective in objectives {
+        let id = text(objective, "id");
+        if id.is_empty()
+            || !ids.insert(id)
+            || text(objective, "targetKey").is_empty()
+            || !matches!(
+                text(objective, "kind").as_str(),
+                "TALK" | "TRAVEL" | "INSPECT"
+            )
+        {
+            return Err("现有任务目标无效，不能续章".into());
+        }
+    }
+    let done = completed
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<HashSet<_>>();
+    if done.len() != completed.len()
+        || done.len() != ids.len()
+        || ids.iter().any(|id| !done.contains(id.as_str()))
+    {
+        return Err("现有任务尚有未完成或不一致的目标记录".into());
+    }
+    Ok(())
+}
+
+fn continuation_baseline(
+    context: &RuntimeActionResolverContext,
+) -> Result<(&InteractiveEntitySummaryDto, &InteractiveEntitySummaryDto), String> {
+    let player = key_entity(context, &context.player_entity_key)
+        .filter(|entity| entity.entity_type == "ACTOR")
+        .ok_or("续章缺少当前玩家")?;
+    if matches!(
+        player.status.as_str(),
+        "DEAD" | "ABSENT" | "CAPTURED" | "HIDDEN"
+    ) {
+        return Err("玩家当前状态不能开始续章".into());
+    }
+    let mut keys = HashSet::new();
+    let mut ids = HashSet::new();
+    if context.entities.iter().any(|entity| {
+        entity.worldbook_id != player.worldbook_id
+            || entity.branch_id != player.branch_id
+            || !keys.insert(entity.entity_key.as_str())
+            || !ids.insert(entity.id)
+    }) {
+        return Err("续章图谱不属于同一分支或包含重复实体".into());
+    }
+    let location = actor_location(context, player.id)
+        .filter(|entity| open_location(entity))
+        .ok_or("续章需要唯一且已开放的玩家所在地点")?;
+    if location.name.trim() != context.current_scene.trim() {
+        return Err("玩家位置与当前场景不一致，不能续章".into());
+    }
+    let tasks = context
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.entity_type == "TASK" && entity.payload.get("progression").is_some()
+        })
+        .collect::<Vec<_>>();
+    if tasks.is_empty()
+        || !tasks
+            .iter()
+            .any(|task| task.name.trim() == context.current_task.trim())
+    {
+        return Err("当前任务不是已完成的受管剧情链，不能续章".into());
+    }
+    for task in &tasks {
+        check_completed_task(task)?;
+        let next = text(&task.payload["progression"], "nextTaskKey");
+        if !next.is_empty() && !tasks.iter().any(|task| task.entity_key == next) {
+            return Err("现有任务链引用了缺失的后续任务".into());
+        }
+    }
+    for entity in &context.entities {
+        let relevant_task = entity.entity_type == "TASK"
+            && (entity.name.trim() == context.current_task.trim()
+                || context.relations.iter().any(|relation| {
+                    relation.status == "ACTIVE"
+                        && relation.to_entity_id == entity.id
+                        && ((relation.relation_type == "ACTOR_FOCUS_ON"
+                            && relation.from_entity_id == player.id)
+                            || (relation.relation_type == "LOCATION_HOSTS_TASK"
+                                && relation.from_entity_id == location.id))
+                }));
+        if entity.entity_type != "WORLD"
+            && entity.id != player.id
+            && entity.id != location.id
+            && !relevant_task
+        {
+            continue;
+        }
+        let lifecycle = derive_event_lifecycle(Some(&entity.payload));
+        let explicit_lock = [
+            "/lifecycle/interactionMode",
+            "/eventLifecycle/interactionMode",
+            "/interactionMode",
+        ]
+        .iter()
+        .any(|path| entity.payload.pointer(path).and_then(Value::as_str) == Some("STORY_LOCKED"));
+        let input_locked = [
+            "/lifecycle/freeInputAllowed",
+            "/eventLifecycle/freeInputAllowed",
+        ]
+        .iter()
+        .any(|path| entity.payload.pointer(path).and_then(Value::as_bool) == Some(false));
+        if explicit_lock
+            || input_locked
+            || lifecycle.status == "LOCKED"
+            || !lifecycle.locked_action_ids.is_empty()
+        {
+            return Err("当前剧情或事件仍被锁定，不能开始续章".into());
+        }
+    }
+    Ok((player, location))
+}
+
+fn place_player(
+    context: &mut RuntimeActionResolverContext,
+    location: &InteractiveEntitySummaryDto,
+) {
+    let player_id = key_entity(context, &context.player_entity_key).unwrap().id;
+    for relation in &mut context.relations {
+        if relation.relation_type == "ACTOR_AT"
+            && relation.status == "ACTIVE"
+            && relation.from_entity_id == player_id
+        {
+            relation.to_entity_id = location.id;
+        }
+    }
+    context.current_scene = location.name.clone();
+}
+
+fn direct_route(
+    context: &RuntimeActionResolverContext,
+    from: &InteractiveEntitySummaryDto,
+    to: &InteractiveEntitySummaryDto,
+) -> bool {
+    context.relations.iter().any(|relation| {
+        relation.relation_type == "LOCATION_CONNECTS"
+            && relation.status == "ACTIVE"
+            && relation.from_entity_id == from.id
+            && relation.to_entity_id == to.id
+    }) || [
+        "connectedLocationKeys",
+        "connectedLocationNames",
+        "connections",
+    ]
+    .iter()
+    .any(|field| {
+        from.payload
+            .get(*field)
+            .and_then(Value::as_array)
+            .is_some_and(|values| {
+                values.iter().any(|value| {
+                    value.as_str()
+                        == Some(if *field == "connectedLocationKeys" {
+                            &to.entity_key
+                        } else {
+                            &to.name
+                        })
+                })
+            })
+    })
+}
+
+fn travel_action(action: &RuntimeResolvedAction, target: &str) -> bool {
+    action.availability.available
+        && action.target_location_key.as_deref() == Some(target)
+        && matches!(action.intent.as_str(), "travel" | "force_travel" | "risk")
+}
+
+fn simulation_key(
+    context: &RuntimeActionResolverContext,
+    location: &InteractiveEntitySummaryDto,
+) -> String {
+    json!({"location":location.id,"budgets":context.entities.iter()
+        .filter(|entity|matches!(entity.entity_type.as_str(),"ACTOR"|"ITEM"))
+        .map(|entity|json!({"id":entity.id,"status":entity.status,
+            "attributes":entity.payload.get("attributes"),"quantity":entity.payload.get("quantity")}))
+        .collect::<Vec<_>>()}).to_string()
+}
+
+fn advance_objective_paths(
+    paths: Vec<(RuntimeActionResolverContext, InteractiveEntitySummaryDto)>,
+    kind: &str,
+    target: &InteractiveEntitySummaryDto,
+) -> Vec<(RuntimeActionResolverContext, InteractiveEntitySummaryDto)> {
+    let mut next_paths = Vec::new();
+    let mut seen = HashSet::new();
+    for (simulated, location) in paths {
+        let eligible = match kind {
+            "TALK" => {
+                target.entity_type == "ACTOR"
+                    && actor_location(&simulated, target.id).map(|at| at.id) == Some(location.id)
+            }
+            "TRAVEL" => {
+                open_location(target)
+                    && target.id != location.id
+                    && direct_route(&simulated, &location, target)
+            }
+            "INSPECT" => open_location(target) && target.id == location.id,
+            _ => false,
+        };
+        if !eligible {
+            continue;
+        }
+        for action in resolve_dynamic_actions(&simulated) {
+            let matches = match kind {
+                "TALK" => talk_action(&action, target),
+                "TRAVEL" => travel_action(&action, &target.entity_key),
+                "INSPECT" => {
+                    action.availability.available
+                        && matches!(
+                            action.intent.as_str(),
+                            "inspect" | "observe" | "investigate" | "inspect_location"
+                        )
+                        && (action.target_location_key.as_deref()
+                            == Some(target.entity_key.as_str())
+                            || action.kind == "SELF")
+                }
+                _ => false,
+            };
+            if !matches {
+                continue;
+            }
+            let mut next = simulated.clone();
+            if simulate_action_effects(&mut next, &action).is_err() {
+                continue;
+            }
+            let next_location = if kind == "TRAVEL" {
+                place_player(&mut next, target);
+                target.clone()
+            } else {
+                location.clone()
+            };
+            if seen.insert(simulation_key(&next, &next_location)) {
+                next_paths.push((next, next_location));
+                if next_paths.len() >= 256 {
+                    return next_paths;
+                }
+            }
+        }
+    }
+    next_paths
+}
+
+fn legal_routes(
+    context: &RuntimeActionResolverContext,
+    start: &InteractiveEntitySummaryDto,
+) -> (
+    HashMap<String, Vec<RuntimeActionResolverContext>>,
+    Vec<Value>,
+) {
+    let mut reached = HashMap::from([(start.entity_key.clone(), vec![context.clone()])]);
+    let mut seen = HashSet::from([simulation_key(context, start)]);
+    let mut pending = VecDeque::from([(context.clone(), start.clone())]);
+    let mut route_keys = HashSet::new();
+    let mut routes = Vec::new();
+    while let Some((simulated, from)) = pending.pop_front() {
+        let actions = resolve_dynamic_actions(&simulated);
+        for to in context
+            .entities
+            .iter()
+            .filter(|entity| open_location(entity) && entity.id != from.id)
+        {
+            if !direct_route(&simulated, &from, to) {
+                continue;
+            }
+            for action in actions
+                .iter()
+                .filter(|action| travel_action(action, &to.entity_key))
+            {
+                let mut next = simulated.clone();
+                if simulate_action_effects(&mut next, action).is_err() {
+                    continue;
+                }
+                place_player(&mut next, to);
+                let state_key = simulation_key(&next, to);
+                if !seen.contains(&state_key) {
+                    if seen.len() >= 256 {
+                        continue;
+                    }
+                    seen.insert(state_key);
+                    reached
+                        .entry(to.entity_key.clone())
+                        .or_default()
+                        .push(next.clone());
+                    pending.push_back((next, to.clone()));
+                }
+                if route_keys.insert((from.entity_key.clone(), to.entity_key.clone())) {
+                    routes.push(json!({"fromKey":from.entity_key,"toKey":to.entity_key}));
+                }
+            }
+        }
+    }
+    (reached, routes)
+}
+
+/// Allowlisted current-branch data; never serialize entity payloads or evidence.
+pub fn prepare_story_continuation_context(
+    context: &RuntimeActionResolverContext,
+) -> Result<Value, String> {
+    let (player, location) = continuation_baseline(context)?;
+    let (reached, routes) = legal_routes(context, location);
+    let locations = context
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.entity_type == "LOCATION" && reached.contains_key(&entity.entity_key)
+        })
+        .map(|entity| json!({"key":entity.entity_key,"name":entity.name}))
+        .collect::<Vec<_>>();
+    let npcs = context.entities.iter().filter(|entity| entity.entity_type == "ACTOR" && entity.id != player.id).filter_map(|npc| {
+        let at = actor_location(context, npc.id)?;
+        let paths = reached.get(&at.entity_key)?;
+        if !paths.iter().any(|simulated| resolve_dynamic_actions(simulated).iter().any(|action| talk_action(action,npc))) { return None; }
+        Some(json!({"key":npc.entity_key,"name":npc.name,"locationKey":at.entity_key,"knownFacts":owned_npc_facts(&npc.payload)}))
+    }).collect::<Vec<_>>();
+    let completed_tasks = context.entities.iter().filter(|entity| entity.entity_type == "TASK" && entity.payload.get("progression").is_some())
+        .map(|task| json!({"key":task.entity_key,"title":task.name,"objectives":task.payload["progression"]["objectives"].as_array().unwrap().iter().map(|objective| {
+            json!({"kind":text(objective,"kind"),"targetKey":text(objective,"targetKey"),"requiredReplyText":text(objective,"requiredReplyText")})
+        }).collect::<Vec<_>>()})).collect::<Vec<_>>();
+    let confirmed_findings = context
+        .entities
+        .iter()
+        .filter(|entity| entity.entity_type == "TASK")
+        .flat_map(|task| {
+            confirmed_story_findings(&task.payload)
+                .into_iter()
+                .filter(|finding| finding["taskKey"] == task.entity_key)
+        })
+        .collect::<Vec<_>>();
+    let chapter_resolutions = context
+        .entities
+        .iter()
+        .filter(|entity| entity.entity_type == "TASK" && entity.status == "COMPLETED")
+        .filter_map(|task| {
+            completed_story_resolution(&task.payload)
+                .filter(|resolution| resolution["taskKey"] == task.entity_key)
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"currentScene":{"key":location.entity_key,"name":location.name},"player":{"key":player.entity_key,"name":player.name},
+        "locations":locations,"routes":routes,"npcs":npcs,"completedTasks":completed_tasks,
+        "confirmedFindings":confirmed_findings,"chapterResolutions":chapter_resolutions}),
+    )
+}
+
+fn talk_action(action: &RuntimeResolvedAction, npc: &InteractiveEntitySummaryDto) -> bool {
+    !matches!(npc.status.as_str(), "DEAD" | "ABSENT" | "HIDDEN")
+        && npc.payload.get("isVisible").and_then(Value::as_bool) != Some(false)
+        && !matches!(
+            npc.payload
+                .get("visibility")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_ascii_uppercase()
+                .as_str(),
+            "HIDDEN" | "SECRET"
+        )
+        && action.availability.available
+        && action.target_actor_key.as_deref() == Some(npc.entity_key.as_str())
+        && matches!(action.intent.as_str(), "talk" | "dialogue" | "ask" | "chat")
+}
+
+pub fn validate_story_continuation(
+    context: &RuntimeActionResolverContext,
+    source_node_id: i64,
+    response: &Value,
+) -> Result<StoryContinuationPlan, String> {
+    let (player, start) = continuation_baseline(context)?;
+    if source_node_id <= 0 {
+        return Err("续章缺少有效来源节点".into());
+    }
+    let task_key = format!("chapter-node-{source_node_id}");
+    if key_entity(context, &task_key).is_some() {
+        return Err("该来源节点已创建续章，不能重复创建".into());
+    }
+    exact_fields(
+        response,
+        &["title", "prose", "summary", "objectives", "chapter"],
+    )?;
+    let chapter = authored_chapter(&response["chapter"])?;
+    let task_name = required_text(response, "title", 120)?;
+    if context.entities.iter().any(|entity| {
+        entity.entity_type == "TASK"
+            && entity.name.trim().to_lowercase() == task_name.to_lowercase()
+    }) {
+        return Err("续章任务名称与已有任务重复".into());
+    }
+    let prose = required_text(response, "prose", 12000)?;
+    let summary = required_text(response, "summary", 1000)?;
+    let objectives = response["objectives"]
+        .as_array()
+        .filter(|items| (2..=4).contains(&items.len()))
+        .ok_or("续章必须包含 2 至 4 个有序目标")?;
+    let mut seen_ids = HashSet::new();
+    let mut seen_targets = HashSet::new();
+    let normalize = |value: &str| {
+        value
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let mut finding_ids = HashSet::new();
+    let mut finding_contents = HashSet::new();
+    for entity in &context.entities {
+        if entity.entity_type == "TASK" {
+            for objective in entity.payload["progression"]["objectives"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Ok(finding) = authored_finding(&objective["authoredFinding"]) {
+                    finding_ids.insert(normalize(&text(&finding, "id")));
+                    finding_contents.insert(normalize(&text(&finding, "content")));
+                }
+            }
+        }
+        if entity.entity_type == "ACTOR" {
+            for fact in owned_npc_facts(&entity.payload) {
+                finding_contents.insert(normalize(&fact));
+            }
+        }
+    }
+    let mut new_finding_count = 0;
+    let mut normalized = Vec::new();
+    let mut simulated_paths = vec![(context.clone(), start.clone())];
+    for objective in objectives {
+        exact_fields(
+            objective,
+            &[
+                "id",
+                "kind",
+                "targetKey",
+                "description",
+                "requiredReplyText",
+                "authoredFinding",
+            ],
+        )?;
+        let id = required_text(objective, "id", 80)?;
+        let kind = required_text(objective, "kind", 16)?;
+        let target_key = required_text(objective, "targetKey", 160)?;
+        let description = required_text(objective, "description", 300)?;
+        if !seen_ids.insert(id.clone()) || !seen_targets.insert(signature(objective)) {
+            return Err("续章目标重复".into());
+        }
+        let target = key_entity(context, &target_key).ok_or("续章引用了不存在的目标")?;
+        let mut entry =
+            json!({"id":id,"kind":kind,"targetKey":target_key,"description":description});
+        if let Some(value) = objective
+            .get("authoredFinding")
+            .filter(|value| !value.is_null())
+        {
+            if kind != "INSPECT" {
+                return Err("只有现场调查目标可以产生新发现".into());
+            }
+            let finding = authored_finding(value)?;
+            let content = normalize(&text(&finding, "content"));
+            let finding_id = normalize(&text(&finding, "id"));
+            if content.is_empty()
+                || finding_id.is_empty()
+                || !finding_ids.insert(finding_id)
+                || !finding_contents.insert(content.clone())
+            {
+                return Err("续章调查发现与已有内容或本章其他发现重复".into());
+            }
+            if [prose.as_str(), summary.as_str(), description.as_str()]
+                .iter()
+                .any(|visible| normalize(visible).contains(&content))
+            {
+                return Err("续章开场或目标提前透露了待调查发现".into());
+            }
+            entry["authoredFinding"] = finding;
+            new_finding_count += 1;
+        }
+        match kind.as_str() {
+            "TALK" => {
+                let anchor = required_text(objective, "requiredReplyText", 32)?;
+                if target.entity_type != "ACTOR" || target.id == player.id {
+                    return Err("续章交谈目标尚未到达、不可见或当前不可交谈".into());
+                }
+                if !owned_npc_facts(&target.payload)
+                    .iter()
+                    .any(|fact| fact.contains(&anchor))
+                {
+                    return Err("续章线索不属于该 NPC 已有的平铺知识".into());
+                }
+                entry["requiredReplyText"] = json!(anchor);
+            }
+            "TRAVEL" => {
+                if objective
+                    .get("requiredReplyText")
+                    .is_some_and(|value| !value.is_null())
+                {
+                    return Err("只有交谈目标可以指定线索".into());
+                }
+            }
+            "INSPECT" => {
+                if objective
+                    .get("requiredReplyText")
+                    .is_some_and(|value| !value.is_null())
+                {
+                    return Err("只有交谈目标可以指定线索".into());
+                }
+            }
+            _ => return Err("续章目标仅支持 TALK、TRAVEL、INSPECT".into()),
+        }
+        simulated_paths = advance_objective_paths(simulated_paths, &kind, target);
+        if simulated_paths.is_empty() {
+            return Err(match kind.as_str() {
+                "TALK" => "续章交谈目标尚未到达、不可见、资源不足或当前不可交谈",
+                "TRAVEL" => "续章移动目标未开放、无直接路线、重复当前位置、资源不足或当前不可到达",
+                _ => "续章调查必须针对届时所在地点且有预算足够的可用调查动作",
+            }
+            .into());
+        }
+        normalized.push(entry);
+    }
+    if new_finding_count == 0 {
+        return Err("续章必须通过现场调查取得至少一条新发现，不能只重复旧问答".into());
+    }
+    if normalized
+        .last()
+        .is_some_and(|objective| objective["kind"] == "TRAVEL")
+    {
+        return Err("章节不能以仅到达地点作为结局，请安排实际调查或交谈".into());
+    }
+    let new_signature = normalized.iter().map(signature).collect::<Vec<_>>();
+    if context
+        .entities
+        .iter()
+        .filter(|entity| entity.entity_type == "TASK")
+        .any(|task| {
+            task.payload
+                .pointer("/progression/objectives")
+                .and_then(Value::as_array)
+                .is_some_and(|old| old.iter().map(signature).collect::<Vec<_>>() == new_signature)
+        })
+    {
+        return Err("续章与已有任务使用了相同目标序列，请提出新的章节".into());
+    }
+    let current_objective = text(&normalized[0], "description");
+    let state_proposal = json!({"entities":[{"entityType":"TASK","entityKey":task_key,"name":task_name,"summary":summary,"status":"ACTIVE",
+        "payload":{"description":summary,"source":"STORY_CONTINUATION","sourceNodeId":source_node_id,
+            "progression":{"version":1,"objectives":normalized,"completedObjectiveIds":[],"objectiveEvidence":{},"unlockLocationKeys":[],
+                "chapter":chapter,"confirmedFindings":[]},
+            "eventStatus":"ACTIVE","eventLifecycle":{"status":"ACTIVE","lockedActionIds":[]}}}],"relations":[]});
+    Ok(StoryContinuationPlan {
+        task_name,
+        prose,
+        summary,
+        current_objective,
+        state_proposal,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::InteractiveRelationDto;
+
+    fn entity(
+        id: i64,
+        kind: &str,
+        key: &str,
+        name: &str,
+        status: &str,
+        payload: Value,
+    ) -> InteractiveEntitySummaryDto {
+        InteractiveEntitySummaryDto {
+            id,
+            worldbook_id: 1,
+            branch_id: 3,
+            entity_type: kind.into(),
+            entity_key: key.into(),
+            name: name.into(),
+            summary: None,
+            status: status.into(),
+            payload,
+            last_state_kind: None,
+            last_state_label: None,
+            updated_at: None,
+        }
+    }
+
+    fn relation(id: i64, kind: &str, from: i64, to: i64) -> InteractiveRelationDto {
+        InteractiveRelationDto {
+            id,
+            from_entity_id: from,
+            to_entity_id: to,
+            relation_type: kind.into(),
+            status: "ACTIVE".into(),
+            payload: json!({}),
+            updated_at: None,
+        }
+    }
+
+    fn context() -> RuntimeActionResolverContext {
+        RuntimeActionResolverContext {
+            property_schemas: Default::default(),
+            entities: vec![
+                entity(
+                    1,
+                    "ACTOR",
+                    "player",
+                    "旅人",
+                    "ACTIVE",
+                    json!({"profile":{"secret":"PLAYER_SECRET"}}),
+                ),
+                entity(
+                    2,
+                    "ACTOR",
+                    "keeper",
+                    "看守",
+                    "ACTIVE",
+                    json!({"profile":{"knownFacts":["北档案室的旧账册仍在书架。"],"secrets":["NPC_SECRET"]},"personalMemories":["PRIVATE_MEMORY"]}),
+                ),
+                entity(3, "LOCATION", "square", "广场", "ACTIVE", json!({})),
+                entity(4, "LOCATION", "archive", "北档案室", "ACTIVE", json!({})),
+                entity(
+                    5,
+                    "LOCATION",
+                    "locked",
+                    "地下室",
+                    "LOCKED",
+                    json!({"unlocked":false}),
+                ),
+                entity(
+                    6,
+                    "TASK",
+                    "old",
+                    "已结束的旧章",
+                    "COMPLETED",
+                    json!({"progression":{"version":1,
+                    "objectives":[{"id":"old-look","kind":"INSPECT","targetKey":"square","description":"检查旧现场"}],
+                    "completedObjectiveIds":["old-look"],"objectiveEvidence":{"old-look":{"text":"OLD_NPC_REPLY"}}},
+                    "eventLifecycle":{"status":"RESOLVED","lockedActionIds":["talk"]}}),
+                ),
+                entity(7, "LOCATION", "island", "孤岛", "ACTIVE", json!({})),
+                entity(
+                    8,
+                    "WORLD",
+                    "world",
+                    "海港",
+                    "ACTIVE",
+                    json!({"secrets":["WORLD_SECRET"]}),
+                ),
+            ],
+            relations: vec![
+                relation(1, "ACTOR_AT", 1, 3),
+                relation(2, "ACTOR_AT", 2, 4),
+                relation(3, "ACTOR_FOCUS_ON", 1, 6),
+                relation(4, "LOCATION_CONNECTS", 3, 4),
+                relation(5, "LOCATION_CONNECTS", 4, 3),
+                relation(6, "LOCATION_CONNECTS", 4, 5),
+            ],
+            player_entity_key: "player".into(),
+            current_scene: "广场".into(),
+            current_task: "已结束的旧章".into(),
+            known_regions: vec!["孤岛".into()],
+            transition_rules: crate::commands::state_machine::schema::default_transition_rules(),
+        }
+    }
+
+    fn response() -> Value {
+        json!({"title":"整理海港旧账","prose":"旧案告一段落，你决定沿着现有路线继续调查。","summary":"检查现场后到档案室询问看守。",
+        "chapter":{"question":"广场遗留纸页能否补足旧账索引？","resolution":"纸页提供了一条可与账册比对的新索引；这只是材料记录，尚不能断定是谁留下。","nextHook":"比较账册对应行的字迹。"},
+        "objectives":[
+            {"id":"look","kind":"INSPECT","targetKey":"square","description":"检查广场","authoredFinding":{"id":"torn-index","title":"残缺索引页","content":"石缝里夹着一张纸页，页上写着：北册第七行，签字处留空。"}},
+            {"id":"go","kind":"TRAVEL","targetKey":"archive","description":"前往北档案室"},
+            {"id":"ask","kind":"TALK","targetKey":"keeper","description":"询问旧账册","requiredReplyText":"北档案室的旧账册"}
+        ]})
+    }
+
+    fn budgeted_context(energy: i64) -> RuntimeActionResolverContext {
+        let mut context = context();
+        context.property_schemas.insert(
+            "ACTOR".into(),
+            crate::services::world_properties::parse_property_schema(&json!({"attributes":[
+                {"key":"energy","name":"体力","type":"number","min":0,"max":100}
+            ]}))
+            .unwrap(),
+        );
+        context.entities[0].payload["attributes"] = json!({"energy":energy});
+        context
+    }
+
+    fn charge(context: &mut RuntimeActionResolverContext, intent: &str, amount: i64) {
+        for template in &mut context.transition_rules.action_templates {
+            if template.intent == intent {
+                template.effects = vec![crate::models::ActionEffect {
+                    effect_type: crate::models::ActionEffectType::ConsumeResource,
+                    resource: Some("energy".into()),
+                    amount: Some(amount),
+                }];
+            }
+        }
+    }
+
+    #[test]
+    fn objectives_share_one_resource_budget_without_mutating_the_real_graph() {
+        let mut context = budgeted_context(3);
+        charge(&mut context, "observe", 2);
+        charge(&mut context, "travel", 2);
+        let before = serde_json::to_value(&context.entities).unwrap();
+        assert!(validate_story_continuation(&context, 45, &response()).is_err());
+        assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+        context.entities[0].payload["attributes"]["energy"] = json!(4);
+        assert!(validate_story_continuation(&context, 45, &response()).is_ok());
+        assert_eq!(context.entities[0].payload["attributes"]["energy"], 4);
+    }
+
+    #[test]
+    fn reachable_map_and_npc_actions_use_resources_left_after_each_trip() {
+        let mut context = budgeted_context(3);
+        charge(&mut context, "travel", 2);
+        charge(&mut context, "talk", 2);
+        context
+            .relations
+            .push(relation(7, "LOCATION_CONNECTS", 4, 7));
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        assert!(safe["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|location| location["key"] == "archive"));
+        assert!(!safe["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|location| location["key"] == "island"));
+        assert!(
+            safe["npcs"].as_array().unwrap().is_empty(),
+            "arriving with one point cannot pay two for talk"
+        );
+        context.entities[0].payload["attributes"]["energy"] = json!(4);
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        assert!(safe["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|location| location["key"] == "island"));
+        assert_eq!(safe["npcs"][0]["key"], "keeper");
+    }
+
+    #[test]
+    fn an_affordable_alternative_action_can_complete_the_whole_sequence() {
+        let mut context = budgeted_context(3);
+        charge(&mut context, "observe", 2);
+        charge(&mut context, "travel", 2);
+        let mut cheaper = context
+            .transition_rules
+            .action_templates
+            .iter()
+            .find(|template| template.intent == "observe")
+            .unwrap()
+            .clone();
+        cheaper.id = "quick_observe".into();
+        cheaper.effects[0].amount = Some(1);
+        context.transition_rules.action_templates.push(cheaper);
+        assert!(validate_story_continuation(&context, 45, &response()).is_ok());
+        assert_eq!(context.entities[0].payload["attributes"]["energy"], 3);
+    }
+
+    #[test]
+    fn continuation_creates_only_one_new_task_and_validates_sequential_arrival() {
+        let context = context();
+        let before = serde_json::to_value(&context.entities).unwrap();
+        let plan = validate_story_continuation(&context, 45, &response()).unwrap();
+        assert_eq!(plan.task_name, "整理海港旧账");
+        assert_eq!(plan.current_objective, "检查广场");
+        assert_eq!(plan.prose, response()["prose"]);
+        assert_eq!(plan.summary, response()["summary"]);
+        assert_eq!(plan.state_proposal["entities"].as_array().unwrap().len(), 1);
+        assert_eq!(plan.state_proposal["relations"], json!([]));
+        let task = &plan.state_proposal["entities"][0];
+        assert_eq!(task["entityKey"], "chapter-node-45");
+        assert_eq!(task["status"], "ACTIVE");
+        assert_eq!(task["payload"]["sourceNodeId"], 45);
+        assert_eq!(task["payload"]["progression"]["version"], 1);
+        assert_eq!(
+            task["payload"]["progression"]["completedObjectiveIds"],
+            json!([])
+        );
+        assert_eq!(
+            task["payload"]["progression"]["objectiveEvidence"],
+            json!({})
+        );
+        assert!(task["payload"]["progression"].get("nextTaskKey").is_none());
+        assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+        let mut remote_first = response();
+        remote_first["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 2);
+        assert!(validate_story_continuation(&context, 45, &remote_first).is_err());
+        let mut inspect_after_arrival = response();
+        inspect_after_arrival["objectives"] = json!([
+            {"id":"go","kind":"TRAVEL","targetKey":"archive","description":"前往档案室"},
+            {"id":"look","kind":"INSPECT","targetKey":"archive","description":"检查档案室","authoredFinding":response()["objectives"][0]["authoredFinding"]}
+        ]);
+        assert!(validate_story_continuation(&context, 45, &inspect_after_arrival).is_ok());
+    }
+
+    #[test]
+    fn non_talk_null_clues_normalize_to_absent_but_actual_values_are_rejected() {
+        let context = context();
+        let absent = validate_story_continuation(&context, 45, &response()).unwrap();
+        let mut nullable = response();
+        for index in [0, 1] {
+            nullable["objectives"][index]["requiredReplyText"] = Value::Null;
+        }
+        let plan = validate_story_continuation(&context, 45, &nullable).unwrap();
+        assert_eq!(plan.state_proposal, absent.state_proposal);
+
+        for index in [0, 1] {
+            for value in [
+                json!(""),
+                json!("线索"),
+                json!(0),
+                json!(false),
+                json!([]),
+                json!({}),
+            ] {
+                let mut invalid = response();
+                invalid["objectives"][index]["requiredReplyText"] = value.clone();
+                let error = validate_story_continuation(&context, 45, &invalid)
+                    .err()
+                    .expect("non-TALK clues must remain invalid");
+                assert_eq!(
+                    error, "只有交谈目标可以指定线索",
+                    "index={index}, value={value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn talk_clues_still_require_nonempty_owned_text() {
+        let context = context();
+        let valid = validate_story_continuation(&context, 45, &response()).unwrap();
+        assert_eq!(
+            valid.state_proposal["entities"][0]["payload"]["progression"]["objectives"][2]
+                ["requiredReplyText"],
+            json!("北档案室的旧账册")
+        );
+        for value in [
+            Value::Null,
+            json!(""),
+            json!(" "),
+            json!(false),
+            json!([]),
+            json!({}),
+            json!("他人私有线索"),
+        ] {
+            let mut invalid = response();
+            invalid["objectives"][2]["requiredReplyText"] = value.clone();
+            assert!(
+                validate_story_continuation(&context, 45, &invalid).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_context_is_allowlisted_and_only_lists_reachable_existing_locations() {
+        let mut context = context();
+        context.entities[5].summary = Some("SECRET_TASK_SUMMARY".into());
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        let json = safe.to_string();
+        for hidden in [
+            "PLAYER_SECRET",
+            "NPC_SECRET",
+            "PRIVATE_MEMORY",
+            "OLD_NPC_REPLY",
+            "WORLD_SECRET",
+            "SECRET_TASK_SUMMARY",
+            "island",
+            "locked",
+        ] {
+            assert!(!json.contains(hidden), "leaked {hidden}");
+        }
+        assert_eq!(safe["locations"].as_array().unwrap().len(), 2);
+        assert_eq!(safe["npcs"][0]["locationKey"], "archive");
+        assert_eq!(
+            safe["npcs"][0]["knownFacts"],
+            json!(["北档案室的旧账册仍在书架。"])
+        );
+        assert_eq!(
+            safe["completedTasks"][0]["objectives"][0]["targetKey"],
+            "square"
+        );
+        context.entities[1].payload =
+            json!({"knownFacts":{"private":"北档案室的旧账册仍在书架。"}});
+        assert_eq!(
+            prepare_story_continuation_context(&context).unwrap()["npcs"][0]["knownFacts"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn incomplete_failed_and_legacy_tasks_cannot_be_skipped() {
+        let baseline = context();
+        for status in [
+            "ACTIVE",
+            "IN_PROGRESS",
+            "OPEN",
+            "LOCKED",
+            "FAILED",
+            "RESOLVED",
+            "CANCELLED",
+        ] {
+            let mut context = baseline.clone();
+            context.entities[5].status = status.into();
+            assert!(
+                prepare_story_continuation_context(&context).is_err(),
+                "{status}"
+            );
+            assert!(validate_story_continuation(&context, 45, &response()).is_err());
+        }
+        for progression in [
+            json!({}),
+            json!({"version":2}),
+            json!({"version":1,"objectives":[{"id":"a","kind":"TALK","targetKey":"keeper"}],"completedObjectiveIds":[]}),
+            json!({"version":1,"objectives":[{"id":"a","kind":"TALK","targetKey":"keeper"}],"completedObjectiveIds":["a","a"]}),
+        ] {
+            let mut context = baseline.clone();
+            context.entities[5].payload["progression"] = progression;
+            assert!(prepare_story_continuation_context(&context).is_err());
+        }
+        let mut legacy = baseline.clone();
+        legacy.entities[5].payload = json!({});
+        assert!(prepare_story_continuation_context(&legacy).is_err());
+        let mut another_unfinished = baseline.clone();
+        let mut task = baseline.entities[5].clone();
+        task.id = 9;
+        task.entity_key = "unfinished".into();
+        task.name = "未完成的支线".into();
+        task.status = "FAILED".into();
+        another_unfinished.entities.push(task);
+        assert!(prepare_story_continuation_context(&another_unfinished).is_err());
+    }
+
+    #[test]
+    fn story_event_position_and_branch_guards_remain_authoritative() {
+        let baseline = context();
+        for payload in [
+            json!({"lifecycle":{"interactionMode":"STORY_LOCKED"}}),
+            json!({"eventLifecycle":{"status":"LOCKED"}}),
+            json!({"eventLifecycle":{"status":"ACTIVE","lockedActionIds":["travel"]}}),
+            json!({"lifecycle":{"freeInputAllowed":false}}),
+        ] {
+            let mut context = baseline.clone();
+            context.entities[7].payload = payload;
+            assert!(prepare_story_continuation_context(&context).is_err());
+        }
+        let mut foreign = baseline.clone();
+        foreign.entities[1].branch_id = 99;
+        assert!(prepare_story_continuation_context(&foreign).is_err());
+        let mut no_position = baseline.clone();
+        no_position.relations.remove(0);
+        assert!(prepare_story_continuation_context(&no_position).is_err());
+        let mut bad_scene = baseline.clone();
+        bad_scene.current_scene = "不存在".into();
+        assert!(prepare_story_continuation_context(&bad_scene).is_err());
+        let mut captured = baseline.clone();
+        captured.entities[0].status = "CAPTURED".into();
+        assert!(prepare_story_continuation_context(&captured).is_err());
+    }
+
+    #[test]
+    fn routes_and_runtime_action_preconditions_are_checked_at_each_step() {
+        let baseline = context();
+        for target in ["square", "locked", "island", "missing"] {
+            let mut proposal = response();
+            proposal["objectives"][1]["targetKey"] = json!(target);
+            assert!(
+                validate_story_continuation(&baseline, 45, &proposal).is_err(),
+                "{target}"
+            );
+        }
+        let mut no_talk = baseline.clone();
+        no_talk
+            .transition_rules
+            .action_templates
+            .retain(|template| template.intent != "talk");
+        assert!(validate_story_continuation(&no_talk, 45, &response()).is_err());
+        let mut no_inspect = baseline.clone();
+        no_inspect
+            .transition_rules
+            .action_templates
+            .retain(|template| template.intent != "observe");
+        assert!(validate_story_continuation(&no_inspect, 45, &response()).is_err());
+        let mut hidden = baseline.clone();
+        hidden.entities[1].payload["visibility"] = json!("SECRET");
+        assert!(validate_story_continuation(&hidden, 45, &response()).is_err());
+        let mut absent = baseline.clone();
+        absent.relations[1].status = "INACTIVE".into();
+        assert!(validate_story_continuation(&absent, 45, &response()).is_err());
+    }
+
+    #[test]
+    fn speak_only_actions_cannot_create_talk_goals_outside_the_npc_pipeline() {
+        let mut context = context();
+        let template = context
+            .transition_rules
+            .action_templates
+            .iter_mut()
+            .find(|template| template.intent == "talk")
+            .unwrap();
+        template.intent = "speak".into();
+        template.id = "speak_{targetKey}".into();
+        let mut at_npc = context.clone();
+        place_player(&mut at_npc, &context.entities[3]);
+        assert!(resolve_dynamic_actions(&at_npc).iter().any(|action| {
+            action.intent == "speak"
+                && action.target_actor_key.as_deref() == Some("keeper")
+                && action.availability.available
+        }));
+        assert!(validate_story_continuation(&context, 45, &response()).is_err());
+        assert_eq!(
+            prepare_story_continuation_context(&context).unwrap()["npcs"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn malformed_or_unauthorized_model_fields_never_become_a_patch() {
+        let context = context();
+        let mut bad = Vec::new();
+        for (key, value) in [
+            ("stateProposal", json!({"entities":[]})),
+            ("actors", json!([])),
+            ("locations", json!([])),
+            ("title", json!("")),
+            ("prose", Value::Null),
+        ] {
+            let mut response = response();
+            response[key] = value;
+            bad.push(response);
+        }
+        for field in ["profile", "unlocks", "statePatch"] {
+            let mut response = response();
+            response["objectives"][0][field] = json!({});
+            bad.push(response);
+        }
+        let mut duplicate = response();
+        duplicate["objectives"][1]["id"] = json!("look");
+        bad.push(duplicate);
+        let mut repeated = response();
+        repeated["objectives"][1] = repeated["objectives"][0].clone();
+        repeated["objectives"][1]["id"] = json!("look-again");
+        bad.push(repeated);
+        let mut unknown = response();
+        unknown["objectives"][0]["kind"] = json!("FIGHT");
+        bad.push(unknown);
+        let mut no_anchor = response();
+        no_anchor["objectives"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("requiredReplyText");
+        bad.push(no_anchor);
+        let mut invented = response();
+        invented["objectives"][2]["requiredReplyText"] = json!("无人知道的秘密");
+        bad.push(invented);
+        let mut one = response();
+        one["objectives"].as_array_mut().unwrap().truncate(1);
+        bad.push(one);
+        let mut five = response();
+        let first = five["objectives"][0].clone();
+        five["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .extend([first.clone(), first]);
+        bad.push(five);
+        for response in bad {
+            assert!(
+                validate_story_continuation(&context, 45, &response).is_err(),
+                "{response}"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_task_names_keys_and_objective_sequences_cannot_be_replayed() {
+        let baseline = context();
+        let mut same_name = response();
+        same_name["title"] = json!(baseline.current_task);
+        assert!(validate_story_continuation(&baseline, 45, &same_name).is_err());
+        assert!(validate_story_continuation(&baseline, 0, &response()).is_err());
+        let mut collision = baseline.clone();
+        collision.entities[5].entity_key = "chapter-node-45".into();
+        assert!(validate_story_continuation(&collision, 45, &response()).is_err());
+        let mut repeated = baseline.clone();
+        repeated.entities[5].payload["progression"]["objectives"] =
+            response()["objectives"].clone();
+        repeated.entities[5].payload["progression"]["completedObjectiveIds"] =
+            json!(["look", "go", "ask"]);
+        let mut renamed = response();
+        renamed["objectives"][0]["id"] = json!("new-id");
+        renamed["objectives"][0]["description"] = json!("换个文案");
+        assert!(validate_story_continuation(&repeated, 45, &renamed).is_err());
+    }
+
+    #[test]
+    fn a_new_chapter_requires_a_new_observable_result_not_another_old_question_or_arrival() {
+        let context = context();
+        let mut no_result = response();
+        no_result["objectives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("authoredFinding");
+        assert!(validate_story_continuation(&context, 45, &no_result).is_err());
+        let mut only_arrival = response();
+        only_arrival["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(2);
+        assert!(validate_story_continuation(&context, 45, &only_arrival).is_err());
+        let mut old_fact = response();
+        old_fact["objectives"][0]["authoredFinding"]["content"] =
+            json!("北档案室的旧账册仍在书架！");
+        assert!(validate_story_continuation(&context, 45, &old_fact).is_err());
+        let mut npc_invention = response();
+        npc_invention["objectives"][2]["authoredFinding"] =
+            response()["objectives"][0]["authoredFinding"].clone();
+        assert!(validate_story_continuation(&context, 45, &npc_invention).is_err());
+        let mut free_patch = response();
+        free_patch["chapter"]["statePatch"] = json!({"world":"changed"});
+        assert!(validate_story_continuation(&context, 45, &free_patch).is_err());
+        let mut spoiled = response();
+        spoiled["prose"] = spoiled["objectives"][0]["authoredFinding"]["content"].clone();
+        assert!(validate_story_continuation(&context, 45, &spoiled).is_err());
+    }
+
+    #[test]
+    fn findings_cannot_be_recycled_by_renaming_but_new_evidence_can_revisit_a_location() {
+        let mut context = context();
+        context.entities[5].payload["progression"]["objectives"] = response()["objectives"].clone();
+        context.entities[5].payload["progression"]["completedObjectiveIds"] =
+            json!(["look", "go", "ask"]);
+        let mut renamed_id = response();
+        renamed_id["objectives"][0]["authoredFinding"]["id"] = json!("different-id");
+        assert!(validate_story_continuation(&context, 45, &renamed_id).is_err());
+        let mut reused_id = response();
+        reused_id["objectives"][0]["authoredFinding"]["content"] =
+            json!("门框里留下了一枚带日期的纸签。");
+        assert!(validate_story_continuation(&context, 45, &reused_id).is_err());
+        reused_id["objectives"][0]["authoredFinding"]["id"] = json!("dated-paper-tag");
+        assert!(
+            validate_story_continuation(&context, 45, &reused_id).is_ok(),
+            "same physical route is allowed when it yields genuinely new authored material"
+        );
+    }
+
+    #[test]
+    fn later_chapter_context_carries_only_committed_artifacts_and_completed_results() {
+        let mut context = context();
+        let plan = validate_story_continuation(&context, 45, &response()).unwrap();
+        let task = &mut context.entities[5];
+        task.entity_key = "chapter-node-45".into();
+        task.name = plan.task_name.clone();
+        task.payload = plan.state_proposal["entities"][0]["payload"].clone();
+        task.payload["progression"]["completedObjectiveIds"] = json!(["look", "go", "ask"]);
+        task.payload["progression"]["objectiveEvidence"] = json!({
+            "look":{"kind":"INSPECT","targetKey":"square","sourceNodeId":46,"evidence":{"source":"ACTION","actionId":"observe_current_scene"}},
+            "ask":{"kind":"TALK","targetKey":"keeper","sourceNodeId":48,"evidence":{"source":"NPC_REPLY","text":"PRIVATE_OLD_QUOTE"}}
+        });
+        let authored = response()["objectives"][0]["authoredFinding"].clone();
+        let record = json!({"taskKey":"chapter-node-45","objectiveId":"look","locationKey":"square",
+            "id":authored["id"],"title":authored["title"],"content":authored["content"],"claimScope":"OBSERVED_ARTIFACT","sourceNodeId":46});
+        task.payload["progression"]["confirmedFindings"] = json!([record]);
+        task.payload["progression"]["chapterResolution"] = json!({"taskKey":"chapter-node-45",
+            "question":response()["chapter"]["question"],"summary":response()["chapter"]["resolution"],
+            "claimScope":"EVIDENCE_SUMMARY","findingIds":["torn-index"],
+            "nextHook":{"text":response()["chapter"]["nextHook"],"status":"UNVERIFIED_LEAD"},"sourceNodeId":48});
+        context.current_task = plan.task_name;
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        assert_eq!(safe["confirmedFindings"].as_array().unwrap().len(), 1);
+        assert_eq!(safe["chapterResolutions"].as_array().unwrap().len(), 1);
+        assert!(!safe.to_string().contains("PRIVATE_OLD_QUOTE"));
+        assert!(!safe.to_string().contains("authoredFinding"));
+        assert!(!safe.to_string().contains("NPC_SECRET"));
+        context.entities[5].payload["progression"]["confirmedFindings"][0]["sourceNodeId"] =
+            json!(999);
+        let invalid = prepare_story_continuation_context(&context).unwrap();
+        assert!(invalid["confirmedFindings"].as_array().unwrap().is_empty());
+        assert!(invalid["chapterResolutions"].as_array().unwrap().is_empty());
+    }
+}

@@ -4,6 +4,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::State;
 
+#[path = "memory_keys.rs"]
+pub(crate) mod keys;
+
 use crate::{
     app_state::{AppPaths, AppState},
     models::{
@@ -102,15 +105,18 @@ pub fn promote_to_permanent_memory(
 
     let exists = connection
         .query_row(
-            r#"SELECT id FROM MemoryEntry WHERE id = ?1 AND worldbookId = ?2 LIMIT 1"#,
+            r#"SELECT type FROM MemoryEntry WHERE id = ?1 AND worldbookId = ?2 LIMIT 1"#,
             params![input.memory_id, input.worldbook_id],
-            |row| row.get::<_, i64>(0),
+            |row| row.get::<_, String>(0),
         )
         .optional()
         .map_err(|error| format!("检查记忆条目失败：{error}"))?;
 
     if exists.is_none() {
         return Err("记忆条目不存在".to_string());
+    }
+    if exists.as_deref() == Some("NPC_EPISODE") {
+        return Err("NPC 个人记忆不能提升为玩家的永久记忆".to_string());
     }
 
     connection
@@ -145,7 +151,7 @@ pub fn list_permanent_memories(
             r#"
             SELECT id, worldbookId, branchId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt
             FROM MemoryEntry
-            WHERE worldbookId = ?1 AND isPermanent = 1
+            WHERE worldbookId = ?1 AND isPermanent = 1 AND type != 'NPC_EPISODE'
               AND (branchId = ?2 OR branchId IS NULL)
             ORDER BY importance DESC, createdAt DESC, id DESC
             "#,
@@ -208,7 +214,8 @@ fn get_memory_entry_summary(
 }
 
 /// 在叙事推进后自动检测并提升重要记忆。
-/// 当某条 SUMMARY_MEMORY 或 RECENT_CONTEXT 的 importance 达到阈值且被多次引用时自动提升。
+/// Only summaries may be promoted automatically. A mutable STORY_STATE is not
+/// a permanent fact: changing its type also prevents the next upsert replacing it.
 pub(crate) fn auto_promote_important_memories(
     connection: &Connection,
     worldbook_id: i64,
@@ -225,7 +232,7 @@ pub(crate) fn auto_promote_important_memories(
               AND isPermanent = 0
               AND isCompressed = 0
               AND importance >= 95
-              AND type IN ('SUMMARY_MEMORY', 'STORY_STATE')
+              AND type = 'SUMMARY_MEMORY'
             "#,
             params![worldbook_id, branch_id],
         )
@@ -321,7 +328,9 @@ pub(crate) async fn process_pending_async_tasks_internal(
             .map_err(|error| format!("准备待处理任务查询失败：{error}"))?;
 
         let rows = statement
-            .query_map([limit], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .query_map([limit], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|error| format!("查询待处理任务失败：{error}"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("读取待处理任务失败：{error}"))?;
@@ -414,8 +423,8 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         .collect::<Vec<_>>();
     let key_facts = normalized.iter().take(4).cloned().collect::<Vec<_>>();
 
-    let worldbook_name = load_worldbook_name(&connection, worldbook_id)?
-        .unwrap_or_else(|| "伊甸世界".to_string());
+    let worldbook_name =
+        load_worldbook_name(&connection, worldbook_id)?.unwrap_or_else(|| "伊甸世界".to_string());
     let actor_name = actor_id
         .and_then(|id| load_actor_name(&connection, id).ok().flatten())
         .unwrap_or_else(|| "主控角色".to_string());

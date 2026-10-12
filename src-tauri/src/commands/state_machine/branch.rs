@@ -96,8 +96,11 @@ pub fn create_snapshot(
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let branch = resolve_branch(&connection, input.worldbook_id, input.branch_id)?;
-    let source_node_id = connection
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("开启快照事务失败：{error}"))?;
+    let branch = resolve_branch(&transaction, input.worldbook_id, input.branch_id)?;
+    let source_node_id = transaction
         .query_row(
             r#"
       SELECT id
@@ -111,7 +114,7 @@ pub fn create_snapshot(
         )
         .optional()
         .map_err(|error| format!("读取分支头节点失败：{error}"))?;
-    let source_state_id = connection
+    let source_state_id = transaction
         .query_row(
             r#"
       SELECT id
@@ -126,10 +129,6 @@ pub fn create_snapshot(
         .optional()
         .map_err(|error| format!("读取分支状态快照失败：{error}"))?;
 
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("开启快照事务失败：{error}"))?;
-
     let narrative_snapshot =
         build_narrative_snapshot(&transaction, input.worldbook_id, branch.id, source_node_id)?;
     let state_snapshot =
@@ -138,32 +137,32 @@ pub fn create_snapshot(
     let memory_snapshot = build_memory_snapshot(&transaction, input.worldbook_id, branch.id)?;
 
     transaction
-    .execute(
-      r#"
+        .execute(
+            r#"
       INSERT INTO WorldbookSnapshot (
         worldbookId, branchId, sourceNodeId, sourceStateId, saveKind, title, description,
         narrativeSnapshot, stateSnapshot, graphSnapshot, memorySnapshot, createdAt
       )
       VALUES (?1, ?2, ?3, ?4, 'MANUAL', ?5, ?6, ?7, ?8, ?9, ?10, CURRENT_TIMESTAMP)
       "#,
-      params![
-        input.worldbook_id,
-        branch.id,
-        source_node_id,
-        source_state_id,
-        title,
-        trim_optional_string(input.description),
-        serde_json::to_string_pretty(&narrative_snapshot)
-          .map_err(|error| format!("序列化叙事快照失败：{error}"))?,
-        serde_json::to_string_pretty(&state_snapshot)
-          .map_err(|error| format!("序列化状态快照失败：{error}"))?,
-        serde_json::to_string_pretty(&graph_snapshot)
-          .map_err(|error| format!("序列化图谱快照失败：{error}"))?,
-        serde_json::to_string_pretty(&memory_snapshot)
-          .map_err(|error| format!("序列化记忆快照失败：{error}"))?,
-      ],
-    )
-    .map_err(|error| format!("创建世界快照失败：{error}"))?;
+            params![
+                input.worldbook_id,
+                branch.id,
+                source_node_id,
+                source_state_id,
+                title,
+                trim_optional_string(input.description),
+                serde_json::to_string_pretty(&narrative_snapshot)
+                    .map_err(|error| format!("序列化叙事快照失败：{error}"))?,
+                serde_json::to_string_pretty(&state_snapshot)
+                    .map_err(|error| format!("序列化状态快照失败：{error}"))?,
+                serde_json::to_string_pretty(&graph_snapshot)
+                    .map_err(|error| format!("序列化图谱快照失败：{error}"))?,
+                serde_json::to_string_pretty(&memory_snapshot)
+                    .map_err(|error| format!("序列化记忆快照失败：{error}"))?,
+            ],
+        )
+        .map_err(|error| format!("创建世界快照失败：{error}"))?;
     let snapshot_id = transaction.last_insert_rowid();
 
     transaction
@@ -243,10 +242,31 @@ pub fn create_branch_from_snapshot(
     let branch_id = transaction.last_insert_rowid();
 
     if has_frozen_snapshot(&snapshot.4, &snapshot.5, &snapshot.6, &snapshot.7) {
-        restore_state_snapshot_to_branch(&transaction, snapshot.0, branch_id, snapshot.5.as_deref())?;
-        restore_memory_snapshot_to_branch(&transaction, snapshot.0, branch_id, snapshot.7.as_deref())?;
-        restore_graph_snapshot_to_branch(&transaction, snapshot.0, branch_id, snapshot.6.as_deref())?;
-        restore_narrative_snapshot_to_branch(&transaction, snapshot.0, branch_id, snapshot.4.as_deref())?;
+        restore_state_snapshot_to_branch(
+            &transaction,
+            snapshot.0,
+            branch_id,
+            snapshot.5.as_deref(),
+        )?;
+        restore_memory_snapshot_to_branch(
+            &transaction,
+            snapshot.0,
+            snapshot.1,
+            branch_id,
+            snapshot.7.as_deref(),
+        )?;
+        restore_graph_snapshot_to_branch(
+            &transaction,
+            snapshot.0,
+            branch_id,
+            snapshot.6.as_deref(),
+        )?;
+        restore_narrative_snapshot_to_branch(
+            &transaction,
+            snapshot.0,
+            branch_id,
+            snapshot.4.as_deref(),
+        )?;
     } else {
         if let Some(source_state_id) = snapshot.3 {
             clone_state_to_branch(&transaction, snapshot.0, branch_id, source_state_id)?;
@@ -392,119 +412,48 @@ fn clone_memories_to_branch(
     source_branch_id: i64,
     target_branch_id: i64,
 ) -> Result<(), String> {
-    let mut statement = connection
-        .prepare(
-            r#"
-      SELECT actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent
-      FROM MemoryEntry
-      WHERE worldbookId = ?1 AND (
-        branchId = ?2 OR (branchId IS NULL AND ?3 = 1)
-      )
-      ORDER BY updatedAt DESC, id DESC
-      LIMIT 20
-      "#,
-        )
-        .map_err(|error| format!("准备复制记忆查询失败：{error}"))?;
-
-    let rows = statement
+    let mut statement = connection.prepare(
+        "SELECT actorId,nodeId,type,memoryKey,content,importance,isCompressed,isPermanent,createdAt,updatedAt
+         FROM MemoryEntry WHERE worldbookId=?1
+           AND (branchId=?2 OR (branchId IS NULL AND ?3=1))
+           AND (type='NPC_EPISODE' OR id IN (
+             SELECT id FROM MemoryEntry WHERE worldbookId=?1
+               AND (branchId=?2 OR (branchId IS NULL AND ?3=1)) AND type!='NPC_EPISODE'
+             ORDER BY updatedAt DESC,id DESC LIMIT 20))
+         ORDER BY createdAt ASC,id ASC",
+    ).map_err(|error| format!("准备复制记忆查询失败：{error}"))?;
+    let memories = statement
         .query_map(
             params![
                 worldbook_id,
                 source_branch_id,
-                if source_branch_id > 0 { 0 } else { 1 }
+                i64::from(source_branch_id <= 0)
             ],
             |row| {
-                Ok((
-                    row.get::<_, Option<i64>>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, i64>(7)?,
-                ))
+                Ok(json!({
+                    "actorId":row.get::<_,Option<i64>>(0)?,"nodeId":row.get::<_,Option<i64>>(1)?,
+                    "type":row.get::<_,String>(2)?,"memoryKey":row.get::<_,String>(3)?,
+                    "content":parse_json_text(Some(row.get::<_,String>(4)?)),
+                    "importance":row.get::<_,i64>(5)?,"isCompressed":row.get::<_,i64>(6)?,
+                    "isPermanent":row.get::<_,i64>(7)?,"createdAt":row.get::<_,Option<String>>(8)?,
+                    "updatedAt":row.get::<_,Option<String>>(9)?,
+                }))
             },
         )
-        .map_err(|error| format!("执行复制记忆查询失败：{error}"))?;
-
-    let target_prefix = branch_memory_prefix(target_branch_id);
-    for row in rows {
-        let (
-            actor_id,
-            node_id,
-            memory_type,
-            memory_key,
-            content,
-            importance,
-            is_compressed,
-            is_permanent,
-        ) = row.map_err(|error| format!("读取待复制记忆失败：{error}"))?;
-        let new_key = remap_memory_key(
-            memory_key.as_str(),
-            source_branch_id,
-            target_branch_id,
-            target_prefix.as_str(),
-        );
-        connection
-      .execute(
-        r#"
-        INSERT OR IGNORE INTO MemoryEntry (
-          worldbookId, branchId, actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
-        )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        "#,
-        params![
-          worldbook_id,
-          target_branch_id,
-          actor_id,
-          node_id,
-          memory_type,
-          new_key,
-          normalize_memory_content_branch(content.as_str(), target_branch_id)?,
-          importance,
-          is_compressed,
-          is_permanent,
-        ],
-      )
-      .map_err(|error| format!("复制记忆到新分支失败：{error}"))?;
-    }
-
-    Ok(())
-}
-
-fn remap_memory_key(
-    source_key: &str,
-    source_branch_id: i64,
-    _target_branch_id: i64,
-    target_prefix: &str,
-) -> String {
-    let source_prefix = branch_memory_prefix(source_branch_id);
-    if source_key.starts_with(source_prefix.as_str()) {
-        return source_key.replacen(source_prefix.as_str(), target_prefix, 1);
-    }
-    if source_key.starts_with("node-") {
-        return format!("{target_prefix}{source_key}");
-    }
-    if source_key.starts_with("world-core-") || source_key.starts_with("playable-actor-") {
-        return format!("{target_prefix}{source_key}");
-    }
-    if source_key.starts_with("summary-") {
-        return format!("{target_prefix}{source_key}");
-    }
-    format!("{target_prefix}{source_key}")
-}
-
-fn normalize_memory_content_branch(content: &str, target_branch_id: i64) -> Result<String, String> {
-    let mut value = serde_json::from_str::<Value>(content)
-        .unwrap_or_else(|_| Value::String(content.to_string()));
-    if let Value::Object(ref mut map) = value {
-        map.insert(
-            "branchId".to_string(),
-            Value::Number(target_branch_id.into()),
-        );
-    }
-    serde_json::to_string_pretty(&value).map_err(|error| format!("序列化分支记忆内容失败：{error}"))
+        .map_err(|error| format!("执行复制记忆查询失败：{error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取待复制记忆失败：{error}"))?;
+    // Both old unfrozen branches and real snapshots use the same key mapping.
+    restore_memory_snapshot_to_branch(
+        connection,
+        worldbook_id,
+        source_branch_id,
+        target_branch_id,
+        Some(
+            &json!({"worldbookId":worldbook_id,"branchId":source_branch_id,"memories":memories})
+                .to_string(),
+        ),
+    )
 }
 
 fn has_frozen_snapshot(
@@ -723,7 +672,7 @@ fn build_graph_snapshot(
     }))
 }
 
-fn build_memory_snapshot(
+pub(crate) fn build_memory_snapshot(
     connection: &Connection,
     worldbook_id: i64,
     branch_id: i64,
@@ -731,7 +680,7 @@ fn build_memory_snapshot(
     let mut statement = connection
         .prepare(
             r#"
-            SELECT actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent
+            SELECT actorId, nodeId, type, memoryKey, content, importance, isCompressed, isPermanent, createdAt, updatedAt
             FROM MemoryEntry
             WHERE worldbookId = ?1 AND branchId = ?2
             ORDER BY id ASC
@@ -749,13 +698,15 @@ fn build_memory_snapshot(
                 "importance": row.get::<_, i64>(5)?,
                 "isCompressed": row.get::<_, i64>(6)?,
                 "isPermanent": row.get::<_, i64>(7)?,
+                "createdAt": row.get::<_, Option<String>>(8)?,
+                "updatedAt": row.get::<_, Option<String>>(9)?,
             }))
         })
         .map_err(|error| format!("执行记忆快照失败：{error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("读取记忆快照失败：{error}"))?;
 
-    Ok(json!({ "memories": memories }))
+    Ok(json!({ "worldbookId":worldbook_id,"branchId":branch_id,"memories": memories }))
 }
 
 fn restore_state_snapshot_to_branch(
@@ -797,9 +748,10 @@ fn restore_state_snapshot_to_branch(
     Ok(())
 }
 
-fn restore_memory_snapshot_to_branch(
+pub(crate) fn restore_memory_snapshot_to_branch(
     connection: &Connection,
     worldbook_id: i64,
+    source_branch_id: i64,
     target_branch_id: i64,
     snapshot_text: Option<&str>,
 ) -> Result<(), String> {
@@ -807,19 +759,103 @@ fn restore_memory_snapshot_to_branch(
         return Ok(());
     };
     let snapshot = parse_required_snapshot(snapshot_text, "记忆快照")?;
+    for (key, expected) in [
+        ("worldbookId", worldbook_id),
+        ("branchId", source_branch_id),
+    ] {
+        if snapshot
+            .get(key)
+            .is_some_and(|value| value.as_i64() != Some(expected))
+        {
+            return Err("记忆快照来源与世界或分支不一致".into());
+        }
+    }
     let memories = snapshot
         .get("memories")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // Keep NPC record ordering unchanged. Ordinary aliases with the same source
+    // are restored newest first, so INSERT OR IGNORE retains the latest copy.
+    let (npc_memories, mut ordinary_memories): (Vec<_>, Vec<_>) = memories
+        .into_iter()
+        .partition(|memory| memory.get("type").and_then(Value::as_str) == Some("NPC_EPISODE"));
+    ordinary_memories.reverse();
+    ordinary_memories.sort_by(|left, right| {
+        let stamp = |value: &Value| {
+            value
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("createdAt").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string()
+        };
+        stamp(right).cmp(&stamp(left))
+    });
     let target_prefix = branch_memory_prefix(target_branch_id);
-    for memory in memories {
-        let memory_type = memory.get("type").and_then(Value::as_str).unwrap_or("CONTEXT");
-        let memory_key = memory.get("memoryKey").and_then(Value::as_str).unwrap_or("memory");
-        let new_key = format!("{target_prefix}{memory_key}");
+    let mut source_owners = std::collections::HashMap::new();
+    for memory in npc_memories.into_iter().chain(ordinary_memories) {
+        let memory_type = memory
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("CONTEXT");
+        let memory_key = memory
+            .get("memoryKey")
+            .and_then(Value::as_str)
+            .unwrap_or("memory");
         let mut content = memory.get("content").cloned().unwrap_or(Value::Null);
+        for (key, expected) in [
+            ("worldbookId", Some(worldbook_id)),
+            (
+                "branchId",
+                (source_branch_id > 0).then_some(source_branch_id),
+            ),
+            ("actorId", memory.get("actorId").and_then(Value::as_i64)),
+        ] {
+            if content
+                .get(key)
+                .filter(|value| !value.is_null())
+                .is_some_and(|value| value.as_i64().is_none() || value.as_i64() != expected)
+            {
+                return Err("记忆内容来源与存档世界、分支或人物不一致".into());
+            }
+        }
+        // NPC owner and source-node identity survive a branch restore; replace
+        // its branch prefix rather than accumulating branch-N-branch-M keys.
+        let new_key = if memory_type == "NPC_EPISODE" {
+            let owner = content
+                .get("ownerEntityKey")
+                .and_then(Value::as_str)
+                .filter(|key| !key.trim().is_empty())
+                .ok_or_else(|| "NPC 记忆快照缺少所有者".to_string())?;
+            let node_id = content
+                .get("sourceNodeId")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "NPC 记忆快照缺少来源节点".to_string())?;
+            if content.get("worldbookId").and_then(Value::as_i64) != Some(worldbook_id) {
+                return Err("NPC 记忆快照不属于当前世界".to_string());
+            }
+            format!("{target_prefix}npc-{owner}-node-{node_id}")
+        } else {
+            crate::commands::state_machine::memory::keys::remap_scoped_memory_key(
+                memory_key,
+                (source_branch_id > 0).then_some(source_branch_id),
+                target_branch_id,
+            )?
+        };
+        let owner = memory.get("actorId").and_then(Value::as_i64);
+        if let Some(previous) =
+            source_owners.insert((memory_type.to_string(), new_key.clone()), owner)
+        {
+            if previous != owner {
+                return Err("同一记忆来源对应不同人物，未合并记忆".into());
+            }
+        }
         if let Value::Object(ref mut map) = content {
-            map.insert("branchId".to_string(), Value::Number(target_branch_id.into()));
+            map.insert(
+                "branchId".to_string(),
+                Value::Number(target_branch_id.into()),
+            );
         }
         connection
             .execute(
@@ -828,7 +864,9 @@ fn restore_memory_snapshot_to_branch(
                   worldbookId, branchId, actorId, nodeId, type, memoryKey, content,
                   importance, isCompressed, isPermanent, createdAt, updatedAt
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                        COALESCE(datetime(?11), CURRENT_TIMESTAMP),
+                        COALESCE(datetime(?12), datetime(?11), CURRENT_TIMESTAMP))
                 "#,
                 params![
                     worldbook_id,
@@ -839,9 +877,20 @@ fn restore_memory_snapshot_to_branch(
                     new_key,
                     serde_json::to_string_pretty(&content)
                         .map_err(|error| format!("序列化恢复记忆失败：{error}"))?,
-                    memory.get("importance").and_then(Value::as_i64).unwrap_or(0),
-                    memory.get("isCompressed").and_then(Value::as_i64).unwrap_or(0),
-                    memory.get("isPermanent").and_then(Value::as_i64).unwrap_or(0),
+                    memory
+                        .get("importance")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    memory
+                        .get("isCompressed")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    memory
+                        .get("isPermanent")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    memory.get("createdAt").and_then(Value::as_str),
+                    memory.get("updatedAt").and_then(Value::as_str),
                 ],
             )
             .map_err(|error| format!("从冻结快照恢复记忆失败：{error}"))?;
@@ -849,7 +898,7 @@ fn restore_memory_snapshot_to_branch(
     Ok(())
 }
 
-fn restore_graph_snapshot_to_branch(
+pub(super) fn restore_graph_snapshot_to_branch(
     connection: &Connection,
     worldbook_id: i64,
     target_branch_id: i64,
@@ -946,9 +995,10 @@ fn restore_graph_snapshot_to_branch(
             .get("toEntityId")
             .and_then(Value::as_i64)
             .ok_or_else(|| "图谱快照关系缺少 toEntityId".to_string())?;
-        let (Some(new_from_id), Some(new_to_id)) =
-            (id_map.get(&old_from_id).copied(), id_map.get(&old_to_id).copied())
-        else {
+        let (Some(new_from_id), Some(new_to_id)) = (
+            id_map.get(&old_from_id).copied(),
+            id_map.get(&old_to_id).copied(),
+        ) else {
             continue;
         };
         connection
@@ -1130,6 +1180,228 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ordinary_memory_clone_normalizes_inherited_aliases_and_keeps_latest_source() {
+        let db = Connection::open_in_memory().unwrap();
+        create_minimal_schema(&db);
+        db.execute_batch(r#"
+            INSERT INTO MemoryEntry(worldbookId,branchId,actorId,nodeId,type,memoryKey,content,updatedAt) VALUES
+            (1,3,7,10,'RECENT_CONTEXT','branch-3-branch-2-branch-1-node-10','{"summary":"newer","branchId":3}','2026-02-02 00:00:00'),
+            (1,3,7,10,'RECENT_CONTEXT','branch-3-node-10','{"summary":"older","branchId":3}','2026-02-01 00:00:00');
+        "#).unwrap();
+        clone_memories_to_branch(&db, 1, 3, 4).unwrap();
+        let rows: Vec<(String, String, Option<i64>)> = db
+            .prepare("SELECT memoryKey,content,actorId FROM MemoryEntry WHERE branchId=4")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "branch-4-node-10");
+        assert_eq!(
+            serde_json::from_str::<Value>(&rows[0].1).unwrap(),
+            json!({"summary":"newer","branchId":4})
+        );
+        assert_eq!(rows[0].2, Some(7));
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM MemoryEntry WHERE branchId=3",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn memory_restore_rejects_foreign_document_and_content_scope() {
+        let db = Connection::open_in_memory().unwrap();
+        create_minimal_schema(&db);
+        let base = json!({"worldbookId":1,"branchId":3,"memories":[{
+            "type":"RECENT_CONTEXT","memoryKey":"branch-3-node-10","nodeId":10,"actorId":7,
+            "content":{"summary":"owned","branchId":3,"worldbookId":1,"actorId":7}
+        }]});
+        for mutation in 0..5 {
+            let mut snapshot = base.clone();
+            match mutation {
+                0 => snapshot["worldbookId"] = json!(2),
+                1 => snapshot["branchId"] = json!(2),
+                2 => snapshot["memories"][0]["content"]["branchId"] = json!(2),
+                3 => snapshot["memories"][0]["memoryKey"] = json!("branch-2-node-10"),
+                _ => snapshot["memories"][0]["content"]["actorId"] = json!(8),
+            }
+            assert!(
+                restore_memory_snapshot_to_branch(&db, 1, 3, 4, Some(&snapshot.to_string()))
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM MemoryEntry", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn frozen_npc_memory_emotion_and_directional_relationships_restore_independently() {
+        let connection = Connection::open_in_memory().unwrap();
+        create_minimal_schema(&connection);
+        seed_snapshot_fixture(&connection);
+        connection.execute_batch(r#"
+            INSERT INTO SimulationEntity (id,worldbookId,branchId,entityType,entityKey,name,payload)
+            VALUES (31,1,1,'ACTOR','chen','老陈','{"profile":{"personality":"谨慎"},"npcState":{"anger":20}}');
+            INSERT INTO SimulationRelation (worldbookId,branchId,fromEntityId,toEntityId,relationType,status,payload)
+            VALUES (1,1,31,30,'ACTOR_RELATION','ACTIVE','{"npcRelationship":{"trust":35}}'),
+                   (1,1,30,31,'ACTOR_RELATION','ACTIVE','{"npcRelationship":{"trust":90}}');
+            INSERT INTO MemoryEntry (worldbookId,branchId,actorId,nodeId,type,memoryKey,content)
+            VALUES (1,1,NULL,10,'NPC_EPISODE','branch-1-npc-chen-node-10',
+                '{"worldbookId":1,"branchId":1,"sourceNodeId":10,"ownerEntityKey":"chen","playerUtterance":{"kind":"PLAYER_CLAIM","text":"旧对话"}}');
+        "#).unwrap();
+        let graph = build_graph_snapshot(&connection, 1, 1).unwrap().to_string();
+        let memories = build_memory_snapshot(&connection, 1, 1)
+            .unwrap()
+            .to_string();
+        connection.execute_batch(r#"
+            UPDATE SimulationEntity SET payload=json_set(payload,'$.npcState.anger',99) WHERE id=31;
+            UPDATE SimulationRelation SET payload=json_set(payload,'$.npcRelationship.trust',1) WHERE fromEntityId=31;
+            UPDATE MemoryEntry SET content=json_set(content,'$.playerUtterance.text','未来对话') WHERE type='NPC_EPISODE';
+        "#).unwrap();
+        for branch in [2, 3] {
+            connection.execute("INSERT INTO NarrativeBranch(id,worldbookId,key,name) VALUES(?1,1,?2,'读档分支')", params![branch,format!("restore-{branch}")]).unwrap();
+            restore_graph_snapshot_to_branch(&connection, 1, branch, Some(&graph)).unwrap();
+            restore_memory_snapshot_to_branch(&connection, 1, 1, branch, Some(&memories)).unwrap();
+            let npc_state: String = connection
+                .query_row(
+                    "SELECT payload FROM SimulationEntity WHERE branchId=?1 AND entityKey='chen'",
+                    [branch],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let npc_state: Value = serde_json::from_str(&npc_state).unwrap();
+            assert_eq!(npc_state["npcState"]["anger"], 20);
+            assert_eq!(npc_state["profile"]["personality"], "谨慎");
+            let (key, content): (String, String) = connection.query_row("SELECT memoryKey,content FROM MemoryEntry WHERE branchId=?1 AND type='NPC_EPISODE'", [branch], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+            let content: Value = serde_json::from_str(&content).unwrap();
+            assert_eq!(key, format!("branch-{branch}-npc-chen-node-10"));
+            assert_eq!(content["branchId"], branch);
+            assert_eq!(content["ownerEntityKey"], "chen");
+            assert_eq!(content["playerUtterance"]["text"], "旧对话");
+            let trust: i64 = connection
+                .query_row(
+                    r#"
+                SELECT json_extract(r.payload,'$.npcRelationship.trust') FROM SimulationRelation r
+                JOIN SimulationEntity npc ON npc.id=r.fromEntityId
+                JOIN SimulationEntity player ON player.id=r.toEntityId
+                WHERE r.branchId=?1 AND npc.entityKey='chen' AND player.entityKey='actor-1'
+            "#,
+                    [branch],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(trust, 35);
+            let reverse: i64 = connection
+                .query_row(
+                    r#"
+                SELECT json_extract(r.payload,'$.npcRelationship.trust') FROM SimulationRelation r
+                JOIN SimulationEntity npc ON npc.id=r.toEntityId
+                JOIN SimulationEntity player ON player.id=r.fromEntityId
+                WHERE r.branchId=?1 AND npc.entityKey='chen' AND player.entityKey='actor-1'
+            "#,
+                    [branch],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(reverse, 90);
+        }
+        connection.execute("UPDATE SimulationEntity SET payload=json_set(payload,'$.npcState.anger',70) WHERE branchId=2 AND entityKey='chen'", []).unwrap();
+        let other_branch: i64 = connection.query_row("SELECT json_extract(payload,'$.npcState.anger') FROM SimulationEntity WHERE branchId=3 AND entityKey='chen'", [], |row| row.get(0)).unwrap();
+        assert_eq!(other_branch, 20);
+    }
+
+    #[test]
+    fn memory_restores_preserve_original_record_times_for_retrieval() {
+        let connection = Connection::open_in_memory().unwrap();
+        create_minimal_schema(&connection);
+        connection
+            .execute_batch(
+                r#"
+            INSERT INTO MemoryEntry(worldbookId,branchId,type,memoryKey,content,createdAt,updatedAt)
+            VALUES(1,1,'NPC_EPISODE','branch-1-npc-chen-node-10',
+              '{"worldbookId":1,"branchId":1,"ownerEntityKey":"chen","sourceNodeId":10}',
+              '2025-03-01 01:02:03','2025-03-02 04:05:06');
+        "#,
+            )
+            .unwrap();
+        let snapshot = build_memory_snapshot(&connection, 1, 1).unwrap();
+        assert_eq!(snapshot["memories"][0]["createdAt"], "2025-03-01 01:02:03");
+        restore_memory_snapshot_to_branch(&connection, 1, 1, 2, Some(&snapshot.to_string()))
+            .unwrap();
+        clone_memories_to_branch(&connection, 1, 1, 3).unwrap();
+        for branch in [2, 3] {
+            let times: (String, String) = connection
+                .query_row(
+                    "SELECT createdAt,updatedAt FROM MemoryEntry WHERE branchId=?1",
+                    [branch],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                times,
+                ("2025-03-01 01:02:03".into(), "2025-03-02 04:05:06".into())
+            );
+        }
+        // Older snapshots did not record timestamps. They remain readable;
+        // invalid values may not become a misleading chronology key.
+        let mut legacy = snapshot;
+        legacy["memories"][0]["createdAt"] = Value::Null;
+        legacy["memories"][0]["updatedAt"] = json!("invalid");
+        restore_memory_snapshot_to_branch(&connection, 1, 1, 4, Some(&legacy.to_string())).unwrap();
+        let valid: bool = connection.query_row(
+            "SELECT datetime(createdAt) IS NOT NULL AND datetime(updatedAt) IS NOT NULL FROM MemoryEntry WHERE branchId=4",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert!(valid);
+    }
+
+    #[test]
+    fn legacy_branch_copy_does_not_discard_private_npc_memories_under_player_memory_limit() {
+        let connection = Connection::open_in_memory().unwrap();
+        create_minimal_schema(&connection);
+        connection.execute("INSERT INTO MemoryEntry(worldbookId,branchId,type,memoryKey,content) VALUES(1,1,'NPC_EPISODE','branch-1-npc-chen-node-10','{\"worldbookId\":1,\"branchId\":1,\"ownerEntityKey\":\"chen\",\"sourceNodeId\":10}')", []).unwrap();
+        connection.execute("INSERT INTO MemoryEntry(worldbookId,branchId,type,memoryKey,content) VALUES(1,1,'NPC_EPISODE','branch-1-npc-chen-node-11','{\"worldbookId\":1,\"branchId\":1,\"ownerEntityKey\":\"chen\",\"sourceNodeId\":11}')", []).unwrap();
+        for node in 0..30 {
+            connection.execute("INSERT INTO MemoryEntry(worldbookId,branchId,type,memoryKey,content) VALUES(1,1,'RECENT_CONTEXT',?1,'{}')", [format!("branch-1-node-{node}")]).unwrap();
+        }
+        clone_memories_to_branch(&connection, 1, 1, 2).unwrap();
+        let (key, content): (String, String) = connection
+            .query_row(
+                "SELECT memoryKey,content FROM MemoryEntry WHERE branchId=2 AND type='NPC_EPISODE'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(key, "branch-2-npc-chen-node-10");
+        assert_eq!(
+            serde_json::from_str::<Value>(&content).unwrap()["branchId"],
+            2
+        );
+        let newest: i64 = connection.query_row("SELECT json_extract(content,'$.sourceNodeId') FROM MemoryEntry WHERE branchId=2 AND type='NPC_EPISODE' ORDER BY createdAt DESC,id DESC LIMIT 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(newest, 11);
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM MemoryEntry WHERE branchId=2 AND type='RECENT_CONTEXT'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            20
+        );
+    }
+
+    #[test]
     fn restores_branch_from_frozen_snapshot_without_later_source_pollution() {
         let connection = Connection::open_in_memory().expect("创建内存数据库");
         create_minimal_schema(&connection);
@@ -1159,6 +1431,7 @@ mod tests {
         .expect("恢复状态快照");
         restore_memory_snapshot_to_branch(
             &connection,
+            1,
             1,
             2,
             Some(&serde_json::to_string(&memory_snapshot).expect("记忆快照 JSON")),

@@ -337,6 +337,8 @@ pub enum PreconditionType {
     PlayerAttributeIs,
     #[serde(rename = "PLAYER_HAS_ITEM")]
     PlayerHasItem,
+    #[serde(rename = "TARGET_ITEM_IS")]
+    TargetItemIs,
     #[serde(rename = "SAME_LOCATION")]
     SameLocation,
     #[serde(rename = "TARGET_VISIBLE")]
@@ -372,4 +374,6 @@ pub enum ActionEffectType {
     ConsumeResource,
     #[serde(rename = "RESTORE_RESOURCE")]
     RestoreResource,
+    #[serde(rename = "CONSUME_ITEM")]
+    ConsumeItem,
 }
