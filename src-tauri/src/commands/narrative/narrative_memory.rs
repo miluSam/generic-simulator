@@ -9,7 +9,7 @@ use crate::commands::state_machine::memory::keys::{
     key_belongs_to_branch, parse_memory_key, positive_id,
 };
 
-use super::NarrativeMemoryContext;
+use super::{narrative_provenance::ScopedNarrativeProvenance, NarrativeMemoryContext};
 
 struct Entry {
     id: i64,
@@ -81,7 +81,12 @@ pub(super) fn load_for_prompt(
     )
 }
 
-fn prompt_projection(row: &Entry, worldbook_id: i64, source_key: &str) -> Value {
+fn prompt_projection(
+    row: &Entry,
+    worldbook_id: i64,
+    source_key: &str,
+    canonical_node_id: Option<i64>,
+) -> Value {
     let source_kind = if source_key.starts_with("node-") || row.memory_type == "RECENT_CONTEXT" {
         "GENERATED_NARRATIVE"
     } else if source_key.starts_with("summary-") || row.memory_type == "SUMMARY_MEMORY" {
@@ -122,12 +127,13 @@ fn prompt_projection(row: &Entry, worldbook_id: i64, source_key: &str) -> Value 
     projected.insert("branchId".into(), json!(row.branch_id));
     projected.insert("actorId".into(), json!(row.actor_id));
     projected.insert("sourceNodeId".into(), json!(row.node_id));
+    projected.insert("canonicalSourceNodeId".into(), json!(canonical_node_id));
     projected.insert("memoryType".into(), json!(row.memory_type));
     projected.insert(
         "provenance".into(),
         json!({
             "memoryId":row.id,"worldbookId":worldbook_id,"branchId":row.branch_id,
-            "actorId":row.actor_id,"sourceNodeId":row.node_id,"memoryType":row.memory_type,
+            "actorId":row.actor_id,"sourceNodeId":row.node_id,"canonicalSourceNodeId":canonical_node_id,"memoryType":row.memory_type,
             "isPermanent":row.permanent,"sourceKind":source_kind,"sourceKey":source_key,
         }),
     );
@@ -148,6 +154,9 @@ fn load_internal(
     include_legacy: bool,
     for_prompt: bool,
 ) -> Result<NarrativeMemoryContext, String> {
+    let provenance = for_prompt
+        .then(|| ScopedNarrativeProvenance::load(connection, worldbook_id, branch_id))
+        .transpose()?;
     let mut statement = connection
         .prepare(
             "SELECT type,memoryKey,content,isCompressed,isPermanent,branchId,actorId,nodeId,id
@@ -251,7 +260,12 @@ fn load_internal(
             continue;
         }
         let projected = if for_prompt {
-            prompt_projection(&row, worldbook_id, key.source)
+            let canonical_node_id = provenance
+                .as_ref()
+                .filter(|_| row.branch_id == Some(branch_id))
+                .map(|resolver| resolver.canonical_node_id(row.node_id))
+                .unwrap_or(row.node_id);
+            prompt_projection(&row, worldbook_id, key.source, canonical_node_id)
         } else {
             row.content.clone()
         };
@@ -301,7 +315,7 @@ mod tests {
             actor_id: Some(2),
             node_id: Some(108),
         };
-        let projected = prompt_projection(&row, 1, "summary-12");
+        let projected = prompt_projection(&row, 1, "summary-12", row.node_id);
         assert!(!projected
             .to_string()
             .contains("OLD_UNVERIFIED_TOOL_REQUIREMENT"));
@@ -319,7 +333,7 @@ mod tests {
             content: json!({"summary":"旧摘要","compression":{"parentSources":[{"content":"LEGACY_TEXT"}]}}),
             ..row
         };
-        assert!(prompt_projection(&legacy, 1, "summary-12")
+        assert!(prompt_projection(&legacy, 1, "summary-12", legacy.node_id)
             .to_string()
             .contains("LEGACY_TEXT"));
     }

@@ -282,8 +282,13 @@ impl HistorySelection {
             return;
         }
         let memory_id = raw["provenance"]["memoryId"].as_i64().filter(|id| *id > 0);
-        let node = raw["provenance"]["sourceNodeId"]
+        // canonicalSourceNodeId is supplied by the scoped DB projection, never
+        // copied from MemoryEntry.content. It joins a frozen restored copy to
+        // its original narrative without merging unrelated identical wording.
+        let node = raw["provenance"]["canonicalSourceNodeId"]
             .as_i64()
+            .filter(|id| *id > 0)
+            .or_else(|| raw["provenance"]["sourceNodeId"].as_i64())
             .or_else(|| raw["sourceNodeId"].as_i64())
             .filter(|id| *id > 0);
         let is_narrative = source == "previousProse"
@@ -445,13 +450,23 @@ pub(super) fn project_writer(
         "turnActionContract",
         "publicScenePresence",
         "locationVisitContext",
-        "allowedActions",
         "selectedAction",
         "payloadSchema",
     ] {
         if let Some(value) = variables.get(key) {
             context.insert(key.into(), value.clone());
         }
+    }
+    // Unselected legacy model choices describe suggestions, not executable
+    // action rules. Their old invented prerequisites must not seed new prose.
+    if let Some(actions) = variables.get("allowedActions").and_then(Value::as_array) {
+        context.insert(
+            "allowedActions".into(),
+            json!(actions
+                .iter()
+                .filter(|action| action["kind"] != "NARRATIVE_CHOICE")
+                .collect::<Vec<_>>()),
+        );
     }
     context.insert("playerIdentity".into(), identity(variables));
     context.insert(
@@ -478,6 +493,61 @@ pub(super) fn project_writer(
 mod tests {
     use super::*;
     use crate::llm::ResolvedModelConfig;
+
+    #[test]
+    fn restored_canonical_history_dedup_keeps_independent_same_text_and_manual_memory() {
+        let mut vars = variables();
+        vars.insert("previousProse".into(),json!(json!({"text":"没有测量，也没有扣电。",
+            "provenance":{"worldbookId":13,"branchId":33,"sourceNodeId":262,"canonicalSourceNodeId":133}}).to_string()));
+        let mut original = memory(1, 133, "RECENT_CONTEXT", "没有测量，也没有扣电。");
+        original["provenance"]["canonicalSourceNodeId"] = json!(133);
+        let mut restored = memory(2, 262, "RECENT_CONTEXT", "没有测量，也没有扣电。");
+        restored["provenance"]["canonicalSourceNodeId"] = json!(133);
+        let independent = memory(3, 270, "RECENT_CONTEXT", "没有测量，也没有扣电。");
+        let mut manual = memory(4, 133, "PERMANENT_MEMORY", "人工批注：这只是传闻。");
+        manual["provenance"]["sourceKind"] = json!("MANUAL_OR_LEGACY_MEMORY_UNVERIFIED");
+        manual["provenance"]["canonicalSourceNodeId"] = json!(133);
+        vars.insert("permanentMemories".into(), json!([manual]));
+        vars.insert(
+            "recentContext".into(),
+            json!([original, restored, independent]),
+        );
+        vars.insert("summaryMemories".into(), json!([]));
+        let selected = select_history(&vars);
+        assert_eq!(selected.records.len(), 3);
+        assert_eq!(selected.records[0]["provenance"]["sourceNodeId"], 262);
+        assert_eq!(selected.records[1]["summary"], "人工批注：这只是传闻。");
+        assert_eq!(selected.records[2]["provenance"]["sourceNodeId"], 270);
+        assert_eq!(selected.counts["recentContext"]["omittedDuplicate"], 2);
+    }
+
+    #[test]
+    fn unselected_old_narrative_choices_do_not_become_host_action_authority() {
+        let mut vars = variables();
+        let old = json!({"id":"go_maintenance","kind":"NARRATIVE_CHOICE",
+            "intent":"找38专用头和上一批剩余垫片","label":"去维修间翻备件柜","available":true});
+        let real = json!({"id":"travel_corridor","kind":"LOCATION","intent":"travel",
+            "targetLocationKey":"corridor","label":"前往走廊","available":true});
+        vars.insert("allowedActions".into(), json!([old, real]));
+        vars.insert("selectedAction".into(), json!(null));
+        let mut writer = prepared();
+        project_writer(&mut writer, &vars);
+        let projected = context(&writer);
+        assert_eq!(projected["allowedActions"], json!([real]));
+        assert!(!writer.rendered_user_prompt.contains("38专用头"));
+        vars.insert("selectedAction".into(), old.clone());
+        project_writer(&mut writer, &vars);
+        assert_eq!(context(&writer)["selectedAction"], old);
+        // Manual modules return before projection and retain their own prompt.
+        writer.world_skill_pack_id = 9;
+        writer.generated_from_meta_skill_key = None;
+        writer.rendered_user_prompt = "手工创作：38专用头仅是人物建议。".into();
+        project_writer(&mut writer, &vars);
+        assert_eq!(
+            writer.rendered_user_prompt,
+            "手工创作：38专用头仅是人物建议。"
+        );
+    }
 
     fn prepared() -> PreparedWorldRuntimeSkill {
         PreparedWorldRuntimeSkill {

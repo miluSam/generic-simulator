@@ -21,6 +21,8 @@ mod narrative_time;
 mod authored_rules;
 #[path = "writer_context.rs"]
 mod writer_context;
+#[path = "narrative_provenance.rs"]
+mod narrative_provenance;
 
 #[path = "history.rs"]
 pub mod history;
@@ -610,13 +612,14 @@ where
                 .map(task_entity_to_prompt_value)
                 .unwrap_or_else(|| json!({"status": "OPEN", "name": context.current_task}));
 
+            let narrative_provenance = narrative_provenance::ScopedNarrativeProvenance::load(
+                &connection, input.worldbook_id, branch.id,
+            )?;
             let mut narrative_variables = build_narrative_variables(
                 &context,
                 latest_node.as_ref().and_then(|node| {
                     node.prose.as_deref().map(|prose| {
-                        narrator_context::previous_prose_with_provenance(
-                            prose, Some(node.id), input.worldbook_id, branch.id,
-                        )
+                        narrative_provenance.previous_prose(prose, Some(node.id))
                     })
                 }),
                 current_mode,
