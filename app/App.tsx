@@ -12,6 +12,8 @@ import { SceneInteractionPanel } from "@app/components/play/SceneInteractionPane
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { TurnRecoveryPanel } from "@app/components/TurnRecoveryPanel";
+import { NpcClueRecheckPanel } from "@app/components/NpcClueRecheckPanel";
+import { npcClueRecheckSources, prepareNpcClueRecheck, npcClueRecheckResultMatches, npcClueRecheckMessage, type NpcClueRecheckView } from "@core/state-machine/npc-clue-recheck";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
 import { TaskRepairPanel } from "@app/components/TaskRepairPanel";
 import { taskDiagnosticsMatch } from "@core/state-machine/task-repair";
@@ -57,6 +59,8 @@ import type {
   NarrativeNodeSummary,
   NarrativeTurnResult,
   NarrativeGenerationStatus,
+  NpcClueRecheckDto,
+  NpcClueRecheckResult,
   PlayableActorStatus,
   RunWorldbookEvalInput,
   ModelSummary,
@@ -1081,12 +1085,15 @@ function ChatPanel({
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const prependAnchor = useRef<{ scope: PlayScope; scrollHeight: number; scrollTop: number } | null>(null);
   const [localSubmitting, setIsSubmitting] = useState(false);
+  const [clueRecheckBusy, setClueRecheckBusy] = useState(false);
   const [backgroundRunning, setBackgroundRunning] = useState(false);
   const [generationStatus, setGenerationStatus] = useState<NarrativeGenerationStatus | null>(null);
-  const isSubmitting = localSubmitting || backgroundRunning;
+  const isSubmitting = localSubmitting || backgroundRunning || clueRecheckBusy;
   const narrativeSubmittingRef = useRef(false);
   const playScopeRef = useRef<PlayScope | null>(null);
   const turnGuard = useRef(createPlayRequestGuard()).current;
+  const clueRecheckGuard = useRef(createPlayRequestGuard()).current;
+  const clueRecheckViewRef = useRef<NpcClueRecheckView | null>(null);
   const actionMatchGuard = useRef(createPlayRequestGuard()).current;
   const actionMatchBusyRef = useRef(false);
   const [isMatchingAction, setIsMatchingAction] = useState(false);
@@ -1134,6 +1141,7 @@ function ChatPanel({
     return () => {
       mountedRef.current = false;
       turnGuard.invalidate();
+      clueRecheckGuard.invalidate();
       actionMatchGuard.invalidate();
       streamUnlistenRef.current?.();
       clearStreamingTimer(narrativeStreamFlushTimerRef);
@@ -1170,6 +1178,7 @@ function ChatPanel({
 
   useEffect(() => {
     if (activeWorldbookId && narrativeDraft.worldbookId !== activeWorldbookId) {
+      clueRecheckGuard.invalidate();
       autoStartedRef.current = false;
       setHistoryLoad(null);
       setActorStatus(null);
@@ -1480,6 +1489,16 @@ function ChatPanel({
     ? itemRecordInputOption(chatInput, sceneInteractions) : null, [chatInput, dialogueTarget, readiness, timelineNodes.length, sceneInteractions]);
   const inspectionHeadNodeId = narrativeResult?.nodeId ?? latestNode?.id ?? null;
   const inspectionSceneVersion = sceneLoadIdRef.current;
+  const clueRecheckView = useMemo<NpcClueRecheckView | null>(() => {
+    const task = journal.current, objective = task?.objectives.find(item => item.status === "next");
+    if (readiness !== "ready" || !sceneInteractions || !inspectionHeadNodeId || !task || objective?.kind !== "TALK") return null;
+    return { worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId,
+      headNodeId: inspectionHeadNodeId, sceneVersion: inspectionSceneVersion,
+      taskKey: task.key, taskName: task.name, objectiveId: objective.id };
+  }, [readiness, sceneInteractions, inspectionHeadNodeId, inspectionSceneVersion, journal]);
+  clueRecheckViewRef.current = clueRecheckView;
+  const clueRecheckSources = useMemo(() => clueRecheckView ? npcClueRecheckSources(narrativeNodes, clueRecheckView) : [],
+    [narrativeNodes, clueRecheckView]);
   const inspectionOptions = useMemo(() => !dialogueTarget && !recordInputOption && readiness === "ready" && timelineNodes.length > 0
     ? inspectionInputOptions(chatInput, journal, sceneInteractions, { headNodeId: inspectionHeadNodeId, sceneVersion: inspectionSceneVersion }) : [],
   [chatInput, dialogueTarget, recordInputOption, readiness, timelineNodes.length, journal, sceneInteractions, inspectionHeadNodeId, inspectionSceneVersion]);
@@ -1663,6 +1682,39 @@ function ChatPanel({
       return;
     }
     await submitNarrativeTurn(buildStoryContinuationSubmission(chapterDirection));
+  }
+
+  async function handleRecheckNpcClue(preview: NpcClueRecheckDto, view: NpcClueRecheckView): Promise<NpcClueRecheckResult | null> {
+    if (isSubmitting || narrativeSubmittingRef.current || actionMatchBusyRef.current || actionsRefreshing
+      || isSaveActionSubmitting || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return null;
+    const input = prepareNpcClueRecheck(preview, view, clueRecheckViewRef.current);
+    if (!input) return null;
+    const request = clueRecheckGuard.begin(view);
+    const isCurrent = () => mountedRef.current && request.isCurrent(playScopeRef.current);
+    narrativeSubmittingRef.current = true; setClueRecheckBusy(true); setMessage(null);
+    invalidateActionMatch();
+    try {
+      const result = await desktopApi.recheckNpcClue(input);
+      if (!isCurrent()) return null;
+      if (!npcClueRecheckResultMatches(result, input)) throw new Error("recheck scope mismatch");
+      if (result.status === "CONFIRMED") {
+        // This request never submitted the player's draft. Do not finish a play
+        // session or clear text/selected NPC when its saved reply is confirmed.
+        setNarrativeResult(null);
+        setNarrativeDraft(current => ({ ...current, branchId: view.branchId }));
+        await refreshPlayContext(view.worldbookId, view.branchId);
+      }
+      if (!isCurrent()) return null;
+      await reloadDashboard();
+      if (isCurrent()) setMessage(npcClueRecheckMessage(result.status));
+      return result;
+    } catch {
+      if (isCurrent()) setMessage("复核结果暂未能载入。请先重新查看复核条件，核对是否已有进展；输入保留，不会自动重试。");
+      throw new Error("复核结果暂未能载入");
+    } finally {
+      narrativeSubmittingRef.current = false;
+      if (mountedRef.current) setClueRecheckBusy(false);
+    }
   }
 
   async function handleConfirmInspection(option: InspectionInputOption) {
@@ -2036,7 +2088,7 @@ function ChatPanel({
                 ) : isSubmitting ? (
                   <div className="flex justify-start">
                     <div className="w-full">
-                      <div role="status" className="play-waiting"><span aria-hidden="true" />{backgroundRunning && !localSubmitting ? "后台生成中，完成后会自动载入这条时间线的最新进度…" : isContinuingStory ? "正在构思下一段剧情…" : "正在推进剧情，请稍候…"}</div>
+                      <div role="status" className="play-waiting"><span aria-hidden="true" />{clueRecheckBusy ? "正在复核已保存的对话，不会重新生成对白…" : backgroundRunning && !localSubmitting ? "后台生成中，完成后会自动载入这条时间线的最新进度…" : isContinuingStory ? "正在构思下一段剧情…" : "正在推进剧情，请稍候…"}</div>
                     </div>
                   </div>
                 ) : null}
@@ -2054,6 +2106,13 @@ function ChatPanel({
                   disabled={isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                   onAction={chooseSceneAction} onMatch={() => void handleMatchAction()} onBrowse={() => setScenePanelOpen(true)}
                   onEdit={() => { chatInputRef.current?.scrollIntoView({ block: "nearest" }); chatInputRef.current?.focus(); }} /> : null}
+
+                {clueRecheckView && clueRecheckSources.length > 0 ? <NpcClueRecheckPanel
+                  key={`${clueRecheckView.worldbookId}:${clueRecheckView.branchId}:${clueRecheckView.headNodeId}:${clueRecheckView.sceneVersion}:${clueRecheckView.taskKey}:${clueRecheckView.objectiveId}`}
+                  view={clueRecheckView} sourceIds={clueRecheckSources}
+                  disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
+                  onConfirm={handleRecheckNpcClue}
+                  onReload={() => { if (!isSubmitting && !isSaveActionSubmitting && !actionMatchBusyRef.current) void refreshPlayContext(clueRecheckView.worldbookId, requestedBranchId); }} /> : null}
 
                 {!actionsRefreshing && taskDiagnosticsError ? <div className="play-notice px-4 py-3 text-xs"><p>{taskDiagnosticsError}</p><button type="button" disabled={isSubmitting || isSaveActionSubmitting} onClick={() => void refreshPlayContext(narrativeDraft.worldbookId, requestedBranchId)} className="play-link mt-2">重新核对章节状态</button></div> : null}
                 {!actionsRefreshing && repairableTasks.length > 0 ? <section className="play-notice px-5 py-4" aria-label="旧任务玩法待补全">
@@ -2193,7 +2252,7 @@ function ChatPanel({
                   disabled={isSubmitting || isMatchingAction || currentActionMatchPreview?.result.status === "MATCHED" || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                   onClick={() => void handleSendAction()}
                 >
-                {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : isMatchingAction ? "匹配中…" : currentActionMatchPreview?.result.status === "MATCHED" ? "待确认" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
+                {isSubmitting ? clueRecheckBusy ? "复核中…" : backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : isMatchingAction ? "匹配中…" : currentActionMatchPreview?.result.status === "MATCHED" ? "待确认" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
               </button>
             </div>
             <p id="play-input-help" className="play-input-help mx-auto mt-2 w-full max-w-[56rem] text-[11px] text-[var(--text-faint)]">{currentActionMatchPreview?.result.status === "MATCHED" ? "请在上方确认匹配的行动" : primaryInspectionOption ? "Enter 确认调查" : recordInputOption ? "Enter 确认查看" : "Enter 发送"} · Shift + Enter 换行<span>与人物交谈时，可先选择对话对象</span></p>

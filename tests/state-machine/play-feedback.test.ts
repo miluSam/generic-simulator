@@ -252,6 +252,54 @@ describe("play feedback", () => {
     expect(invalid.objectives[0].status).toBe("completed");
     expect(invalid.objectives[0].observedFinding?.content).toBe("收据写着周二送货。");
   });
+  it("shows a chapter completed by rechecking an older utterance while keeping its original source", () => {
+    const completed = task("章节", "COMPLETED");
+    const finding = { id: "receipt", title: "一张收据", content: "收据写着周二送货。" };
+    const data = { version: 1, completedObjectiveIds: ["inspect", "talk"],
+      objectives: [{ id: "inspect", kind: "INSPECT", targetKey: "hall", description: "检查大厅", authoredFinding: finding },
+        { id: "talk", kind: "TALK", targetKey: "甲", description: "询问甲" }],
+      objectiveEvidence: {
+        inspect: { objectiveId: "inspect", kind: "INSPECT", targetKey: "hall", sourceNodeId: 8, evidence: { source: "ACTION", actionId: "look-hall" } },
+        talk: { objectiveId: "talk", kind: "TALK", targetKey: "甲", sourceNodeId: 9,
+          evidence: { source: "NPC_REPLY", claimScope: "NPC_SAID", text: "我可能把日期记错了。" },
+          recheck: { version: 1, originalDialogueNodeId: 9, verificationNodeId: 12, reviewCallId: 31 } },
+      },
+      confirmedFindings: [{ ...finding, taskKey: "章节", objectiveId: "inspect", locationKey: "hall", sourceNodeId: 8, claimScope: "OBSERVED_ARTIFACT" }],
+      chapter: { question: "货物何时到？", resolution: "收据与当事人回忆仍需核对。", nextHook: "核对码头记录" },
+      chapterResolution: { taskKey: "章节", question: "货物何时到？", summary: "收据与当事人回忆仍需核对。", findingIds: ["receipt"],
+        claimScope: "AUTHORED_RESOLUTION", sourceNodeId: 12, nextHook: { text: "核对码头记录", status: "UNVERIFIED_LEAD" } },
+    };
+    completed.payload = { progression: data };
+    const journal = journalFor(graph(completed));
+    expect(journal.completed[0].resolution?.summary).toBe("收据与当事人回忆仍需核对。");
+    expect(journal.completed[0].objectives[1].source).toEqual({ kind: "TALK", targetKey: "甲", sourceNodeId: 9 });
+    expect(journal.completed[0].objectives[1].heardClue).toBe("我可能把日期记错了。");
+    expect(journal.completed[0].objectives[0].observedFinding?.content).toBe(finding.content);
+    const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal, ready: true, onClose: () => {} }));
+    expect(html).toContain("阶段归纳"); expect(html).toContain("收据与当事人回忆仍需核对。");
+    const mutations: Array<(value: typeof data) => void> = [
+      value => { value.objectiveEvidence.talk.recheck.version = 2; },
+      value => { value.objectiveEvidence.talk.recheck.originalDialogueNodeId = 10; },
+      value => { value.objectiveEvidence.talk.recheck.verificationNodeId = 13; },
+      value => { value.objectiveEvidence.talk.recheck.verificationNodeId = 7; value.chapterResolution.sourceNodeId = 7; },
+      value => { value.objectiveEvidence.talk.recheck.reviewCallId = 0; },
+      value => { value.objectiveEvidence.talk.recheck.reviewCallId = 0.5; },
+      value => { value.objectiveEvidence.talk.sourceNodeId = 0; },
+      value => { value.objectiveEvidence.talk.objectiveId = "inspect"; },
+      value => { value.objectiveEvidence.talk.targetKey = "乙"; },
+      value => { value.objectiveEvidence.talk.kind = "INSPECT"; },
+      value => { value.objectiveEvidence.talk.evidence.source = "ACTION"; },
+      value => { value.objectiveEvidence.talk.evidence.claimScope = "WORLD_TRUTH"; },
+      value => { value.objectiveEvidence.talk.evidence.text = ""; },
+      value => { value.objectives[1].kind = "INSPECT"; },
+    ];
+    for (const mutate of mutations) {
+      const changed = structuredClone(data); mutate(changed); completed.payload = { progression: changed };
+      const record = journalFor(graph(completed)).completed[0];
+      expect(record.resolution).toBeNull(); expect(record.completed).toBe(2);
+      expect(record.objectives[0].observedFinding?.content).toBe(finding.content);
+    }
+  });
   it("makes an ordinary completed investigation readable without inventing a confirmed finding", () => {
     const completed = task("仓库调查", "COMPLETED");
     const prose = "柜中保存的交接单。\n" + "仍需核对。".repeat(70);

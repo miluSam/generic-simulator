@@ -160,6 +160,49 @@ fn node_matches(planning: &Value, prose: &str, task_key: &str, evidence: &Eviden
             })
 }
 
+fn rechecked_node_matches(
+    db: &Connection,
+    world: i64,
+    branch: i64,
+    original_planning: &Value,
+    prose: &str,
+    task_key: &str,
+    objective_id: &str,
+    evidence: &Evidence,
+) -> Result<bool, String> {
+    let proof = &evidence.record["recheck"];
+    let Some(verification) = proof["verificationNodeId"]
+        .as_i64()
+        .filter(|id| *id > evidence.source_node_id)
+    else {
+        return Ok(false);
+    };
+    let Some(call) = proof["reviewCallId"].as_i64().filter(|id| *id > 0) else {
+        return Ok(false);
+    };
+    if proof["version"] != 1 || proof["originalDialogueNodeId"] != evidence.source_node_id {
+        return Ok(false);
+    }
+    let row: Option<String> = db.query_row(
+        "SELECT n.planningData FROM NarrativeNode n JOIN LlmCallLog l ON l.id=?4 AND l.worldbookId=n.worldbookId AND l.branchId=n.branchId AND l.worldSkillModuleKey='NPC_CLUE_RECHECK' AND l.errorType IS NULL WHERE n.id=?1 AND n.worldbookId=?2 AND n.branchId=?3 AND n.nodeType='NPC_CLUE_RECHECK' AND n.mode='NPC_CLUE_RECHECK' AND n.status='COMPLETED'",
+        params![verification,world,branch,call], |r|r.get(0)).optional().map_err(|_| "读取原话复核来源失败")?;
+    let Some(raw) = row else {
+        return Ok(false);
+    };
+    let planning = parse_json(Some(raw));
+    let binding = &planning["npcClueRecheck"];
+    let request = &evidence.record["evidence"]["anchorMatch"]["request"];
+    Ok(binding["version"] == 1
+        && binding["originalDialogueNodeId"] == evidence.source_node_id
+        && binding["reviewCallId"] == call
+        && binding["request"] == *request
+        && binding["action"]["id"] == original_planning["selectedActionId"]
+        && binding["action"]["targetActorKey"].as_str() == Some(evidence.target_key.as_str())
+        && semantic_reply(task_key, objective_id, evidence)
+            .is_some_and(|reply| prose.trim_start().starts_with(&reply))
+        && node_matches(&planning, prose, task_key, evidence))
+}
+
 fn matches_saved_reply(reply: &str, evidence: &Evidence) -> bool {
     !reply.trim().is_empty()
         && !evidence.text.is_empty()
@@ -302,7 +345,7 @@ fn frozen_source(
     }))
 }
 
-fn load_task_objective_source(
+pub(super) fn load_task_objective_source(
     db: &Connection,
     world: i64,
     branch: i64,
@@ -346,7 +389,19 @@ fn load_task_objective_source(
             return Err("该来源是未执行回合，不能作为目标完成证据".into());
         }
         match prose {
-            Some(prose) if node_matches(&planning, &prose, task_key, &evidence) => {
+            Some(prose)
+                if node_matches(&planning, &prose, task_key, &evidence)
+                    || rechecked_node_matches(
+                        db,
+                        world,
+                        branch,
+                        &planning,
+                        &prose,
+                        task_key,
+                        objective_id,
+                        &evidence,
+                    )? =>
+            {
                 Some(FullSource {
                     text: prose,
                     created_at,

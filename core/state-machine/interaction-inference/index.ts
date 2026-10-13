@@ -173,16 +173,41 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
   if (sceneFreeInputBlockReason(model)) return false;
   const text = withoutQuotedInstructions(normalize(input), model);
   const clauses = text.split(/[，,。.!！；;]/).map((clause) => clause.trim()).filter(Boolean);
-  const first = actionCommand(clauses[0] ?? "").replace(/^(?:只|仅)/, "");
-  const verb = /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查)/.exec(first);
+  let first = actionCommand(clauses[0] ?? "");
+  let explicitCurrentPlace = false;
+  if (first.startsWith("在")) {
+    if (!model.location || model.location.entityKey !== targetKey) return false;
+    const place = interactionEntityNames(model.location).sort((a, b) => b.length - a.length)
+      .find(name => first.startsWith(`在${name}`));
+    if (!place) return false;
+    const named = distinctTargets(mentionsIn(`在${place}`, model));
+    if (named.length !== 1 || named[0].type !== "LOCATION" || named[0].entity.entityKey !== targetKey) return false;
+    first = first.slice(1 + place.length);
+    explicitCurrentPlace = true;
+  }
+  first = first.replace(/^(?:只|仅)/, "");
+  // Reading a carried archive can already be a distinct SELF action. The new
+  // “翻看” form therefore needs an explicit, unambiguous current place here;
+  // this confirmation path does not expand automatic action inference.
+  const verb = (explicitCurrentPlace ? /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查|翻看)/
+    : /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查)/).exec(first);
   if (!verb || !first.slice(verb[0].length).trim() || isUnconfirmedAction(first) || hasCompoundActions(text)) return false;
   const focus = first.slice(verb[0].length);
   if (/然后|接着|之后|之前|以前|以后|再|顺便|同时|前往|进入|离开|移动|走到|拿出|拿走|取走|打开|关闭|使用|喝|吃|询问|追问|攻击|交易/.test(focus)) return false;
+  if (explicitCurrentPlace && /修理|修复|替换|启动|操作|写入|签字/.test(focus)) return false;
   const allowedKeys = new Set([targetKey, model.location?.entityKey]);
   if (mentionsIn(first, model).some((mention) => !allowedKeys.has(mention.entity.entityKey)
     || !["LOCATION", "TASK"].includes(mention.type))) return false;
   return clauses.slice(1).every((clause) => {
     if (/^(?:到此为止|看完停下|随后停下|只看不动)$/.test(clause)) return true;
+    // A tightly bounded elaboration of the same reading operation, with no
+    // named second target or positive operation. Keep every character in the
+    // eventual submission; this is not an instruction-removal transform.
+    if (explicitCurrentPlace && /^(?:查看|核对|翻查|翻看)$/.test(verb[0])
+      && /记录|记载|登记册|登记本|档案|栏目|条目|文书|文字|字迹/.test(focus)
+      && /^(?:只|仅)(?:核对|查看|阅读)(?:已有|相关|其中|上面)?的?(?:记载|记录|文字|内容|栏目|条目)$/.test(clause)
+      && mentionsIn(clause, model).every(mention => allowedKeys.has(mention.entity.entityKey)
+        && ["LOCATION", "TASK"].includes(mention.type))) return true;
     // The rest must be a direct limitation, not “don't X, but do Y”.
     const denial = /^(?:请)?(?:也|并|且)?(?:先|暂时)?(?:不要|不用|不|别|勿)/.exec(clause);
     const limit = denial ? clause.slice(denial[0].length) : "";

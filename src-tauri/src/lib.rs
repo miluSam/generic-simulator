@@ -60,6 +60,8 @@ pub fn run() {
             commands::narrative::generation::list_narrative_nodes,
             commands::narrative::generation::history::list_narrative_node_page,
             commands::narrative::journal_source::get_task_objective_source,
+            commands::narrative::npc_clue_recheck::get_npc_clue_recheck,
+            commands::narrative::npc_clue_recheck::recheck_npc_clue,
             commands::narrative::generation::generate_narrative_turn,
             commands::narrative::generation::stream_narrative_turn,
             commands::narrative::generation::get_narrative_generation_status,

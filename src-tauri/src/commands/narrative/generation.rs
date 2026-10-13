@@ -22,7 +22,7 @@ mod authored_rules;
 #[path = "writer_context.rs"]
 mod writer_context;
 #[path = "narrative_provenance.rs"]
-mod narrative_provenance;
+pub(super) mod narrative_provenance;
 #[path = "public_observation.rs"]
 mod public_observation;
 #[path = "turn_facts.rs"]
@@ -53,7 +53,7 @@ mod local_item_record;
 mod actor_status;
 
 #[path = "npc_clue_decision.rs"]
-mod npc_clue_decision;
+pub(super) mod npc_clue_decision;
 #[path = "npc_decision.rs"]
 mod npc_decision;
 #[path = "npc_dialogue.rs"]
@@ -1681,6 +1681,17 @@ where
             .unwrap_or_else(|| json!([]));
         planning["objectiveEvidence"] =
             serde_json::to_value(&story_outcome.changes).map_err(|_| "序列化目标证据失败")?;
+        // Host-only binding for an explicit later recheck of this exact saved
+        // utterance. Never infer a source from log time or replay NPC effects.
+        if story_outcome.changes.is_empty() {
+            if let Some(request) = original_npc_reply.as_deref().and_then(|reply|
+                pending_npc_clue_request(&action_context, selected_action.as_ref(), reply)) {
+                planning["npcCluePending"] = json!({"version":1,"request":request,
+                    "action":selected_action.as_ref().map(|action|action.to_prompt_value()),
+                    "status": if npc_clue_decision.is_none() { "LEXICAL_UNCONFIRMED" }
+                        else if npc_clue_audit.is_none() { "UNAVAILABLE" } else { "NOT_CONFIRMED" }});
+            }
+        }
         if continuing_story {
             planning["storyContinuation"] = json!({
                 "mode":"CONTINUE_STORY", "sourceNodeId":node_id,
@@ -3532,7 +3543,7 @@ fn sync_turn_graph(
 #[path = "narrative_action_authority_tests.rs"]
 mod narrative_action_authority_tests;
 
-fn value_to_string_array(value: &Value) -> Vec<String> {
+pub(super) fn value_to_string_array(value: &Value) -> Vec<String> {
     match value {
         Value::Array(items) => items
             .iter()

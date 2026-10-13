@@ -563,6 +563,20 @@ export type SceneInteractionModel = {
 
 export type NarrativeTurnOutcome = "COMPLETED" | "NOT_EXECUTED";
 
+export type NpcClueRecheckDto = {
+  worldbookId: number; branchId: number; sourceNodeId: number; expectedHeadNodeId: number;
+  revision: string; npcName: string; taskName: string; objectiveText: string; npcReply: string;
+  available: boolean; reason: string | null;
+};
+export type NpcClueRecheckInput = {
+  worldbookId: number; branchId: number; sourceNodeId: number; expectedHeadNodeId: number; revision: string;
+};
+export type NpcClueRecheckResult = {
+  worldbookId: number; branchId: number; sourceNodeId: number;
+  status: "CONFIRMED" | "NOT_CONFIRMED" | "UNAVAILABLE";
+  nodeId: number | null; message: string; progress: NarrativeProgress | null;
+};
+
 export type TaskObjectiveSourceDto = {
   worldbookId: number;
   branchId: number;

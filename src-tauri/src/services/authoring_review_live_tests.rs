@@ -6,11 +6,44 @@ use crate::services::narrative_mechanics::live_tests::{
 use rusqlite::OpenFlags;
 use std::{env, fs::OpenOptions, path::PathBuf};
 
+fn validate_live_cases(activation: &str, cases: &[Value]) -> Result<(), String> {
+    match activation {
+        "RUN_FIXED_CASES_ONCE" if !cases.is_empty() && cases.len() <= 6 => Ok(()),
+        "RUN_EIGHT_GOAL_SCOPE_CASES_ONCE"
+            if cases.len() == 8
+                && cases[6]["id"] == "actual-354-talk-promise-and-unobserved-light"
+                && cases[6]["expectedApproved"] == false
+                && cases[7]["id"] == "synthetic-354-bounded-talk-goal-and-opening"
+                && cases[7]["expectedApproved"] == true =>
+        {
+            Ok(())
+        }
+        _ => Err("固定案例数量或独立目标范围验证激活参数不一致".into()),
+    }
+}
+
 #[test]
-#[ignore = "explicit read-only isolated fixed cases, at most six paid requests, no retry or business writes"]
+fn goal_scope_live_cases_require_explicit_eight_case_opt_in() {
+    let mut cases = vec![json!({}); 8];
+    cases[6] =
+        json!({"id":"actual-354-talk-promise-and-unobserved-light","expectedApproved":false});
+    cases[7] = json!({"id":"synthetic-354-bounded-talk-goal-and-opening","expectedApproved":true});
+    assert!(validate_live_cases("RUN_FIXED_CASES_ONCE", &cases).is_err());
+    assert!(validate_live_cases("RUN_EIGHT_GOAL_SCOPE_CASES_ONCE", &cases).is_ok());
+    assert!(validate_live_cases("RUN_EIGHT_GOAL_SCOPE_CASES_ONCE", &cases[..7]).is_err());
+    assert!(validate_live_cases("RUN_FIXED_CASES_ONCE", &cases[..6]).is_ok());
+    cases[6]["expectedApproved"] = json!(true);
+    assert!(validate_live_cases("RUN_EIGHT_GOAL_SCOPE_CASES_ONCE", &cases).is_err());
+}
+
+#[test]
+#[ignore = "explicit read-only isolated fixed cases, six by default or eight by separate opt-in, no retry or business writes"]
 fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
-    if required_env("YIDIAN_AUTHOR_REVIEW_LIVE")? != "RUN_FIXED_CASES_ONCE"
-        || env::var_os("ENCRYPTION_KEY").is_some()
+    let activation = required_env("YIDIAN_AUTHOR_REVIEW_LIVE")?;
+    if !matches!(
+        activation.as_str(),
+        "RUN_FIXED_CASES_ONCE" | "RUN_EIGHT_GOAL_SCOPE_CASES_ONCE"
+    ) || env::var_os("ENCRYPTION_KEY").is_some()
     {
         return Err("须明确启用固定案例且仅使用指定密钥文件".into());
     }
@@ -20,8 +53,10 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
         Err(_) => return Err("作者核验测试模式不是有效文本".into()),
     };
     let context = match env::var("YIDIAN_AUTHOR_REVIEW_CONTEXT") {
-        Ok(context) if matches!(context.as_str(), "DEFAULT" | "MATERIAL_INDEX") => Some(context),
-        Ok(_) => return Err("未知作者核验测试上下文；仅允许 DEFAULT 或 MATERIAL_INDEX".into()),
+        Ok(context) if matches!(context.as_str(), "DEFAULT" | "LEGACY" | "GOAL_SCOPE") => {
+            Some(context)
+        }
+        Ok(_) => return Err("未知作者核验测试上下文；仅允许 DEFAULT、LEGACY 或 GOAL_SCOPE".into()),
         Err(env::VarError::NotPresent) => None,
         Err(_) => return Err("作者核验测试上下文不是有效文本".into()),
     };
@@ -37,10 +72,8 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
     let fixture: Value =
         serde_json::from_slice(&std::fs::read(fixture).map_err(|_| "无法读取固定案例")?)
             .map_err(|_| "案例不是JSON")?;
-    let cases = fixture["cases"]
-        .as_array()
-        .filter(|cases| !cases.is_empty() && cases.len() <= 6)
-        .ok_or("仅允许一至六个固定案例")?;
+    let cases = fixture["cases"].as_array().ok_or("固定案例必须为数组")?;
+    validate_live_cases(&activation, cases)?;
     // Validate every request before paying for any of them.
     let requests = cases
         .iter()
@@ -95,7 +128,8 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
         .create_new(true)
         .open(&report_path)
         .map_err(|_| "报告已存在或无法创建，不覆盖或续跑")?;
-    let mut report = json!({"contract":CONTRACT,"kind":"AUTHORING_FIXED_CASES","readOnlyDatabase":true,"networkMode":"DIRECT","modelName":model.name,"productionParams":review_params(&model)?,"mode":mode.as_deref().unwrap_or("DEFAULT"),"actualParams":actual_params,"testOnlyOverride":mode.as_deref()==Some("LOW_16384"),"context":context.as_deref().unwrap_or("DEFAULT"),"testOnlyContext":context.as_deref()==Some("MATERIAL_INDEX"),"maximumCalls":cases.len(),"retries":0,"fixture":fixture,"cases":[],"passed":false});
+    let mut report = json!({"contract":CONTRACT,"kind":"AUTHORING_FIXED_CASES","readOnlyDatabase":true,"networkMode":"DIRECT","modelName":model.name,"productionParams":review_params(&model)?,"mode":mode.as_deref().unwrap_or("DEFAULT"),"actualParams":actual_params,"testOnlyOverride":mode.as_deref()==Some("NON_THINKING_8192"),"context":context.as_deref().unwrap_or("DEFAULT"),"testOnlyContext":matches!(context.as_deref(),Some("LEGACY"|"GOAL_SCOPE")),"maximumCalls":cases.len(),"retries":0,"fixture":fixture,"cases":[],"passed":false});
+    report["activation"] = json!(activation);
     persist_report(&mut file, &report)?;
     for (case, request) in cases.iter().zip(&requests) {
         report["pendingCase"] = case["id"].clone();

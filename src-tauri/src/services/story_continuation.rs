@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::{json, Value};
 
 use super::{
-    action_effects::simulate_action_effects,
+    action_effects::{prepare_action_effects, simulate_action_effects},
     state_machine::{
         derive_event_lifecycle, resolve_dynamic_actions, RuntimeActionResolverContext,
         RuntimeResolvedAction,
@@ -14,8 +14,9 @@ use super::{
         authored_chapter, authored_finding, authored_tool_action, completed_story_resolution,
         confirmed_story_findings, matches_authored_tool_action, owned_npc_facts,
     },
+    world_properties::read_property_value,
 };
-use crate::models::{InteractiveEntitySummaryDto, TaskAuthorStep};
+use crate::models::{ActionTemplateKind, InteractiveEntitySummaryDto, TaskAuthorStep};
 
 #[derive(Debug, Clone)]
 pub struct StoryContinuationPlan {
@@ -480,6 +481,64 @@ pub fn prepare_story_continuation_context(
     prepare_task_authoring_context(context)
 }
 
+/// Project only fields touched by the real settlement plan. The baseline values
+/// are current; the before/after pair belongs to one uncommitted route simulation.
+fn tool_settlement_preview(
+    current: &RuntimeActionResolverContext,
+    simulated: &RuntimeActionResolverContext,
+    action: &RuntimeResolvedAction,
+) -> Option<Value> {
+    let plan = prepare_action_effects(simulated, Some(action)).ok()?;
+    let changes = plan
+        .changes
+        .iter()
+        .map(|change| {
+            let entity_type = change.source["entityType"].as_str()?;
+            let property_key = change.source["propertyKey"].as_str()?;
+            let entity = current.entities.iter().find(|entity| {
+                entity.entity_type == entity_type && entity.entity_key == change.entity_key
+            })?;
+            let (subject, field, current_value) = match entity_type {
+                "ACTOR" if entity.entity_key == current.player_entity_key => (
+                    "PLAYER",
+                    format!("payload.attributes.{property_key}"),
+                    read_property_value(
+                        current.property_schemas.get("ACTOR")?,
+                        &entity.payload,
+                        property_key,
+                    )?,
+                ),
+                "ITEM"
+                    if action.target_item_key.as_deref() == Some(entity.entity_key.as_str())
+                        && property_key == "quantity" =>
+                {
+                    (
+                        "ITEM",
+                        "payload.quantity".into(),
+                        entity.payload.get("quantity")?.clone(),
+                    )
+                }
+                _ => return None,
+            };
+            let effect = simulated
+                .transition_rules
+                .action_templates
+                .iter()
+                .find(|template| {
+                    template.kind == ActionTemplateKind::Item
+                        && change.source["templateId"] == template.id
+                })?
+                .effects
+                .get(usize::try_from(change.source["effectIndex"].as_u64()?).ok()?)?;
+            Some(json!({"source":"LOCAL_ACTION_EFFECT","effectType":change.source["effectType"],
+                "subject":subject,"entityType":entity_type,"entityKey":entity.entity_key,
+                "field":field,"declaredAmount":effect.amount?,"currentValue":current_value,
+                "simulatedBefore":change.before,"simulatedAfter":change.after,"label":change.label}))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({"basis":"SIMULATED_REACHABLE_PATH","committed":false,"changes":changes}))
+}
+
 /// Shared author inputs without claiming unfinished tasks have been completed.
 pub(crate) fn prepare_task_authoring_context(
     context: &RuntimeActionResolverContext,
@@ -509,15 +568,20 @@ pub(crate) fn prepare_task_authoring_context(
                     continue;
                 };
                 let binding = json!({"actionId":action.id,"itemKey":item_key});
-                if matches_authored_tool_action(simulated, &action, location_key, &binding)
-                    && seen_tools.insert((
-                        location_key.clone(),
-                        action.id.clone(),
-                        item_key.to_string(),
-                    ))
-                {
+                if !matches_authored_tool_action(simulated, &action, location_key, &binding) {
+                    continue;
+                }
+                let Some(preview) = tool_settlement_preview(context, simulated, &action) else {
+                    continue;
+                };
+                if seen_tools.insert((
+                    location_key.clone(),
+                    action.id.clone(),
+                    item_key.to_string(),
+                )) {
                     tool_actions.push(json!({"locationKey":location_key,"actionId":action.id,
-                        "itemKey":item_key,"itemName":action.target_item_name,"label":action.label}));
+                        "itemKey":item_key,"itemName":action.target_item_name,"label":action.label,
+                        "settlementPreview":preview}));
                 }
             }
         }
@@ -555,6 +619,7 @@ pub(crate) fn prepare_task_authoring_context(
     Ok(
         json!({"currentScene":{"key":location.entity_key,"name":location.name},"player":{"key":player.entity_key,"name":player.name},
         "locations":locations,"routes":routes,"npcs":npcs,"toolActions":tool_actions,"completedTasks":completed_tasks,
+        "toolActionBoundary":"toolActions 只列在该地点某条可达路径模拟后仍可用的真实工具行动，不表示玩家已经到达或执行。settlementPreview 直接取本地结算计划；currentValue 是当前分支原值，simulatedBefore/After 是该路径后单次执行的预估，不是当前事实或整章预算保证。declaredAmount 是规则金额，实际变动以 before/after 为准（恢复可能受上限限制）。PLAYER 只扣除或恢复该玩家 payload.attributes 指定字段，ITEM 只消耗该工具 payload.quantity；同名工具属性不是玩家资源副本，不跟随改变。changes 为空表示无已声明数值变动，不授予额外效果。按目标顺序累计移动与工具费用仍由本地预检；不能据消耗或行动标签宣称维修成功、测得特定读数、取得物品或产生新事实，调查材料须另由合法的作者发现合同约定。",
         "confirmedFindings":confirmed_findings,"chapterResolutions":chapter_resolutions,
         "interpretationBoundary":"confirmedFindings 只证明曾观察到所记载的材料；其解释不自动为真。chapterResolutions 是带来源的作者归纳（AUTHORED_RESOLUTION），不是独立证据，不优先于原材料，也不能证明人物身份、唯一因果、数量相符或后来无人行动。旧结论和重复摘录不能互相证明；新章节应保留未核实事项。"}),
     )
@@ -1055,6 +1120,145 @@ pub(crate) mod tests {
                 .is_empty()
         );
         assert!(validate_story_continuation(&context, 45, &tool_response()).is_err());
+    }
+
+    #[test]
+    fn tool_cost_context_keeps_player_resources_and_item_quantity_distinct_and_private() {
+        let mut context = tool_context(7);
+        context.entities[8].payload["attributes"] = json!({"energy":91,"quantity":77});
+        context.entities[8].payload["privateMemory"] = json!("ITEM_PRIVATE_MEMORY");
+        context
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .effects
+            .push(crate::models::ActionEffect {
+                effect_type: crate::models::ActionEffectType::ConsumeItem,
+                resource: None,
+                amount: Some(1),
+            });
+        let before = serde_json::to_value(&context.entities).unwrap();
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        let tool = safe["toolActions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["locationKey"] == "square" && tool["actionId"] == "scan:probe")
+            .unwrap();
+        let preview = &tool["settlementPreview"];
+        assert_eq!(preview["basis"], "SIMULATED_REACHABLE_PATH");
+        assert_eq!(preview["committed"], false);
+        let changes = preview["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["subject"], "PLAYER");
+        assert_eq!(changes[0]["entityKey"], "player");
+        assert_eq!(changes[0]["effectType"], "CONSUME_RESOURCE");
+        assert_eq!(changes[0]["field"], "payload.attributes.energy");
+        assert_eq!(changes[0]["declaredAmount"], 2);
+        assert_eq!(changes[0]["currentValue"], 7);
+        assert_eq!(changes[0]["simulatedBefore"], 7);
+        assert_eq!(changes[0]["simulatedAfter"], 5);
+        assert_eq!(changes[1]["subject"], "ITEM");
+        assert_eq!(changes[1]["entityKey"], "probe");
+        assert_eq!(changes[1]["effectType"], "CONSUME_ITEM");
+        assert_eq!(changes[1]["field"], "payload.quantity");
+        assert_eq!(changes[1]["declaredAmount"], 1);
+        assert_eq!(changes[1]["currentValue"], 1);
+        assert_eq!(changes[1]["simulatedBefore"], 1);
+        assert_eq!(changes[1]["simulatedAfter"], 0);
+        assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+        for private in [
+            "PLAYER_SECRET",
+            "NPC_SECRET",
+            "PRIVATE_MEMORY",
+            "TOOL_SECRET",
+            "ITEM_PRIVATE_MEMORY",
+            "WORLD_SECRET",
+        ] {
+            assert!(!safe.to_string().contains(private), "{private}");
+        }
+        assert!(safe["toolActionBoundary"]
+            .as_str()
+            .unwrap()
+            .contains("不能据消耗或行动标签宣称维修成功"));
+    }
+
+    #[test]
+    fn tool_cost_context_distinguishes_current_budget_from_route_preview_and_excludes_unaffordable()
+    {
+        let context = tool_context(5);
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        let tool = safe["toolActions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["locationKey"] == "archive" && tool["actionId"] == "scan:probe")
+            .unwrap();
+        let change = &tool["settlementPreview"]["changes"][0];
+        assert_eq!(change["currentValue"], 5);
+        assert_eq!(change["simulatedBefore"], 4);
+        assert_eq!(change["simulatedAfter"], 2);
+        assert_eq!(safe["currentScene"]["key"], "square");
+
+        // Compare with the actual shared sequential settlement, not a second
+        // arithmetic implementation in the author projection.
+        let mut simulated = context.clone();
+        let travel = resolve_dynamic_actions(&simulated)
+            .into_iter()
+            .find(|action| travel_action(action, "archive"))
+            .unwrap();
+        simulate_action_effects(&mut simulated, &travel).unwrap();
+        place_player(&mut simulated, &context.entities[3]);
+        let scan = resolve_dynamic_actions(&simulated)
+            .into_iter()
+            .find(|action| action.id == "scan:probe")
+            .unwrap();
+        let actual = prepare_action_effects(&simulated, Some(&scan)).unwrap();
+        assert_eq!(change["simulatedBefore"], actual.changes[0].before);
+        assert_eq!(change["simulatedAfter"], actual.changes[0].after);
+
+        let insufficient = prepare_story_continuation_context(&tool_context(2)).unwrap();
+        let tools = insufficient["toolActions"].as_array().unwrap();
+        assert!(tools
+            .iter()
+            .any(|tool| tool["locationKey"] == "square" && tool["actionId"] == "scan:probe"));
+        assert!(!tools
+            .iter()
+            .any(|tool| tool["locationKey"] == "archive" && tool["actionId"] == "scan:probe"));
+    }
+
+    #[test]
+    fn tool_cost_context_preserves_capped_restore_and_does_not_export_untouched_fields() {
+        let mut context = tool_context(99);
+        let effect = &mut context
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .effects[0];
+        effect.effect_type = crate::models::ActionEffectType::RestoreResource;
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        let tools = safe["toolActions"].as_array().unwrap();
+        let tool = tools
+            .iter()
+            .find(|tool| tool["locationKey"] == "square" && tool["actionId"] == "scan:probe")
+            .unwrap();
+        let changes = tool["settlementPreview"]["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["effectType"], "RESTORE_RESOURCE");
+        assert_eq!(changes[0]["subject"], "PLAYER");
+        assert_eq!(changes[0]["declaredAmount"], 2);
+        assert_eq!(changes[0]["simulatedBefore"], 99);
+        assert_eq!(changes[0]["simulatedAfter"].as_f64(), Some(100.0));
+        assert!(changes
+            .iter()
+            .all(|change| change["field"] != "payload.quantity"));
+        let no_effect = tools
+            .iter()
+            .find(|tool| tool["locationKey"] == "square" && tool["actionId"] == "use_probe")
+            .unwrap();
+        assert_eq!(no_effect["settlementPreview"]["changes"], json!([]));
     }
 
     #[test]

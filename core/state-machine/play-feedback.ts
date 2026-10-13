@@ -320,9 +320,22 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
     const nextHook = asRecord(resolution.nextHook);
     const findingIds = findings.map((finding) => finding.id);
     const resolutionIds = Array.isArray(resolution.findingIds) ? resolution.findingIds : [];
+    const finalObjective = rawObjectives[rawObjectives.length - 1];
+    const finalEvidence = asRecord(evidenceById[finalObjective.id as string]);
+    const finalReply = asRecord(finalEvidence.evidence), recheck = asRecord(finalEvidence.recheck);
+    // Rechecking closes the chapter now but preserves the earlier utterance as
+    // its source. This is a host receipt, not permission to relabel any source.
+    const recheckedCompletion = finalObjective.kind === "TALK" && finalEvidence.objectiveId === finalObjective.id
+      && finalEvidence.kind === "TALK" && nonempty(finalObjective.targetKey) && finalEvidence.targetKey === finalObjective.targetKey
+      && finalReply.source === "NPC_REPLY" && finalReply.claimScope === "NPC_SAID" && nonempty(finalReply.text)
+      && positiveNode(finalEvidence.sourceNodeId) && recheck.version === 1
+      && recheck.originalDialogueNodeId === finalEvidence.sourceNodeId
+      && positiveNode(recheck.verificationNodeId) && recheck.verificationNodeId === resolution.sourceNodeId
+      && recheck.verificationNodeId > finalEvidence.sourceNodeId
+      && positiveNode(recheck.reviewCallId);
     const validResolution = task.status === "COMPLETED" && completed === objectives.length && findingIds.length > 0
       && resolution.taskKey === task.entityKey && ["AUTHORED_RESOLUTION", "EVIDENCE_SUMMARY"].includes(resolution.claimScope as string)
-      && positiveNode(resolution.sourceNodeId) && asRecord(evidenceById[objectives[objectives.length - 1].id]).sourceNodeId === resolution.sourceNodeId
+      && positiveNode(resolution.sourceNodeId) && (finalEvidence.sourceNodeId === resolution.sourceNodeId || recheckedCompletion)
       && resolutionIds.length === findingIds.length && new Set(resolutionIds).size === resolutionIds.length && resolutionIds.every((id) => findingIds.includes(id))
       && nonempty(resolution.question) && resolution.question === authoredChapter.question
       && nonempty(resolution.summary) && resolution.summary === authoredChapter.resolution

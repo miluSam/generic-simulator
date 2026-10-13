@@ -197,10 +197,14 @@ pub(super) fn prepare_continuation_skill(
          工具调查仍以地点为 targetKey；普通地点调查或查看背包资料不能代替使用该工具。先前移动和其他行动会消耗预算，须安排能实际完成的顺序。\
          不需工具的目标省略 toolAction，不传 null；TALK/TRAVEL 不能带 toolAction。工具发现只描述预定义可观察结果，不自动代表修好设备、搬动物品或未知测量成功。\
          TALK 必须提供 requiredReplyText，只选该NPC本人knownFacts中原样包含的短标签，不超过32字，不能借用他人的知识；没有合适本人线索时选择其他行动。\
+         TALK公开description的承诺必须与该标签匹配的完整本人事实一致，不能只借短标签就要求人物确认其不知道的数量、去向、身份或原因。\
+         可以询问尚未确定的问题并保留未知，但不要把“了解此人的已有说法”写成“确认另一个尚无材料的答案”，也不能把本章新发现自动当作人物已经知道。\
          TRAVEL 与 INSPECT 目标应省略 requiredReplyText 字段，不为这些目标指定线索。\
          TALK 与 TRAVEL 不得带 authoredFinding。description 是公开的行动目标，不能泄露 authoredFinding 的调查答案。\
          prose只在当前地点铺垫新问题并给出下一步指引，不能替玩家完成目标、移动或调查，不能提前替NPC说出交谈目标的线索答案。\
          开场不代写玩家推门、蹲下、持物、说话或作决定；不要把别处的姿态或物件带到当前地点。\
+         不从此前某种工具、光照或时间条件下的观察，推出未检查条件下看不到、没有或未变；新的具体检测结果留在authoredFinding，开场不提前作阴性结论。\
+         不更改已有公开人物身份；输入未明确提供称谓或性别时直接用人物姓名，不猜代词，不索取或补写私密人物资料。\
          不编造系统没有的硬性倒计时、必须等待、路线封闭等行动门槛。目标与当前事实必须一致；已涨水不能写成“趁水还没涨”。\
          不在开场、摘要或公开目标中揭示尚未调查的发现或阶段结局；这些内容仅在专用字段保存，玩家实际行动后才展示。\
          不输出选择列表、状态提案或其他字段，不承诺世界事实为真。\
@@ -389,6 +393,15 @@ mod tests {
             .rendered_system_prompt
             .contains("不是独立证据，也不优先于原材料"));
         assert!(!prepared.rendered_system_prompt.contains("优先于摘录"));
+        assert!(prepared
+            .rendered_system_prompt
+            .contains("TALK公开description的承诺必须与该标签匹配的完整本人事实一致"));
+        assert!(prepared
+            .rendered_system_prompt
+            .contains("不从此前某种工具、光照或时间条件下的观察，推出未检查条件下看不到"));
+        assert!(prepared
+            .rendered_system_prompt
+            .contains("直接用人物姓名，不猜代词"));
     }
 
     #[test]

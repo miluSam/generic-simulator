@@ -21,6 +21,50 @@ function fixture() {
 }
 
 describe("explicit investigation input confirmation", () => {
+  it("offers the real reading-room investigation with the complete location-first request and limits", () => {
+    const { model, journal } = fixture();
+    model.location!.name = "阅览间"; model.actionGroups[1].targetName = "阅览间";
+    model.actionGroups[1].actions[0].label = "检查阅览间";
+    const input = "  在阅览间翻看登记册里的相关栏目，只核对记载，不替模糊的字迹补上结论。\n";
+    // The added grammar is an explicit confirmation offer, never automatic
+    // conversion into a location action or removal of limiting clauses.
+    expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready", submission: { actionId: null } });
+    const view = { headNodeId: 353, sceneVersion: 8 };
+    const option = singleInspectionInputOption(inspectionInputOptions(input, journal, model, view));
+    expect(option?.action.id).toBe("inspect");
+    expect(prepareInspectionSubmission({ input, model, journal, option: option!, view })).toMatchObject({ status: "ready", submission: {
+      actionId: "inspect", targetEntityType: "LOCATION", targetEntityKey: "warehouse", customInput: input,
+    } });
+    const changed = input.replace("不替", "替");
+    expect(prepareInspectionSubmission({ input: changed, model, journal, option: option!, view }).status).toBe("blocked");
+    expect(prepareSceneSubmission({ input, model, interaction: option! })).toMatchObject({ status: "ready", submission: { customInput: null } });
+    expect(inspectionInputOptions("在阅览间翻看登记册，仅核对相关的栏目，不拿走物品。", journal, model)).toHaveLength(1);
+  });
+
+  it.each([
+    "在旧码头翻看登记册，只核对记载", "在阅览间门口翻看登记册，只核对记载",
+    "在阅览间不要翻看登记册", "不要在阅览间翻看登记册", "在阅览间翻看登记册可以吗", "在阅览间翻看登记册是否有用",
+    "如果在阅览间翻看登记册，只核对记载", "在阅览间翻看登记册，然后取走页片", "在阅览间翻看登记册，修复字迹",
+    "在阅览间翻看登记册并修理设备", "在阅览间翻看登记册，只核对记载并打开柜门", "在阅览间翻看登记册，取走记录但不破坏",
+    "在阅览间翻看登记册，核对记载", "在阅览间翻看登记册，只核对设备电量", "在阅览间翻看登记册，不取走但修复记录",
+  ])("does not reinterpret another place, non-execution or additional operation: %s", input => {
+    const { model, journal } = fixture(); model.location!.name = "阅览间";
+    model.exits.push({ ...model.location!, entityKey: "pier", name: "旧码头" });
+    expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+  });
+
+  it("does not choose between identically named locations or infer a place from a substring", () => {
+    const { model, journal } = fixture(); model.location!.name = "阅览间";
+    const input = "在阅览间翻看登记册，只核对记载，不取走物品。";
+    model.exits.push({ ...model.location!, entityKey: "other-reading-room" });
+    expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+    model.exits = [];
+    model.actionGroups.push({ targetType: "LOCATION", targetKey: "locked-reading-room", targetName: "阅览间", actions: [] });
+    expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+    model.actionGroups.pop(); model.location!.name = "东侧阅览间";
+    expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+  });
+
   it("uses the unique investigation offer for the main send action without dropping the original limits", () => {
     const { model, journal } = fixture();
     const input = "  核对交接记录，不取走物品。\n";

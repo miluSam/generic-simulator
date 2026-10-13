@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   MatchCurrentActionInput,
+  NpcClueRecheckDto,
+  NpcClueRecheckInput,
+  NpcClueRecheckResult,
   MatchCurrentActionResult,
   BranchTaskDiagnosticsDto,
   LegacyTaskPlanBase,
@@ -63,6 +66,10 @@ async function desktopInvoke<T>(command: string, payload?: Record<string, unknow
 }
 
 export const desktopApi = {
+  getNpcClueRecheck: (worldbookId: number, branchId: number, sourceNodeId: number) =>
+    desktopInvoke<NpcClueRecheckDto>("get_npc_clue_recheck", { worldbookId, branchId, sourceNodeId }),
+  recheckNpcClue: (input: NpcClueRecheckInput) =>
+    desktopInvoke<NpcClueRecheckResult>("recheck_npc_clue", { input }),
   matchCurrentAction: (input: MatchCurrentActionInput) =>
     desktopInvoke<MatchCurrentActionResult>("match_current_action", { input }),
   getBranchTaskDiagnostics: (worldbookId: number, branchId: number) =>

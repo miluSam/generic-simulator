@@ -173,6 +173,23 @@ impl NarrativeGenerationLease {
         self.finish(None, Some(NarrativeGenerationFailureKind::Unknown));
     }
 
+    /// A read-only recovery judgment did not create a narrative turn. Release
+    /// its shared concurrency lock without relabelling a saved dialogue FAILED.
+    /// Never removes a newer request or invents a successful node receipt.
+    pub(crate) fn release_without_turn(&self) {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if registry
+            .entries
+            .get(&self.scope)
+            .is_some_and(|entry| entry.token == self.token)
+        {
+            registry.entries.remove(&self.scope);
+        }
+    }
+
     pub(crate) fn fail_with_error(&self, error: &str) {
         self.finish(None, Some(failure_kind(error)));
     }
@@ -437,6 +454,25 @@ mod tests {
         assert_eq!(receipt.stage, NarrativeGenerationStage::Failed);
         assert_eq!(receipt.result_node_id, None);
         assert!(acquire_in(registry, key, None).is_ok());
+    }
+
+    #[test]
+    fn read_only_recheck_release_does_not_relabel_saved_dialogue_failed_or_unlock_new_request() {
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let key = scope("recheck.sqlite", 1, 2);
+        let check = acquire_in(registry.clone(), key.clone(), Some("recheck".into())).unwrap();
+        assert!(status_in(&registry, &key).running);
+        check.release_without_turn();
+        assert_eq!(
+            status_in(&registry, &key).stage,
+            NarrativeGenerationStage::Idle
+        );
+        let next = acquire_in(registry.clone(), key.clone(), Some("new-turn".into())).unwrap();
+        check.release_without_turn();
+        drop(check);
+        assert!(status_in(&registry, &key).running);
+        next.succeed(30, NarrativeTurnOutcome::Completed);
+        assert_eq!(status_in(&registry, &key).result_node_id, Some(30));
     }
 
     #[test]

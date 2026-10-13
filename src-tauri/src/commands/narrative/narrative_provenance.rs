@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 const MAX_SNAPSHOT_HOPS: usize = 32;
 const MAX_FROZEN_BYTES: i64 = 1_048_576;
 
-pub(super) struct ScopedNarrativeProvenance {
+pub(in crate::commands::narrative) struct ScopedNarrativeProvenance {
     worldbook_id: i64,
     branch_id: i64,
     copied_nodes: HashMap<i64, i64>,
@@ -85,7 +85,7 @@ fn same_frozen_copy(copy: &Value, frozen: &Value) -> bool {
 }
 
 impl ScopedNarrativeProvenance {
-    pub(super) fn load(db: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Self, String> {
+    pub(in crate::commands::narrative) fn load(db: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Self, String> {
         let mut result = Self {
             worldbook_id,
             branch_id,
@@ -156,7 +156,7 @@ impl ScopedNarrativeProvenance {
         Ok(result)
     }
 
-    pub(super) fn canonical_node_id(&self, node_id: Option<i64>) -> Option<i64> {
+    pub(in crate::commands::narrative) fn canonical_node_id(&self, node_id: Option<i64>) -> Option<i64> {
         let mut node = node_id.filter(|id| *id > 0)?;
         for _ in 0..MAX_SNAPSHOT_HOPS {
             match self.copied_nodes.get(&node) {

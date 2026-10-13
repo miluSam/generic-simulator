@@ -2,7 +2,7 @@
 //! conversation/action occurred, never authority to change goals or world facts.
 use std::collections::HashSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::state_machine::{
@@ -21,7 +21,7 @@ pub struct StoryTurnEvidence<'a> {
     pub destination_location_key: Option<&'a str>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NpcClueRequest {
     pub task_key: String,
@@ -308,13 +308,32 @@ pub(crate) fn completed_story_resolution(payload: &Value) -> Option<Value> {
         .map(|finding| finding["id"].clone())
         .collect::<Vec<_>>();
     let final_objective = objectives.last()?;
+    let final_evidence = &progression["objectiveEvidence"][text(final_objective, "id")];
+    let recheck = &final_evidence["recheck"];
+    let rechecked_completion = final_objective["kind"] == "TALK"
+        && final_evidence["kind"] == "TALK"
+        && final_evidence["objectiveId"] == final_objective["id"]
+        && final_evidence["targetKey"] == final_objective["targetKey"]
+        && final_evidence["evidence"]["source"] == "NPC_REPLY"
+        && final_evidence["evidence"]["claimScope"] == "NPC_SAID"
+        && !text(&final_evidence["evidence"], "text").is_empty()
+        && final_evidence["sourceNodeId"]
+            .as_i64()
+            .is_some_and(|id| id > 0)
+        && recheck["version"] == 1
+        && recheck["originalDialogueNodeId"] == final_evidence["sourceNodeId"]
+        && recheck["verificationNodeId"] == resolution["sourceNodeId"]
+        && recheck["verificationNodeId"]
+            .as_i64()
+            .zip(final_evidence["sourceNodeId"].as_i64())
+            .is_some_and(|(check, original)| check > original)
+        && recheck["reviewCallId"].as_i64().is_some_and(|id| id > 0);
     if objectives.is_empty()
         || objectives
             .iter()
             .any(|objective| !completed.iter().any(|id| objective.get("id") == Some(id)))
         || !resolution["sourceNodeId"].as_i64().is_some_and(|id| id > 0)
-        || resolution["sourceNodeId"]
-            != progression["objectiveEvidence"][text(final_objective, "id")]["sourceNodeId"]
+        || (resolution["sourceNodeId"] != final_evidence["sourceNodeId"] && !rechecked_completion)
         || !matches!(
             resolution["claimScope"].as_str(),
             Some("EVIDENCE_SUMMARY" | "AUTHORED_RESOLUTION")
@@ -1079,6 +1098,68 @@ pub fn finalize_story_progression_source(
         }
     }
     Ok(())
+}
+
+/// Recheck an already saved utterance, without replaying the underlying action.
+/// The caller proves the original node/owner/request and holds a fresh CAS.
+/// Local progression still performs the identical objective/target/.90 checks.
+pub(crate) fn prepare_npc_clue_recheck_progression(
+    context: &RuntimeActionResolverContext,
+    action: &RuntimeResolvedAction,
+    decision: &NpcClueDecision,
+    original_node_id: i64,
+    verification_node_id: i64,
+    review_call_id: i64,
+) -> Result<StoryProgressionOutcome, String> {
+    if original_node_id <= 0 || verification_node_id <= original_node_id || review_call_id <= 0 {
+        return Err("原话复核缺少有效的独立来源节点或核验收据".into());
+    }
+    let mut outcome = prepare_story_progression(
+        context,
+        &StoryTurnEvidence {
+            selected_action: Some(action),
+            npc_reply: Some(&decision.request.npc_reply),
+            npc_clue_decision: Some(decision),
+            narrative_prose: &decision.request.npc_reply,
+            destination_location_key: None,
+        },
+    )?;
+    let completed: Vec<_> = outcome
+        .changes
+        .iter()
+        .filter(|c| c.kind == "OBJECTIVE_COMPLETED")
+        .collect();
+    if completed.len() != 1
+        || completed[0].entity_key != decision.request.task_key
+        || completed[0].evidence.as_ref().is_none_or(|e| {
+            e["kind"] != "TALK"
+                || e["objectiveId"] != decision.request.objective_id
+                || e["targetKey"] != decision.request.target_key
+        })
+    {
+        return Err("原话尚未通过当前交谈目标的本地核验".into());
+    }
+    finalize_story_progression_source(&mut outcome, verification_node_id)?;
+    let change = outcome
+        .changes
+        .iter_mut()
+        .find(|c| c.kind == "OBJECTIVE_COMPLETED")
+        .unwrap();
+    let evidence = change.evidence.as_mut().unwrap();
+    evidence["sourceNodeId"] = json!(original_node_id);
+    evidence["recheck"] = json!({"version":1,"originalDialogueNodeId":original_node_id,
+        "verificationNodeId":verification_node_id,"reviewCallId":review_call_id});
+    let patch = outcome.state_proposal["entities"]
+        .as_array_mut()
+        .and_then(|entities| {
+            entities
+                .iter_mut()
+                .find(|e| e["entityKey"] == decision.request.task_key)
+        })
+        .ok_or("原话复核缺少任务提交")?;
+    patch["payload"]["progression"]["objectiveEvidence"][&decision.request.objective_id] =
+        evidence.clone();
+    Ok(outcome)
 }
 
 fn objective_evidence(
