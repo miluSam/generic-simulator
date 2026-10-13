@@ -15,7 +15,7 @@ describe("world creation session", () => {
     const before = session;
     expect(session.ready).toBe(true);
     session = worldCreationSessionReducer(session, { type: "reset" });
-    expect(session).toEqual({ epoch: 1, messages: [], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: null });
+    expect(session).toEqual({ epoch: 1, messages: [], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: null, request: null, notice: null });
     // Navigation itself does not dispatch reset: the original state remains resumable.
     expect(before.draft).toContain("A");
     session = worldCreationSessionReducer(session, { type: "append", epoch: 1, message: { role: "user", content: "创造B" } });

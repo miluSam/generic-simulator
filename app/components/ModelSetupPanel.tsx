@@ -1,7 +1,9 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { desktopApi } from "../tauri/api";
 import type { ModelNetworkMode, ModelSummary, SaveModelInput } from "../tauri/types";
-import { createModelDraft, defaultChatModel, isAvailableChatModel, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithProtocol, modelDraftWithType, modelInputFromSummary, modelPresets, modelProtocolOptions, testSavedModelConnection, validateModelDraft, type ModelConnectionFeedback, type ModelPresetId } from "@core/skill/model-setup";
+import { defaultChatModel, isAvailableChatModel, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithProtocol, modelDraftWithType, modelPresets, modelProtocolOptions, testSavedModelConnection, validateModelDraft, type ModelConnectionFeedback, type ModelPresetId } from "@core/skill/model-setup";
+import { createModelEditorState, modelEditorDirty, modelEditorReducer, type ModelEditorAction } from "./model-setup-editor";
+import "./model-setup.css";
 
 const inputClass = "min-h-10 w-full min-w-0 rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-3 py-2.5 text-sm text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--play-accent)] focus:ring-1 focus:ring-[var(--play-accent)]";
 const panelClass = "min-w-0 rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-4 sm:p-5";
@@ -48,24 +50,46 @@ function Action({ children, onClick, disabled, primary = false, danger = false, 
 export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNotice }: {
   models: ModelSummary[]; isLoading: boolean; reloadDashboard: () => Promise<void>; startupNotice: string | null;
 }) {
-  const [draft, setDraft] = useState<SaveModelInput>(() => createModelDraft());
-  const [preset, setPreset] = useState<ModelPresetId>("custom");
+  const [editor, dispatchEditor] = useReducer(modelEditorReducer, undefined, createModelEditorState);
+  const { draft, preset } = editor;
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<number, ModelConnectionFeedback>>({});
   const actionRef = useRef(false);
   const editorRef = useRef<HTMLDivElement>(null);
+  const editorHeadingRef = useRef<HTMLHeadingElement>(null);
+  const addButtonRef = useRef<HTMLDivElement>(null);
+  const editorFocusRequested = useRef(false);
   const inherited = defaultChatModel(models);
   const currentDecision = models.find((model) => model.modelType === "DECISION" && model.isActive);
   const editing = models.find((model) => model.id === draft.id);
   const busy = pending !== null;
+  const editorOpen = editor.open ?? (!isLoading && models.length === 0);
+  const dirty = modelEditorDirty(editor);
+  const orderedModels = [...models].sort((a, b) => Number(b.isDefaultChat) - Number(a.isDefaultChat));
+  useEffect(() => {
+    if (!editorOpen || !editorFocusRequested.current) return;
+    editorFocusRequested.current = false;
+    editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    editorHeadingRef.current?.focus({ preventScroll: true });
+  }, [editorOpen, editor]);
+  function openEditor(action: ModelEditorAction) {
+    if (actionRef.current) return;
+    editorFocusRequested.current = true;
+    dispatchEditor(action);
+    setNotice(null);
+  }
+  function hideEditor() {
+    dispatchEditor({ type: "hide" });
+    addButtonRef.current?.querySelector("button")?.focus();
+  }
   function clearTestResult(modelId: number | null) {
     if (modelId === null) return;
     setTestResults((current) => { const next = { ...current }; delete next[modelId]; return next; });
   }
   function updateDraft(update: (current: SaveModelInput) => SaveModelInput) {
     clearTestResult(draft.id);
-    setDraft(update);
+    dispatchEditor({ type: "update", update });
   }
   const setText = (key: keyof SaveModelInput, value: string) => updateDraft((current) => ({ ...current, [key]: value || null }));
 
@@ -79,39 +103,36 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
     finally { actionRef.current = false; setPending(null); }
   }
 
-  function newDraft(preset: ModelPresetId = "custom") {
-    setPreset(preset);
-    setDraft(createModelDraft(preset));
-    setNotice(null);
-    editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-
   async function save() {
+    if (editor.pendingTarget) return;
     const error = validateModelDraft(draft);
     if (error) { setNotice({ text: error, error: true }); return; }
     await runAction("save", async () => {
       clearTestResult(draft.id);
       const saved = await desktopApi.saveModel({ ...draft, name: draft.name.trim(), apiUrl: draft.apiUrl?.trim() || null });
-      setDraft(modelInputFromSummary(saved));
+      dispatchEditor({ type: "saved", model: saved });
+      addButtonRef.current?.querySelector("button")?.focus();
       clearTestResult(saved.id);
       setNotice({ text: `已保存 ${saved.name}${saved.isDefaultChat ? "，当前默认文本模型。" : saved.modelType === "DECISION" ? saved.isActive ? "，当前剧情判定接入。" : "，判定接入尚未启用。" : "。可在已接入模型中测试连接或设为默认。"}` });
       await reloadDashboard();
     });
   }
 
-  return <div className="mx-auto w-full min-w-0 max-w-[1120px] space-y-5">
+  return <div className="model-setup-page mx-auto w-full min-w-0 max-w-[1120px] space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-2xl font-semibold text-[var(--text-primary)]">模型接入</h1>
         <p className="mt-1.5 text-sm text-[var(--text-muted)]">连接文字模型，让故事开始。</p></div>
-      <Action onClick={() => newDraft()} disabled={busy}>新增接入</Action>
+      <div ref={addButtonRef}><Action primary={!inherited} onClick={() => openEditor(!editorOpen && dirty ? { type: "show" } : { type: "new" })} disabled={busy}>
+        {!editorOpen && dirty ? "继续未保存的编辑" : "新增接入"}
+      </Action></div>
     </div>
     {startupNotice ? <p className="text-sm text-[var(--text-muted)]">{startupNotice}</p> : null}
 
-    <section className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl bg-[var(--play-soft)] px-4 py-3.5 sm:px-5" aria-label="默认模型">
+    <section className="model-default-summary flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl bg-[var(--play-soft)] px-4 py-4 sm:px-5" aria-label="默认模型">
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-medium text-[var(--play-accent)]">默认文本模型</p>
         <p className="mt-1 break-all text-base font-semibold text-[var(--text-primary)]">{inherited?.name ?? "还没有默认模型"}</p>
-        {!inherited ? <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">保存首个可用文本模型后，就能开始创建世界。</p> : null}
+        <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">{inherited ? "创建世界、故事与人物对话默认使用此接入。" : "保存首个可用文本模型后，就能开始创建世界。"}</p>
       </div>
       <details className="max-w-md text-xs text-[var(--text-secondary)]">
         <summary className={summaryClass}>它会用在哪里？</summary>
@@ -122,21 +143,31 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
     {notice ? <div role={notice.error ? "alert" : "status"} aria-live="polite"
       className={`rounded-lg border-l-2 px-4 py-3 text-sm leading-6 ${notice.error ? "border-[var(--play-warning)] bg-[var(--play-warning-soft)] text-[var(--play-warning)]" : "border-[var(--play-success)] bg-[var(--play-soft)] text-[var(--play-success)]"}`}>{notice.text}</div> : null}
 
-    <div className="grid items-start gap-5 lg:grid-cols-[minmax(280px,380px)_minmax(0,1fr)]">
-      <section ref={editorRef} className={`${panelClass} scroll-mt-5`} aria-label="模型接入表单">
+    {!editorOpen && dirty ? <p role="status" className="model-draft-note">未保存的输入已保留在本页，展开后可继续编辑。</p> : null}
+
+    <div className="space-y-6">
+      {editorOpen ? <section ref={editorRef} className={`${panelClass} model-editor scroll-mt-5`} aria-label="模型接入表单">
         <div className="mb-5 flex items-start justify-between gap-3">
-          <div className="min-w-0"><h2 className="break-all text-base font-semibold text-[var(--text-primary)]">{draft.id ? "编辑接入" : "添加模型"}</h2>
+          <div className="min-w-0"><h2 ref={editorHeadingRef} tabIndex={-1} className="break-all text-base font-semibold text-[var(--text-primary)]">{draft.id ? "编辑接入" : "添加模型"}</h2>
             <p className="mt-1 break-all text-xs leading-5 text-[var(--text-muted)]">{draft.id ? editing?.name ?? draft.name : "填写地址、模型 ID 和密钥即可。"}</p></div>
-          {draft.id ? <Action quiet disabled={busy} onClick={() => newDraft()}>退出编辑</Action> : null}
+          <Action quiet disabled={busy} onClick={hideEditor}>收起{dirty ? " · 保留草稿" : ""}</Action>
         </div>
+        {editor.pendingTarget ? <div role="alert" className="model-editor-switch mb-5">
+          <p className="text-sm font-medium">当前输入尚未保存</p>
+          <p className="mt-1 text-xs leading-6">切换会放弃当前修改，包括尚未保存的密钥。</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Action primary onClick={() => openEditor({ type: "keep" })}>继续当前编辑</Action>
+            <Action danger onClick={() => openEditor({ type: "discard" })}>放弃修改并切换</Action>
+          </div>
+        </div> : null}
         {!draft.id ? <label className="mb-5 block space-y-1.5">
           <span className="text-xs font-medium text-[var(--text-secondary)]">选择服务商</span>
-          <select className={inputClass} value={preset} disabled={busy} onChange={(event) => newDraft(event.target.value as ModelPresetId)}>
+          <select className={inputClass} value={preset} disabled={busy || Boolean(editor.pendingTarget)} onChange={(event) => openEditor({ type: "new", preset: event.target.value as ModelPresetId })}>
             {modelPresets.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
           </select>
           <span className="block text-[11px] leading-5 text-[var(--text-faint)]">预设会填写地址与协议，密钥由你提供。</span>
         </label> : null}
-        <fieldset disabled={busy} className="min-w-0 space-y-4 disabled:opacity-65">
+        <fieldset disabled={busy || Boolean(editor.pendingTarget)} className="min-w-0 space-y-4 disabled:opacity-65">
           {draft.modelType === "DECISION" ? <p className="rounded-lg bg-[var(--play-soft)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">可选 NPC 话语与意图判定，不生成台词；启用后替换当前判定接入。</p> : null}
           <Field label="API 地址" value={draft.apiUrl ?? ""} onChange={(value) => setText("apiUrl", value)}
             placeholder="https://api.deepseek.com" />
@@ -193,7 +224,7 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
             <span className="text-[11px] text-[var(--text-faint)]">保存后可测试连接</span>
           </div>
         </fieldset>
-      </section>
+      </section> : null}
 
       <section className="min-w-0" aria-label="已接入模型">
         <div className="flex items-baseline justify-between gap-3 px-1 py-1">
@@ -205,8 +236,8 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
             <p className="text-sm font-medium text-[var(--text-secondary)]">还没有保存的接入</p>
             <p className="mt-2 text-xs leading-6 text-[var(--text-muted)]">先在表单填写并保存一个模型。<br />首个可用文本模型会自动成为默认。</p>
           </div>
-          : <div className="mt-4 space-y-3">{models.map((model) => (
-            <article key={model.id} aria-label={`${model.name} 接入`} className={`min-w-0 rounded-xl border bg-[var(--card-bg)] p-4 sm:p-5 ${draft.id === model.id ? "border-[var(--play-accent)]" : "border-[var(--glass-border)]"}`}>
+          : <div className="model-connection-list mt-4">{orderedModels.map((model) => (
+            <article key={model.id} aria-label={`${model.name} 接入`} className={`model-connection min-w-0 rounded-xl border bg-[var(--card-bg)] p-4 sm:p-5 ${editorOpen && draft.id === model.id ? "border-[var(--play-accent)]" : "border-[var(--glass-border)]"}`}>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <h3 className="min-w-0 flex-1 break-all text-base font-semibold text-[var(--text-primary)]">{model.name}</h3>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -217,7 +248,8 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
                 </div>
               </div>
               <p className="mt-2 break-all text-xs leading-5 text-[var(--text-muted)]">{model.apiUrl || "尚未填写 API 地址"}</p>
-              <p className="mt-1 text-[11px] text-[var(--text-faint)]">{model.hasApiKey ? "已保存密钥" : "未设置 API 密钥"}{draft.id === model.id ? " · 正在编辑" : ""}</p>
+              <p className="mt-1 text-[11px] text-[var(--text-faint)]">{model.hasApiKey ? "已保存密钥" : "未设置 API 密钥"}{editorOpen && draft.id === model.id ? " · 正在编辑" : ""}</p>
+              {model.modelType === "DECISION" ? <p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">仅用于 NPC 言语刺激与指定对话线索核验。</p> : null}
               <div className="mt-4 flex flex-wrap gap-2">
                 {!model.isDefaultChat && isAvailableChatModel(model) ? <Action quiet disabled={busy} onClick={() => void runAction(`default-${model.id}`, async () => {
                   await desktopApi.setDefaultChatModel(model.id);
@@ -229,7 +261,7 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
                   const result = await testSavedModelConnection(model, draft, desktopApi.testModelConnection);
                   setTestResults((current) => ({ ...current, [model.id]: result }));
                 })}>{pending === `test-${model.id}` ? "正在测试…" : "测试连接"}</Action>
-                <Action quiet disabled={busy} onClick={() => { setDraft(modelInputFromSummary(model)); setNotice(null); editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>编辑</Action>
+                <Action quiet disabled={busy} onClick={() => openEditor({ type: "edit", model })}>编辑</Action>
               </div>
               <p className="mt-2 text-[11px] leading-5 text-[var(--text-faint)]">{model.modelType === "DECISION" ? "测试连接会调用 Jev 的判定接口。" : "测试连接会向此模型发送一条短测试消息。"}</p>
               {modelDraftHasUnsavedChanges(draft, model) ? <p className="mt-2 rounded-md bg-[var(--play-warning-soft)] px-3 py-2 text-xs leading-5 text-[var(--play-warning)]">此接入有未保存的修改，请先保存再测试连接。</p> : null}
@@ -242,19 +274,20 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
                     clearTestResult(model.id);
                     await desktopApi.toggleModel(model.id); setNotice({ text: model.isActive ? "模型已停用。" : model.modelType === "DECISION" ? "判定接入已启用，并替换原判定接入。" : "模型已启用。" }); await reloadDashboard();
                   })}>{model.isActive ? "停用" : "启用"}</Action>
-                  <Action danger disabled={busy || model.isDefaultChat || model.skillRefCount + model.worldSkillRefCount > 0} onClick={() => void runAction(`delete-${model.id}`, async () => {
-                    await desktopApi.deleteModel(model.id); if (draft.id === model.id) setDraft(createModelDraft()); setNotice({ text: "模型接入已删除。" }); await reloadDashboard();
+                  <Action danger disabled={busy || model.isDefaultChat || model.skillRefCount + model.worldSkillRefCount > 0 || (draft.id === model.id && dirty)} onClick={() => void runAction(`delete-${model.id}`, async () => {
+                    await desktopApi.deleteModel(model.id); if (draft.id === model.id) dispatchEditor({ type: "new", preset: "custom" }); setNotice({ text: "模型接入已删除。" }); await reloadDashboard();
                   })}>删除接入</Action>
                 </div>
+                {draft.id === model.id && dirty ? <p className="mt-2 text-[11px] leading-5">请先保存当前修改，再删除此接入。</p> : null}
                 <p className="mt-2 text-[11px] leading-5 text-[var(--text-faint)]">{model.isDefaultChat ? "先将其他文本模型设为默认，才能停用或删除此接入。" : model.skillRefCount + model.worldSkillRefCount > 0 ? "仍有技能版本绑定此模型，解除绑定后才能删除。" : "删除会移除此接入及其保存的认证信息。"}</p>
               </details>
             </article>
           ))}</div>}
         <details className="mt-5 border-t border-[var(--glass-border)] px-1 pt-2 text-xs text-[var(--text-muted)]">
           <summary className={summaryClass}>可选 NPC 判定 <span className="ml-1 font-normal text-[var(--text-muted)]">· {currentDecision?.name ?? "未启用"}</span></summary>
-          <p className="my-3 leading-6">Jev 用于 NPC 言语刺激分类、核对是否说出了任务指定线索。人物状态和任务推进由本地规则决定，正文的生成与来源核验使用文本模型。线索判定不通过时会保留对白，并提示目标尚未推进。</p>
+          <p className="my-3 leading-6">Jev 用于 NPC 言语刺激分类、核对是否说出了任务指定线索。人物状态和任务推进由本地规则决定；Jev 不生成台词、不结算数值，也不授予普通行动权限。正文的生成与来源核验使用文本模型。线索判定不通过时会保留对白，并提示目标尚未推进。</p>
           <p className="mb-3 leading-6">启用新的 Jev 接入会替换当前判定接入；文本技能的模型绑定保持原样。</p>
-          <Action disabled={busy} onClick={() => newDraft("jev")}>配置 NPC 判定</Action>
+          <Action disabled={busy} onClick={() => openEditor({ type: "new", preset: "jev" })}>配置 NPC 判定</Action>
         </details>
       </section>
     </div>

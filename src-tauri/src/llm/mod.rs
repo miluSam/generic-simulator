@@ -21,7 +21,7 @@ mod ollama;
 mod response;
 mod security;
 
-pub use self::json_output::{interactive_json_params, json_object_params};
+pub use self::json_output::{interactive_json_params, json_object_params, worldbuilding_json_params};
 pub(crate) use self::network::{model_client_builder, normalize_network_mode};
 use self::response::{message_content, SseTextDecoder};
 

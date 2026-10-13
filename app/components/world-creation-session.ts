@@ -9,26 +9,46 @@ export type WorldCreationSession = {
   missingFields: string[];
   authoringReviewId: number | null;
   createdWorldId: number | null;
+  request: { id: string; status: "RUNNING" | "SUCCEEDED" | "FAILED"; streamingText: string } | null;
+  notice: string | null;
 };
 export type WorldCreationSessionAction =
-  | { type: "reset" }
+  | { type: "reset"; notice?: string }
   | { type: "input"; epoch: number; value: string }
   | { type: "append"; epoch: number; message: WorldbuildingDialogueMessage }
   | { type: "created"; epoch: number; worldbookId: number }
-  | { type: "turn"; epoch: number; turn: WorldbuildingDialogueTurn; submittedInput?: string };
+  | { type: "turn"; epoch: number; turn: WorldbuildingDialogueTurn; submittedInput?: string }
+  | { type: "request_start"; epoch: number; requestId: string; submittedInput: string }
+  | { type: "request_chunk"; epoch: number; requestId: string; text: string }
+  | { type: "request_done"; epoch: number; requestId: string; turn: WorldbuildingDialogueTurn; submittedInput: string }
+  | { type: "request_error"; epoch: number; requestId: string; message: string };
 
 export function emptyWorldCreationSession(epoch = 0): WorldCreationSession {
-  return { epoch, messages: [], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: null };
+  return { epoch, messages: [], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: null, request: null, notice: null };
 }
 
 /** Navigation retains this state. Only an explicit new world or a successful
  * creation resets it; callbacks from the previous scope cannot revive it. */
 export function worldCreationSessionReducer(state: WorldCreationSession, action: WorldCreationSessionAction): WorldCreationSession {
-  if (action.type === "reset") return emptyWorldCreationSession(state.epoch + 1);
+  if (action.type === "reset") return { ...emptyWorldCreationSession(state.epoch + 1), notice: action.notice ?? null };
   if (action.epoch !== state.epoch) return state;
-  if (action.type === "created") return { ...state, messages: [{ role: "assistant", content: "世界已创建，可从世界列表进入。" }], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: action.worldbookId };
+  if (action.type === "created") return { ...state, messages: [{ role: "assistant", content: "世界已创建，可从世界列表进入。" }], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: action.worldbookId, request: null, notice: null };
   if (state.createdWorldId !== null) return state;
   if (action.type === "input") return { ...state, input: action.value };
+  if (action.type === "request_start") {
+    if (state.request?.status === "RUNNING") return state;
+    return { ...state, ready: false, authoringReviewId: null, notice: null,
+      messages: [...state.messages, { role: "user", content: action.submittedInput.trim() }],
+      request: { id: action.requestId, status: "RUNNING", streamingText: "" } };
+  }
+  if (action.type === "request_chunk" || action.type === "request_done" || action.type === "request_error") {
+    if (state.request?.id !== action.requestId || state.request.status !== "RUNNING") return state;
+    if (action.type === "request_chunk") return { ...state, request: { ...state.request, streamingText: action.text } };
+    if (action.type === "request_error") return { ...state, notice: action.message, request: { ...state.request, status: "FAILED", streamingText: "" } };
+    const reviewed = worldCreationSessionReducer({ ...state, request: { ...state.request, status: "SUCCEEDED", streamingText: "" } }, { type: "turn", epoch: action.epoch,
+      turn: action.turn, submittedInput: action.submittedInput });
+    return { ...reviewed, notice: null, request: { ...state.request, status: "SUCCEEDED", streamingText: "" } };
+  }
   if (action.type === "append") return { ...state, messages: [...state.messages, action.message],
     ...(action.message.role === "user" ? { ready: false, authoringReviewId: null } : {}) };
   const next = { ...state, messages: [...state.messages, { role: "assistant", content: action.turn.assistantReply }],
@@ -41,7 +61,7 @@ export function worldCreationSessionReducer(state: WorldCreationSession, action:
 
 /** Only the reviewed draft returned in this session may use the AI creation route. */
 export function reviewedWorldCreation(session: WorldCreationSession): { mode: "AI_REVIEWED_JSON"; templateJson: string; authoringReviewId: number } | null {
-  if (session.createdWorldId !== null || !session.ready || !session.draft
+  if (session.createdWorldId !== null || session.request?.status === "RUNNING" || !session.ready || !session.draft
     || (session.missingFields ?? []).length > 0 || !Number.isSafeInteger(session.authoringReviewId) || session.authoringReviewId! <= 0) return null;
   return { mode: "AI_REVIEWED_JSON", templateJson: session.draft, authoringReviewId: session.authoringReviewId! };
 }

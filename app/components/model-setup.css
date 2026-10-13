@@ -1,0 +1,33 @@
+/* Scoped to model setup; the play and creation surfaces keep their own layout. */
+.model-setup-page .model-default-summary { border: 1px solid var(--brand-soft); }
+.model-setup-page .model-connection-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.model-setup-page .model-connection { box-shadow: none; }
+.model-setup-page .model-editor {
+  border-color: var(--brand-soft);
+  padding: 24px;
+}
+.model-setup-page .model-editor > label,
+.model-setup-page .model-editor > fieldset,
+.model-setup-page .model-editor-switch { max-width: 640px; margin-inline: auto; }
+.model-setup-page .model-editor-switch {
+  border-left: 2px solid var(--play-warning);
+  border-radius: 0 8px 8px 0;
+  padding: 14px 16px;
+  background: var(--play-warning-soft);
+  color: var(--play-warning);
+}
+.model-setup-page .model-draft-note {
+  padding: 10px 14px;
+  border-left: 2px solid var(--play-warning);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+@media (max-width: 700px) {
+  .model-setup-page .model-editor { padding: 16px; }
+}

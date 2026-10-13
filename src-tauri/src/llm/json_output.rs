@@ -121,6 +121,32 @@ pub fn interactive_json_params(
     Ok(params)
 }
 
+/// Co-authoring needs room for a complete playable world. On the same verified
+/// DeepSeek allowlist, prefer a direct JSON answer unless the author explicitly
+/// chose reasoning settings. This is a request default, not a saved preference.
+pub fn worldbuilding_json_params(
+    model: &ResolvedModelConfig,
+    params: Option<Value>,
+) -> Result<Option<Value>, String> {
+    let explicit_reasoning = params.as_ref().is_some_and(|value| {
+        ["thinking", "reasoning_effort", "reasoning"]
+            .iter()
+            .any(|key| value.get(*key).is_some())
+    });
+    let mut resolved = interactive_json_params(model, params, 16384)?;
+    // Only the allowlisted path above adds this default; never infer capability
+    // from a display name or change a proxy's/other adapter's reasoning options.
+    if !explicit_reasoning {
+        if let Some(values) = resolved.as_mut().and_then(Value::as_object_mut) {
+            if values.get("reasoning_effort") == Some(&json!("low")) {
+                values.remove("reasoning_effort");
+                values.insert("thinking".into(), json!({"type":"disabled"}));
+            }
+        }
+    }
+    Ok(resolved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +222,58 @@ mod tests {
             );
         }
         assert!(interactive_json_params(&config, Some(Value::Null), 16384).is_err());
+    }
+
+    #[test]
+    fn worldbuilding_defaults_preserve_explicit_reasoning_limits_and_formats() {
+        let config = model("https://api.deepseek.com/v1", None);
+        let expected = json!({"response_format":{"type":"json_object"},"thinking":{"type":"disabled"},"max_tokens":16384});
+        assert_eq!(
+            worldbuilding_json_params(&config, None).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            worldbuilding_json_params(&config, Some(expected.clone())).unwrap(),
+            Some(expected)
+        );
+        for overrides in [
+            json!({"thinking":{"type":"enabled"},"max_tokens":8000}),
+            json!({"reasoning_effort":"low","max_completion_tokens":8000}),
+            json!({"reasoning_effort":"max","max_output_tokens":20000}),
+            json!({"thinking":null,"max_tokens":null,"response_format":null}),
+            json!({"reasoning_effort":null,"max_completion_tokens":null}),
+            json!({"reasoning":{"effort":"high"},"max_tokens":2048,"temperature":0.3}),
+        ] {
+            assert_eq!(
+                worldbuilding_json_params(&config, Some(overrides.clone())).unwrap(),
+                json_object_params(&config, Some(overrides)).unwrap()
+            );
+        }
+        for (url, protocol, name) in [
+            ("https://proxy.invalid", None, "deepseek-flash"),
+            (
+                "https://api.deepseek.com.proxy.invalid",
+                None,
+                "deepseek-flash",
+            ),
+            ("http://api.deepseek.com", None, "deepseek-flash"),
+            ("https://api.deepseek.com:444", None, "deepseek-flash"),
+            (
+                "https://api.deepseek.com",
+                Some("anthropic-messages"),
+                "deepseek-flash",
+            ),
+            ("https://api.deepseek.com", None, "unknown-model"),
+            ("https://api.openai.com", None, "deepseek-flash"),
+        ] {
+            let mut other = model(url, protocol);
+            other.name = name.into();
+            assert_eq!(
+                worldbuilding_json_params(&other, None).unwrap(),
+                json_object_params(&other, None).unwrap()
+            );
+        }
+        assert!(worldbuilding_json_params(&config, Some(Value::Null)).is_err());
     }
 
     #[test]

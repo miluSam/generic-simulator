@@ -29,6 +29,7 @@ import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/stat
 import { emptyWorldCreationSession, enterCreatedWorld, reviewedWorldCreation, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
 import { WorldDraftRevisionCard } from "@app/components/WorldDraftRevisionCard";
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
+import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
 import { isAvailableChatModel, worldSkillDraftFromPublished } from "@core/skill/model-setup";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -70,7 +71,6 @@ import type {
   SystemState,
   UpdateSkillTemplateInput,
   WorldbuildingDialogueMessage,
-  WorldbuildingDialogueTurn,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -337,14 +337,37 @@ export function App() {
   const [worldCreationSession, dispatchWorldCreation] = useReducer(worldCreationSessionReducer, undefined, emptyWorldCreationSession);
   const worldCreationSessionRef = useRef(worldCreationSession);
   worldCreationSessionRef.current = worldCreationSession;
+  const worldCreationDatabaseRef = useRef<string | null>(null);
+  const databaseSwitchRef = useRef(false);
+  const dashboardLoadIdRef = useRef(0);
+  const worldCreationRequestRef = useRef<ReturnType<typeof createWorldCreationRequest> | null>(null);
+  if (!worldCreationRequestRef.current) worldCreationRequestRef.current = createWorldCreationRequest({
+    read: () => worldCreationSessionRef.current,
+    dispatch: changeWorldCreationSession,
+    databaseKey: () => worldCreationDatabaseRef.current,
+    requestId: () => `world-chat-${crypto.randomUUID()}`,
+    listen: (eventName, receive) => listen<StreamProgress>(eventName, (event) => receive(event.payload)),
+    invoke: (input) => desktopApi.streamWorldbuildingDialogueTurn(input),
+    decodeChunk: (raw) => extractAssistantReplyFromStream(raw).text,
+  });
 
-  function resetWorldCreation() {
+  function changeWorldCreationSession(action: WorldCreationSessionAction) {
+    worldCreationSessionRef.current = worldCreationSessionReducer(worldCreationSessionRef.current, action);
+    dispatchWorldCreation(action);
+  }
+
+  useEffect(() => () => { worldCreationRequestRef.current?.invalidate(); }, []);
+
+  function resetWorldCreation(notice?: string) {
     // Invalidate asynchronous callbacks immediately, before React renders.
-    worldCreationSessionRef.current = emptyWorldCreationSession(worldCreationSessionRef.current.epoch + 1);
-    dispatchWorldCreation({ type: "reset" });
+    const detached = worldCreationSessionRef.current.request?.status === "RUNNING";
+    worldCreationRequestRef.current?.invalidate();
+    changeWorldCreationSession({ type: "reset", notice: notice ?? (detached ? WORLD_REQUEST_DETACHED_NOTICE : undefined) });
   }
 
   async function loadDashboard() {
+    if (databaseSwitchRef.current) return;
+    const loadId = ++dashboardLoadIdRef.current;
     setIsLoading(true);
     setErrorMessage(null);
 
@@ -379,6 +402,13 @@ export function App() {
         desktopApi.listSnapshots(),
       ]);
 
+      if (loadId !== dashboardLoadIdRef.current || databaseSwitchRef.current) return;
+      // The database scope comes from the running backend, never the editable
+      // path field. A changed store must not inherit an old review receipt.
+      if (worldCreationDatabaseRef.current !== null && worldCreationDatabaseRef.current !== systemState.databasePath) {
+        resetWorldCreation("数据库已切换，原创建会话已结束。原请求仍可能在后台完成，可查看运行观测；不会自动重新发送。");
+      }
+      worldCreationDatabaseRef.current = systemState.databasePath;
       startTransition(() => {
         setData({
           systemState,
@@ -399,9 +429,9 @@ export function App() {
         setSettingsDraft(settings);
       });
     } catch (error) {
-      setErrorMessage(formatError("桌面数据加载失败", error));
+      if (loadId === dashboardLoadIdRef.current) setErrorMessage(formatError("桌面数据加载失败", error));
     } finally {
-      setIsLoading(false);
+      if (loadId === dashboardLoadIdRef.current) setIsLoading(false);
     }
   }
 
@@ -431,12 +461,24 @@ export function App() {
     setIsSavingSettings(true);
     setErrorMessage(null);
 
+    const switchingDatabase = worldCreationDatabaseRef.current !== null
+      && settingsDraft.databasePath.trim() !== worldCreationDatabaseRef.current;
+    if (switchingDatabase) {
+      resetWorldCreation("正在切换数据库，原创建会话已结束。原请求仍可能在后台完成，可查看运行观测；不会自动重新发送。");
+      worldCreationDatabaseRef.current = null;
+      databaseSwitchRef.current = true;
+      dashboardLoadIdRef.current += 1;
+    }
+
     try {
       await desktopApi.saveAppSettings(settingsDraft);
+      databaseSwitchRef.current = false;
       setStartupNotice("设置已保存。");
       await loadDashboard();
     } catch (error) {
+      databaseSwitchRef.current = false;
       setErrorMessage(formatError("保存设置失败", error));
+      if (switchingDatabase) await loadDashboard();
     } finally {
       setIsSavingSettings(false);
     }
@@ -487,7 +529,7 @@ export function App() {
     <div className={`theme-${resolvedTheme} flex h-screen overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)] transition-colors duration-300`}>
       {/* ─── Sidebar ─── */}
       <aside className="app-sidebar flex h-full w-[216px] shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)]">
-        <div className="app-brand flex h-[84px] items-center gap-3 px-5">
+        <div className="app-brand flex shrink-0 items-center gap-3 px-4">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--play-accent)] text-[var(--app-bg)]">
             <NavigationIcon kind="brand" />
           </div>
@@ -497,16 +539,15 @@ export function App() {
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-2">
+        <nav aria-label="主导航" className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
           <button type="button" title="新建世界" className="app-new-world"
             onClick={() => { resetWorldCreation(); setActiveWorldbookId(null); setActiveSection("worldPlay"); }}>
             <span aria-hidden="true">＋</span><span>新建世界</span>
           </button>
-          <NavGroup label="工作区" items={mainGroup} active={activeSection} onSelect={setActiveSection} />
-          <NavGroup label="模型接入" items={navSections.filter((section) => section.key === "models")} active={activeSection} onSelect={setActiveSection} />
-          <details className="mb-5" open={["skills", "worldSkills", "runtime", "evals"].includes(activeSection) || undefined}>
-            <summary className="cursor-pointer px-2 py-2 text-[10px] font-semibold tracking-widest text-[var(--text-faint)]">高级工作台</summary>
-            <NavGroup label="技能与观测" items={navSections.filter((section) => ["skills", "worldSkills", "runtime", "evals"].includes(section.key))} active={activeSection} onSelect={setActiveSection} />
+          <NavGroup label="" items={[...mainGroup, ...navSections.filter((section) => section.key === "models")]} active={activeSection} onSelect={setActiveSection} />
+          <details className="app-advanced-nav" open={["skills", "worldSkills", "runtime", "evals"].includes(activeSection) || undefined}>
+            <summary className="cursor-pointer px-3 py-2 text-xs text-[var(--text-muted)]">高级工作台</summary>
+            <NavGroup label="" items={navSections.filter((section) => ["skills", "worldSkills", "runtime", "evals"].includes(section.key))} active={activeSection} onSelect={setActiveSection} />
           </details>
           {/* 世界子菜单：已创建的世界显示为子项（按 worldbookId 去重） */}
           {(() => {
@@ -517,8 +558,8 @@ export function App() {
               return true;
             });
             return (
-              <div className="mb-5">
-                <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-[var(--text-faint)]">已创建世界</div>
+              <div className="app-world-list">
+                <div className="app-nav-heading"><span>我的世界</span><span className="app-world-count">{uniqueWorlds.length}</span></div>
                 <div className="space-y-0.5">
                   {uniqueWorlds.map((wb) => {
                     const isActive = activeSection === "worldPlay" && activeWorldbookId === wb.worldbookId;
@@ -527,11 +568,12 @@ export function App() {
                         <button
                           type="button"
                           title={wb.worldbookName}
+                          aria-current={isActive ? "page" : undefined}
                           onClick={() => {
                             setActiveWorldbookId(wb.worldbookId);
                             setActiveSection("worldPlay");
                           }}
-                          className={`flex flex-1 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+                          className={`app-nav-item flex flex-1 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
                             isActive
                               ? "bg-[var(--nav-active-bg)] font-medium text-[var(--nav-active-text)]"
                               : "text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
@@ -570,7 +612,7 @@ export function App() {
                       if (worldCreationSession.createdWorldId !== null) resetWorldCreation();
                       setActiveSection("worldPlay");
                     }}>
-                    <span>↩</span><span>{worldCreationSession.createdWorldId !== null ? "进入刚创建的世界" : "继续未保存草案"}</span>
+                    <span>↩</span><span>{worldCreationSession.createdWorldId !== null ? "进入刚创建的世界" : worldCreationSession.request?.status === "RUNNING" ? "世界草案生成中" : "继续未保存草案"}</span>
                   </button> : null}
                 </div>
               </div>
@@ -578,11 +620,11 @@ export function App() {
           })()}
         </nav>
 
-        <div className="border-t border-[var(--glass-border)] px-3 py-3">
+        <div className="shrink-0 border-t border-[var(--glass-border)] px-3 py-2">
           <button
             type="button"
             onClick={() => setActiveSection("settings")}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
+            className="app-nav-item flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-[var(--text-secondary)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
           >
             <NavigationIcon kind="settings" />
             <span>设置与外观</span>
@@ -639,8 +681,10 @@ export function App() {
                 setActiveSection("worldPlay");
               }}
               session={worldCreationSession}
-              onSessionChange={dispatchWorldCreation}
+              onSessionChange={changeWorldCreationSession}
               isSessionCurrent={(epoch) => worldCreationSessionRef.current.epoch === epoch}
+              onGenerate={() => worldCreationRequestRef.current!.start()}
+              databaseReady={worldCreationDatabaseRef.current !== null}
             />
           ) : null}
           </div> : null}
@@ -860,9 +904,9 @@ function NavGroup({
   collapsed?: boolean;
 }) {
   return (
-    <div className="mb-5">
-      {!collapsed ? (
-        <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-[var(--text-faint)]">{label}</div>
+    <div className="app-nav-group">
+      {!collapsed && label ? (
+        <div className="app-nav-heading">{label}</div>
       ) : null}
       <div className="space-y-0.5">
         {items.map((item) => (
@@ -870,8 +914,9 @@ function NavGroup({
             key={item.key}
             type="button"
             title={item.label}
+            aria-current={item.key === active ? "page" : undefined}
             onClick={() => onSelect(item.key)}
-            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+            className={`app-nav-item flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
               item.key === active
                 ? "bg-[var(--nav-active-bg)] font-medium text-[var(--nav-active-text)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
@@ -1879,10 +1924,10 @@ function ChatPanel({
         </div>
         </div>
         <div className="play-context mt-3 flex flex-wrap items-start gap-x-5 gap-y-1 text-xs leading-5 text-[var(--text-muted)]">
-          <span className="min-w-0"><span className="mr-2 text-[var(--text-faint)]">地点</span><span className="font-medium text-[var(--text-primary)]">{actionsRefreshing ? "加载中…" : sceneInteractions?.location?.name ?? narrativeResult?.currentScene ?? latestNode?.currentScene ?? "等待开场"}</span></span>
+          <span className="min-w-0"><span className="mr-2 text-[var(--text-faint)]">地点</span><span className="play-location-name font-medium text-[var(--text-primary)]">{actionsRefreshing ? "加载中…" : sceneInteractions?.location?.name ?? narrativeResult?.currentScene ?? latestNode?.currentScene ?? "等待开场"}</span></span>
           <span className="min-w-[12rem] flex-1">
             {canContinueStory && !actionsRefreshing ? <span className="font-medium text-[var(--text-secondary)]">这一段已完成</span>
-              : <><span className="mr-2 text-[var(--text-faint)]">当前目标</span><span className="font-medium text-[var(--text-primary)]">{currentObjective}</span>
+              : <><span className="mr-2 text-[var(--text-faint)]">当前目标</span><span className="play-goal-name font-medium text-[var(--text-primary)]">{currentObjective}</span>
                 {!actionsRefreshing && chapterFeedback.activeProgress ? <span className="ml-2 whitespace-nowrap text-[var(--text-faint)]">{chapterFeedback.activeProgress.completed} / {chapterFeedback.activeProgress.total} 已完成</span> : null}</>}
           </span>
         </div>
@@ -3205,6 +3250,8 @@ function WorldCreationPanel({
   session,
   onSessionChange,
   isSessionCurrent,
+  onGenerate,
+  databaseReady,
 }: {
   worldbooks: WorldbookVersionSummary[];
   reloadDashboard: () => Promise<void>;
@@ -3212,26 +3259,24 @@ function WorldCreationPanel({
   session: WorldCreationSession;
   onSessionChange: Dispatch<WorldCreationSessionAction>;
   isSessionCurrent: (epoch: number) => boolean;
+  onGenerate: () => Promise<boolean>;
+  databaseReady: boolean;
 }) {
   const { messages: worldChatMessages, draft: worldChatDraft, input: chatInput, epoch } = session;
   const reviewedCreation = reviewedWorldCreation(session);
-  const [streamingText, setStreamingText] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const streamingText = session.request?.streamingText ?? "";
+  const [isCreating, setIsCreating] = useState(false);
+  const isSubmitting = isCreating || session.request?.status === "RUNNING";
   const [message, setMessage] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
-  const rawStreamRef = useRef("");
-  const worldStreamFlushTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
-  const unlistenRef = useRef<(() => void) | null>(null);
   const requestIsCurrent = () => mountedRef.current && isSessionCurrent(epoch);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      unlistenRef.current?.();
-      clearStreamingTimer(worldStreamFlushTimerRef);
     };
   }, []);
 
@@ -3240,83 +3285,13 @@ function WorldCreationPanel({
   }, [worldChatMessages, streamingText]);
 
   async function handleSendChat() {
-    const submittedInput = chatInput;
-    const trimmed = chatInput.trim();
-    if (!trimmed || submittingRef.current || !requestIsCurrent() || session.createdWorldId !== null) return;
-
-    submittingRef.current = true;
-    setIsSubmitting(true);
+    if (!chatInput.trim() || submittingRef.current || isSubmitting || !databaseReady || !requestIsCurrent() || session.createdWorldId !== null) return;
     setMessage(null);
-    setStreamingText("");
-    rawStreamRef.current = "";
-    clearStreamingTimer(worldStreamFlushTimerRef);
-
-    onSessionChange({ type: "append", epoch, message: { role: "user", content: trimmed } });
-
-    const requestId = `world-chat-${Date.now()}`;
-    const eventName = `world-chat-progress-${requestId}`;
-
-    let unlisten: (() => void) | undefined;
-    try {
-      unlisten = await listen<StreamProgress>(eventName, (event) => {
-        if (!requestIsCurrent()) return;
-        const payload = event.payload;
-        if (payload.stage === "chunk" && payload.chunk) {
-          rawStreamRef.current += payload.chunk;
-          scheduleStreamingUpdate(worldStreamFlushTimerRef, () => {
-            if (!requestIsCurrent()) return;
-            const { text } = extractAssistantReplyFromStream(rawStreamRef.current);
-            setStreamingText(text);
-          });
-        } else if (payload.stage === "done" && payload.content) {
-          clearStreamingTimer(worldStreamFlushTimerRef);
-          try {
-            const turn: WorldbuildingDialogueTurn = JSON.parse(payload.content);
-            if (typeof turn.assistantReply !== "string" || typeof turn.readyToCreate !== "boolean"
-              || !turn.worldDraft || typeof turn.worldDraft !== "object" || Array.isArray(turn.worldDraft)) throw new Error("invalid authoring turn");
-            const action = { type: "turn", epoch, turn, submittedInput } as const;
-            onSessionChange(action);
-          } catch {
-            setMessage("世界共创结果未能读取，草案与输入已保留。请稍后明确再发送一次，不会自动重试。");
-          }
-          rawStreamRef.current = "";
-          setStreamingText("");
-          setIsSubmitting(false);
-          submittingRef.current = false;
-          unlisten?.();
-        } else if (payload.stage === "error") {
-          setMessage(authoringReviewMessage(payload.error) ?? "世界共创未完成，草案与输入已保留。请检查模型连接或稍后再发送，不会自动重试。");
-          clearStreamingTimer(worldStreamFlushTimerRef);
-          rawStreamRef.current = "";
-          setStreamingText("");
-          setIsSubmitting(false);
-          submittingRef.current = false;
-          unlisten?.();
-        }
-      });
-      unlistenRef.current = unlisten;
-      if (!requestIsCurrent()) { unlisten(); return; }
-      await desktopApi.streamWorldbuildingDialogueTurn({
-        history: worldChatMessages,
-        userMessage: trimmed,
-        currentDraftJson: worldChatDraft,
-        requestId,
-        progressEventName: eventName,
-      });
-    } catch (error) {
-      unlisten?.();
-      if (!requestIsCurrent()) return;
-      setMessage(authoringReviewMessage(error) ?? "世界共创未完成，草案与输入已保留。请检查模型连接或稍后再发送，不会自动重试。");
-      clearStreamingTimer(worldStreamFlushTimerRef);
-      rawStreamRef.current = "";
-      setStreamingText("");
-      setIsSubmitting(false);
-      submittingRef.current = false;
-    }
+    await onGenerate();
   }
 
   async function handleCreateWorld() {
-    if (submittingRef.current || !requestIsCurrent() || session.createdWorldId !== null) return;
+    if (submittingRef.current || isSubmitting || !databaseReady || !requestIsCurrent() || session.createdWorldId !== null) return;
     if (!worldChatDraft) {
       setMessage("还没有生成世界草案，无法创建。请继续和助手对话。");
       return;
@@ -3327,7 +3302,7 @@ function WorldCreationPanel({
       return;
     }
     submittingRef.current = true;
-    setIsSubmitting(true);
+    setIsCreating(true);
     setMessage(null);
     try {
       const createdWorld = await desktopApi.createWorldbook({
@@ -3361,25 +3336,29 @@ function WorldCreationPanel({
       setMessage(msg);
       onSessionChange({ type: "append", epoch, message: { role: "assistant", content: msg } });
     } finally {
-      if (requestIsCurrent()) { setIsSubmitting(false); submittingRef.current = false; }
+      if (requestIsCurrent()) { setIsCreating(false); submittingRef.current = false; }
     }
   }
 
   const visibleMessages: WorldbuildingDialogueMessage[] = worldChatMessages;
-  const inputLocked = isSubmitting || session.createdWorldId !== null;
+  const inputLocked = isSubmitting || !databaseReady || session.createdWorldId !== null;
+  const notice = message ?? session.notice;
 
   return (
     <div className="world-creation flex h-full min-h-0 flex-col">
-      {message ? <div className="px-4 pt-3"><Notice text={message} className="whitespace-pre-wrap leading-6" /></div> : null}
+      {visibleMessages.length > 0 ? <header className="world-creation-header">
+        <div><p className="world-creation-kicker">新建世界</p><h2>一起完善故事的起点</h2></div>
+        <span>{session.createdWorldId !== null ? "已创建" : isSubmitting ? "处理中" : reviewedCreation ? "草案已就绪" : "草案可继续修改"}</span>
+      </header> : null}
+      {notice ? <div className="world-creation-notice px-4 pt-3"><div role="status" className="whitespace-pre-wrap border px-3 py-2 leading-6">{notice}</div></div> : null}
       {session.createdWorldId !== null && !isSubmitting ? <div className="px-4 pt-3">
-        <PrimaryButton onClick={() => onEnterWorld(session.createdWorldId!, "世界已创建。")}>进入已创建的世界</PrimaryButton>
+        <button type="button" className="play-action play-primary" onClick={() => onEnterWorld(session.createdWorldId!, "世界已创建。")}>进入已创建的世界</button>
       </div> : null}
 
       {/* 聊天消息区 */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-6">
-        <div className="mx-auto max-w-2xl space-y-4">
+      <div className="world-creation-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-6">
+        <div className="world-creation-column mx-auto space-y-6">
           {visibleMessages.length === 0 ? <section className="world-welcome">
-            <div className="world-welcome-mark"><NavigationIcon kind="brand" /></div>
             <p className="world-welcome-eyebrow">一个念头，一整个世界</p>
             <h1>你想从怎样的故事开始？</h1>
             <p className="world-welcome-description">聊聊你想去的地方、想成为的人。伊甸会与你一起完善设定，准备好后便可进入故事。</p>
@@ -3402,18 +3381,15 @@ function WorldCreationPanel({
           {streamingText ? (
             <DialogueBubble role="assistant" title="世界构建助手">
               {streamingText}
-              <LoadingDots label="正在生成中，请等待，暂时不能继续输入" />
             </DialogueBubble>
-          ) : null}
-          {isSubmitting && !streamingText ? (
-            <LoadingBanner text="⏳ 正在处理，请等待..." />
           ) : null}
           {!isSubmitting ? <WorldDraftRevisionCard session={session} /> : null}
           {reviewedCreation && !isSubmitting ? (
-            <div className="flex justify-center py-2">
+            <div className="world-draft-ready">
+              <div><p>世界草案已准备好</p><span>现在进入故事，或在下方继续补充设定。</span></div>
               <button
                 type="button"
-                className="play-action play-primary px-8 py-3 text-sm font-medium"
+                className="play-action play-primary shrink-0 px-5 py-3 text-sm font-medium"
                 onClick={() => void handleCreateWorld()}
               >
                 创建世界并开始游玩
@@ -3426,17 +3402,19 @@ function WorldCreationPanel({
 
       {/* 输入区 */}
       <div className="world-creation-composer shrink-0 px-4 py-4">
-        <div className="mx-auto max-w-2xl">
+        <div className="world-creation-column mx-auto">
           {isSubmitting ? (
-            <div className="mb-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
-              世界构建助手正在处理，请等待当前回复完成后再继续输入。
+            <div role="status" className="world-creation-status">
+              <span className="world-creation-status-dot" aria-hidden="true" />
+              {session.request?.status === "RUNNING" ? "世界草案正在生成。可以先查看其他页面，回来后继续；本次请求不会重复发送。" : "正在创建世界，请等待完成。"}
             </div>
           ) : null}
+          <div className="world-creation-input-heading"><span>{visibleMessages.length === 0 ? "描述你的想法" : "补充或调整设定"}</span><span>Enter 发送 · Shift + Enter 换行</span></div>
         </div>
-        <div className="play-input-shell mx-auto flex max-w-2xl gap-2">
+        <div className="world-creation-column play-input-shell mx-auto flex gap-2">
           <textarea
             aria-label="描述你想要的世界"
-            className="flex-1 resize-none rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] shadow-sm outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 disabled:cursor-not-allowed disabled:opacity-60"
+            className="min-w-0 flex-1 resize-none text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none disabled:cursor-not-allowed disabled:opacity-60"
             rows={2}
             placeholder={session.createdWorldId !== null ? "世界已创建，可进入游玩或点击新建世界。" : inputLocked ? "正在生成中，请等待..." : "描述你想要的世界..."}
             value={chatInput}
@@ -5184,18 +5162,11 @@ function DialogueBubble({
   title: string;
   children: ReactNode;
 }) {
-  const containerClass = role === "assistant" ? "justify-start" : "justify-end";
-  const bubbleClass = role === "assistant"
-    ? "border-[var(--glass-border)] bg-[var(--card-bg)] text-[var(--text-secondary)]"
-    : "border-[var(--brand-soft)] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]";
-
   return (
-    <div className={`flex ${containerClass}`}>
-      <div className={`max-w-[88%] rounded-2xl border px-4 py-3 shadow-sm ${bubbleClass}`}>
-        <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-faint)]">{title}</div>
-        <div className="mt-2 whitespace-pre-wrap text-sm leading-6">{children}</div>
-      </div>
-    </div>
+    <article className={`world-creation-message world-creation-message-${role}`}>
+      <div className="world-creation-message-title">{title}</div>
+      <div className="world-creation-message-content whitespace-pre-wrap">{children}</div>
+    </article>
   );
 }
 

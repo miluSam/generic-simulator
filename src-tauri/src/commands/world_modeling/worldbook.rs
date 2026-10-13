@@ -13,8 +13,9 @@ use crate::{
         default_entity_types_with_payload, default_transition_rules,
     },
     llm::{
-        call_openai_compatible_model, extract_json_payload, render_template,
-        stream_openai_compatible_model, ModelCallResult, ResolvedModelConfig,
+        call_openai_compatible_model_observed, extract_json_payload, render_template,
+        stream_openai_compatible_model, worldbuilding_json_params, ModelCallFailure,
+        ModelCallResult, ResolvedModelConfig,
     },
     models::{
         CreateWorldbookInput, GenerateWorldbuildingDialogueTurnInput, PayloadAttributeType,
@@ -937,6 +938,7 @@ async fn execute_worldbuilding_dialogue_audited<F>(
 where
     F: FnMut(String) + Send,
 {
+    let request_params = worldbuilding_json_params(&model, request_params)?;
     let mut receipt = WorldbuildingCallReceipt {
         // Capture the actual role/content messages, including the current draft
         // and system contract, not a reconstructed summary or provider config.
@@ -968,18 +970,26 @@ where
         }
         // The adapter's stream API exposes text, not usage. Estimates must not
         // masquerade as provider measurements, on success or on failure.
-        result.map(|content| ModelCallResult {
-            content,
-            prompt_tokens: None,
-            completion_tokens: None,
-        })
+        result
+            .map(|content| ModelCallResult {
+                content,
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .map_err(ModelCallFailure::from)
     } else {
-        call_openai_compatible_model(&model, messages, request_params, encryption_key_path).await
+        call_openai_compatible_model_observed(&model, messages, request_params, encryption_key_path)
+            .await
     };
     let latency_ms = started.elapsed().as_millis() as i64;
     let result = match called {
         Err(error) => {
-            let message = safe_worldbuilding_provider_error(&error);
+            if let Some(response) = error.response {
+                receipt.response = Some(response.content);
+                receipt.input_tokens = response.prompt_tokens;
+                receipt.output_tokens = response.completion_tokens;
+            }
+            let message = safe_worldbuilding_provider_error(&error.message);
             receipt.failure = Some(WorldbuildingCallFailure::Provider(message.clone()));
             Err(message)
         }

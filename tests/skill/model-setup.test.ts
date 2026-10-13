@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createModelDraft, defaultChatModel, isAvailableChatModel, modelConnectionFailureMessage, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithProtocol, modelDraftWithType, modelInputFromSummary, modelProtocolOptions, testSavedModelConnection, validateModelDraft, worldSkillDraftFromPublished, type ModelPresetId } from "@core/skill/model-setup";
 import { ModelSetupPanel, SecretInput } from "@app/components/ModelSetupPanel";
+import { createModelEditorState, modelEditorDirty, modelEditorReducer } from "@app/components/model-setup-editor";
 import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
 import type { ModelSummary, SaveModelInput, WorldSkillModuleDetail } from "../../app/tauri/types";
 
@@ -67,9 +68,9 @@ describe("model setup", () => {
 
   it("keeps advanced fields available but collapsed, without making API calls on render", () => {
     const html = renderToStaticMarkup(createElement(ModelSetupPanel, {
-      models: [model()], isLoading: false, startupNotice: null, reloadDashboard: async () => {},
+      models: [], isLoading: false, startupNotice: null, reloadDashboard: async () => {},
     }));
-    for (const text of ["选择服务商", "模型 ID", "高级设置", "Access Key ID", "Secret Key", "认证方式", "调用协议", "区域", "测试连接", "网络连接", "跟随环境（默认）", "仅影响此模型", "保存后再测试连接，不会自动切换"]) expect(html).toContain(text);
+    for (const text of ["选择服务商", "模型 ID", "高级设置", "Access Key ID", "Secret Key", "认证方式", "调用协议", "区域", "保存后可测试连接", "网络连接", "跟随环境（默认）", "仅影响此模型", "保存后再测试连接，不会自动切换"]) expect(html).toContain(text);
     expect(html).not.toContain("跟随系统");
     expect(html).not.toMatch(/<details[^>]*\bopen(?:=|[ >])/);
     expect(html).not.toContain("textarea");
@@ -168,20 +169,67 @@ describe("model setup", () => {
     expect(html).toContain("需要重新选择");
   });
 
-  it("puts connection work before optional NPC settings while keeping advanced controls accessible", () => {
+  it("prioritizes saved connections without mounting the add form or probing on arrival", () => {
     const html = renderToStaticMarkup(createElement(ModelSetupPanel, {
-      models: [model({ networkMode: "DIRECT" })], isLoading: false, startupNotice: null, reloadDashboard: async () => {},
+      models: [model({ id: 2, name: "secondary", isDefaultChat: false }), model({ networkMode: "DIRECT" })], isLoading: false, startupNotice: null, reloadDashboard: async () => {},
     }));
-    expect(html.indexOf('aria-label="模型接入表单"')).toBeLessThan(html.indexOf("可选 NPC 判定"));
+    expect(html).not.toContain('aria-label="模型接入表单"');
     expect(html.indexOf('aria-label="已接入模型"')).toBeLessThan(html.indexOf("可选 NPC 判定"));
+    expect(html.indexOf('aria-label="deepseek-flash 接入"')).toBeLessThan(html.indexOf('aria-label="secondary 接入"'));
     expect(html.indexOf("独立绑定 0 个平台技能")).toBeGreaterThan(html.indexOf("管理此接入"));
-    for (const label of ["保存接入", "测试连接", "编辑", "管理此接入", "配置 NPC 判定", "高级设置", "显示API 密钥"]) {
+    for (const label of ["新增接入", "测试连接", "编辑", "管理此接入", "配置 NPC 判定", "测试连接会向此模型发送一条短测试消息"]) {
       expect(html).toContain(label);
     }
     expect(html).not.toMatch(/<details[^>]*\bopen(?:=|[ >])/);
-    expect(html).toContain('type="password"');
+    expect(html).not.toContain('type="password"');
     expect(calls.saveModel).not.toHaveBeenCalled();
     expect(calls.testModelConnection).not.toHaveBeenCalled();
+  });
+
+  it("does not briefly open an empty form while saved connections are still loading", () => {
+    const html = renderToStaticMarkup(createElement(ModelSetupPanel, {
+      models: [], isLoading: true, startupNotice: null, reloadDashboard: async () => {},
+    }));
+    expect(html).not.toContain('aria-label="模型接入表单"');
+    expect(html).toContain("正在加载");
+  });
+
+  it("retains a new credential draft across collapse and Add without changing its preset", () => {
+    let state = modelEditorReducer(createModelEditorState(), { type: "new", preset: "deepseek" });
+    state = modelEditorReducer(state, { type: "update", update: (draft) => ({ ...draft, apiKey: "unsaved-synthetic-key", networkMode: "DIRECT" }) });
+    expect(modelEditorDirty(state)).toBe(true);
+    state = modelEditorReducer(state, { type: "hide" });
+    expect(state.open).toBe(false);
+    state = modelEditorReducer(state, { type: "new" });
+    expect(state).toMatchObject({ open: true, preset: "deepseek", draft: { apiKey: "unsaved-synthetic-key", networkMode: "DIRECT" } });
+    expect(state.pendingTarget).toBeNull();
+  });
+
+  it("requires an explicit discard before changing models or providers behind unsaved secrets", () => {
+    let state = modelEditorReducer(createModelEditorState(), { type: "edit", model: model() });
+    state = modelEditorReducer(state, { type: "update", update: (draft) => ({ ...draft, secretAccessKey: "unsaved-synthetic-secret" }) });
+    state = modelEditorReducer(state, { type: "edit", model: model({ id: 2, name: "other" }) });
+    expect(state.draft).toMatchObject({ id: 1, secretAccessKey: "unsaved-synthetic-secret" });
+    expect(state.pendingTarget?.draft.id).toBe(2);
+    state = modelEditorReducer(state, { type: "keep" });
+    expect(state.pendingTarget).toBeNull();
+    state = modelEditorReducer(state, { type: "new", preset: "ollama" });
+    expect(state.draft.id).toBe(1);
+    state = modelEditorReducer(state, { type: "discard" });
+    expect(state.draft).toMatchObject({ id: null, callMethod: "ollama-native", apiKey: null, secretAccessKey: null });
+    expect(modelEditorDirty(state)).toBe(false);
+  });
+
+  it("reopening the same saved model retains edits, while saving clears draft credentials and closes the form", () => {
+    let state = modelEditorReducer(createModelEditorState(), { type: "edit", model: model() });
+    state = modelEditorReducer(state, { type: "update", update: (draft) => ({ ...draft, apiKey: "synthetic-replacement", networkMode: "DIRECT" }) });
+    state = modelEditorReducer(state, { type: "hide" });
+    state = modelEditorReducer(state, { type: "edit", model: model() });
+    expect(state.draft.apiKey).toBe("synthetic-replacement");
+    expect(state.pendingTarget).toBeNull();
+    state = modelEditorReducer(state, { type: "saved", model: model({ networkMode: "DIRECT" }) });
+    expect(state).toMatchObject({ open: false, pendingTarget: null, draft: { networkMode: "DIRECT", apiKey: null } });
+    expect(modelEditorDirty(state)).toBe(false);
   });
 
   it("explains the world-builder override inherited by unbound meta modules", () => {

@@ -405,9 +405,15 @@ fn empty_body_and_sync_finish_reasons_are_reported_precisely() {
         let log = receipt(&db);
         assert_audit_only(&db, &log, &request);
         assert_eq!(log["errorType"], "PROVIDER_CALL_FAILED");
-        // The existing failed-call adapter exposes neither usage nor a body;
-        // don't manufacture them from the HTTP fixture's known contents.
-        assert!(log["response"].is_null() && log["input"].is_null() && log["output"].is_null());
+        if streaming {
+            // The stream adapter exposes no measured usage on failure.
+            assert!(log["response"].is_null() && log["input"].is_null() && log["output"].is_null());
+        } else {
+            // A complete HTTP response is observable even when content is empty.
+            assert_eq!(log["response"], "");
+            assert_eq!(log["input"], 27);
+            assert_eq!(log["output"], 0);
+        }
     }
     for (reason, detail) in [
         ("length", "输出达到长度上限"),
@@ -420,7 +426,7 @@ fn empty_body_and_sync_finish_reasons_are_reported_precisely() {
         ),
     ] {
         let mut db = crate::db::open_ephemeral_database().unwrap();
-        let body = json!({"choices":[{"message":{"content":"not delivered by adapter"},"finish_reason":reason}]}).to_string();
+        let body = json!({"choices":[{"message":{"content":"unfinished world draft","reasoning_content":"PRIVATE_REASONING_SENTINEL"},"finish_reason":reason}],"usage":{"prompt_tokens":42,"completion_tokens":81}}).to_string();
         let (result, request, _) = invoke_mock(&mut db, "200 OK", body, false);
         let error = result.unwrap_err();
         assert!(error.contains(detail), "{error}");
@@ -430,7 +436,10 @@ fn empty_body_and_sync_finish_reasons_are_reported_precisely() {
         assert_audit_only(&db, &log, &request);
         assert_eq!(log["errorType"], "PROVIDER_CALL_FAILED");
         assert_eq!(log["errorMessage"], error);
-        assert!(log["response"].is_null() && log["input"].is_null() && log["output"].is_null());
+        assert_eq!(log["response"], "unfinished world draft");
+        assert_eq!(log["input"], 42);
+        assert_eq!(log["output"], 81);
+        assert!(!log.to_string().contains("PRIVATE_REASONING_SENTINEL"));
     }
 }
 
