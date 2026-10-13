@@ -7,6 +7,7 @@ use tauri::State;
 use crate::{
     app_state::AppState,
     models::{TaskObjectiveSourceDto, TaskObjectiveSourceKind},
+    services::story_progression::authored_tool_action,
 };
 
 #[tauri::command]
@@ -102,6 +103,16 @@ fn validate_evidence(payload: &Value, objective_id: &str) -> Result<Evidence, St
                     .is_some_and(|s| !s.trim().is_empty())))
     {
         return Err("目标来源不属于已完成的交谈或调查".into());
+    }
+    if let Some(required_tool) = objective.get("toolAction") {
+        let binding = authored_tool_action(required_tool)?;
+        let recorded_binding = authored_tool_action(&source["toolAction"])?;
+        if kind != "INSPECT"
+            || recorded_binding != binding
+            || source["actionId"] != binding["actionId"]
+        {
+            return Err("工具调查来源与目标要求的工具行动不匹配".into());
+        }
     }
     let source_node_id = record["sourceNodeId"]
         .as_i64()
@@ -410,5 +421,83 @@ fn load_task_objective_source(
 }
 
 #[cfg(test)]
-#[path = "journal_source_tests.rs"]
-mod tests;
+mod tests {
+    include!("journal_source_tests.rs");
+
+    fn tool_investigation_payload(node: i64, text: &str) -> Value {
+        let mut payload = payload("INSPECT", node, text);
+        let binding = json!({"actionId":"scan_probe","itemKey":"probe"});
+        payload["progression"]["objectives"][0]["toolAction"] = binding.clone();
+        let evidence = &mut payload["progression"]["objectiveEvidence"]["goal"]["evidence"];
+        evidence["actionId"] = json!("scan_probe");
+        evidence["toolAction"] = binding;
+        payload
+    }
+
+    #[test]
+    fn tool_investigation_source_requires_matching_binding_and_actual_action() {
+        let db = database();
+        let text = "你用检测仪完成了这次调查。\n记录保留原有条件。";
+        let payload = tool_investigation_payload(150, text);
+        assert!(validate_evidence(&payload, "goal").is_ok());
+        save_task(&db, 1, 10, &payload);
+        save_node(&db, 1, 10, 150, text, &planning(&payload));
+        let before = db.total_changes();
+        let result = read(&db, 10).unwrap();
+        assert_eq!(result.source_kind, TaskObjectiveSourceKind::BranchNode);
+        assert_eq!(result.text.as_deref(), Some(text));
+        assert_eq!(result.evidence_claim_scope, "ACTION_EVIDENCE");
+        assert_eq!(db.total_changes(), before);
+    }
+
+    #[test]
+    fn tool_investigation_source_rejects_binding_or_action_mismatch_even_with_matching_node() {
+        for (binding, action_id) in [
+            (
+                json!({"actionId":"scan_probe","itemKey":"other"}),
+                "scan_probe",
+            ),
+            (
+                json!({"actionId":"other_action","itemKey":"probe"}),
+                "other_action",
+            ),
+            (
+                json!({"actionId":"scan_probe","itemKey":"probe"}),
+                "inspect",
+            ),
+            (Value::Null, "scan_probe"),
+            (
+                json!({"actionId":"scan_probe","itemKey":"probe","extra":true}),
+                "scan_probe",
+            ),
+        ] {
+            let db = database();
+            let text = "保存的调查记录。";
+            let mut payload = tool_investigation_payload(151, text);
+            let evidence = &mut payload["progression"]["objectiveEvidence"]["goal"]["evidence"];
+            evidence["toolAction"] = binding;
+            evidence["actionId"] = json!(action_id);
+            assert!(validate_evidence(&payload, "goal").is_err());
+            save_task(&db, 1, 10, &payload);
+            // A matching host/node copy cannot make a mismatched tool authorized.
+            save_node(&db, 1, 10, 151, text, &planning(&payload));
+            let before = db.total_changes();
+            assert!(read(&db, 10).is_err());
+            assert_eq!(db.total_changes(), before);
+        }
+    }
+
+    #[test]
+    fn tool_investigation_source_strictly_parses_authored_binding_without_affecting_legacy() {
+        for invalid in [
+            Value::Null,
+            json!({"actionId":"scan_{itemKey}","itemKey":"probe"}),
+            json!({"actionId":"scan_probe","itemKey":"probe","extra":true}),
+        ] {
+            let mut payload = tool_investigation_payload(152, "调查记录。");
+            payload["progression"]["objectives"][0]["toolAction"] = invalid;
+            assert!(validate_evidence(&payload, "goal").is_err());
+        }
+        assert!(validate_evidence(&payload("INSPECT", 153, "旧调查记录。"), "goal").is_ok());
+    }
+}

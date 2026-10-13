@@ -11,8 +11,8 @@ use super::{
         RuntimeResolvedAction,
     },
     story_progression::{
-        authored_chapter, authored_finding, completed_story_resolution, confirmed_story_findings,
-        owned_npc_facts,
+        authored_chapter, authored_finding, authored_tool_action, completed_story_resolution,
+        confirmed_story_findings, matches_authored_tool_action, owned_npc_facts,
     },
 };
 use crate::models::InteractiveEntitySummaryDto;
@@ -319,6 +319,7 @@ fn advance_objective_paths(
     paths: Vec<(RuntimeActionResolverContext, InteractiveEntitySummaryDto)>,
     kind: &str,
     target: &InteractiveEntitySummaryDto,
+    tool_action: Option<&Value>,
 ) -> Vec<(RuntimeActionResolverContext, InteractiveEntitySummaryDto)> {
     let mut next_paths = Vec::new();
     let mut seen = HashSet::new();
@@ -344,11 +345,15 @@ fn advance_objective_paths(
                 "TALK" => talk_action(&action, target),
                 "TRAVEL" => travel_action(&action, &target.entity_key),
                 "INSPECT" => {
-                    action.availability.available
-                        && crate::services::story_progression::targets_location_inspection(
-                            &action,
-                            &target.entity_key,
-                        )
+                    if let Some(tool) = tool_action {
+                        matches_authored_tool_action(&simulated, &action, &target.entity_key, tool)
+                    } else {
+                        action.availability.available
+                            && crate::services::story_progression::targets_location_inspection(
+                                &action,
+                                &target.entity_key,
+                            )
+                    }
                 }
                 _ => false,
             };
@@ -448,6 +453,35 @@ pub fn prepare_story_continuation_context(
         if !paths.iter().any(|simulated| resolve_dynamic_actions(simulated).iter().any(|action| talk_action(action,npc))) { return None; }
         Some(json!({"key":npc.entity_key,"name":npc.name,"locationKey":at.entity_key,"knownFacts":owned_npc_facts(&npc.payload)}))
     }).collect::<Vec<_>>();
+    let mut tool_actions = Vec::new();
+    let mut seen_tools = HashSet::new();
+    for (location_key, paths) in &reached {
+        for simulated in paths {
+            for action in resolve_dynamic_actions(simulated) {
+                let Some(item_key) = action.target_item_key.as_deref() else {
+                    continue;
+                };
+                let binding = json!({"actionId":action.id,"itemKey":item_key});
+                if matches_authored_tool_action(simulated, &action, location_key, &binding)
+                    && seen_tools.insert((
+                        location_key.clone(),
+                        action.id.clone(),
+                        item_key.to_string(),
+                    ))
+                {
+                    tool_actions.push(json!({"locationKey":location_key,"actionId":action.id,
+                        "itemKey":item_key,"itemName":action.target_item_name,"label":action.label}));
+                }
+            }
+        }
+    }
+    tool_actions.sort_by_key(|tool| {
+        (
+            text(tool, "locationKey"),
+            text(tool, "actionId"),
+            text(tool, "itemKey"),
+        )
+    });
     let completed_tasks = context.entities.iter().filter(|entity| entity.entity_type == "TASK" && entity.payload.get("progression").is_some())
         .map(|task| json!({"key":task.entity_key,"title":task.name,"objectives":task.payload["progression"]["objectives"].as_array().unwrap().iter().map(|objective| {
             json!({"kind":text(objective,"kind"),"targetKey":text(objective,"targetKey"),"requiredReplyText":text(objective,"requiredReplyText")})
@@ -473,7 +507,7 @@ pub fn prepare_story_continuation_context(
         .collect::<Vec<_>>();
     Ok(
         json!({"currentScene":{"key":location.entity_key,"name":location.name},"player":{"key":player.entity_key,"name":player.name},
-        "locations":locations,"routes":routes,"npcs":npcs,"completedTasks":completed_tasks,
+        "locations":locations,"routes":routes,"npcs":npcs,"toolActions":tool_actions,"completedTasks":completed_tasks,
         "confirmedFindings":confirmed_findings,"chapterResolutions":chapter_resolutions}),
     )
 }
@@ -570,6 +604,7 @@ pub fn validate_story_continuation(
                 "description",
                 "requiredReplyText",
                 "authoredFinding",
+                "toolAction",
             ],
         )?;
         let id = required_text(objective, "id", 80)?;
@@ -608,6 +643,15 @@ pub fn validate_story_continuation(
             entry["authoredFinding"] = finding;
             new_finding_count += 1;
         }
+        if let Some(tool) = objective.get("toolAction") {
+            if kind != "INSPECT"
+                || target.entity_type != "LOCATION"
+                || entry.get("authoredFinding").is_none()
+            {
+                return Err("工具调查只允许带 authoredFinding 的地点 INSPECT 目标".into());
+            }
+            entry["toolAction"] = authored_tool_action(tool)?;
+        }
         match kind.as_str() {
             "TALK" => {
                 let anchor = required_text(objective, "requiredReplyText", 32)?;
@@ -640,7 +684,8 @@ pub fn validate_story_continuation(
             }
             _ => return Err("续章目标仅支持 TALK、TRAVEL、INSPECT".into()),
         }
-        simulated_paths = advance_objective_paths(simulated_paths, &kind, target);
+        simulated_paths =
+            advance_objective_paths(simulated_paths, &kind, target, entry.get("toolAction"));
         if simulated_paths.is_empty() {
             return Err(match kind.as_str() {
                 "TALK" => "续章交谈目标尚未到达、不可见、资源不足或当前不可交谈",
@@ -830,6 +875,167 @@ mod tests {
                 }];
             }
         }
+    }
+
+    fn tool_context(energy: i64) -> RuntimeActionResolverContext {
+        let mut context = budgeted_context(energy);
+        context.entities[0].payload["isPlayable"] = json!(true);
+        context.entities.push(entity(
+            9,
+            "ITEM",
+            "probe",
+            "探测器",
+            "AVAILABLE",
+            json!({"quantity":1,"secret":"TOOL_SECRET"}),
+        ));
+        context.relations.push(relation(9, "ACTOR_OWNS_ITEM", 1, 9));
+        context.transition_rules.action_templates.push(serde_json::from_value(json!({
+            "id":"scan:{itemKey}","name":"检测","intent":"use_item","kind":"ITEM",
+            "labelTemplate":"使用{itemName}","difficulty":"低","isDialogueAction":false,
+            "preconditions":[{"type":"TARGET_ITEM_IS","itemKey":"probe"},{"type":"PLAYER_FREE"}],
+            "effects":[{"type":"CONSUME_RESOURCE","resource":"energy","amount":2}]
+        })).unwrap());
+        charge(&mut context, "travel", 1);
+        context
+    }
+
+    fn tool_response() -> Value {
+        let mut response = response();
+        response["objectives"][0]["toolAction"] =
+            json!({"actionId":"scan:probe","itemKey":"probe"});
+        response["objectives"][2] = json!({"id":"scan-archive","kind":"INSPECT","targetKey":"archive",
+            "description":"使用探测器检查档案室","toolAction":{"actionId":"scan:probe","itemKey":"probe"},
+            "authoredFinding":{"id":"archive-reading","title":"检测结果","content":"探测器显示：纸页夹层有另一条连续折线，其年代未定。"}});
+        response
+    }
+
+    #[test]
+    fn tool_objectives_simulate_the_exact_tool_cost_across_travel_not_free_generic_inspection() {
+        let insufficient = tool_context(4);
+        assert!(resolve_dynamic_actions(&insufficient)
+            .iter()
+            .any(|action| action.id == "inspect_location_square" && action.availability.available));
+        assert!(
+            validate_story_continuation(&insufficient, 45, &tool_response()).is_err(),
+            "2 + 1 + 2 cannot fit four energy"
+        );
+        let context = tool_context(5);
+        let before = serde_json::to_value(&context.entities).unwrap();
+        let plan = validate_story_continuation(&context, 45, &tool_response()).unwrap();
+        assert_eq!(
+            plan.state_proposal["entities"][0]["payload"]["progression"]["objectives"][0]
+                ["toolAction"],
+            json!({"actionId":"scan:probe","itemKey":"probe"})
+        );
+        assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+    }
+
+    #[test]
+    fn continuation_exposes_only_real_owned_available_tool_bindings_without_private_payloads() {
+        let mut context = tool_context(5);
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        let tools = safe["toolActions"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["locationKey"] == "square"
+            && tool["actionId"] == "scan:probe"
+            && tool["itemKey"] == "probe"));
+        assert!(tools.iter().any(|tool| tool["locationKey"] == "archive"));
+        assert!(tools
+            .iter()
+            .all(|tool| !text(tool, "actionId").starts_with("host:")));
+        assert!(!safe.to_string().contains("TOOL_SECRET"));
+        context.entities[8].payload["quantity"] = Value::Null;
+        assert!(
+            prepare_story_continuation_context(&context).unwrap()["toolActions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(validate_story_continuation(&context, 45, &tool_response()).is_err());
+    }
+
+    #[test]
+    fn continuation_tool_binding_rejects_null_wrong_item_wrong_action_and_non_inspection() {
+        let context = tool_context(5);
+        for tool in [
+            Value::Null,
+            json!({"actionId":"scan:missing","itemKey":"probe"}),
+            json!({"actionId":"scan:probe","itemKey":"missing"}),
+            json!({"actionId":"inspect_location_square","itemKey":"probe"}),
+            json!({"actionId":"scan:{itemKey}","itemKey":"probe"}),
+        ] {
+            let mut response = tool_response();
+            response["objectives"][0]["toolAction"] = tool;
+            assert!(validate_story_continuation(&context, 45, &response).is_err());
+        }
+        let mut no_finding = tool_response();
+        no_finding["objectives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("authoredFinding");
+        assert!(validate_story_continuation(&context, 45, &no_finding).is_err());
+        let mut travel_tool = tool_response();
+        travel_tool["objectives"][1]["toolAction"] =
+            json!({"actionId":"scan:probe","itemKey":"probe"});
+        assert!(validate_story_continuation(&context, 45, &travel_tool).is_err());
+    }
+
+    #[test]
+    fn continuation_tool_preflight_rejects_risk_and_independent_event_at_later_destination() {
+        let mut context = tool_context(5);
+        context
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .preconditions
+            .clear();
+        let mut risky = context.clone();
+        risky
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .difficulty = "高".into();
+        assert!(validate_story_continuation(&risky, 45, &tool_response()).is_err());
+        let risky_context = prepare_story_continuation_context(&risky).unwrap();
+        let tools = risky_context["toolActions"].as_array().unwrap();
+        assert!(!tools.iter().any(|tool| tool["actionId"] == "scan:probe"));
+        assert!(
+            tools.iter().any(|tool| tool["actionId"] == "use_probe"
+                && tool["itemKey"] == "probe"
+                && tool["locationKey"] == "square"),
+            "the independent ordinary default use action remains available"
+        );
+        context.entities.push(entity(
+            10,
+            "TASK",
+            "alarm",
+            "档案室警报",
+            "ACTIVE",
+            json!({"eventLifecycle":{"status":"ACTIVE"}}),
+        ));
+        context
+            .relations
+            .push(relation(10, "LOCATION_HOSTS_TASK", 4, 10));
+        let safe = prepare_story_continuation_context(&context).unwrap();
+        assert!(safe["toolActions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["locationKey"] == "square"));
+        assert!(!safe["toolActions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["locationKey"] == "archive"));
+        assert!(
+            validate_story_continuation(&context, 45, &tool_response()).is_err(),
+            "reaching the later destination must not bypass its independent event"
+        );
+        let event = context.entities.last_mut().unwrap();
+        event.status = "COMPLETED".into();
+        event.payload = json!({"eventLifecycle":{"status":"RESOLVED","phase":"COMPLETED"}});
+        assert!(validate_story_continuation(&context, 45, &tool_response()).is_ok());
     }
 
     #[test]

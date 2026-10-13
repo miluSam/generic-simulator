@@ -341,6 +341,9 @@ pub(crate) fn sync_world_state_entities(
             if let Some(finding) = &objective.authored_finding {
                 value["authoredFinding"] = finding.clone();
             }
+            if let Some(tool) = &objective.tool_action {
+                value["toolAction"] = tool.clone();
+            }
             objectives.push(value);
         }
         let next_task_key = seed

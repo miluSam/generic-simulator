@@ -1661,13 +1661,15 @@ fn world_seed_prompt_contract() -> &'static str {
     r#"初始可玩世界的结构合同（写入 worldDraft；直接生成世界时写入根对象）：
 - locations 是具体可到达的场景数组，至少提供能支撑剧情的几个场景；每项 {name,description,connections:[其他场景名],unlocked:true|false}。名称唯一，connections 表示双向实际路线；全部场景须经路线连接开场地点。world.geography 可保留宏观地理，不能替代 locations。
 - initialState.location 必须精确引用某个已解锁场景。supportingActors 每人必须有 initialLocation 精确引用场景，勿把异地角色都放在主角旁边。
-- initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?}],chapter?:{question,resolution,nextHook},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
+- initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?,toolAction?}],chapter?:{question,resolution,nextHook},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
 - 用 nextQuest 串联至少三步可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；每步任务名称与目标 id 唯一。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。
 - 获取线索的 TALK 目标用 requiredReplyText 指定物品或地点的短锚点（最多 32 字），不要整句话；同一线索必须出现在该 NPC 自己的 knownFacts 中，让其能够自然说出；不要把线索复制给其他 NPC。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
 - 整条初始任务链至少安排一处真正有产出的地点 INSPECT：authoredFinding 为 {id,title,content}，写明届时观察到的具体材料/痕迹及完整内容（id≤100字、title≤120字、content≤1200字）。同一任务必须同时有 chapter（question≤300字、resolution≤1200字、nextHook≤500字），最后一个目标须为调查或交谈。只有实际完成该调查才揭示发现，完成整项任务才给出阶段结局；不要提前写进 assistantReply、开场、地点描述或公开目标。
 - 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只总结该任务能够验证的结果，nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
+- 若调查需要使用已有工具，给该地点 INSPECT 增加 toolAction:{actionId,itemKey}，并定义它实际产生的 authoredFinding 和所在任务的 chapter。itemKey 必须是玩家真实初始物品 key，actionId 必须是合法 ITEM/use_item 动作的具体展开 ID（如模板 scan_{itemKey} 对 scanner 的 ID 为 scan_scanner），不能保留占位符或使用宿主资料查看 ID。仅绑定低/中难度、没有独立事件门槛的确定性工具调查；不能用预设发现跳过风险或事件。目标地点仍由 targetName 指定，使用地点与成本均参与初始可达性及累计预算预检。普通观察、查看工具资料或其他物品使用不能完成该目标。
+- 工具发现可以是明确预设的纸面/屏幕/样本观察结果，应说明读数或材料的局限；它不会自动修改设备状态，也不是连续物理模拟。若要玩家实际取物、修理或使供水恢复，不能仅写一句发现/结局替代未定义的效果。任务名称及描述只承诺已定义目标确实能完成的事。
 - actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION，实际绑定该地点。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
 - 以下三个模板是交谈、地点调查、移动的最小可用形状，可按世界语气改 name/labelTemplate，但保留用途及必要条件，再添加本世界自己的资源/物品动作：
 [{"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},

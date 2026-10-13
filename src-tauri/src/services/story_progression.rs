@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::state_machine::{
+    is_item_record_action_id, local_event_payload_blocks_turn, owned_record_items,
     resolve_dynamic_actions, RuntimeActionResolverContext, RuntimeResolvedAction,
 };
 use crate::models::InteractiveEntitySummaryDto;
@@ -92,6 +93,135 @@ pub(crate) fn authored_finding(value: &Value) -> Result<Value, String> {
         "content":bounded_story_text(value,"content",1200)?}))
 }
 
+/// The author binds one concrete resolver action, never a template expansion or
+/// a host record-view capability. Presence with null/malformed data is an error.
+pub(crate) fn authored_tool_action(value: &Value) -> Result<Value, String> {
+    let object = value
+        .as_object()
+        .ok_or("工具调查的 toolAction 必须是对象")?;
+    if object.len() != 2
+        || object
+            .keys()
+            .any(|key| !["actionId", "itemKey"].contains(&key.as_str()))
+    {
+        return Err("工具调查只能指定 actionId 和 itemKey".into());
+    }
+    let action_id = bounded_story_text(value, "actionId", 240)?;
+    let item_key = bounded_story_text(value, "itemKey", 160)?;
+    if action_id.contains(['{', '}'])
+        || item_key.contains(['{', '}'])
+        || is_item_record_action_id(&action_id)
+    {
+        return Err("工具调查必须绑定实际工具行动，不能使用模板占位符或资料查看".into());
+    }
+    Ok(json!({"actionId":action_id,"itemKey":item_key}))
+}
+
+/// Shared by task execution and authoring preflight. The caller separately
+/// verifies INSPECT + authoredFinding + chapter; this checks only live authority.
+pub(crate) fn matches_authored_tool_action(
+    context: &RuntimeActionResolverContext,
+    action: &RuntimeResolvedAction,
+    location_key: &str,
+    tool_action: &Value,
+) -> bool {
+    let Ok(binding) = authored_tool_action(tool_action) else {
+        return false;
+    };
+    if action.id != text(&binding, "actionId")
+        || action.kind != "ITEM"
+        || action.intent != "use_item"
+        || action.is_dialogue_action
+        || action.target_item_key.as_deref() != binding["itemKey"].as_str()
+        || action.target_actor_key.is_some()
+        || action.target_actor_name.is_some()
+        || action.target_location_key.is_some()
+        || action.target_location_name.is_some()
+        || action.target_task_key.is_some()
+        || action.target_task_name.is_some()
+        || !action.availability.available
+        || !matches!(
+            action.difficulty.trim().to_ascii_lowercase().as_str(),
+            "低" | "中" | "low" | "easy" | "normal" | "medium"
+        )
+    {
+        return false;
+    }
+    let Ok(items) = owned_record_items(context) else {
+        return false;
+    };
+    if !items.iter().any(|item| {
+        item.entity_key == text(&binding, "itemKey")
+            && item.payload["quantity"]
+                .as_i64()
+                .is_some_and(|quantity| quantity > 0)
+    }) {
+        return false;
+    }
+    // owned_record_items already proved unique keys/ids and world/branch scope.
+    let Some(player) = context.entities.iter().find(|entity| {
+        entity.entity_type == "ACTOR" && entity.entity_key == context.player_entity_key
+    }) else {
+        return false;
+    };
+    let Some(location) = context
+        .entities
+        .iter()
+        .find(|entity| entity.entity_type == "LOCATION" && entity.entity_key == location_key)
+    else {
+        return false;
+    };
+    let positions = context
+        .relations
+        .iter()
+        .filter(|relation| {
+            relation.relation_type == "ACTOR_AT"
+                && relation.status == "ACTIVE"
+                && relation.from_entity_id == player.id
+        })
+        .collect::<Vec<_>>();
+    if positions.len() != 1
+        || positions[0].to_entity_id != location.id
+        || location.name.trim() != context.current_scene.trim()
+        || location.status != "ACTIVE"
+        || location.payload["unlocked"] == false
+        || location.payload["isUnlocked"] == false
+        || location.payload["isVisible"] == false
+        || location.payload["isHidden"] == true
+        || location.payload["visibility"]
+            .as_str()
+            .is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_uppercase().as_str(),
+                    "HIDDEN" | "SECRET" | "LOCAL_HIDDEN"
+                )
+            })
+    {
+        return false;
+    }
+    // Include both explicit current-task identity and relevant graph links.
+    // An unrelated task elsewhere cannot block this location, while an author
+    // omitting PLAYER_FREE cannot bypass a colocated independent event.
+    if context.entities.iter().any(|event| {
+        event.entity_type == "TASK"
+            && (event.name.trim() == context.current_task.trim()
+                || context.relations.iter().any(|relation| {
+                    relation.status == "ACTIVE"
+                        && relation.to_entity_id == event.id
+                        && ((relation.relation_type == "ACTOR_FOCUS_ON"
+                            && relation.from_entity_id == player.id)
+                            || (relation.relation_type == "LOCATION_HOSTS_TASK"
+                                && relation.from_entity_id == location.id))
+                }))
+            && local_event_payload_blocks_turn(&event.entity_type, &event.status, &event.payload)
+    }) {
+        return false;
+    }
+    resolve_dynamic_actions(context).iter().any(|fresh| {
+        fresh.availability.available && fresh.to_prompt_value() == action.to_prompt_value()
+    })
+}
+
 pub(crate) fn authored_chapter(value: &Value) -> Result<Value, String> {
     let object = value
         .as_object()
@@ -146,6 +276,14 @@ pub(crate) fn confirmed_story_findings(payload: &Value) -> Vec<Value> {
                             "actionId",
                         )
                         .is_empty()
+                        && objective.get("toolAction").is_none_or(|tool| {
+                            authored_tool_action(tool).ok().is_some_and(|binding| {
+                                let evidence =
+                                    &progression["objectiveEvidence"][&objective_id]["evidence"];
+                                evidence["toolAction"] == binding
+                                    && evidence["actionId"] == binding["actionId"]
+                            })
+                        })
                         && progression["objectiveEvidence"][&objective_id]["sourceNodeId"]
                             == finding["sourceNodeId"]
                 });
@@ -695,6 +833,23 @@ fn inspect_target_matches(
             && targets_location_inspection(action, &target.entity_key))
 }
 
+fn inspect_objective_matches(
+    context: &RuntimeActionResolverContext,
+    task: &InteractiveEntitySummaryDto,
+    objective: &Value,
+    action: &RuntimeResolvedAction,
+    target: &InteractiveEntitySummaryDto,
+) -> bool {
+    if let Some(tool) = objective.get("toolAction") {
+        target.entity_type == "LOCATION"
+            && authored_chapter(&task.payload["progression"]["chapter"]).is_ok()
+            && authored_finding(&objective["authoredFinding"]).is_ok()
+            && matches_authored_tool_action(context, action, &target.entity_key, tool)
+    } else {
+        inspect_target_matches(context, task, action, target)
+    }
+}
+
 /// A legacy INSPECT objective records an admitted inspection action, not a new
 /// model-discovered fact. The command additionally checks the scene/event gate,
 /// absence of effects, and a public description before using a local result.
@@ -754,10 +909,9 @@ pub(crate) fn pending_local_inspection(
         return None;
     }
     let objectives = objectives(progression).ok()?;
-    if objectives
-        .iter()
-        .any(|objective| objective.get("authoredFinding").is_some())
-    {
+    if objectives.iter().any(|objective| {
+        objective.get("authoredFinding").is_some() || objective.get("toolAction").is_some()
+    }) {
         return None;
     }
     let completed = progression["completedObjectiveIds"].as_array()?;
@@ -844,7 +998,7 @@ pub fn pending_story_finding(
     let target = context.entities.iter().find(|entity| {
         entity.entity_key == text(objective, "targetKey") && entity.entity_type == "LOCATION"
     })?;
-    if !inspect_target_matches(context, task, action, target) {
+    if !inspect_objective_matches(context, task, objective, action, target) {
         return None;
     }
     let finding = authored_finding(&objective["authoredFinding"]).ok()?;
@@ -967,10 +1121,16 @@ fn objective_evidence(
             json!({"source":"NPC_REPLY","text":reply,"claimScope":"NPC_SAID","anchorMatch":anchor_match})
         }
         "INSPECT" => {
-            if !inspect_target_matches(context, task, action, target) || turn.npc_reply.is_some() {
+            if !inspect_objective_matches(context, task, objective, action, target)
+                || turn.npc_reply.is_some()
+            {
                 return None;
             }
-            json!({"source":"ACTION","actionId":action.id,"text":turn.narrative_prose.chars().take(4000).collect::<String>()})
+            let mut evidence = json!({"source":"ACTION","actionId":action.id,"text":turn.narrative_prose.chars().take(4000).collect::<String>()});
+            if let Some(tool) = objective.get("toolAction") {
+                evidence["toolAction"] = authored_tool_action(tool).ok()?;
+            }
+            evidence
         }
         "TRAVEL"
             if target.entity_type == "LOCATION"
@@ -1009,6 +1169,15 @@ fn objectives(progression: &Value) -> Result<&Vec<Value>, String> {
             )
         {
             return Err("任务 progression 含无效、重复或不支持的目标".into());
+        }
+        if let Some(tool) = objective.get("toolAction") {
+            authored_tool_action(tool)?;
+            if text(objective, "kind") != "INSPECT"
+                || authored_finding(&objective["authoredFinding"]).is_err()
+                || authored_chapter(&progression["chapter"]).is_err()
+            {
+                return Err("工具调查必须是带调查发现和所属章节的地点 INSPECT 目标".into());
+            }
         }
     }
     Ok(objectives)
@@ -1428,6 +1597,283 @@ mod tests {
                 {"id":"ask","kind":"TALK","targetKey":"witness","description":"询问账册存放地","requiredReplyText":"旧仓库"}],
             "completedObjectiveIds":[],"objectiveEvidence":{},"confirmedFindings":[]}});
         context
+    }
+
+    fn tool_chapter_context() -> RuntimeActionResolverContext {
+        let mut context = chapter_context();
+        context.entities[0].payload = json!({"isPlayable":true,"attributes":{"energy":2}});
+        context.property_schemas.insert(
+            "ACTOR".into(),
+            crate::services::world_properties::parse_property_schema(&json!({"attributes":[
+                {"key":"energy","name":"电量","type":"number","min":0,"max":10}
+            ]}))
+            .unwrap(),
+        );
+        context.entities.push(entity(
+            7,
+            "ITEM",
+            "probe",
+            "探测器",
+            "AVAILABLE",
+            json!({"quantity":1}),
+        ));
+        context.relations.push(relation(6, "ACTOR_OWNS_ITEM", 1, 7));
+        context.transition_rules.action_templates.push(serde_json::from_value(json!({
+            "id":"tool:{itemKey}","name":"探测","intent":"use_item","kind":"ITEM",
+            "labelTemplate":"使用{itemName}","difficulty":"低","isDialogueAction":false,
+            "preconditions":[{"type":"TARGET_ITEM_IS","itemKey":"probe"},{"type":"PLAYER_FREE"}],
+            "effects":[{"type":"CONSUME_RESOURCE","resource":"energy","amount":1}]
+        })).unwrap());
+        context.entities[4].payload["progression"]["objectives"][0]["toolAction"] =
+            json!({"actionId":"tool:probe","itemKey":"probe"});
+        context
+    }
+
+    #[test]
+    fn tool_binding_requires_explicit_non_null_concrete_action_contract() {
+        assert_eq!(
+            authored_tool_action(&json!({"actionId":"tool:probe","itemKey":"probe"})).unwrap(),
+            json!({"actionId":"tool:probe","itemKey":"probe"})
+        );
+        for value in [
+            Value::Null,
+            json!({}),
+            json!({"actionId":" ","itemKey":"probe"}),
+            json!({"actionId":"tool:{itemKey}","itemKey":"probe"}),
+            json!({"actionId":"host:view_item_record:probe","itemKey":"probe"}),
+            json!({"actionId":"tool:probe","itemKey":"probe","result":"已修好"}),
+        ] {
+            assert!(authored_tool_action(&value).is_err(), "{value}");
+        }
+        for (kind, finding, chapter) in [
+            ("TALK", true, true),
+            ("INSPECT", false, true),
+            ("INSPECT", true, false),
+        ] {
+            let mut context = tool_chapter_context();
+            let progression = &mut context.entities[4].payload["progression"];
+            progression["objectives"][0]["kind"] = json!(kind);
+            if !finding {
+                progression["objectives"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("authoredFinding");
+            }
+            if !chapter {
+                progression.as_object_mut().unwrap().remove("chapter");
+            }
+            assert!(objectives(progression).is_err());
+        }
+    }
+
+    #[test]
+    fn tool_finding_requires_tool_and_records_exact_action_item_and_execution_node() {
+        let context = tool_chapter_context();
+        let tool = action(&context, "tool:probe");
+        let generic = action(&context, "inspect_location_square");
+        assert!(pending_story_finding(&context, Some(&generic)).is_none());
+        assert!(
+            prepare_story_progression(&context, &turn(&generic, None, None))
+                .unwrap()
+                .changes
+                .is_empty()
+        );
+        assert!(pending_story_finding(&context, Some(&tool)).is_some());
+        let mut outcome = prepare_story_progression(&context, &turn(&tool, None, None)).unwrap();
+        finalize_story_progression_source(&mut outcome, 73).unwrap();
+        let payload = &outcome.state_proposal["entities"][0]["payload"];
+        let evidence = &payload["progression"]["objectiveEvidence"]["look"];
+        assert_eq!(evidence["kind"], "INSPECT");
+        assert_eq!(evidence["targetKey"], "square");
+        assert_eq!(evidence["sourceNodeId"], 73);
+        assert_eq!(
+            evidence["evidence"]["toolAction"],
+            json!({"actionId":"tool:probe","itemKey":"probe"})
+        );
+        assert_eq!(confirmed_story_findings(payload).len(), 1);
+        assert_eq!(confirmed_story_findings(payload)[0]["sourceNodeId"], 73);
+        let mut forged = payload.clone();
+        forged["progression"]["objectiveEvidence"]["look"]["evidence"]["toolAction"]["itemKey"] =
+            json!("other");
+        assert!(confirmed_story_findings(&forged).is_empty());
+        assert_eq!(
+            context.entities[0].payload["attributes"]["energy"], 2,
+            "progression does not independently charge effects"
+        );
+    }
+
+    #[test]
+    fn tool_finding_rejects_unknown_quantity_scope_ownership_location_and_stale_contract() {
+        let original = tool_chapter_context();
+        let selected = action(&original, "tool:probe");
+        for case in 0..12 {
+            let mut context = original.clone();
+            match case {
+                0 => context.entities[6].payload["quantity"] = Value::Null,
+                1 => context.entities[6].payload["quantity"] = json!(0),
+                2 => context.entities[6].branch_id = 2,
+                3 => context.relations[5].status = "INACTIVE".into(),
+                4 => context.relations.push(relation(7, "ACTOR_OWNS_ITEM", 2, 7)),
+                5 => context.relations[0].to_entity_id = 4,
+                6 => context.relations.push(relation(7, "ACTOR_AT", 1, 3)),
+                7 => context
+                    .relations
+                    .retain(|r| !(r.relation_type == "ACTOR_AT" && r.from_entity_id == 1)),
+                8 => context.entities[0].payload["attributes"]["energy"] = json!(0),
+                9 => {
+                    context.entities[4].payload["eventLifecycle"] =
+                        json!({"status":"ACTIVE","lockedActionIds":["tool:probe"]})
+                }
+                10 => {
+                    context.entities[4].payload["progression"]["objectives"][0]["targetKey"] =
+                        json!("clue")
+                }
+                _ => context.entities[6].payload["visibility"] = json!("SECRET"),
+            }
+            assert!(
+                pending_story_finding(&context, Some(&selected)).is_none(),
+                "case {case}"
+            );
+        }
+        for case in 0..4 {
+            let mut changed = selected.clone();
+            match case {
+                0 => changed.target_item_key = Some("other".into()),
+                1 => changed.kind = "INTERACT".into(),
+                2 => changed.label = "伪造不同动作".into(),
+                _ => changed.is_dialogue_action = true,
+            }
+            assert!(pending_story_finding(&original, Some(&changed)).is_none());
+        }
+    }
+
+    #[test]
+    fn tool_finding_rejects_risk_and_explicit_event_gates_even_without_player_free_condition() {
+        let mut baseline = tool_chapter_context();
+        baseline
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .preconditions
+            .retain(|condition| {
+                condition.condition_type != crate::models::PreconditionType::PlayerFree
+            });
+        baseline.entities[4].payload["eventLifecycle"] = json!({"status":"ACTIVE"});
+        for difficulty in ["低", "中", "low", "easy", "normal", "medium"] {
+            let mut context = baseline.clone();
+            context
+                .transition_rules
+                .action_templates
+                .last_mut()
+                .unwrap()
+                .difficulty = difficulty.into();
+            let selected = action(&context, "tool:probe");
+            assert!(
+                pending_story_finding(&context, Some(&selected)).is_some(),
+                "ordinary {difficulty}"
+            );
+        }
+        for difficulty in ["高", "high", "risk", "unknown", ""] {
+            let mut context = baseline.clone();
+            context
+                .transition_rules
+                .action_templates
+                .last_mut()
+                .unwrap()
+                .difficulty = difficulty.into();
+            let selected = action(&context, "tool:probe");
+            assert!(
+                selected.availability.available,
+                "resolver alone does not decide local risk"
+            );
+            assert!(pending_story_finding(&context, Some(&selected)).is_none());
+            assert!(
+                prepare_story_progression(&context, &turn(&selected, None, None))
+                    .unwrap()
+                    .changes
+                    .is_empty()
+            );
+        }
+        for gate in [
+            json!({"lifecycle":{"interactionMode":"EVENT_LOCKED"}}),
+            json!({"eventLifecycle":{"interactionMode":"STORY_LOCKED"}}),
+            json!({"interactionMode":"EVENT_LOCKED"}),
+            json!({"lifecycle":{"freeInputAllowed":false}}),
+            json!({"eventLifecycle":{"freeInputAllowed":false}}),
+            json!({"eventLifecycle":{"status":"ACTIVE","phase":"CHASE"}}),
+            json!({"eventLifecycle":{"status":"IDLE","cooldownUntil":"later"}}),
+            json!({"eventLifecycle":{"status":"IDLE","activeEventKey":"ambush"}}),
+        ] {
+            let mut context = baseline.clone();
+            for (key, value) in gate.as_object().unwrap() {
+                context.entities[4].payload[key] = value.clone();
+            }
+            let selected = action(&context, "tool:probe");
+            assert!(
+                selected.availability.available,
+                "the omitted precondition must not be the guard: {gate}"
+            );
+            assert!(
+                pending_story_finding(&context, Some(&selected)).is_none(),
+                "{gate}"
+            );
+            assert!(
+                prepare_story_progression(&context, &turn(&selected, None, None))
+                    .unwrap()
+                    .changes
+                    .is_empty(),
+                "evidence {gate}"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_finding_blocks_related_independent_events_but_not_distant_or_resolved_tasks() {
+        let mut baseline = tool_chapter_context();
+        baseline
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .preconditions
+            .clear();
+        baseline.entities.push(entity(
+            8,
+            "TASK",
+            "alarm",
+            "独立警报",
+            "ACTIVE",
+            json!({"eventLifecycle":{"status":"ACTIVE"}}),
+        ));
+        let selected = action(&baseline, "tool:probe");
+        assert!(
+            pending_story_finding(&baseline, Some(&selected)).is_some(),
+            "unrelated event is not local"
+        );
+        for (kind, from) in [("ACTOR_FOCUS_ON", 1), ("LOCATION_HOSTS_TASK", 3)] {
+            let mut related = baseline.clone();
+            related.relations.push(relation(8, kind, from, 8));
+            let selected = action(&related, "tool:probe");
+            assert!(selected.availability.available);
+            assert!(
+                pending_story_finding(&related, Some(&selected)).is_none(),
+                "{kind}"
+            );
+            assert!(
+                prepare_story_progression(&related, &turn(&selected, None, None))
+                    .unwrap()
+                    .changes
+                    .is_empty()
+            );
+            related.entities[7].status = "COMPLETED".into();
+            related.entities[7].payload = json!({"eventLifecycle":{"status":"RESOLVED","phase":"COMPLETED","lockedActionIds":["tool:probe"]}});
+            let selected = action(&related, "tool:probe");
+            assert!(
+                pending_story_finding(&related, Some(&selected)).is_some(),
+                "resolved {kind}"
+            );
+        }
     }
 
     #[test]

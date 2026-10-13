@@ -148,6 +148,10 @@ pub(super) fn prepare_continuation_skill(
          目标 kind 只用 TALK/TRAVEL/INSPECT，targetKey 必须是上下文中的实体key，id在本章唯一。\
          TRAVEL 仅沿已开放路线逐步到达已有地点；TALK 仅针对当时同场的已有NPC；\
          INSPECT 仅针对玩家当时所在地点。按目标顺序考虑移动后的当前位置。\
+         若调查需要使用已有工具，必须在该 INSPECT 目标增加 toolAction:{actionId,itemKey}，并配套 authoredFinding。\
+         只能从 continuationContext.toolActions 选该地点列出的实际行动和物品，actionId 必须原样使用具体ID，不填写模板占位符、不创造工具或行动。\
+         工具调查仍以地点为 targetKey；普通地点调查或查看背包资料不能代替使用该工具。先前移动和其他行动会消耗预算，须安排能实际完成的顺序。\
+         不需工具的目标省略 toolAction，不传 null；TALK/TRAVEL 不能带 toolAction。工具发现只描述预定义可观察结果，不自动代表修好设备、搬动物品或未知测量成功。\
          TALK 必须提供 requiredReplyText，只选该NPC本人knownFacts中原样包含的短标签，不超过32字，不能借用他人的知识；没有合适本人线索时选择其他行动。\
          TRAVEL 与 INSPECT 目标应省略 requiredReplyText 字段，不为这些目标指定线索。\
          TALK 与 TRAVEL 不得带 authoredFinding。description 是公开的行动目标，不能泄露 authoredFinding 的调查答案。\

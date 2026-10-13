@@ -5,7 +5,9 @@ use serde_json::{json, Value};
 
 use crate::services::{
     state_machine::{RuntimeActionResolverContext, RuntimeResolvedAction},
-    story_progression::{authored_chapter, authored_finding, pending_story_finding},
+    story_progression::{
+        authored_chapter, authored_finding, authored_tool_action, pending_story_finding,
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -129,6 +131,14 @@ pub(super) fn load_initial_story_author(
             != authored_chapter(&task.payload["progression"]["chapter"])?
         || authored_finding(&objective["authoredFinding"])?
             != authored_finding(&stored["authoredFinding"])?
+        || objective
+            .get("toolAction")
+            .map(authored_tool_action)
+            .transpose()?
+            != stored
+                .get("toolAction")
+                .map(authored_tool_action)
+                .transpose()?
     {
         return Err("初始调查结果与已保存的世界作者资料不一致，本轮未保存".into());
     }

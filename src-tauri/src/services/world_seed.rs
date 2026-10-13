@@ -8,7 +8,9 @@ use super::action_effects::simulate_action_effects;
 use super::state_machine::{
     resolve_dynamic_actions, RuntimeActionResolverContext, RuntimeResolvedAction,
 };
-use super::story_progression::{authored_chapter, authored_finding};
+use super::story_progression::{
+    authored_chapter, authored_finding, authored_tool_action, matches_authored_tool_action,
+};
 use super::world_properties::{initialize_attributes, parse_property_schema};
 use crate::models::{InteractiveEntitySummaryDto, InteractiveRelationDto};
 
@@ -29,6 +31,7 @@ pub(crate) struct ObjectiveSeed {
     pub description: String,
     pub required_reply_text: Option<String>,
     pub authored_finding: Option<Value>,
+    pub tool_action: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -147,7 +150,9 @@ pub(crate) fn validate_seed_runtime_actions(
                 let matching = actions
                     .iter()
                     .filter(|action| {
-                        seed_objective_action(action, &objective.kind, &target, &task, &current)
+                        seed_objective_action(
+                            &simulated, action, objective, &target, &task, &current,
+                        )
                     })
                     .collect::<Vec<_>>();
                 if let Some(action) = matching.iter().find(|action| action.availability.available) {
@@ -383,19 +388,25 @@ fn simulated_budget_key(
 }
 
 fn seed_objective_action(
+    context: &RuntimeActionResolverContext,
     action: &RuntimeResolvedAction,
-    kind: &str,
+    objective: &ObjectiveSeed,
     target: &InteractiveEntitySummaryDto,
     task: &InteractiveEntitySummaryDto,
     current: &InteractiveEntitySummaryDto,
 ) -> bool {
-    match kind {
+    match objective.kind.as_str() {
         "TALK" => {
             target.entity_type == "ACTOR"
                 && action.target_actor_key.as_deref() == Some(target.entity_key.as_str())
                 && matches!(action.intent.as_str(), "talk" | "dialogue" | "ask" | "chat")
         }
         "INSPECT" => {
+            if let Some(tool) = &objective.tool_action {
+                return target.entity_type == "LOCATION"
+                    && target.id == current.id
+                    && matches_authored_tool_action(context, action, &target.entity_key, tool);
+            }
             action.target_actor_key.is_none()
                 && ((target.entity_type == "TASK"
                     && target.id == task.id
@@ -652,6 +663,18 @@ pub(crate) fn prepare_world_seed(
                 .get("authoredFinding")
                 .map(authored_finding)
                 .transpose()?;
+            let tool_action = objective
+                .get("toolAction")
+                .map(authored_tool_action)
+                .transpose()?;
+            if tool_action.is_some()
+                && (kind != "INSPECT"
+                    || finding.is_none()
+                    || target_name == name
+                    || !location_names.contains(&target_name))
+            {
+                return Err("工具调查必须绑定地点 INSPECT、明确发现和章节结果".into());
+            }
             if let Some(finding) = &finding {
                 if kind != "INSPECT"
                     || target_name == name
@@ -678,6 +701,7 @@ pub(crate) fn prepare_world_seed(
                 description,
                 required_reply_text,
                 authored_finding: finding,
+                tool_action,
             });
         }
         let has_finding = objectives
@@ -1545,6 +1569,136 @@ mod tests {
             {"id":"ask","kind":"TALK","targetName":"老板","description":"询问记录去向","requiredReplyText":"药铺"}
         ]);
         value
+    }
+
+    #[test]
+    fn tool_result_seed_requires_the_actual_owned_action_and_cumulative_budget() {
+        let mut draft = initial_result_draft();
+        draft["payloadSchema"] = json!({"ACTOR":{"attributes":[
+            {"key":"stamina","name":"体力","type":"number","min":0,"max":9}]}});
+        draft["playableActor"]["stats"] = json!({"stamina":3});
+        draft["playableActor"]["initialResources"] = json!([
+            {"key":"scanner","name":"记录扫描器","quantity":1}]);
+        draft["initialQuest"]["objectives"][0]["toolAction"] =
+            json!({"actionId":"scan_scanner","itemKey":"scanner"});
+        let database = crate::db::model_test_database();
+        let (seed, mut context) = initialized_context(&database, &draft);
+        let template = serde_json::from_value(
+            json!({"id":"scan_{itemKey}","name":"扫描记录","intent":"use_item",
+            "kind":"ITEM","difficulty":"低","labelTemplate":"使用{itemName}扫描",
+            "preconditions":[{"type":"TARGET_ITEM_IS","itemKey":"scanner"}],
+            "effects":[{"type":"CONSUME_RESOURCE","resource":"stamina","amount":2}]}),
+        )
+        .unwrap();
+        context.transition_rules.action_templates.push(template);
+        let task = context
+            .entities
+            .iter()
+            .find(|entity| entity.entity_type == "TASK" && entity.name == seed.quests[0].name)
+            .unwrap();
+        assert_eq!(
+            task.payload["progression"]["objectives"][0]["toolAction"],
+            draft["initialQuest"]["objectives"][0]["toolAction"]
+        );
+        let before = serde_json::to_value(&context.entities).unwrap();
+        validate_seed_runtime_actions(&seed, &context).unwrap();
+        assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+        let mut risky = context.clone();
+        risky
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .difficulty = "高".into();
+        assert!(
+            validate_seed_runtime_actions(&seed, &risky).is_err(),
+            "high-risk tool result is not deterministic"
+        );
+        let mut gated = context.clone();
+        let location_id = gated
+            .entities
+            .iter()
+            .find(|entity| entity.entity_type == "LOCATION" && entity.name == gated.current_scene)
+            .unwrap()
+            .id;
+        let mut event = gated
+            .entities
+            .iter()
+            .find(|entity| entity.entity_type == "TASK")
+            .unwrap()
+            .clone();
+        event.id = gated.entities.iter().map(|entity| entity.id).max().unwrap() + 1;
+        event.entity_key = "independent-alarm".into();
+        event.name = "独立警报".into();
+        event.status = "ACTIVE".into();
+        event.payload = json!({"eventLifecycle":{"status":"ACTIVE"}});
+        let mut relation = gated.relations[0].clone();
+        relation.id = gated
+            .relations
+            .iter()
+            .map(|relation| relation.id)
+            .max()
+            .unwrap()
+            + 1;
+        relation.relation_type = "LOCATION_HOSTS_TASK".into();
+        relation.from_entity_id = location_id;
+        relation.to_entity_id = event.id;
+        relation.status = "ACTIVE".into();
+        gated.entities.push(event);
+        gated.relations.push(relation);
+        assert!(
+            validate_seed_runtime_actions(&seed, &gated).is_err(),
+            "tool template without PLAYER_FREE must still obey the related event"
+        );
+        let mut missing = context.clone();
+        missing
+            .transition_rules
+            .action_templates
+            .retain(|template| template.id != "scan_{itemKey}");
+        assert!(
+            validate_seed_runtime_actions(&seed, &missing).is_err(),
+            "generic inspection cannot substitute for the tool"
+        );
+        let mut unowned = context.clone();
+        unowned
+            .relations
+            .retain(|relation| relation.relation_type != "ACTOR_OWNS_ITEM");
+        assert!(validate_seed_runtime_actions(&seed, &unowned).is_err());
+        let mut two_uses = seed.clone();
+        two_uses.quests.truncate(1);
+        let mut second = two_uses.quests[0].objectives[0].clone();
+        second.id = "scan_again".into();
+        two_uses.quests[0].objectives.insert(1, second);
+        assert!(
+            validate_seed_runtime_actions(&two_uses, &context).is_err(),
+            "two uses cannot reuse the initial resource budget"
+        );
+    }
+
+    #[test]
+    fn tool_result_seed_rejects_invalid_or_unpaired_bindings() {
+        let valid = json!({"actionId":"scan_scanner","itemKey":"scanner"});
+        for binding in [
+            Value::Null,
+            json!({}),
+            json!({"actionId":"scan_{itemKey}","itemKey":"scanner"}),
+            json!({"actionId":"host:view_item_record:scanner","itemKey":"scanner"}),
+            json!({"actionId":"scan_scanner","itemKey":"scanner","worldPatch":{}}),
+        ] {
+            let mut draft = initial_result_draft();
+            draft["initialQuest"]["objectives"][0]["toolAction"] = binding;
+            assert!(prepare_world_seed(&draft, "茶馆", true).is_err());
+        }
+        let mut no_result = initial_result_draft();
+        no_result["initialQuest"]["objectives"][0]["toolAction"] = valid.clone();
+        no_result["initialQuest"]["objectives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("authoredFinding");
+        assert!(prepare_world_seed(&no_result, "茶馆", true).is_err());
+        let mut talk = initial_result_draft();
+        talk["initialQuest"]["objectives"][1]["toolAction"] = valid;
+        assert!(prepare_world_seed(&talk, "茶馆", true).is_err());
     }
 
     #[test]

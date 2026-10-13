@@ -1907,10 +1907,14 @@ function ChatPanel({
                   <p className="text-xs font-medium text-[var(--text-muted)]">当前目标 · {chapterFeedback.currentObjective}</p>
                   <div className="mt-2 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
                     {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
-                    <button type="button" onClick={() => chooseSceneAction(interaction)} className="max-w-full rounded-xl bg-indigo-600 px-4 py-2 text-left text-sm font-medium text-white hover:bg-indigo-700">
+                    <button type="button" disabled={!interaction.action.available} onClick={() => chooseSceneAction(interaction)}
+                      className="max-w-full rounded-xl bg-indigo-600 px-4 py-2 text-left text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
                       {interaction.group.targetName} · {interaction.action.label}
                     </button>
+                    {!interaction.action.available ? <p className="mt-1 text-xs text-amber-600">{interaction.action.reasons.join("；") || "当前工具行动不可用"}</p> : null}
                   </div>)}</div>
+                  {journal.current?.objectives.some((objective) => objective.status === "next" && objective.toolAction)
+                    ? <p className="mt-2 text-xs text-[var(--text-faint)]">此目标需要在指定地点实际使用工具，并按行动规则结算资源。查看资料或普通观察不会完成它。</p> : null}
                   {objectiveActions.some((interaction) => interaction.guidance) ? <p className="mt-2 text-xs text-[var(--text-faint)]">抵达后会根据当时的状态更新下一步行动。</p> : null}
                 </section> : null}
                 {otherChoices.length > 0 && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing ? (
@@ -1962,7 +1966,9 @@ function ChatPanel({
                   : <p className="text-[var(--text-faint)]">描述你要做的具体动作；与人物交谈时，可以先选择对话对象。</p>}
                 {recordInputOption ? <ItemRecordInputConfirmation option={recordInputOption} /> : null}
                 {inspectionOptions.length > 0 ? <div className="space-y-1.5" aria-label="确认当前目标调查">
-                  <p className="text-[var(--text-muted)]">按当前目标调查，并保留你写下的限制。请选择调查对象；未知物件仍需实际查证。</p>
+                  <p className="text-[var(--text-muted)]">{inspectionOptions.some((option) => option.group.targetType === "ITEM")
+                    ? "按这段输入实际使用下方工具进行调查，并按行动规则结算资源；保留你写下的限制。"
+                    : "按当前目标调查，并保留你写下的限制。请选择调查对象；未知物件仍需实际查证。"}</p>
                   <div className="flex flex-wrap gap-2">{inspectionOptions.map((option) => <button key={interactionKey(option)} type="button"
                     disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope)}
                     onClick={() => void handleConfirmInspection(option)}

@@ -526,7 +526,6 @@ where
     } else {
         None
     };
-    let brief_effect_turn = action_effect_result.is_some();
     let initial_story_author = initial_story_source::load_initial_story_author(
         &connection, &action_context, selected_action.as_ref(), latest_state.worldbook_version_id,
     )?;
@@ -535,8 +534,10 @@ where
         selected_action.as_ref(),
         brief_effect_time,
         initial_story_author.as_ref(),
+        &effect_plan,
     )? };
     let local_authored_turn = authored_result.is_some();
+    let brief_effect_turn = action_effect_result.is_some() && !local_authored_turn;
     let inspection_result = if !continuing_story
         && !local_authored_turn
         && selected_action.as_ref().is_some_and(|action| {

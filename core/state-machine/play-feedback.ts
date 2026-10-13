@@ -201,12 +201,29 @@ export type PublicTaskObjective = {
   actionExcerpt: string | null;
   source: TaskSourceReference | null;
   observedFinding: { title: string; content: string } | null;
+  /** Missing is legacy; null means a declared but invalid binding, never a generic inspection. */
+  toolAction?: { actionId: string; itemKey: string } | null;
 };
 export type PublicTaskRecord = {
   key: string; name: string; completed: number; total: number; objectives: PublicTaskObjective[];
   resolution: { question: string; summary: string; nextHook: string } | null;
 };
 export type StoryJournal = { current: PublicTaskRecord | null; completed: PublicTaskRecord[] };
+
+function readToolAction(value: unknown): NonNullable<PublicTaskObjective["toolAction"]> | null {
+  const record = asRecord(value);
+  const exactId = (value: unknown): value is string => typeof value === "string" && value.length > 0
+    && value === value.trim() && !/[{}]/u.test(value);
+  return Object.keys(record).length === 2 && exactId(record.actionId) && exactId(record.itemKey)
+    ? { actionId: record.actionId, itemKey: record.itemKey } : null;
+}
+
+function matchesToolEvidence(objective: Record<string, unknown>, source: Record<string, unknown>): boolean {
+  if (!Object.prototype.hasOwnProperty.call(objective, "toolAction")) return true;
+  const binding = readToolAction(objective.toolAction), actual = readToolAction(source.toolAction);
+  return Boolean(binding && actual && source.actionId === binding.actionId
+    && actual.actionId === binding.actionId && actual.itemKey === binding.itemKey);
+}
 
 /** A whitelist view of this branch's public task history. Never return payloads,
  * reply gates, semantic receipts, unopened tasks or NPC-private state. */
@@ -233,6 +250,7 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
       return finding.taskKey === task.entityKey && finding.claimScope === "OBSERVED_ARTIFACT" && objective.kind === "INSPECT"
         && nonempty(objective.targetKey) && finding.locationKey === objective.targetKey
         && evidence.kind === "INSPECT" && evidence.targetKey === objective.targetKey && asRecord(evidence.evidence).source === "ACTION"
+        && matchesToolEvidence(objective, asRecord(evidence.evidence))
         && nonempty(asRecord(evidence.evidence).actionId)
         && positiveNode(finding.sourceNodeId) && evidence.sourceNodeId === finding.sourceNodeId
         && ["id", "title", "content"].every((key) => nonempty(finding[key]) && finding[key] === authored[key]);
@@ -252,7 +270,7 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
       const quote = Array.from(heard);
       const inspection = done && matchingEvidence && objective.kind === "INSPECT" && nonempty(objective.targetKey)
         && evidence.kind === "INSPECT" && evidence.targetKey === objective.targetKey
-        && source.source === "ACTION" && nonempty(source.actionId);
+        && source.source === "ACTION" && nonempty(source.actionId) && matchesToolEvidence(objective, source);
       // The server validates the committed node/snapshot again. A completion
       // flag alone must never open an arbitrary narrative source.
       const canReadSource = (Boolean(heard) || inspection) && evidence.objectiveId === id
@@ -267,6 +285,8 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
         actionExcerpt: actionText.length ? actionText.slice(0, 240).join("") + (actionText.length > 240 ? "…" : "") : null,
         source: canReadSource ? { kind: objective.kind as "INSPECT" | "TALK", targetKey: objective.targetKey as string, sourceNodeId: evidence.sourceNodeId as number } : null,
         observedFinding: finding ? { title: finding.title as string, content: finding.content as string } : null,
+        ...(status === "next" && Object.prototype.hasOwnProperty.call(objective, "toolAction")
+          ? { toolAction: objective.kind === "INSPECT" ? readToolAction(objective.toolAction) : null } : {}),
       };
     });
     const completed = objectives.filter((objective) => objective.status === "completed").length;
@@ -381,7 +401,9 @@ export function currentObjectiveActions(journal: StoryJournal, model: SceneInter
   if (!objective?.targetKey || !model || model.mode === "STORY_LOCKED") return [];
   const visible = new Set(model.visibleActors.map((actor) => actor.entityKey));
   const interactions = model.actionGroups.flatMap((group) => group.actions.map((action) => ({ group, action })));
-  if (objective.kind === "TRAVEL") {
+  const needsTool = Object.prototype.hasOwnProperty.call(objective, "toolAction");
+  if (needsTool && (objective.kind !== "INSPECT" || !objective.toolAction)) return [];
+  if (objective.kind === "TRAVEL" || needsTool && objective.targetKey !== model.location?.entityKey) {
     if (objective.targetKey === model.location?.entityKey) return [];
     const candidates = interactions.filter(({ group, action }) => action.available && action.kind === "LOCATION"
       && group.targetType === "LOCATION" && group.targetKey && group.targetKey !== model.location?.entityKey
@@ -390,6 +412,14 @@ export function currentObjectiveActions(journal: StoryJournal, model: SceneInter
     // Native risk/force_travel may explicitly authorize a locked destination.
     // The map only constrains inferred detours, never revokes a direct action.
     return direct.length ? direct : travelFirstHops(model, graph, objective.targetKey, candidates);
+  }
+  if (needsTool) {
+    // Do not drop an unavailable action: the player needs its actual reason.
+    // IDs are authored concrete IDs, not templates for the client to expand.
+    const matches = interactions.filter(({ group, action }) => group.targetType === "ITEM"
+      && group.targetKey === objective.toolAction!.itemKey && action.id === objective.toolAction!.actionId
+      && action.kind === "ITEM" && action.intent === "use_item");
+    return matches.length === 1 ? matches : [];
   }
   return interactions.filter((item) => {
     const { group, action } = item;
@@ -410,6 +440,39 @@ export type InspectionInputOption = SceneInteraction & {
  * object. Only current available targeted investigations can be confirmed. */
 export function inspectionInputOptions(input: string, journal: StoryJournal, model: SceneInteractionModel | null): InspectionInputOption[] {
   const objective = journal.current?.objectives.find((item) => item.status === "next");
+  if (objective && Object.prototype.hasOwnProperty.call(objective, "toolAction")) {
+    if (!model || !journal.current || !objective.toolAction || objective.kind !== "INSPECT"
+      || objective.targetKey !== model.location?.entityKey || sceneFreeInputBlockReason(model)) return [];
+    const candidates = currentObjectiveActions(journal, model).filter((item) => item.action.available);
+    if (candidates.length !== 1) return [];
+    const candidate = candidates[0];
+    // An already resolved explicit item command uses the normal send path.
+    // Never reinterpret a different matched action as the task's tool.
+    if (inferSceneInteraction(input, model).status === "matched") return [];
+    const item = model.usableItems.find((entity) => entity.entityKey === objective.toolAction!.itemKey);
+    if (!item) return [];
+    const text = input.replace(/\s+/gu, "").toLowerCase();
+    if (/(?:不要|不用|无需|不|别|勿)(?:再|继续)?(?:消耗|耗费|耗|扣|使用|操作|检测|测试|扫描|测量|花费)/u.test(text)) return [];
+    const prefix = /^(?:我(?:想|要)?|请)?(?:现在)?(?:只|仅)?(?:使用|用)/u.exec(text);
+    if (!prefix) return [];
+    const remainder = text.slice(prefix[0].length);
+    const names = interactionEntityNames(item).sort((a, b) => b.length - a.length);
+    const name = names.find((name) => remainder.startsWith(name));
+    if (!name) return [];
+    const namedItems = new Set([
+      ...model.usableItems.filter((entity) => interactionEntityNames(entity).includes(name)).map((entity) => entity.entityKey),
+      ...model.actionGroups.filter((group) => group.targetType === "ITEM"
+        && group.targetName.replace(/\s+/gu, "").toLowerCase() === name).map((group) => group.targetKey),
+    ]);
+    if (namedItems.size !== 1 || !namedItems.has(objective.toolAction.itemKey)) return [];
+    // This narrow confirmation treats using the named tool to inspect as one
+    // operation. It cannot turn looking at a place or reading tool data into use.
+    const operation = remainder.slice(name.length).replace(/^来/u, "")
+      .replace(/^(?:测量|检测|扫描)/u, "检查");
+    if (!canConfirmInspectionInput(operation, model, objective.targetKey)) return [];
+    return [{ ...candidate, worldbookId: model.worldbookId, branchId: model.branchId,
+      taskKey: journal.current.key, objectiveId: objective.id, input }];
+  }
   if (!model || !journal.current || objective?.kind !== "INSPECT" || !objective.targetKey
     || !canConfirmInspectionInput(input, model, objective.targetKey)) return [];
   const inferred = inferSceneInteraction(input, model);

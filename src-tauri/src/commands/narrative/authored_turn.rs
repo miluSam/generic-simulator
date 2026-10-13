@@ -305,6 +305,7 @@ pub(super) fn prepare_authored_turn(
     selected_action: Option<&RuntimeResolvedAction>,
     current_time: &str,
     initial_author: Option<&super::initial_story_source::InitialStoryAuthor>,
+    effects: &ActionEffectPlan,
 ) -> Result<Option<RuntimeExecutionResult>, String> {
     let Some(finding) = pending_story_finding(context, selected_action) else {
         return Ok(None);
@@ -317,6 +318,48 @@ pub(super) fn prepare_authored_turn(
     let mut source = json!({"source":"LOCAL_AUTHORED_RESULT",
         "taskKey":finding.task_key,"objectiveId":finding.objective_id,
         "locationKey":finding.location_key,"findingId":finding.id});
+    let objective = task.payload["progression"]["objectives"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|objective| objective["id"] == finding.objective_id)
+        })
+        .ok_or("调查发现缺少本轮作者目标")?;
+    let tool_action = objective
+        .get("toolAction")
+        .map(crate::services::story_progression::authored_tool_action)
+        .transpose()?;
+    let mut prose = format!("你在{}仔细查看眼前的痕迹。", context.current_scene);
+    if let Some(tool_action) = &tool_action {
+        let action = selected_action.ok_or("工具调查缺少明确行动")?;
+        let fresh = prepare_action_effects(context, Some(action))?;
+        if serde_json::to_value(&fresh).map_err(|_| "读取工具调查成本失败")?
+            != serde_json::to_value(effects).map_err(|_| "读取本轮工具成本失败")?
+        {
+            return Err("工具调查成本与当前计划不一致，本轮未保存".into());
+        }
+        let item = context
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.entity_type == "ITEM" && tool_action["itemKey"] == entity.entity_key
+            })
+            .ok_or("工具调查缺少实际物品")?;
+        prose = format!(
+            "你在{}使用{}完成了本次调查。",
+            context.current_scene, item.name
+        );
+        if !effects.changes.is_empty() {
+            prose.push_str("\n\n本次行动的变化：");
+            for change in &effects.changes {
+                prose.push_str(&format!("\n{}", change.label));
+            }
+        }
+        source["toolAction"] = tool_action.clone();
+        source["actionEffects"] =
+            serde_json::to_value(&effects.changes).map_err(|_| "记录工具调查成本失败")?;
+    }
     if task.payload["source"] == "WORLD_TEMPLATE" {
         source["authorSource"] = initial_author
             .ok_or("初始调查缺少已核对的世界作者来源，本轮未保存")?
@@ -330,7 +373,7 @@ pub(super) fn prepare_authored_turn(
             .ok_or("调查发现缺少有效章节作者来源，本轮未保存")?);
     }
     let data = json!({
-        "prose":format!("你在{}仔细查看眼前的痕迹。",context.current_scene),
+        "prose":prose,
         "summary":format!("调查{}。",context.current_scene),
         "currentScene":context.current_scene,"currentTask":context.current_task,"currentTime":current_time,
         "choiceSet":[],"stateDelta":{"sceneChanged":false,"taskChanged":false,"roundAdvanced":true},
@@ -367,6 +410,20 @@ pub(super) fn complete_authored_turn(
 ) -> Result<(String, String), String> {
     let finding = &result.data["authoredFinding"];
     let source = &result.data["authoredResult"];
+    if let Some(binding) = source.get("toolAction") {
+        let binding = crate::services::story_progression::authored_tool_action(binding)?;
+        if !outcome.changes.iter().any(|change| {
+            change.kind == "OBJECTIVE_COMPLETED"
+                && source["taskKey"] == change.entity_key
+                && change.evidence.as_ref().is_some_and(|record| {
+                    record["objectiveId"] == source["objectiveId"]
+                        && record["evidence"]["actionId"] == binding["actionId"]
+                        && record["evidence"]["toolAction"] == binding
+                })
+        }) {
+            return Err("工具调查行动与本轮完成证据不一致，本轮未保存".into());
+        }
+    }
     if source["source"] != "LOCAL_AUTHORED_RESULT"
         || !outcome.changes.iter().any(|change| {
             change.kind == "DISCOVERY_CONFIRMED"
@@ -565,6 +622,266 @@ mod tests {
         scene.active_events[0].status = "ACTIVE".into();
         scene.active_events[0].payload["eventLifecycle"] = json!({"status":"ACTIVE"});
         (context, scene)
+    }
+
+    fn tool_investigation_context() -> (
+        RuntimeActionResolverContext,
+        RuntimeResolvedAction,
+        ActionEffectPlan,
+    ) {
+        let chapter = context().entities[2].clone();
+        let (mut context, _) = effect_context();
+        context.entities[2] = chapter;
+        context.entities[0].payload["isPlayable"] = json!(true);
+        let item = context
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == 9)
+            .unwrap();
+        item.entity_key = "probe".into();
+        item.name = "刻痕探测器".into();
+        item.payload = json!({"quantity":1,"secret":"UNRELATED_TOOL_SECRET"});
+        context.transition_rules.action_templates.push(serde_json::from_value(json!({
+            "id":"scan:{itemKey}","name":"探查刻痕","intent":"use_item","kind":"ITEM",
+            "labelTemplate":"使用{itemName}探查刻痕","difficulty":"低","isDialogueAction":false,
+            "preconditions":[{"type":"TARGET_ITEM_IS","itemKey":"probe"},{"type":"PLAYER_FREE"}],
+            "effects":[{"type":"CONSUME_RESOURCE","resource":"energy","amount":2}]
+        })).unwrap());
+        context.entities[2].payload["progression"]["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        context.entities[2].payload["progression"]["objectives"][0]["toolAction"] =
+            json!({"actionId":"scan:probe","itemKey":"probe"});
+        let action = resolve_dynamic_actions(&context)
+            .into_iter()
+            .find(|action| action.id == "scan:probe")
+            .unwrap();
+        let effects = prepare_action_effects(&context, Some(&action)).unwrap();
+        (context, action, effects)
+    }
+
+    #[test]
+    fn tool_investigation_delivers_one_finding_and_exact_cost_without_duplicate_effect_patch() {
+        use crate::services::story_progression::finalize_story_progression_source;
+        let (context, action, effects) = tool_investigation_context();
+        let before = serde_json::to_value(&context.entities).unwrap();
+        let local = prepare_authored_turn(&context, Some(&action), "", None, &effects)
+            .unwrap()
+            .unwrap();
+        let transition = local.data["prose"].as_str().unwrap();
+        assert!(transition.contains("仓库使用刻痕探测器"));
+        assert!(transition.contains(effects.changes[0].label.as_str()));
+        assert_eq!(effects.changes[0].before, 3);
+        assert_eq!(effects.changes[0].after, 1);
+        assert_eq!(
+            local.data["authoredResult"]["toolAction"],
+            json!({"actionId":"scan:probe","itemKey":"probe"})
+        );
+        assert_eq!(
+            local.data["authoredResult"]["actionEffects"],
+            serde_json::to_value(&effects.changes).unwrap()
+        );
+        assert_eq!(local.data["authoredResult"]["authorNodeId"], 70);
+        assert_eq!(local.data["currentTime"], "");
+        assert_eq!(
+            (local.input_tokens, local.output_tokens),
+            (Some(0), Some(0))
+        );
+        assert!(local.data.get("stateProposal").is_none());
+        assert!(!local.raw_content.contains("UNRELATED_TOOL_SECRET"));
+        let mut outcome = prepare_story_progression(
+            &context,
+            &StoryTurnEvidence {
+                selected_action: Some(&action),
+                npc_reply: None,
+                npc_clue_decision: None,
+                narrative_prose: transition,
+                destination_location_key: None,
+            },
+        )
+        .unwrap();
+        let (prose, summary) = complete_authored_turn(&local, &outcome).unwrap();
+        assert_eq!(prose.matches("水已经漫过第七道划痕。").count(), 1);
+        assert_eq!(summary.matches("水已经漫过第七道划痕。").count(), 1);
+        assert_eq!(prose.matches(effects.changes[0].label.as_str()).count(), 1);
+        finalize_story_progression_source(&mut outcome, 123).unwrap();
+        let patches = outcome.state_proposal["entities"].as_array().unwrap();
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0]["entityType"], "TASK");
+        assert_eq!(patches[0]["status"], "COMPLETED");
+        let progression = &patches[0]["payload"]["progression"];
+        assert_eq!(
+            progression["confirmedFindings"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(progression["confirmedFindings"][0]["sourceNodeId"], 123);
+        assert_eq!(
+            progression["objectiveEvidence"]["look"]["sourceNodeId"],
+            123
+        );
+        assert_eq!(
+            progression["objectiveEvidence"]["look"]["evidence"]["toolAction"],
+            local.data["authoredResult"]["toolAction"]
+        );
+        assert_eq!(effects.state_proposal["entities"][0]["entityType"], "ACTOR");
+        assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+    }
+
+    #[test]
+    fn tool_investigation_rejects_forged_costs_mismatched_evidence_and_generic_inspection() {
+        let (context, action, effects) = tool_investigation_context();
+        for case in 0..3 {
+            let mut invalid = effects.clone();
+            match case {
+                0 => invalid.changes[0].after = json!(3),
+                1 => {
+                    invalid.state_proposal = json!({"entities":[],"relations":[],"transitions":[]})
+                }
+                _ => invalid.prompt_facts = json!({}),
+            }
+            assert!(
+                prepare_authored_turn(&context, Some(&action), "下午", None, &invalid).is_err()
+            );
+        }
+        let local = prepare_authored_turn(&context, Some(&action), "下午", None, &effects)
+            .unwrap()
+            .unwrap();
+        let outcome = prepare_story_progression(
+            &context,
+            &StoryTurnEvidence {
+                selected_action: Some(&action),
+                npc_reply: None,
+                npc_clue_decision: None,
+                narrative_prose: local.data["prose"].as_str().unwrap(),
+                destination_location_key: None,
+            },
+        )
+        .unwrap();
+        for case in 0..3 {
+            let mut invalid = outcome.clone();
+            let evidence = invalid
+                .changes
+                .iter_mut()
+                .find(|change| change.kind == "OBJECTIVE_COMPLETED")
+                .unwrap()
+                .evidence
+                .as_mut()
+                .unwrap();
+            match case {
+                0 => evidence["evidence"]["actionId"] = json!("inspect_location_store"),
+                1 => evidence["evidence"]["toolAction"]["itemKey"] = json!("different-tool"),
+                _ => {
+                    evidence["evidence"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("toolAction");
+                }
+            }
+            assert!(complete_authored_turn(&local, &invalid).is_err());
+        }
+        let generic = resolve_dynamic_actions(&context)
+            .into_iter()
+            .find(|action| action.id == "inspect_location_store")
+            .unwrap();
+        assert!(prepare_authored_turn(
+            &context,
+            Some(&generic),
+            "下午",
+            None,
+            &ActionEffectPlan::default()
+        )
+        .unwrap()
+        .is_none());
+        assert!(prepare_story_progression(
+            &context,
+            &StoryTurnEvidence {
+                selected_action: Some(&generic),
+                npc_reply: None,
+                npc_clue_decision: None,
+                narrative_prose: "查看了现场。",
+                destination_location_key: None,
+            }
+        )
+        .unwrap()
+        .changes
+        .is_empty());
+    }
+
+    #[test]
+    fn initial_tool_author_rejects_added_removed_changed_bindings_and_changed_version_baseline() {
+        use super::super::initial_story_source::load_initial_story_author;
+        let (mut context, action, effects) = tool_investigation_context();
+        let task = &mut context.entities[2];
+        task.payload.as_object_mut().unwrap().remove("sourceNodeId");
+        task.payload["source"] = json!("WORLD_TEMPLATE");
+        task.payload["worldbookVersionId"] = json!(9);
+        let objective = &task.payload["progression"]["objectives"][0];
+        let definition = json!({"initialQuest":{"name":task.name,"chapter":task.payload["progression"]["chapter"],
+            "objectives":[{"id":"look","kind":"INSPECT","targetName":"仓库",
+                "authoredFinding":objective["authoredFinding"],"toolAction":objective["toolAction"]}]}});
+        let database = rusqlite::Connection::open_in_memory().unwrap();
+        database.execute_batch("CREATE TABLE WorldbookVersion(id INTEGER, worldbookId INTEGER, rawDefinition TEXT)").unwrap();
+        database
+            .execute(
+                "INSERT INTO WorldbookVersion VALUES(9,1,?1)",
+                [definition.to_string()],
+            )
+            .unwrap();
+        let source = load_initial_story_author(&database, &context, Some(&action), Some(9))
+            .unwrap()
+            .unwrap();
+        let local = prepare_authored_turn(&context, Some(&action), "", Some(&source), &effects)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            local.data["authoredResult"]["authorSource"]["worldbookVersionId"],
+            9
+        );
+        assert!(local.data["authoredResult"].get("authorNodeId").is_none());
+        source.validate_baseline(&database).unwrap();
+
+        // Adding a tool requirement in the saved author cannot match an older
+        // plain inspection goal, even though that plain action is available.
+        let mut plain_context = context.clone();
+        plain_context.entities[2].payload["progression"]["objectives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("toolAction");
+        let plain_action = resolve_dynamic_actions(&plain_context)
+            .into_iter()
+            .find(|action| action.id == "inspect_location_store")
+            .unwrap();
+        assert!(
+            load_initial_story_author(&database, &plain_context, Some(&plain_action), Some(9))
+                .is_err()
+        );
+        for case in 0..4 {
+            let mut changed = definition.clone();
+            let objective = &mut changed["initialQuest"]["objectives"][0];
+            match case {
+                0 => {
+                    objective.as_object_mut().unwrap().remove("toolAction");
+                }
+                1 => objective["toolAction"]["actionId"] = json!("scan:other"),
+                2 => objective["toolAction"]["itemKey"] = json!("other"),
+                _ => objective["toolAction"] = Value::Null,
+            }
+            database
+                .execute(
+                    "UPDATE WorldbookVersion SET rawDefinition=?1 WHERE id=9",
+                    [changed.to_string()],
+                )
+                .unwrap();
+            assert!(
+                load_initial_story_author(&database, &context, Some(&action), Some(9)).is_err(),
+                "case {case}"
+            );
+            assert!(
+                source.validate_baseline(&database).is_err(),
+                "author changed during generation: case {case}"
+            );
+        }
     }
 
     #[test]
@@ -1137,9 +1454,15 @@ mod tests {
             .into_iter()
             .find(|action| action.id == "inspect_location_store")
             .unwrap();
-        let local = prepare_authored_turn(&context, Some(&action), "深夜", None)
-            .unwrap()
-            .unwrap();
+        let local = prepare_authored_turn(
+            &context,
+            Some(&action),
+            "深夜",
+            None,
+            &ActionEffectPlan::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(local.model_name, "local-authored-result");
         assert_eq!(local.provider_name.as_deref(), Some("local"));
         assert_eq!(local.input_tokens, Some(0));
@@ -1222,9 +1545,15 @@ mod tests {
         assert!(!sanitize_story_payload(&context.entities[2].payload)
             .to_string()
             .contains("水已经漫过"));
-        let local = prepare_authored_turn(&context, Some(&action), "", Some(&source))
-            .unwrap()
-            .unwrap();
+        let local = prepare_authored_turn(
+            &context,
+            Some(&action),
+            "",
+            Some(&source),
+            &ActionEffectPlan::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert!(local.data["authoredResult"].get("authorNodeId").is_none());
         assert_eq!(
             local.data["authoredResult"]["authorSource"]["worldbookVersionId"],
@@ -1264,7 +1593,14 @@ mod tests {
         source.validate_baseline(&database).unwrap();
 
         // Neither a bare marker nor a different version/target/result authorizes a reveal.
-        assert!(prepare_authored_turn(&context, Some(&action), "", None).is_err());
+        assert!(prepare_authored_turn(
+            &context,
+            Some(&action),
+            "",
+            None,
+            &ActionEffectPlan::default()
+        )
+        .is_err());
         assert!(source.receipt_for("other-task", "look").is_err());
         assert!(load_initial_story_author(&database, &context, Some(&action), Some(8)).is_err());
         for mutation in 0..5 {
@@ -1316,33 +1652,56 @@ mod tests {
             .into_iter()
             .find(|action| action.id == "inspect_location_store")
             .unwrap();
-        assert!(prepare_authored_turn(&context, None, "深夜", None)
-            .unwrap()
-            .is_none());
+        assert!(
+            prepare_authored_turn(&context, None, "深夜", None, &ActionEffectPlan::default())
+                .unwrap()
+                .is_none()
+        );
         let mut legacy = context.clone();
         legacy.entities[2].payload["progression"]["objectives"][0]
             .as_object_mut()
             .unwrap()
             .remove("authoredFinding");
-        assert!(prepare_authored_turn(&legacy, Some(&action), "深夜", None)
-            .unwrap()
-            .is_none());
+        assert!(prepare_authored_turn(
+            &legacy,
+            Some(&action),
+            "深夜",
+            None,
+            &ActionEffectPlan::default()
+        )
+        .unwrap()
+        .is_none());
         let mut unavailable = action.clone();
         unavailable.availability.available = false;
-        assert!(
-            prepare_authored_turn(&context, Some(&unavailable), "深夜", None)
-                .unwrap()
-                .is_none()
-        );
+        assert!(prepare_authored_turn(
+            &context,
+            Some(&unavailable),
+            "深夜",
+            None,
+            &ActionEffectPlan::default()
+        )
+        .unwrap()
+        .is_none());
         let mut missing_source = context.clone();
         missing_source.entities[2].payload["sourceNodeId"] = Value::Null;
-        assert!(prepare_authored_turn(&missing_source, Some(&action), "深夜", None).is_err());
+        assert!(prepare_authored_turn(
+            &missing_source,
+            Some(&action),
+            "深夜",
+            None,
+            &ActionEffectPlan::default()
+        )
+        .is_err());
         let mut finished = context.clone();
         finished.entities[2].payload["progression"]["completedObjectiveIds"] = json!(["look"]);
-        assert!(
-            prepare_authored_turn(&finished, Some(&action), "深夜", None)
-                .unwrap()
-                .is_none()
-        );
+        assert!(prepare_authored_turn(
+            &finished,
+            Some(&action),
+            "深夜",
+            None,
+            &ActionEffectPlan::default()
+        )
+        .unwrap()
+        .is_none());
     }
 }

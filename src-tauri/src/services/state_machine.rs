@@ -141,62 +141,70 @@ pub(crate) fn has_local_turn_event_gate(scene: &crate::models::SceneInteractionM
         return true;
     }
     scene.active_events.iter().any(|event| {
-        let explicit_gate = [
-            "/lifecycle/interactionMode",
-            "/eventLifecycle/interactionMode",
-            "/interactionMode",
-        ]
-        .iter()
-        .any(|path| {
-            event
-                .payload
-                .pointer(path)
-                .and_then(Value::as_str)
-                .is_some_and(|mode| mode != "FREE_ROAM")
-        }) || [
-            "/lifecycle/freeInputAllowed",
-            "/eventLifecycle/freeInputAllowed",
-        ]
-        .iter()
-        .any(|path| event.payload.pointer(path).and_then(Value::as_bool) == Some(false));
-        let lifecycle = derive_event_lifecycle(Some(&event.payload));
-        let terminal_phase = lifecycle.phase.as_deref().is_some_and(|phase| {
-            matches!(
-                (
-                    lifecycle.status.as_str(),
-                    phase.trim().to_ascii_uppercase().as_str()
-                ),
-                ("RESOLVED", "COMPLETED" | "RESOLVED") | ("FAILED", "FAILED")
-            )
-        });
-        // The task still advances only through the common progression check;
-        // an ordinary movement or supply action does not bypass its objectives.
-        let waiting_managed_task = event.entity_type == "TASK"
-            && lifecycle.status == "ACTIVE"
-            && matches!(event.status.as_str(), "ACTIVE" | "IN_PROGRESS")
-            && event
-                .payload
-                .pointer("/progression/version")
-                .and_then(Value::as_u64)
-                == Some(1)
-            && event
-                .payload
-                .pointer("/progression/objectives")
-                .and_then(Value::as_array)
-                .is_some_and(|goals| {
-                    !goals.is_empty()
-                        && goals.iter().all(|goal| {
-                            matches!(goal["kind"].as_str(), Some("TALK" | "TRAVEL" | "INSPECT"))
-                        })
-                });
-        explicit_gate
-            || (!matches!(lifecycle.status.as_str(), "IDLE" | "RESOLVED" | "FAILED")
-                && !waiting_managed_task)
-            || lifecycle.active_event_key.is_some()
-            || (lifecycle.phase.is_some() && !terminal_phase)
-            || !lifecycle.locked_action_ids.is_empty()
-            || lifecycle.cooldown_until.is_some()
+        local_event_payload_blocks_turn(&event.entity_type, &event.status, &event.payload)
     })
+}
+
+/// The same event boundary is used before authoring, at local execution and
+/// when accepting task evidence. It does not depend on PLAYER_FREE being
+/// present in an author-provided action template.
+pub(crate) fn local_event_payload_blocks_turn(
+    entity_type: &str,
+    status: &str,
+    payload: &Value,
+) -> bool {
+    let explicit_gate = [
+        "/lifecycle/interactionMode",
+        "/eventLifecycle/interactionMode",
+        "/interactionMode",
+    ]
+    .iter()
+    .any(|path| {
+        payload
+            .pointer(path)
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode != "FREE_ROAM")
+    }) || [
+        "/lifecycle/freeInputAllowed",
+        "/eventLifecycle/freeInputAllowed",
+    ]
+    .iter()
+    .any(|path| payload.pointer(path).and_then(Value::as_bool) == Some(false));
+    let lifecycle = derive_event_lifecycle(Some(payload));
+    let terminal_phase = lifecycle.phase.as_deref().is_some_and(|phase| {
+        matches!(
+            (
+                lifecycle.status.as_str(),
+                phase.trim().to_ascii_uppercase().as_str()
+            ),
+            ("RESOLVED", "COMPLETED" | "RESOLVED") | ("FAILED", "FAILED")
+        )
+    });
+    // The task still advances only through the common progression check;
+    // an ordinary movement or supply action does not bypass its objectives.
+    let waiting_managed_task = entity_type == "TASK"
+        && lifecycle.status == "ACTIVE"
+        && matches!(status, "ACTIVE" | "IN_PROGRESS")
+        && payload
+            .pointer("/progression/version")
+            .and_then(Value::as_u64)
+            == Some(1)
+        && payload
+            .pointer("/progression/objectives")
+            .and_then(Value::as_array)
+            .is_some_and(|goals| {
+                !goals.is_empty()
+                    && goals.iter().all(|goal| {
+                        matches!(goal["kind"].as_str(), Some("TALK" | "TRAVEL" | "INSPECT"))
+                    })
+            });
+    explicit_gate
+        || (!matches!(lifecycle.status.as_str(), "IDLE" | "RESOLVED" | "FAILED")
+            && !waiting_managed_task)
+        || lifecycle.active_event_key.is_some()
+        || (lifecycle.phase.is_some() && !terminal_phase)
+        || !lifecycle.locked_action_ids.is_empty()
+        || lifecycle.cooldown_until.is_some()
 }
 
 pub(crate) const VIEW_ITEM_RECORD_PREFIX: &str = "host:view_item_record:";
