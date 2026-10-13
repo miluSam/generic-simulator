@@ -400,13 +400,10 @@ fn seed_objective_action(
                     && action.intent == "inspect_task")
                     || (target.entity_type == "LOCATION"
                         && target.id == current.id
-                        && matches!(
-                            action.intent.as_str(),
-                            "inspect" | "observe" | "investigate" | "inspect_location"
-                        )
-                        && (action.target_location_key.as_deref()
-                            == Some(target.entity_key.as_str())
-                            || action.kind == "SELF")))
+                        && crate::services::story_progression::targets_location_inspection(
+                            action,
+                            &target.entity_key,
+                        )))
         }
         _ => false,
     }
@@ -1329,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn location_inspection_accepts_self_observation_but_not_npc_or_other_task_actions() {
+    fn location_inspection_requires_explicit_site_and_not_self_npc_or_other_task_actions() {
         let connection = crate::db::model_test_database();
         let mut authored = draft();
         authored["initialQuest"]["nextQuest"]["nextQuest"]["objectives"][0]["targetName"] =
@@ -1340,6 +1337,13 @@ mod tests {
             .action_templates
             .retain(|template| template.intent != "inspect_task");
         validate_seed_runtime_actions(&seed, &context).unwrap();
+        context
+            .transition_rules
+            .action_templates
+            .retain(|template| template.intent != "inspect_location");
+        assert!(validate_seed_runtime_actions(&seed, &context)
+            .unwrap_err()
+            .contains("INSPECT"));
         let observe = context
             .transition_rules
             .action_templates

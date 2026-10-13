@@ -1663,7 +1663,7 @@ fn world_seed_prompt_contract() -> &'static str {
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。
 - 获取线索的 TALK 目标用 requiredReplyText 指定物品或地点的短锚点（最多 32 字），不要整句话；同一线索必须出现在该 NPC 自己的 knownFacts 中，让其能够自然说出；不要把线索复制给其他 NPC。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
-- actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION。LOCATION / travel 只用于移动，不能代替观察。
+- actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION，实际绑定该地点。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
 - 以下三个模板是交谈、地点调查、移动的最小可用形状，可按世界语气改 name/labelTemplate，但保留用途及必要条件，再添加本世界自己的资源/物品动作：
 [{"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
  {"id":"inspect_{targetKey}","name":"检查地点","intent":"inspect","kind":"INTERACT","targetEntityType":"LOCATION","labelTemplate":"检查{targetName}","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
@@ -2777,7 +2777,7 @@ mod worldbuilding_dialogue_tests {
             if insufficient_budget {
                 draft["playableActor"]["stats"] = json!({"stamina":3});
                 for action in &mut rules.action_templates {
-                    if matches!(action.intent.as_str(), "travel" | "observe") {
+                    if matches!(action.intent.as_str(), "travel" | "inspect_location") {
                         action.effects = serde_json::from_value(
                             json!([{"type":"CONSUME_RESOURCE","resource":"stamina","amount":2}]),
                         )

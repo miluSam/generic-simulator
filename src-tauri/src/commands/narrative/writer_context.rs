@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::services::{
-    narrative_patch_contract::NARRATIVE_PATCH_CONTRACT, world_runtime::PreparedWorldRuntimeSkill,
+    narrative_mechanics::GROUNDING_BOUNDARY, narrative_patch_contract::NARRATIVE_PATCH_CONTRACT,
+    world_runtime::PreparedWorldRuntimeSkill,
 };
 
 const HISTORY_CHARS: usize = 12_000;
@@ -287,10 +288,15 @@ fn expression_advice(
     Value::Object(advice)
 }
 
+pub(super) struct WriterProjection {
+    pub receipt: Value,
+    pub grounding_context: Option<Value>,
+}
+
 pub(super) fn project_writer(
     prepared: &mut PreparedWorldRuntimeSkill,
     variables: &HashMap<String, Value>,
-) -> Value {
+) -> WriterProjection {
     let host =
         prepared.world_skill_pack_id <= 0 || prepared.generated_from_meta_skill_key.is_some();
     let mut receipt = json!({"version":1,"mode":if host {"HOST_CONTEXT_V1"} else {"CUSTOM_PROMPT"},
@@ -301,7 +307,10 @@ pub(super) fn project_writer(
         "source":if prepared.world_skill_pack_id<=0 {"BUILTIN"}else if host {"GENERATED_MODULE"}else{"MANUAL_MODULE"},
         "storedTemplateUnchanged":true,"bindingAndParamsUnchanged":true});
     if !host {
-        return receipt;
+        return WriterProjection {
+            receipt,
+            grounding_context: None,
+        };
     }
     let mut context = Map::new();
     for key in [
@@ -339,12 +348,26 @@ pub(super) fn project_writer(
     let history = select_history(variables);
     context.insert("history".into(), json!({"records":history.records,"order":"previous_then_permanent_then_recent_then_summaries; array order is not event chronology",
         "wholeRecordsOnly":true,"omittedRecordsAreNotAbsenceEvidence":true}));
+    // Select once: acceptance sees the same bounded source records and identity
+    // as the writer. Do not add another copy to the writer's user prompt.
+    let grounding_context = json!({
+        "version":1,
+        "scope":{"worldbookId":variables.get("worldbookId"),"branchId":variables.get("branchId")},
+        "mechanicalAuthority":false,
+        "playerIdentity":context["playerIdentity"],
+        "history":context["history"]
+    });
+    receipt["grounding"] = json!({"version":1,"source":"SHARED_HOST_HISTORY_AND_IDENTITY","mechanicalAuthority":false});
     receipt["history"] = json!({"countsBySource":history.counts,"selectedChars":history.chars,
         "maxChars":HISTORY_CHARS,"maxRecordChars":HISTORY_RECORD_CHARS,"maxRecords":HISTORY_RECORDS,
         "maxScanPerSource":HISTORY_SCAN_PER_SOURCE,"wholeRecordsOnly":true});
-    prepared.rendered_system_prompt = format!("{HOST_SYSTEM}{NARRATIVE_PATCH_CONTRACT}");
+    prepared.rendered_system_prompt =
+        format!("{HOST_SYSTEM}{GROUNDING_BOUNDARY}{NARRATIVE_PATCH_CONTRACT}");
     prepared.rendered_user_prompt = format!("narrativeContext = {}", Value::Object(context));
-    receipt
+    WriterProjection {
+        receipt,
+        grounding_context: Some(grounding_context),
+    }
 }
 
 #[cfg(test)]
@@ -509,7 +532,9 @@ mod tests {
         prepared.generated_from_meta_skill_key = None;
         prepared.generated_from_meta_skill_version = None;
         let original = prepared.clone();
-        let receipt = project_writer(&mut prepared, &variables());
+        let projection = project_writer(&mut prepared, &variables());
+        assert!(projection.grounding_context.is_none());
+        let receipt = projection.receipt;
         assert_eq!(receipt["mode"], "CUSTOM_PROMPT");
         assert_eq!(
             prepared.rendered_system_prompt,
@@ -534,7 +559,8 @@ mod tests {
                 prepared.world_skill_pack_id = 0;
             }
             let original = prepared.clone();
-            let receipt = project_writer(&mut prepared, &variables());
+            let projection = project_writer(&mut prepared, &variables());
+            let receipt = projection.receipt;
             assert_eq!(receipt["mode"], "HOST_CONTEXT_V1");
             assert_eq!(
                 receipt["generatedFromMetaSkillKey"],
@@ -575,6 +601,19 @@ mod tests {
                 1
             );
             let context = context(&prepared);
+            let grounding = projection.grounding_context.unwrap();
+            assert_eq!(grounding["version"], 1);
+            assert_eq!(grounding["mechanicalAuthority"], false);
+            assert_eq!(grounding["history"], context["history"]);
+            assert_eq!(grounding["playerIdentity"], context["playerIdentity"]);
+            assert!(context.get("narrativeGroundingContext").is_none());
+            assert_eq!(
+                prepared
+                    .rendered_system_prompt
+                    .matches(GROUNDING_BOUNDARY)
+                    .count(),
+                1
+            );
             assert_eq!(
                 context["expressionAdvice"]["narrativeStyle"]["voice"],
                 "克制但不冷漠"
@@ -682,8 +721,13 @@ mod tests {
         variables.insert("summaryMemories".into(), json!([summary]));
         variables.insert("permanentMemories".into(),json!([{"title":"我的提醒","content":"不要把猜测当作事实。","provenance":{"memoryId":4,"sourceNodeId":12,"sourceKind":"MANUAL_OR_LEGACY_MEMORY_UNVERIFIED"}}]));
         let mut prepared = prepared();
-        let receipt = project_writer(&mut prepared, &variables);
+        let projection = project_writer(&mut prepared, &variables);
+        let receipt = projection.receipt;
         let context = context(&prepared);
+        assert_eq!(
+            projection.grounding_context.unwrap()["history"],
+            context["history"]
+        );
         assert_eq!(context["history"]["records"].as_array().unwrap().len(), 4);
         assert_eq!(
             receipt["history"]["countsBySource"]["recentContext"]["omittedDuplicate"],
@@ -717,7 +761,7 @@ mod tests {
             {"text":"阿云 / 维护员：后来有了新的经历","provenance":{"sourceKey":"playable-actor-4"}}
         ]));
         let mut prepared = prepared();
-        let receipt = project_writer(&mut prepared, &variables);
+        let receipt = project_writer(&mut prepared, &variables).receipt;
         assert_eq!(
             receipt["history"]["countsBySource"]["permanentMemories"]["omittedIdentityCopy"],
             1
@@ -755,7 +799,12 @@ mod tests {
             ]),
         );
         let mut prepared = prepared();
-        let receipt = project_writer(&mut prepared, &variables);
+        let projection = project_writer(&mut prepared, &variables);
+        let receipt = projection.receipt;
+        assert_eq!(
+            projection.grounding_context.as_ref().unwrap()["history"],
+            context(&prepared)["history"]
+        );
         assert_eq!(
             context(&prepared)["history"]["records"]
                 .as_array()
@@ -785,6 +834,12 @@ mod tests {
             "OVERSIZED_START",
         ] {
             assert!(!prepared.rendered_user_prompt.contains(text));
+            assert!(!projection
+                .grounding_context
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains(text));
         }
     }
 
@@ -801,7 +856,7 @@ mod tests {
         prepared.params.as_mut().unwrap()["narrativeStyle"]["voice"] = json!("长".repeat(1001));
         prepared.params.as_mut().unwrap()["narrativeStyle"]["cadence"] =
             json!({"instruction":"STYLE_OBJECT_NOT_TEXT"});
-        let receipt = project_writer(&mut prepared, &variables);
+        let receipt = project_writer(&mut prepared, &variables).receipt;
         let context = context(&prepared);
         assert_eq!(
             context["history"]["records"].as_array().unwrap().len(),

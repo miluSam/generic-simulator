@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
+import { currentObjectiveActions, inspectionInputOptions, prepareInspectionSubmission, type StoryJournal } from "@core/state-machine/play-feedback";
+import type { InteractionAction, SceneInteractionModel } from "../../app/tauri/types";
+
+// Public action shapes captured in the real warehouse acceptance: recall and
+// generic observation share observe, but only inspect names the physical site.
+function fixture() {
+  const action = (id: string, label: string, kind: string, intent = "observe"): InteractionAction => ({ id, label, kind, intent,
+    difficulty: "低", available: true, reasons: [] });
+  const model: SceneInteractionModel = { worldbookId: 3, branchId: 38, mode: "FREE_ROAM", freeInputAllowed: true, lockedReason: null,
+    location: { entityType: "LOCATION", entityKey: "warehouse", name: "堤岸仓库", status: "ACTIVE", summary: null, payload: {} },
+    visibleActors: [], activeEvents: [], exits: [], usableItems: [], actionGroups: [
+      { targetType: "SELF", targetKey: "warehouse", targetName: "堤岸仓库", actions: [action("observe", "观察四周", "SELF"), action("recall", "翻看随身档案", "SELF")] },
+      { targetType: "LOCATION", targetKey: "warehouse", targetName: "堤岸仓库", actions: [action("inspect", "检查堤岸仓库", "INTERACT")] },
+    ] };
+  const journal: StoryJournal = { completed: [], current: { key: "records", name: "检查堤岸仓库的交接记录", completed: 0, total: 1, resolution: null,
+    objectives: [{ id: "inspect-records", kind: "INSPECT", targetKey: "warehouse", description: "在堤岸仓库检查靠门铁皮柜里的交接记录。",
+      status: "next", heardClue: null, actionExcerpt: null, source: null, observedFinding: null }] } };
+  return { model, journal };
+}
+
+describe("explicit investigation input confirmation", () => {
+  it.each(["检查交接记录", "  检查交接记录，不要取走物品。\n", "检查交接记录，不移动地点，也不使用物品", "核对交接记录，到此为止"]) (
+    "retains the original focus and limits only after explicit confirmation: %s", (input) => {
+      const { model, journal } = fixture();
+      const ordinary = prepareSceneSubmission({ input, model });
+      if (ordinary.status === "ready") expect(ordinary.submission.actionId).toBeNull();
+      const options = inspectionInputOptions(input, journal, model);
+      expect(options).toHaveLength(1);
+      expect(prepareInspectionSubmission({ input, journal, model, option: options[0] })).toMatchObject({ status: "ready", submission: {
+        mode: "CHOICE", actionId: "inspect", targetEntityType: "LOCATION", targetEntityKey: "warehouse", customInput: input,
+      } });
+      expect(prepareSceneSubmission({ input, model, interaction: options[0] })).toMatchObject({ status: "ready", submission: { customInput: null } });
+    },
+  );
+
+  it.each(["不要检查交接记录", "能否检查交接记录", "检查交接记录吗", "如果检查交接记录", "‘检查交接记录’", "检查交接记录，然后拿走物品",
+    "检查交接记录，打开柜门", "检查交接记录，不取走物品但打开柜门", "检查交接记录后前往码头", "检查交接记录之前先问叶岚"]) (
+    "does not offer consent for a denial, question, hypothetical or additional positive step: %s", (input) => {
+      const { model, journal } = fixture();
+      expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+    },
+  );
+
+  it("keeps generic observation usable without recommending recall for the objective", () => {
+    const { model, journal } = fixture();
+    expect(currentObjectiveActions(journal, model).map((item) => item.action.id)).toEqual(["inspect"]);
+    expect(prepareSceneSubmission({ input: "翻看随身档案", model })).toMatchObject({ status: "ready", submission: { actionId: "recall", targetEntityType: null } });
+    expect(inspectionInputOptions("翻看随身档案", journal, model)).toEqual([]);
+    expect(inspectionInputOptions("检查堤岸仓库", journal, model)).toEqual([]); // Already explicitly bound.
+    expect(inspectionInputOptions("观察周围", journal, model).map((item) => item.action.id)).toEqual(["inspect"]);
+    const input = "观察四周";
+    expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready", submission: { actionId: "observe", targetEntityType: null } });
+    const option = inspectionInputOptions(input, journal, model)[0];
+    expect(prepareInspectionSubmission({ input, journal, model, option })).toMatchObject({ status: "ready", submission: { actionId: "inspect", targetEntityType: "LOCATION", customInput: input } });
+  });
+
+  it("revalidates input, branch, current objective, target and action availability at confirmation", () => {
+    const input = "检查交接记录";
+    const initial = fixture();
+    const option = inspectionInputOptions(input, initial.journal, initial.model)[0];
+    for (const mutate of [
+      (value: ReturnType<typeof fixture>) => { value.model.branchId++; },
+      (value: ReturnType<typeof fixture>) => { value.model.worldbookId++; },
+      (value: ReturnType<typeof fixture>) => { value.journal.current!.objectives[0].id = "next"; },
+      (value: ReturnType<typeof fixture>) => { value.journal.current!.objectives[0].status = "completed"; },
+      (value: ReturnType<typeof fixture>) => { value.model.actionGroups[1].actions[0].available = false; },
+      (value: ReturnType<typeof fixture>) => { value.model.actionGroups[1].targetKey = "other"; },
+      (value: ReturnType<typeof fixture>) => { value.model.mode = "STORY_LOCKED"; },
+      (value: ReturnType<typeof fixture>) => { value.model.freeInputAllowed = false; },
+    ]) {
+      const value = fixture(); mutate(value);
+      expect(prepareInspectionSubmission({ input, ...value, option }).status).toBe("blocked");
+    }
+    expect(prepareInspectionSubmission({ input: "检查另一份记录", ...initial, option }).status).toBe("blocked");
+    initial.model.actionGroups.pop();
+    expect(inspectionInputOptions(input, initial.journal, initial.model)).toEqual([]);
+  });
+
+  it("never redirects another named person, object or place into the current goal", () => {
+    const { model, journal } = fixture();
+    model.exits.push({ entityType: "LOCATION", entityKey: "pier", name: "旧码头", status: "LOCKED", summary: null, payload: {} });
+    model.visibleActors.push({ entityType: "ACTOR", entityKey: "yelan", name: "叶岚", status: "ACTIVE", summary: null, payload: {} });
+    for (const input of ["检查旧码头的交接记录", "检查叶岚的记录", "叶岚，检查交接记录"]) expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+  });
+});

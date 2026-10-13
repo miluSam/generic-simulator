@@ -18,8 +18,8 @@ use crate::{
         action_effects::ActionEffectPlan,
         narrative_call_audit::{CallFailure, CallMetadata, NarrativeCallAudit},
         narrative_mechanics::{
-            accepted_chat_verdict, accepted_probability, review_question, review_state,
-            safe_local_fallback, REVIEW_INSTRUCTIONS,
+            accepted_chat_verdict_with_grounding, accepted_probability,
+            review_question_with_grounding, review_state, safe_local_fallback,
         },
         state_machine::{RuntimeActionResolverContext, RuntimeResolvedAction},
         world_knowledge::select_world_knowledge,
@@ -31,12 +31,19 @@ use crate::{
 pub(super) struct MechanicalReviewPlan {
     authority: Value,
     public_observation_context: Value,
+    grounding_context: Option<Value>,
     model: ResolvedModelConfig,
     uses_jev: bool,
     fallback: Option<Value>,
 }
 
 impl MechanicalReviewPlan {
+    /// Only the host projection opts into this additional, versioned boundary.
+    /// Custom templates continue to use the existing mechanical review scope.
+    pub(super) fn attach_grounding_context(&mut self, context: Option<Value>) {
+        self.grounding_context = context.filter(|value| value["version"].as_u64() == Some(1));
+    }
+
     /// The writer must see exactly the authority used by its acceptance check.
     /// Keep authored modules intact while correcting older style requirements
     /// that otherwise force a new cost, obstacle or clock change on every turn.
@@ -78,10 +85,13 @@ impl MechanicalReviewPlan {
     ) -> Result<Value, String> {
         let mut state = review_state(self.authority.clone(), prose, summary, time)?;
         state["publicObservationContext"] = self.public_observation_context.clone();
+        if let Some(grounding) = &self.grounding_context {
+            state["narrativeGroundingContext"] = grounding.clone();
+        }
         // Count the complete shared package. Never truncate a condition or
         // silently omit the observation evidence after the writer used it.
         if state.to_string().chars().count() > 48_000 {
-            return Err("正文机械验收完整上下文（含公开观察资料）超出上限".into());
+            return Err("正文机械验收完整上下文（含公开观察资料与共享来源）超出上限".into());
         }
         Ok(state)
     }
@@ -139,6 +149,7 @@ pub(super) fn prepare_review_plan(
     Ok(MechanicalReviewPlan {
         authority,
         public_observation_context,
+        grounding_context: None,
         uses_jev: decision.is_some(),
         model: decision.unwrap_or_else(|| chat_model.clone()),
         fallback,
@@ -270,13 +281,18 @@ async fn call_review(
     audit: &mut NarrativeCallAudit,
 ) -> Result<(bool, f64, RuntimeExecutionResult), String> {
     let started = Instant::now();
-    let mut questions = review_question();
-    questions["consistent"]["instructions"] =
-        json!(format!("{REVIEW_INSTRUCTIONS}{READER_BOUNDARY}"));
+    let grounding_enabled = plan.grounding_context.is_some();
+    let mut questions = review_question_with_grounding(grounding_enabled);
+    let instructions = format!(
+        "{}{READER_BOUNDARY}",
+        questions["consistent"]["instructions"].as_str().unwrap()
+    );
+    questions["consistent"]["instructions"] = json!(instructions);
     let system = if plan.uses_jev {
         questions.to_string()
     } else {
-        format!("{REVIEW_INSTRUCTIONS}{READER_BOUNDARY}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT|TIME|AGENCY\",\"evidence\":\"逐字引用prose或summary中有问题的片段；TIME也可引用proposedCurrentTime\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
+        let grounding_kind = if grounding_enabled { "|GROUNDING" } else { "" };
+        format!("{instructions}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT|TIME|AGENCY{grounding_kind}\",\"evidence\":\"逐字引用prose或summary中有问题的片段；TIME也可引用proposedCurrentTime\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
     };
     let user = state.to_string();
     let attempt = audit.begin(CallMetadata::decision(
@@ -351,11 +367,12 @@ async fn call_review(
             audit.fail(attempt, CallFailure::Json);
             error
         })?;
-        let verdict = accepted_chat_verdict(
+        let verdict = accepted_chat_verdict_with_grounding(
             &data,
             state["prose"].as_str().unwrap_or(""),
             state["summary"].as_str().unwrap_or(""),
             state["proposedCurrentTime"].as_str(),
+            grounding_enabled,
         )
         .map_err(|error| {
             audit.fail(attempt, CallFailure::Output);
@@ -595,6 +612,7 @@ mod tests {
             "authorizedEffects":[],"explicitActionRules":[]});
         let plan = MechanicalReviewPlan {
             authority: authority.clone(),
+            grounding_context: None,
             public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[
                 {"entityKey":"warehouse","payload":{"description":"铁皮柜第二层放着交接单，字迹发淡。"}}]}}),
             model: model.clone(),
@@ -636,6 +654,8 @@ mod tests {
         let shared_observation = serde_json::from_str::<Value>(observation_text).unwrap();
         let review = plan.review_state("廊下风轻。", "", None).unwrap();
         assert_eq!(shared_observation, review["publicObservationContext"]);
+        assert!(review.get("narrativeGroundingContext").is_none());
+        assert!(!prepared.rendered_system_prompt.contains("GROUNDING_V1"));
         assert!(review["mechanicalAuthority"].get("sceneGraph").is_none());
         assert_eq!(
             prepared
@@ -661,6 +681,216 @@ mod tests {
             .unwrap_err()
             .contains("含公开观察资料"));
     }
+
+    #[test]
+    fn host_shares_bounded_history_and_identity_once_and_counts_complete_review_size() {
+        let model = ResolvedModelConfig {
+            name: "writer".into(),
+            provider: None,
+            api_url: "unused".into(),
+            api_key: None,
+            protocol: None,
+        };
+        let mut prepared = PreparedWorldRuntimeSkill {
+            world_skill_pack_id: 0,
+            world_skill_module_key: "NARRATIVE_WRITER".into(),
+            world_skill_module_version_id: 0,
+            skill_key: "builtin".into(),
+            skill_version: 1,
+            rendered_system_prompt: String::new(),
+            rendered_user_prompt: String::new(),
+            params: None,
+            selected_model: Some(model.clone()),
+            generated_from_meta_skill_key: None,
+            generated_from_meta_skill_version: None,
+        };
+        let variables = HashMap::from([
+            ("worldbookId".into(), json!(3)),
+            ("branchId".into(), json!(36)),
+            (
+                "playableActorIdentity".into(),
+                json!({"species":"幽灵","currentForm":"灵体","desiredForm":"人"}),
+            ),
+            (
+                "previousProse".into(),
+                json!(json!({"text":"人物怀疑仪器失灵，但并未测试。",
+                "provenance":{"worldbookId":3,"branchId":36,"sourceNodeId":267}})
+                .to_string()),
+            ),
+            (
+                "recentContext".into(),
+                json!([
+                    {"summary":"重复旧记载","provenance":{"worldbookId":3,"branchId":36,"sourceNodeId":267,"memoryType":"RECENT_CONTEXT"}},
+                    {"summary":"PRIVATE_EPISODE","provenance":{"worldbookId":3,"branchId":36,"memoryType":"NPC_EPISODE"}},
+                    {"summary":"OTHER_BRANCH","provenance":{"worldbookId":3,"branchId":35,"sourceNodeId":260,"memoryType":"RECENT_CONTEXT"}}
+                ]),
+            ),
+        ]);
+        let projection = super::super::writer_context::project_writer(&mut prepared, &variables);
+        let writer_context: Value = serde_json::from_str(
+            prepared
+                .rendered_user_prompt
+                .strip_prefix("narrativeContext = ")
+                .unwrap(),
+        )
+        .unwrap();
+        let mut plan = MechanicalReviewPlan {
+            authority: json!({"publicAuthoredContext":{"playerBiography":"做纸质档案修复十一年"}}),
+            public_observation_context: json!({"mechanicalAuthority":false}),
+            grounding_context: None,
+            model,
+            uses_jev: false,
+            fallback: None,
+        };
+        plan.attach_grounding_context(projection.grounding_context);
+        plan.bind_writer(&mut prepared);
+        let state = plan
+            .review_state("你查看纸面，窗影缓缓移开。", "查看记录", None)
+            .unwrap();
+        assert_eq!(
+            state["narrativeGroundingContext"]["history"],
+            writer_context["history"]
+        );
+        assert_eq!(
+            state["narrativeGroundingContext"]["playerIdentity"],
+            writer_context["playerIdentity"]
+        );
+        assert_eq!(
+            state["narrativeGroundingContext"]["mechanicalAuthority"],
+            false
+        );
+        assert_eq!(
+            state["narrativeGroundingContext"]["scope"],
+            json!({"worldbookId":3,"branchId":36})
+        );
+        assert_eq!(
+            state["narrativeGroundingContext"]["history"]["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            prepared
+                .rendered_user_prompt
+                .matches("人物怀疑仪器失灵，但并未测试。")
+                .count(),
+            1
+        );
+        assert_eq!(
+            prepared
+                .rendered_user_prompt
+                .matches("playerIdentity")
+                .count(),
+            1
+        );
+        for excluded in ["PRIVATE_EPISODE", "OTHER_BRANCH", "重复旧记载"] {
+            assert!(!state.to_string().contains(excluded));
+            assert!(!prepared.rendered_user_prompt.contains(excluded));
+        }
+        let tail = prepared
+            .rendered_user_prompt
+            .split_once("mechanicalAuthority = ")
+            .unwrap()
+            .1;
+        assert_eq!(
+            serde_json::from_str::<Value>(tail).unwrap(),
+            state["mechanicalAuthority"]
+        );
+        // Neither half is oversized alone; their combined serialized package
+        // still must be rejected instead of silently clipping a negation.
+        plan.public_observation_context = json!({"description":"字".repeat(24_000)});
+        plan.attach_grounding_context(Some(
+            json!({"version":1,"history":{"records":["但未发生".repeat(6_000)]}}),
+        ));
+        assert!(plan
+            .review_state("查看记录。", "", None)
+            .unwrap_err()
+            .contains("共享来源"));
+        for absent_or_unknown in [
+            None,
+            Some(json!({"version":2})),
+            Some(json!({"history":{}})),
+        ] {
+            plan.attach_grounding_context(absent_or_unknown);
+            assert!(plan
+                .review_state("查看记录。", "", None)
+                .unwrap()
+                .get("narrativeGroundingContext")
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn host_grounding_uses_the_same_one_call_contract_for_jev_and_chat() {
+        for uses_jev in [true, false] {
+            let prose = "条码纸下面露出半截旧编号。";
+            let verdict = json!({"consistent":false,"confidence":0.98,
+                "violations":[{"kind":"GROUNDING","evidence":prose}]});
+            let response = if uses_jev {
+                json!({"model":"jev-mock-actual","answers":{"consistent":{"type":"noul","noul":0.02}}})
+            } else {
+                json!({"choices":[{"message":{"content":verdict.to_string()},"finish_reason":"stop"}]})
+            };
+            let (mut model, server) = mock("200 OK", response);
+            if !uses_jev {
+                model.protocol = Some("openai-chat".into());
+            }
+            let mut plan = MechanicalReviewPlan {
+                authority: json!({}),
+                public_observation_context: json!({}),
+                grounding_context: None,
+                model,
+                uses_jev,
+                fallback: Some(fallback()),
+            };
+            let grounding = json!({"version":1,"mechanicalAuthority":false,"playerIdentity":{},
+                "history":{"records":[{"text":"只看见涂改，内容未知。","claimScope":"GENERATED_NARRATIVE_CLAIM"}]}});
+            plan.attach_grounding_context(Some(grounding.clone()));
+            let mut generated = writer();
+            generated.data = json!({"prose":prose,"summary":"检查纸面"});
+            let result = tauri::async_runtime::block_on(verify_prose(
+                &paths(),
+                plan,
+                &generated,
+                &mut NarrativeCallAudit::default(),
+            ))
+            .unwrap();
+            let request = server.join().unwrap();
+            let (state, instructions) = if uses_jev {
+                assert_eq!(request["questions"].as_object().unwrap().len(), 1);
+                assert_eq!(
+                    request["questions"]["consistent"]["criteria"],
+                    review_question_with_grounding(true)["consistent"]["criteria"]
+                );
+                (
+                    request["state"].clone(),
+                    request["questions"]["consistent"]["instructions"]
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                )
+            } else {
+                (
+                    serde_json::from_str::<Value>(
+                        request["messages"][1]["content"].as_str().unwrap(),
+                    )
+                    .unwrap(),
+                    request["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                )
+            };
+            assert_eq!(state["narrativeGroundingContext"], grounding);
+            assert!(instructions.contains(crate::services::narrative_mechanics::GROUNDING_BOUNDARY));
+            assert_eq!(result.receipt["accepted"], false);
+            assert_eq!(
+                result.fallback.unwrap().data["mechanicalFallback"]["actionCompleted"],
+                false
+            );
+        }
+    }
     #[test]
     fn jev_rejection_preserves_actual_receipt_and_produces_honest_local_noop_once() {
         let (model, server) = mock(
@@ -669,6 +899,7 @@ mod tests {
         );
         let plan = MechanicalReviewPlan {
             authority: json!({"explicitActionRules":[]}),
+            grounding_context: None,
             public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[]}}),
             model,
             uses_jev: true,
@@ -687,7 +918,7 @@ mod tests {
         assert_eq!(request["questions"]["consistent"]["type"], "noul");
         assert_eq!(
             request["questions"]["consistent"]["criteria"],
-            review_question()["consistent"]["criteria"]
+            review_question_with_grounding(false)["consistent"]["criteria"]
         );
         assert!(request["questions"]["consistent"]["instructions"]
             .as_str()
@@ -723,6 +954,7 @@ mod tests {
             );
             let plan = MechanicalReviewPlan {
                 authority: json!({}),
+                grounding_context: None,
                 public_observation_context: json!({}),
                 model,
                 uses_jev: true,
@@ -757,6 +989,7 @@ mod tests {
         model.protocol = Some("openai-chat".into());
         let plan = MechanicalReviewPlan {
             authority: json!({}),
+            grounding_context: None,
             public_observation_context: json!({"mechanicalAuthority":false,"currentTaskState":{"summary":"人物说有记录，尚未证实。"}}),
             model,
             uses_jev: false,
@@ -795,6 +1028,7 @@ mod tests {
         );
         let plan = MechanicalReviewPlan {
             authority: json!({}),
+            grounding_context: None,
             public_observation_context: json!({}),
             model,
             uses_jev: true,

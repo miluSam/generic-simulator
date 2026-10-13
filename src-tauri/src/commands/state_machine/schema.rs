@@ -208,6 +208,30 @@ pub fn default_transition_rules() -> TransitionRules {
                 target_entity_type: None,
             },
             ActionTemplate {
+                id: "inspect_location_{targetKey}".to_string(),
+                name: "调查当前地点".to_string(),
+                intent: "inspect_location".to_string(),
+                kind: ActionTemplateKind::Interact,
+                preconditions: vec![
+                    player_free_precondition(),
+                    Precondition {
+                        condition_type: PreconditionType::SameLocation,
+                        status: None,
+                        tag: None,
+                        resource: None,
+                        value: None,
+                        attribute: None,
+                        item_key: None,
+                        desc: Some("只能调查当前所在地点".to_string()),
+                    },
+                ],
+                label_template: "检查{targetName}".to_string(),
+                difficulty: "低".to_string(),
+                effects: Vec::new(),
+                is_dialogue_action: false,
+                target_entity_type: Some("LOCATION".to_string()),
+            },
+            ActionTemplate {
                 id: "talk_{targetKey}".to_string(),
                 name: "与人物交谈".to_string(),
                 intent: "talk".to_string(),
@@ -634,6 +658,18 @@ mod tests {
         assert!(ids.contains(&"free_dialogue"));
         assert!(ids.contains(&"talk_{targetKey}"));
         assert!(ids.contains(&"inspect_{targetKey}"));
+        assert!(ids.contains(&"inspect_location_{targetKey}"));
+        let site = rules
+            .action_templates
+            .iter()
+            .find(|template| template.id == "inspect_location_{targetKey}")
+            .unwrap();
+        assert_eq!(site.target_entity_type.as_deref(), Some("LOCATION"));
+        assert!(matches!(site.kind, ActionTemplateKind::Interact));
+        assert!(site
+            .preconditions
+            .iter()
+            .any(|condition| matches!(condition.condition_type, PreconditionType::SameLocation)));
         assert!(ids.contains(&"travel_{targetKey}"));
         assert!(ids.contains(&"use_{itemKey}"));
     }

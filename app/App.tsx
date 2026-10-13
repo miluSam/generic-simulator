@@ -2,7 +2,7 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
@@ -1381,6 +1381,8 @@ function ChatPanel({
   }, [objectiveActions, quickChoices, sceneInteractions]);
   const inputInference = useMemo(() => chatInput.trim() && !dialogueTarget
     ? inferSceneInteraction(chatInput, sceneInteractions) : null, [chatInput, dialogueTarget, sceneInteractions]);
+  const inspectionOptions = useMemo(() => !dialogueTarget && readiness === "ready"
+    ? inspectionInputOptions(chatInput, journal, sceneInteractions) : [], [chatInput, dialogueTarget, readiness, journal, sceneInteractions]);
   const actionsRefreshing = readiness !== "ready";
   const currentObjective = actionsRefreshing ? readiness === "error" ? "当前进度加载失败，请重试" : "正在加载当前进度…"
     : chapterFeedback.currentObjective || (timelineNodes.length === 0 ? "等待开场确认目标" : chapterFeedback.ready ? "暂无进行中的目标" : "当前目标暂未加载");
@@ -1484,6 +1486,14 @@ function ChatPanel({
       return;
     }
     await submitNarrativeTurn(buildStoryContinuationSubmission(chapterDirection));
+  }
+
+  async function handleConfirmInspection(option: InspectionInputOption) {
+    if (actionsRefreshing || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
+      || npcProfileScope || worldKnowledgeOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
+    const prepared = prepareInspectionSubmission({ input: chatInput, journal, model: sceneInteractions, option });
+    if (prepared.status !== "ready") { setMessage(prepared.message); return; }
+    await submitNarrativeTurn(prepared.submission);
   }
 
   async function submitNarrativeTurn(submission: Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId">) {
@@ -1930,6 +1940,16 @@ function ChatPanel({
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
                   : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <p className="text-amber-600">{inputInference.message}</p>
                   : <p className="text-[var(--text-faint)]">描述你要做的具体动作；与人物交谈时，可以先选择对话对象。</p>}
+                {inspectionOptions.length > 0 ? <div className="space-y-1.5" aria-label="确认当前目标调查">
+                  <p className="text-[var(--text-muted)]">按当前目标调查，并保留你写下的限制。请选择调查对象；未知物件仍需实际查证。</p>
+                  <div className="flex flex-wrap gap-2">{inspectionOptions.map((option) => <button key={interactionKey(option)} type="button"
+                    disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope)}
+                    onClick={() => void handleConfirmInspection(option)}
+                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-left text-xs font-medium text-indigo-700 disabled:opacity-50">
+                    用这段输入 · {option.group.targetName} · {option.action.label}
+                  </button>)}</div>
+                </div> : !dialogueTarget && journal.current?.objectives.some((objective) => objective.status === "next" && objective.kind === "INSPECT")
+                  && objectiveActions.length === 0 && readiness === "ready" ? <p className="text-amber-600">当前还不能调查这个目标。请先抵达目标地点或查看行动条件；普通观察不会完成它。</p> : null}
               </div>
               {freeInputLocked ? (
                 <div className="mx-auto mb-2 max-w-2xl rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800">

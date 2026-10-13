@@ -1126,7 +1126,7 @@ mod tests {
         let context = context();
         let action = resolve_dynamic_actions(&context)
             .into_iter()
-            .find(|action| action.id == "observe_current_scene")
+            .find(|action| action.id == "inspect_location_store")
             .unwrap();
         let local = prepare_authored_turn(&context, Some(&action), "深夜")
             .unwrap()
@@ -1180,7 +1180,7 @@ mod tests {
         let context = context();
         let action = resolve_dynamic_actions(&context)
             .into_iter()
-            .find(|action| action.id == "observe_current_scene")
+            .find(|action| action.id == "inspect_location_store")
             .unwrap();
         assert!(prepare_authored_turn(&context, None, "深夜")
             .unwrap()

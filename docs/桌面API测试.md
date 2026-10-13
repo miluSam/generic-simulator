@@ -532,3 +532,27 @@ DeepSeek 真实模型已生成并成功创建“雾港失约”：3 个地点、
 来源按钮最后改为“查看原话记录”，在读取前不承诺全文一定存在。`task-source-final-label-tests.log` 实际执行全部19个前端文件、387项通过；类型检查沿用本阶段已通过记录，文字更名没有再次做类型检查。以上后续权限和变量修复未再请求付费生成，25项来源 API 及隐藏证明仍对应前述隔离产物，不冒称是最终二进制的新一轮 API 验收。
 
 `action-authority-final-normal-build-20261013.log` 最终普通 Debug 构建成功，保留14条既有 warning。产物 SHA-256 `BDBC1948A4680B9FD864197B3F2882A6FFE5FBF7C09F5A06E12265A37581408D`，已核对含正常 identifier、不含隔离 identifier；未启动正常应用，测试进程已关闭。
+
+### 同日后续：普通旁白权限、有限来源核验与显式调查
+
+普通 writer 原始 `stateProposal` 现在只接受缺省或合法空提案，在清理效果字段、语义核验和业务事务前拒绝越权。顶层 `currentScene/currentTask` 也不能制造新地点或新任务；本地移动、效果、NPC、受管目标及已校验续章按原有独立计划提交。另修复节点同步硬写主角 `ACTIVE` 的漏洞，受伤状态在普通观察和未执行回合后保持。真实临时数据库回归核对主角状态、分支隔离、合法地点调查和扣氧70→65仍可提交。
+
+`INSPECT` 不再由泛 SELF 观察或“翻看随身档案”完成，需绑定明确地点或当前任务。默认规则新增同地地点调查，世界创建/续章预检同步；同地 LOCATION 交互只枚举当前地点，修复禁用候选泄露远端隐藏名称。旧发布规则不自动补写；只有 SELF 的旧世界以及无 `progression` 且无本地完成合同的旧事件仍有能力缺口。
+
+HOST writer 与 reviewer 共用同一次筛选的 `history/playerIdentity`，原 writer 顶层格式保留，没有另塞重复资料。有限 `GROUNDING_V1` 检查具体往事、设备原因与关键物证的来源，允许普通感官描写与获准调查的必要步骤；旧陈述仍不成为权威。手工模板不启用这项额外核验，机械/行动边界保持。仍每轮最多一次 reviewer、0.90门槛，无自动付费重写；完整共享输入计入48,000字符上限，预算检查仍在writer返回后。
+
+离线验证：首次Rust441通过、2失败，保留 `.codex-tmp/authority-grounding-rust-20261013.log`；修正实际调查的预算夹具及地点枚举后，`authority-grounding-rust-final-20261013.log` 完整444通过。`authority-grounding-vitest-20261013.log` 为20文件404项通过，类型检查及6项原生API工具测试通过。隔离与普通Debug构建均成功，14条既有warning。
+
+真实报告为 `.codex-tmp/desktop-smoke/authority-grounding-flow-20261013.json` 及同名脚本，基于 `85969ee` 后本轮源码。隔离产物 `app/authority-grounding/generic-simulator-desktop.exe` 的SHA-256为 `7BBBFFA4036E8E4532CD86ECE1EBC9F522967295863FE3EF63590022A5ECCC7B`，实际进程36360；配置及只读窗口API均确认 `main.visible=false`。未操作鼠标键盘或进行GUI渲染测试。快照16/5派生分支39/40，最多三个普通远程请求，不重试；调查调用直接使用产品的 `storyJournal → inspectionInputOptions → prepareInspectionSubmission`，没有在脚本中手工补授权。
+
+| 场景 | 结果与独立原稿复核 |
+| --- | --- |
+| 工具核对 | writer289的 `扣舌"咔"地咬住` 未转义，JSON解析失败，错误审计290；没有reviewer、节点或业务提交。原稿另无据补造“上回量过扳手”，并把旧“待机耗电”背书为规律；协议失败与内容问题分别保留。 |
+| 原地聆听，流式 | writer292、reviewer291，Jev0.90；节点275正常保存，流内容与最终正文一致。未碰物品或新增对白，声音来源保持无法确定；但压力未回设定区间的当前断言只承接旧旁白，仍有旧说法客观化风险，并非本轮实际扣资源。 |
+| 按原文限制调查 | 本地移动277后，原文“检查交接记录，不要取走物品”经正式显式确认绑定真实LOCATION/action `inspect`；writer296、reviewer295，Jev0.90，节点278。纸张、柜层、货单编号及涂改条码均有公开地点来源，没有增加旧编号/笔压线索或取走物品。人工认为此有限样本可接受；任务完成、旧码头解锁、下一任务激活但尚未执行。 |
+
+两次实际review与writer的authority、公开观察、历史和身份资料完全相同；工具轮没有review，不伪造其核验结果。原始 `PENDING` 人评提示和自动检查不覆写，三轮独立人评追加在 `humanReview.assessments`。这证明有限调查能推进，不证明所有正文事实已正确。
+
+9条调用审计含3个writer、2个reviewer、1条额外失败审计、1个本地移动和2个后台压缩；已知输入52,651、输出11,937 token，一条缺用量、全部缺费用，不能视为完整总量或零费用。后台压缩29/30完成，无待处理任务。`return/verify` 核对原活动分支13/29、3/17恢复，受保护业务和快照哈希不变；随后按路径和hash核对关闭自有隐藏进程。
+
+最终正常产物SHA-256为 `3940183E50865EF8A2CAA206160F1E8B6AE06323CF268FAA1F3EEC6EFC4C06F9`，确认正常identifier、不含隔离identifier，未启动。完整文字体验目标保持未完成：后续优先处理输出格式可靠性、旧读数客观化、旧事件的明确本地完成合同与实际UI体验。

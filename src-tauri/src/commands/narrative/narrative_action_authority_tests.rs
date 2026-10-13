@@ -212,6 +212,60 @@ fn unbound_choice_cannot_grant_resources_inventory_or_routes() {
 }
 
 #[test]
+fn opening_and_concrete_inspection_cannot_create_model_scene_or_task() {
+    for opening in [true, false] {
+        let (mut db, resolver) = fixture();
+        let action = resolve_dynamic_actions(&resolver)
+            .into_iter()
+            .find(|action| {
+                action.intent == "inspect_location"
+                    && action.target_location_name.as_deref() == Some("值班台")
+                    && action.availability.available
+            })
+            .expect("the current location has an explicit inspection action");
+        let selected = (!opening).then_some(&action);
+        let draft = parse_narrative_draft(
+            json!({"prose":"你留在值班台核对记录。","summary":"核对记录",
+                "currentScene":"模型新增的仓库","currentTask":"模型新增的取货任务",
+                "currentTime":"下一天","stateDelta":{"sceneChanged":true,"taskChanged":true}}),
+            &context(),
+        );
+        let guarded = enforce_draft_action_guardrails(draft, &context(), selected, None);
+        assert_eq!(guarded.current_scene, "值班台");
+        assert_eq!(guarded.current_task, "核对记录");
+        assert!(!guarded.state_delta.scene_changed);
+        assert!(!guarded.state_delta.task_changed);
+        if opening {
+            assert_eq!(guarded.current_time, "晚班");
+        }
+        commit_scene(&mut db, &guarded);
+        let entities = load_entities(&db, 1, 1).unwrap();
+        assert!(!entities
+            .iter()
+            .any(|entity| entity.name.starts_with("模型新增")));
+        assert_eq!(
+            entities
+                .iter()
+                .filter(|entity| entity.entity_type == "TASK")
+                .count(),
+            1
+        );
+        let focus: String = db.query_row("SELECT target.name FROM SimulationRelation r JOIN SimulationEntity actor ON actor.id=r.fromEntityId JOIN SimulationEntity target ON target.id=r.toEntityId WHERE actor.entityKey='actor-7' AND r.relationType='ACTOR_FOCUS_ON' AND r.status='ACTIVE'", [], |row| row.get(0)).unwrap();
+        assert_eq!(focus, "核对记录");
+        let place: String = db.query_row("SELECT target.name FROM SimulationRelation r JOIN SimulationEntity actor ON actor.id=r.fromEntityId JOIN SimulationEntity target ON target.id=r.toEntityId WHERE actor.entityKey='actor-7' AND r.relationType='ACTOR_AT' AND r.status='ACTIVE'", [], |row| row.get(0)).unwrap();
+        assert_eq!(place, "值班台");
+        assert_eq!(
+            entities
+                .iter()
+                .find(|entity| entity.entity_key == "actor-7")
+                .unwrap()
+                .payload["attributes"]["battery"],
+            12
+        );
+    }
+}
+
+#[test]
 fn only_available_bound_routes_keep_movement_authority() {
     let (mut db, resolver) = fixture();
     let actions = resolve_dynamic_actions(&resolver);
@@ -341,7 +395,9 @@ fn manual_writer_variables_exclude_legacy_suggestions_but_keep_explicit_selectio
             generated_from_meta_skill_key: None,
             generated_from_meta_skill_version: None,
         };
-        let receipt = writer_context::project_writer(&mut prepared, &variables);
+        let projection = writer_context::project_writer(&mut prepared, &variables);
+        let receipt = projection.receipt;
+        assert!(projection.grounding_context.is_none());
         assert_eq!(receipt["mode"], "CUSTOM_PROMPT");
         assert_eq!(prepared.rendered_user_prompt, rendered);
         assert_eq!(prepared.rendered_system_prompt, "按我的文字风格叙述。");

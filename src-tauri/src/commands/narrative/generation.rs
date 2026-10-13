@@ -538,6 +538,7 @@ where
         )?
     } else { json!([]) };
     let mut writer_context_receipt = None;
+    let mut writer_grounding_context = None;
     let mut public_observation_context = Value::Null;
     // The admitted result is already known locally. Do not invoke style/loop
     // guards, a narrator, or an NPC model to invent a second version.
@@ -741,7 +742,9 @@ where
             let mut prepared = prepared
                 .ok_or_else(|| "无可用叙事技能：未发布世界技能且无可用对话模型".to_string())?;
             if !is_targeted_npc_dialogue(selected_action.as_ref()) {
-                let receipt = writer_context::project_writer(&mut prepared, &narrative_variables);
+                let projection = writer_context::project_writer(&mut prepared, &narrative_variables);
+                let receipt = projection.receipt;
+                writer_grounding_context = projection.grounding_context;
                 if receipt["mode"] != "HOST_CONTEXT_V1" {
                     prepared = append_narrative_guards(prepared, &context, &narrative_variables);
                 }
@@ -784,7 +787,7 @@ where
                 generation_context::has_local_turn_event_gate(&scene),
                 brief_effect_time, &action_text,
             );
-            let plan = mechanical_review::prepare_review_plan(
+            let mut plan = mechanical_review::prepare_review_plan(
                 &connection, input.worldbook_id, branch.id, &action_context,
                 selected_action.as_ref(), &effect_plan,
                 prepared.selected_model.as_ref().ok_or("正文验收缺少本轮文字模型")?,
@@ -797,6 +800,7 @@ where
                 time_policy.contract(),
                 public_observation_context.clone(),
             )?;
+            plan.attach_grounding_context(writer_grounding_context.clone());
             plan.bind_writer(prepared);
             narrative_time_policy = Some(time_policy);
             Some(plan)
@@ -858,6 +862,19 @@ where
         .is_none_or(|prose| prose.trim().is_empty())
     {
         return Err("叙事正文为空，本轮未保存".into());
+    }
+
+    // Model prose is not a graph-write capability. Reject the original proposal
+    // before effect-field normalization, semantic review or any business write.
+    // NPC output has its own restricted projection; chapters are separately
+    // admitted by validate_story_continuation above. Trusted local plans below
+    // remain the only paths that can apply the corresponding graph changes.
+    if !continuing_story {
+        audit.stage(TurnAuditStage::Patch);
+        crate::services::model_narrative_authority::validate_model_narrative_proposal(
+            runtime_result.data.get("stateProposal"),
+        )?;
+        audit.stage(TurnAuditStage::Output);
     }
 
     let mut mechanical_review_audit = None;
@@ -3138,7 +3155,7 @@ mod continuation_rule_tests {
     }
 
     #[test]
-    fn brief_settlement_preserves_recorded_or_unknown_time_without_changing_other_turns() {
+    fn brief_settlement_preserves_time_and_all_turns_preserve_local_task_authority() {
         let context = NarrativeContext {
             worldbook_name: String::new(),
             genre: String::new(),
@@ -3197,7 +3214,8 @@ mod continuation_rule_tests {
         }
         let normal = enforce_draft_action_guardrails(draft, &context, Some(&action), None);
         assert_eq!(normal.current_time, "五分钟后");
-        assert_eq!(normal.current_task, "新事件");
+        assert_eq!(normal.current_task, "问清分工");
+        assert!(!normal.state_delta.task_changed);
     }
 
     #[test]
@@ -3262,24 +3280,23 @@ fn enforce_draft_action_guardrails(
     selected_action: Option<&RuntimeResolvedAction>,
     brief_effect_time: Option<&str>,
 ) -> NarrativeDraft {
-    let Some(action) = selected_action else {
-        return draft;
-    };
-
     // Fail closed even if a future action kind claims movement without a bound
-    // destination. Scene synchronization below must never create a model's route.
-    let destination = action
-        .allows_location_change()
-        .then(|| action.target_location_name.as_deref())
-        .flatten()
+    // destination, including an opening with no selected action. Scene/task
+    // synchronization must never create a model's location or task as a side
+    // effect of copying top-level narrative fields. Admitted local story and
+    // continuation plans may replace current_task after this boundary.
+    let destination = selected_action
+        .filter(|action| action.availability.available
+            && action.allows_location_change() && action.target_location_key.is_some())
+        .and_then(|action| action.target_location_name.as_deref())
         .filter(|name| !name.trim().is_empty());
     draft.current_scene = destination.unwrap_or(&context.current_scene).to_string();
     draft.state_delta.scene_changed = draft.current_scene != context.current_scene;
-    if action.kind == "NARRATIVE_CHOICE" {
+    draft.current_task = context.current_task.clone();
+    draft.state_delta.task_changed = false;
+    if selected_action.is_none_or(|action| action.kind == "NARRATIVE_CHOICE") {
         // These top-level fields bypass stateProposal during graph sync, too.
-        draft.current_task = context.current_task.clone();
         draft.current_time = context.current_time.clone();
-        draft.state_delta.task_changed = false;
     }
     if let Some(original_time) = brief_effect_time {
         draft.current_time = original_time.to_string();

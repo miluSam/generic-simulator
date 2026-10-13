@@ -473,15 +473,27 @@ pub(crate) fn sync_narrative_state_entities(
     action_text: &str,
     summary: &str,
 ) -> Result<(), String> {
+    let actor_entity_key = format!("actor-{actor_id}");
+    // Recording a turn is not a healing/revival effect. Read only this branch's
+    // existing actor; a new graph still starts with the original ACTIVE default.
+    let actor_status = connection
+        .query_row(
+            "SELECT status FROM SimulationEntity WHERE worldbookId=?1 AND branchId=?2 AND entityType='ACTOR' AND entityKey=?3",
+            params![worldbook_id, branch_id, actor_entity_key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取本时间线角色状态失败：{error}"))?
+        .unwrap_or_else(|| "ACTIVE".to_string());
     let actor_entity_id = upsert_entity(
         connection,
         worldbook_id,
         branch_id,
         "ACTOR",
-        format!("actor-{actor_id}"),
+        actor_entity_key,
         actor_name.to_string(),
         Some(summary.to_string()),
-        "ACTIVE",
+        &actor_status,
         json!({
           "actorId": actor_id,
           "lastAction": action_text,
@@ -1501,6 +1513,116 @@ fn stable_text_key(prefix: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrative_sync_preserves_actor_status_after_observation_or_unexecuted_turn() {
+        use crate::commands::state_machine::schema::default_transition_rules;
+        use crate::services::state_machine::{
+            resolve_dynamic_actions, RuntimeActionResolverContext,
+        };
+
+        let connection = crate::db::open_ephemeral_database().unwrap();
+        sync_narrative_state_entities(
+            &connection,
+            1,
+            1,
+            1,
+            7,
+            "学徒",
+            "值班台",
+            "核对记录",
+            "开场",
+            "值班中",
+        )
+        .unwrap();
+        connection.execute("UPDATE SimulationEntity SET status='INJURED',payload=json_patch(payload,'{\"attributes\":{\"oxygen\":70}}') WHERE worldbookId=1 AND branchId=1 AND entityType='ACTOR' AND entityKey='actor-7'", []).unwrap();
+        let context = RuntimeActionResolverContext {
+            property_schemas: Default::default(),
+            entities: load_entities(&connection, 1, 1).unwrap(),
+            relations: load_relations(&connection, 1, 1).unwrap(),
+            player_entity_key: "actor-7".into(),
+            current_scene: "值班台".into(),
+            current_task: "核对记录".into(),
+            known_regions: vec![],
+            transition_rules: default_transition_rules(),
+        };
+        assert!(resolve_dynamic_actions(&context)
+            .iter()
+            .any(|action| action.id == "observe_current_scene" && action.availability.available));
+        // Both outcomes share this synchronization function; neither authorizes
+        // changing a health/status field merely by saving a narrative node.
+        for (node_id, input, summary) in [
+            (2, "观察当前地点", "查看眼前记录"),
+            (3, "核对工具", "本轮行动未执行，仍留在原地"),
+        ] {
+            sync_narrative_state_entities(
+                &connection,
+                1,
+                1,
+                node_id,
+                7,
+                "学徒",
+                "值班台",
+                "核对记录",
+                input,
+                summary,
+            )
+            .unwrap();
+            let actor = load_entities(&connection, 1, 1)
+                .unwrap()
+                .into_iter()
+                .find(|entity| entity.entity_type == "ACTOR" && entity.entity_key == "actor-7")
+                .unwrap();
+            assert_eq!(actor.status, "INJURED");
+            assert_eq!(actor.payload["attributes"]["oxygen"], 70);
+            assert_eq!(actor.payload["lastSummary"], summary);
+            assert_eq!(connection.query_row("SELECT COUNT(*) FROM SimulationEntityState WHERE entityId=?1 AND nodeId=?2 AND stateKind='ACTOR_RUNTIME'", params![actor.id,node_id], |row| row.get::<_,i64>(0)).unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn narrative_sync_uses_only_own_branch_status_and_new_graphs_default_active() {
+        let connection = crate::db::open_ephemeral_database().unwrap();
+        sync_narrative_state_entities(
+            &connection,
+            1,
+            1,
+            1,
+            7,
+            "学徒",
+            "值班台",
+            "核对记录",
+            "开场",
+            "值班中",
+        )
+        .unwrap();
+        connection.execute("UPDATE SimulationEntity SET status='INJURED' WHERE worldbookId=1 AND branchId=1 AND entityType='ACTOR' AND entityKey='actor-7'", []).unwrap();
+        clone_state_graph_to_branch(&connection, 1, 1, 2).unwrap();
+        connection.execute("UPDATE SimulationEntity SET status='CAPTURED' WHERE worldbookId=1 AND branchId=1 AND entityType='ACTOR' AND entityKey='actor-7'", []).unwrap();
+        for (world, branch, expected) in [(1, 2, "INJURED"), (1, 3, "ACTIVE"), (2, 2, "ACTIVE")] {
+            sync_narrative_state_entities(
+                &connection,
+                world,
+                branch,
+                2,
+                7,
+                "学徒",
+                "值班台",
+                "核对记录",
+                "观察",
+                "保留状态",
+            )
+            .unwrap();
+            let actor = load_entities(&connection, world, branch)
+                .unwrap()
+                .into_iter()
+                .find(|entity| entity.entity_type == "ACTOR" && entity.entity_key == "actor-7")
+                .unwrap();
+            assert_eq!(actor.status, expected, "world={world}, branch={branch}");
+        }
+        let source_status: String = connection.query_row("SELECT status FROM SimulationEntity WHERE worldbookId=1 AND branchId=1 AND entityType='ACTOR' AND entityKey='actor-7'", [], |row| row.get(0)).unwrap();
+        assert_eq!(source_status, "CAPTURED");
+    }
 
     fn test_database() -> Connection {
         let connection = Connection::open_in_memory().unwrap();

@@ -1,5 +1,5 @@
 import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, NarrativeTurnOutcome, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
-import { isCurrentSceneObservation, isNpcDialogueInteraction, type SceneInteraction } from "./interaction-inference";
+import { canConfirmInspectionInput, inferSceneInteraction, isCurrentSceneObservation, isNpcDialogueInteraction, prepareSceneSubmission, type PreparedSceneSubmission, type SceneInteraction } from "./interaction-inference";
 import { asRecord, readStringArray } from "./types";
 import type { TaskSourceReference } from "./task-source";
 
@@ -296,6 +296,37 @@ export function currentObjectiveActions(journal: StoryJournal, model: SceneInter
       || (group.targetKey === objective.targetKey && group.targetKey === journal.current?.key && group.targetType === "TASK" && intent === "inspect_task");
     return false;
   });
+}
+
+export type InspectionInputOption = SceneInteraction & {
+  worldbookId: number; branchId: number; taskKey: string; objectiveId: string; input: string;
+};
+
+/** Offers an explicit site/goal binding, not semantic permission for an unknown
+ * object. Only current available targeted investigations can be confirmed. */
+export function inspectionInputOptions(input: string, journal: StoryJournal, model: SceneInteractionModel | null): InspectionInputOption[] {
+  const objective = journal.current?.objectives.find((item) => item.status === "next");
+  if (!model || !journal.current || objective?.kind !== "INSPECT" || !objective.targetKey
+    || !canConfirmInspectionInput(input, model, objective.targetKey)) return [];
+  const inferred = inferSceneInteraction(input, model);
+  if (inferred.status === "matched" && (inferred.group.targetType !== "SELF"
+    || !["inspect", "observe", "investigate", "inspect_location"].includes(inferred.action.intent.toLowerCase()))) return [];
+  return currentObjectiveActions(journal, model).map((item) => ({ ...item,
+    worldbookId: model.worldbookId, branchId: model.branchId, taskKey: journal.current!.key,
+    objectiveId: objective.id, input,
+  }));
+}
+
+export function prepareInspectionSubmission({ input, journal, model, option }: {
+  input: string; journal: StoryJournal; model: SceneInteractionModel | null; option: InspectionInputOption;
+}): PreparedSceneSubmission {
+  const current = inspectionInputOptions(input, journal, model).find((item) => item.worldbookId === option.worldbookId
+    && item.branchId === option.branchId && item.taskKey === option.taskKey && item.objectiveId === option.objectiveId
+    && item.input === option.input && interactionKey(item) === interactionKey(option)
+    && item.action.intent === option.action.intent && item.action.kind === option.action.kind && item.action.label === option.action.label);
+  if (!current) return { status: "blocked", message: "输入、任务或可用调查已改变，请按当前目标重新确认。" };
+  const prepared = prepareSceneSubmission({ input, model, interaction: current });
+  return prepared.status === "ready" ? { ...prepared, submission: { ...prepared.submission, customInput: input } } : prepared;
 }
 
 export function taskObjectiveProgress(entity: InteractionEntity): { completed: number; total: number; currentObjective: string | null } | null {

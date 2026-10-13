@@ -184,6 +184,19 @@ pub fn resolve_dynamic_actions(
                     if entity.entity_key == context.player_entity_key {
                         continue;
                     }
+                    // A site interaction constrained to SAME_LOCATION belongs
+                    // only to the current site. Do not disclose remote/hidden
+                    // locations by emitting disabled candidates for them.
+                    if target_type == "LOCATION"
+                        && template.preconditions.iter().any(|condition| {
+                            condition.condition_type == PreconditionType::SameLocation
+                        })
+                        && !current_location
+                            .as_ref()
+                            .is_some_and(|location| location.entity_key == entity.entity_key)
+                    {
+                        continue;
+                    }
                     let availability = evaluate_preconditions(
                         template,
                         player.as_ref(),
@@ -1981,6 +1994,67 @@ mod free_input_patch_tests;
 #[cfg(test)]
 mod action_selection_tests {
     use super::*;
+
+    #[test]
+    fn same_location_interactions_only_enumerate_the_current_site() {
+        let mut context = resolver_context(&[]);
+        for (id, kind, key, name, status) in [
+            (1, "ACTOR", "actor-1", "主角", "ACTIVE"),
+            (2, "LOCATION", "tea", "茶馆", "ACTIVE"),
+            (3, "LOCATION", "remote", "远处街道", "ACTIVE"),
+            (4, "LOCATION", "hidden", "未发现的密室", "HIDDEN"),
+        ] {
+            let mut entity = context.entities[0].clone();
+            entity.id = id;
+            entity.entity_type = kind.into();
+            entity.entity_key = key.into();
+            entity.name = name.into();
+            entity.status = status.into();
+            entity.payload = json!({});
+            context.entities.push(entity);
+        }
+        context.relations.push(InteractiveRelationDto {
+            id: 1,
+            from_entity_id: 1,
+            to_entity_id: 2,
+            relation_type: "ACTOR_AT".into(),
+            status: "ACTIVE".into(),
+            payload: json!({}),
+            updated_at: None,
+        });
+        let mut inspection = context
+            .transition_rules
+            .action_templates
+            .iter()
+            .find(|action| action.intent == "inspect_location")
+            .unwrap()
+            .clone();
+        inspection.id = "authored_site_check_{targetKey}".into();
+        context.transition_rules.action_templates = vec![inspection];
+        let actions = resolve_dynamic_actions(&context);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].target_location_key.as_deref(), Some("tea"));
+        assert_eq!(actions[0].kind, "INTERACT");
+        assert!(actions[0].availability.available);
+        assert!(actions[0].target_actor_key.is_none());
+        assert!(actions[0].target_task_key.is_none());
+
+        // Real current-site actions remain visible when their other conditions
+        // fail; this is a binding restriction, not an availability filter.
+        context.transition_rules.action_templates[0]
+            .preconditions
+            .push(
+                serde_json::from_value(json!({"type":"TARGET_STATUS_IS","status":"OPEN"})).unwrap(),
+            );
+        let blocked = resolve_dynamic_actions(&context);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].target_location_key.as_deref(), Some("tea"));
+        assert!(!blocked[0].availability.available);
+
+        context.relations.clear();
+        context.current_scene = "不存在的地点".into();
+        assert!(resolve_dynamic_actions(&context).is_empty());
+    }
 
     #[test]
     fn typed_runtime_properties_control_actions_without_default_refill() {

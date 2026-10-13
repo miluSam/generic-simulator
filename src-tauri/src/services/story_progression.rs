@@ -666,6 +666,19 @@ pub(crate) fn owned_npc_facts(payload: &Value) -> Vec<String> {
     }
 }
 
+/// A generic SELF observation has no location target and cannot establish that
+/// the player investigated a task's site (for example, reading a personal file).
+pub(crate) fn targets_location_inspection(
+    action: &RuntimeResolvedAction,
+    location_key: &str,
+) -> bool {
+    action.target_location_key.as_deref() == Some(location_key)
+        && matches!(
+            action.intent.to_ascii_lowercase().as_str(),
+            "inspect" | "observe" | "investigate" | "inspect_location"
+        )
+}
+
 fn inspect_target_matches(
     context: &RuntimeActionResolverContext,
     task: &InteractiveEntitySummaryDto,
@@ -679,12 +692,7 @@ fn inspect_target_matches(
         && intent == "inspect_task")
         || (target.entity_type == "LOCATION"
             && current_location_key(context) == Some(target.entity_key.as_str())
-            && matches!(
-                intent.as_str(),
-                "inspect" | "observe" | "investigate" | "inspect_location"
-            )
-            && (action.target_location_key.as_deref() == Some(target.entity_key.as_str())
-                || action.kind == "SELF"))
+            && targets_location_inspection(action, &target.entity_key))
 }
 
 /// Only this turn's next, allowed, local inspection may reveal an authored
@@ -1313,7 +1321,7 @@ mod tests {
     #[test]
     fn authored_discovery_requires_current_inspection_and_is_hidden_until_committed() {
         let context = chapter_context();
-        let inspect = action(&context, "observe_current_scene");
+        let inspect = action(&context, "inspect_location_square");
         let talk = action(&context, "talk_witness");
         assert!(pending_story_finding(&context, Some(&inspect)).is_some());
         assert!(pending_story_finding(&context, Some(&talk)).is_none());
@@ -1352,11 +1360,51 @@ mod tests {
     }
 
     #[test]
+    fn self_observation_and_personal_recall_do_not_reveal_or_complete_site_inspection() {
+        let mut context = chapter_context();
+        let mut recall = context
+            .transition_rules
+            .action_templates
+            .iter()
+            .find(|template| template.id == "observe_current_scene")
+            .unwrap()
+            .clone();
+        recall.id = "recall".into();
+        recall.label_template = "翻看随身档案".into();
+        context.transition_rules.action_templates.push(recall);
+        let before = context.entities[4].payload.clone();
+        for id in ["observe_current_scene", "recall"] {
+            let selected = action(&context, id);
+            assert!(selected.availability.available);
+            assert!(selected.target_location_key.is_none());
+            assert!(pending_story_finding(&context, Some(&selected)).is_none());
+            let outcome =
+                prepare_story_progression(&context, &turn(&selected, None, None)).unwrap();
+            assert!(outcome.changes.is_empty());
+            assert_eq!(
+                outcome.state_proposal,
+                json!({"entities":[],"relations":[]})
+            );
+        }
+        assert_eq!(context.entities[4].payload, before);
+        let targeted = action(&context, "inspect_location_square");
+        assert_eq!(targeted.target_location_key.as_deref(), Some("square"));
+        assert!(pending_story_finding(&context, Some(&targeted)).is_some());
+        assert!(
+            prepare_story_progression(&context, &turn(&targeted, None, None))
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.kind == "OBJECTIVE_COMPLETED")
+        );
+    }
+
+    #[test]
     fn inspection_then_dialogue_commits_new_artifact_and_earned_conclusion_once() {
         let mut context = chapter_context();
         let original_npc = context.entities[1].payload.clone();
         let original_branch = context.clone();
-        let inspect = action(&context, "observe_current_scene");
+        let inspect = action(&context, "inspect_location_square");
         let mut inspected =
             prepare_story_progression(&context, &turn(&inspect, None, None)).unwrap();
         let task_payload = &inspected.state_proposal["entities"][0]["payload"];
@@ -1523,7 +1571,7 @@ mod tests {
                 .changes
                 .is_empty()
         );
-        let observe = action(&context, "observe_current_scene");
+        let observe = action(&context, "inspect_location_square");
         let second = prepare_story_progression(&context, &turn(&observe, None, None)).unwrap();
         assert_eq!(second.next_task_name.as_deref(), Some("进入仓库"));
         assert_eq!(second.state_proposal["entities"][0]["status"], "COMPLETED");
@@ -1901,7 +1949,7 @@ mod tests {
             json!(" ");
         assert!(pending_npc_clue_request(&no_anchor, Some(&talk), reply).is_none());
         assert!(pending_npc_disclosure(&no_anchor, Some(&talk)).is_none());
-        let inspect = action(&baseline, "observe_current_scene");
+        let inspect = action(&baseline, "inspect_location_square");
         assert!(pending_npc_clue_request(&baseline, Some(&inspect), reply).is_none());
         assert!(pending_npc_disclosure(&baseline, Some(&inspect)).is_none());
         let mut next_is_inspect = baseline.clone();
@@ -2128,7 +2176,7 @@ mod tests {
             .find(|template| template.intent == "inspect_task")
             .unwrap()
             .clone();
-        inspect.id = "inspect_location_{targetKey}".into();
+        inspect.id = "custom_inspect_{targetKey}".into();
         inspect.intent = "inspect_location".into();
         inspect.target_entity_type = Some("LOCATION".into());
         inspect.preconditions.clear();
@@ -2136,7 +2184,7 @@ mod tests {
         context.entities[4].payload["progression"]["completedObjectiveIds"] = json!(["ask"]);
         context.entities[4].payload["progression"]["objectives"][1]["targetKey"] =
             json!("warehouse");
-        let remote = action(&context, "inspect_location_warehouse");
+        let remote = action(&context, "custom_inspect_warehouse");
         assert!(remote.availability.available);
         assert!(
             prepare_story_progression(&context, &turn(&remote, None, None))
@@ -2144,7 +2192,7 @@ mod tests {
                 .changes
                 .is_empty()
         );
-        let observe = action(&context, "observe_current_scene");
+        let observe = action(&context, "inspect_location_square");
         assert!(
             prepare_story_progression(&context, &turn(&observe, None, None))
                 .unwrap()
@@ -2175,7 +2223,7 @@ mod tests {
             .relations
             .retain(|relation| relation.relation_type != "LOCATION_CONNECTS");
         let before = context.entities[4].payload.clone();
-        let observe = action(&context, "observe_current_scene");
+        let observe = action(&context, "inspect_location_square");
         assert!(
             prepare_story_progression(&context, &turn(&observe, None, None))
                 .unwrap_err()
@@ -2222,7 +2270,7 @@ mod tests {
             player_entity_key: context.player_entity_key.clone(),
             playable_actor_identity: json!({}),
             allowed_actions: actions,
-            selected_action: Some(action(&context, "observe_current_scene")),
+            selected_action: Some(action(&context, "inspect_location_square")),
         };
         for patch in [
             json!({"entities":[{"entityType":"TASK","entityKey":"clue","status":"COMPLETED"}]}),

@@ -345,13 +345,10 @@ fn advance_objective_paths(
                 "TRAVEL" => travel_action(&action, &target.entity_key),
                 "INSPECT" => {
                     action.availability.available
-                        && matches!(
-                            action.intent.as_str(),
-                            "inspect" | "observe" | "investigate" | "inspect_location"
+                        && crate::services::story_progression::targets_location_inspection(
+                            &action,
+                            &target.entity_key,
                         )
-                        && (action.target_location_key.as_deref()
-                            == Some(target.entity_key.as_str())
-                            || action.kind == "SELF")
                 }
                 _ => false,
             };
@@ -838,7 +835,7 @@ mod tests {
     #[test]
     fn objectives_share_one_resource_budget_without_mutating_the_real_graph() {
         let mut context = budgeted_context(3);
-        charge(&mut context, "observe", 2);
+        charge(&mut context, "inspect_location", 2);
         charge(&mut context, "travel", 2);
         let before = serde_json::to_value(&context.entities).unwrap();
         assert!(validate_story_continuation(&context, 45, &response()).is_err());
@@ -884,13 +881,13 @@ mod tests {
     #[test]
     fn an_affordable_alternative_action_can_complete_the_whole_sequence() {
         let mut context = budgeted_context(3);
-        charge(&mut context, "observe", 2);
+        charge(&mut context, "inspect_location", 2);
         charge(&mut context, "travel", 2);
         let mut cheaper = context
             .transition_rules
             .action_templates
             .iter()
-            .find(|template| template.intent == "observe")
+            .find(|template| template.intent == "inspect_location")
             .unwrap()
             .clone();
         cheaper.id = "quick_observe".into();
@@ -938,6 +935,21 @@ mod tests {
             {"id":"look","kind":"INSPECT","targetKey":"archive","description":"检查档案室","authoredFinding":response()["objectives"][0]["authoredFinding"]}
         ]);
         assert!(validate_story_continuation(&context, 45, &inspect_after_arrival).is_ok());
+    }
+
+    #[test]
+    fn continuation_cannot_promise_site_inspection_from_self_observation_only() {
+        let mut context = context();
+        context
+            .transition_rules
+            .action_templates
+            .retain(|template| template.intent != "inspect_location");
+        assert!(resolve_dynamic_actions(&context)
+            .iter()
+            .any(|action| action.kind == "SELF"
+                && action.intent == "observe"
+                && action.availability.available));
+        assert!(validate_story_continuation(&context, 45, &response()).is_err());
     }
 
     #[test]
@@ -1127,7 +1139,7 @@ mod tests {
         no_inspect
             .transition_rules
             .action_templates
-            .retain(|template| template.intent != "observe");
+            .retain(|template| template.intent != "inspect_location");
         assert!(validate_story_continuation(&no_inspect, 45, &response()).is_err());
         let mut hidden = baseline.clone();
         hidden.entities[1].payload["visibility"] = json!("SECRET");

@@ -435,7 +435,7 @@ describe("play feedback", () => {
     fixture.locations[2].payload = { connectedLocationNames: ["连廊"] };
     expect(fixture.recommend()).toEqual([]);
   });
-  it("recommends an available SELF observation only for the current place's goal", () => {
+  it("recommends only explicitly targeted location inspection, never a SELF observation", () => {
     const model = scene();
     const observe = action("观察当前地点", "observe");
     const self = { targetType: "SELF" as const, targetKey: null, targetName: "自身", actions: [observe, action("整理背包", "organize")] };
@@ -444,8 +444,11 @@ describe("play feedback", () => {
     const objective = { id: "goal", kind: "INSPECT", targetKey: "hall", description: "调查大厅" };
     current.payload = { progression: { version: 1, objectives: [objective] } };
     const matches = () => currentObjectiveActions(journalFor(graph(current)), model);
-    expect(matches()).toEqual([{ group: self, action: observe }]);
-    expect(prepareSceneSubmission({ input: "", model, interaction: matches()[0] })).toMatchObject({ status: "ready", submission: { actionId: observe.id, targetEntityType: null, targetEntityKey: null } });
+    expect(matches()).toEqual([]);
+    const site = { targetType: "LOCATION" as const, targetKey: "hall", targetName: "大厅", actions: [observe] };
+    model.actionGroups.push(site);
+    expect(matches()).toEqual([{ group: site, action: observe }]);
+    expect(prepareSceneSubmission({ input: "", model, interaction: matches()[0] })).toMatchObject({ status: "ready", submission: { actionId: observe.id, targetEntityType: "LOCATION", targetEntityKey: "hall" } });
     objective.targetKey = "harbor";
     expect(matches()).toEqual([]);
     objective.targetKey = "hall";
