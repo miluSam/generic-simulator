@@ -555,7 +555,8 @@ pub(crate) fn prepare_task_authoring_context(
     Ok(
         json!({"currentScene":{"key":location.entity_key,"name":location.name},"player":{"key":player.entity_key,"name":player.name},
         "locations":locations,"routes":routes,"npcs":npcs,"toolActions":tool_actions,"completedTasks":completed_tasks,
-        "confirmedFindings":confirmed_findings,"chapterResolutions":chapter_resolutions}),
+        "confirmedFindings":confirmed_findings,"chapterResolutions":chapter_resolutions,
+        "interpretationBoundary":"confirmedFindings 只证明曾观察到所记载的材料；其解释不自动为真。chapterResolutions 是带来源的作者归纳（AUTHORED_RESOLUTION），不是独立证据，不优先于原材料，也不能证明人物身份、唯一因果、数量相符或后来无人行动。旧结论和重复摘录不能互相证明；新章节应保留未核实事项。"}),
     )
 }
 
@@ -838,7 +839,7 @@ pub(crate) fn validate_task_authoring(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::models::InteractiveRelationDto;
 
@@ -878,7 +879,7 @@ mod tests {
         }
     }
 
-    fn context() -> RuntimeActionResolverContext {
+    pub(crate) fn context() -> RuntimeActionResolverContext {
         RuntimeActionResolverContext {
             property_schemas: Default::default(),
             entities: vec![
@@ -945,7 +946,7 @@ mod tests {
         }
     }
 
-    fn response() -> Value {
+    pub(crate) fn response() -> Value {
         json!({"title":"整理海港旧账","prose":"旧案告一段落，你决定沿着现有路线继续调查。","summary":"检查现场后到档案室询问看守。",
         "chapter":{"question":"广场遗留纸页能否补足旧账索引？","resolution":"纸页提供了一条可与账册比对的新索引；这只是材料记录，尚不能断定是谁留下。","nextHook":"比较账册对应行的字迹。"},
         "objectives":[
@@ -1682,6 +1683,19 @@ mod tests {
         let safe = prepare_story_continuation_context(&context).unwrap();
         assert_eq!(safe["confirmedFindings"].as_array().unwrap().len(), 1);
         assert_eq!(safe["chapterResolutions"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            safe["chapterResolutions"][0]["claimScope"],
+            "AUTHORED_RESOLUTION"
+        );
+        assert!(safe["interpretationBoundary"]
+            .as_str()
+            .unwrap()
+            .contains("不优先于原材料"));
+        assert_eq!(
+            context.entities[5].payload["progression"]["chapterResolution"]["claimScope"],
+            "EVIDENCE_SUMMARY"
+        );
+        assert_eq!(context.entities[5].status, "COMPLETED");
         assert!(!safe.to_string().contains("PRIVATE_OLD_QUOTE"));
         assert!(!safe.to_string().contains("authoredFinding"));
         assert!(!safe.to_string().contains("NPC_SECRET"));

@@ -315,7 +315,10 @@ pub(crate) fn completed_story_resolution(payload: &Value) -> Option<Value> {
         || !resolution["sourceNodeId"].as_i64().is_some_and(|id| id > 0)
         || resolution["sourceNodeId"]
             != progression["objectiveEvidence"][text(final_objective, "id")]["sourceNodeId"]
-        || resolution["claimScope"] != "EVIDENCE_SUMMARY"
+        || !matches!(
+            resolution["claimScope"].as_str(),
+            Some("EVIDENCE_SUMMARY" | "AUTHORED_RESOLUTION")
+        )
         || resolution["question"] != chapter["question"]
         || resolution["summary"] != chapter["resolution"]
         || resolution["nextHook"]["text"] != chapter["nextHook"]
@@ -328,7 +331,13 @@ pub(crate) fn completed_story_resolution(payload: &Value) -> Option<Value> {
     {
         return None;
     }
-    Some(resolution.clone())
+    // The checks above establish that this is the committed author's conclusion,
+    // not that its interpretation is true. Preserve old storage and completion
+    // evidence while giving every reader the same non-evidentiary meaning.
+    let mut attributed = resolution.clone();
+    attributed["claimScope"] = json!("AUTHORED_RESOLUTION");
+    attributed["interpretationBoundary"] = json!("作者对已完成章节材料的归纳，不证明材料记载、人物说法或归纳中的身份、因果与数量判断为真；不能独立作为新证据。");
+    Some(attributed)
 }
 
 /// Safe for generic narrator contexts, including old payloads. NPC context
@@ -1355,7 +1364,7 @@ pub fn prepare_story_progression(
                 return Err("章节完成前必须实际取得全部计划线索".into());
             }
             let resolution = json!({"taskKey":task.entity_key,"question":chapter["question"],"summary":chapter["resolution"],
-                "claimScope":"EVIDENCE_SUMMARY","findingIds":findings.iter().map(|finding| finding["id"].clone()).collect::<Vec<_>>(),
+                "claimScope":"AUTHORED_RESOLUTION","findingIds":findings.iter().map(|finding| finding["id"].clone()).collect::<Vec<_>>(),
                 "nextHook":{"text":chapter["nextHook"],"status":"UNVERIFIED_LEAD"},"sourceNodeId":null});
             payload["progression"]["chapterResolution"] = resolution.clone();
             narrative_addenda.push(format!(
@@ -2027,6 +2036,15 @@ mod tests {
         apply(&mut context, &finished);
         let payload = &context.entities[4].payload;
         let resolution = completed_story_resolution(payload).unwrap();
+        assert_eq!(
+            payload["progression"]["chapterResolution"]["claimScope"],
+            "AUTHORED_RESOLUTION"
+        );
+        assert_eq!(resolution["claimScope"], "AUTHORED_RESOLUTION");
+        assert!(resolution["interpretationBoundary"]
+            .as_str()
+            .unwrap()
+            .contains("不能独立作为新证据"));
         assert_eq!(resolution["sourceNodeId"], 52);
         assert_eq!(resolution["findingIds"], json!(["index-page"]));
         assert_eq!(resolution["nextHook"]["status"], "UNVERIFIED_LEAD");
@@ -2044,6 +2062,22 @@ mod tests {
             .get("authoredFinding")
             .is_none());
         assert_eq!(safe["progression"]["chapterResolution"], resolution);
+        let mut legacy_payload = payload.clone();
+        legacy_payload["progression"]["chapterResolution"]["claimScope"] =
+            json!("EVIDENCE_SUMMARY");
+        let stored_legacy = legacy_payload.clone();
+        assert_eq!(
+            completed_story_resolution(&legacy_payload).unwrap(),
+            resolution
+        );
+        assert_eq!(
+            sanitize_story_payload(&legacy_payload)["progression"]["chapterResolution"],
+            resolution
+        );
+        assert_eq!(
+            legacy_payload, stored_legacy,
+            "reading old conclusions never rewrites storage or execution evidence"
+        );
         assert_eq!(
             context.entities[1].payload, original_npc,
             "player discovery does not become NPC knowledge"

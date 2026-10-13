@@ -3,6 +3,7 @@ import { desktopApi } from "@app/tauri/api";
 import type { BranchTaskDiagnosticsDto, LegacyTaskPlanPreviewDto } from "@app/tauri/types";
 import { createPlayRequestGuard, samePlayScope, type PlayScope } from "@core/state-machine/play-session";
 import { prepareTaskRepair, taskPlanToApply, taskPreviewMatches } from "@core/state-machine/task-repair";
+import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 
 export function TaskPlanPreview({ preview, diagnostics }: { preview: LegacyTaskPlanPreviewDto; diagnostics: BranchTaskDiagnosticsDto }) {
   const name = (key: string) => diagnostics.targets.find((target) => target.entityKey === key)?.name ?? key;
@@ -22,9 +23,10 @@ export function TaskPlanPreview({ preview, diagnostics }: { preview: LegacyTaskP
         {goal.authoredFinding ? <><p className="mt-2 font-medium">{goal.authoredFinding.title}</p><p className="mt-1 whitespace-pre-wrap break-words leading-6">{goal.authoredFinding.content}</p></> : null}
       </details> : null}
     </li>)}</ol>
-    <details className="rounded-xl bg-[var(--control-bg)] px-3 py-3 text-xs text-[var(--text-muted)]"><summary className="cursor-pointer">查看阶段结局预案</summary>
+    <details className="rounded-xl bg-[var(--control-bg)] px-3 py-3 text-xs text-[var(--text-muted)]"><summary className="cursor-pointer">查看阶段归纳预案</summary>
       <p className="mt-2 font-medium">{preview.plan.chapter.question}</p>
       <p className="mt-2 whitespace-pre-wrap break-words leading-6">{preview.plan.chapter.resolution}</p>
+      <p className="mt-2 leading-6">这是作者依据预设材料作的归纳，尚未发生，并非独立事实证明。</p>
       <p className="mt-2 whitespace-pre-wrap break-words leading-6">后续线索（待核实）：{preview.plan.chapter.nextHook}</p>
     </details>
     {preview.checks.length ? <ul className="space-y-1 text-xs text-[var(--text-muted)]">{preview.checks.map((check, index) => <li key={index}>✓ {check}</li>)}</ul> : null}
@@ -71,7 +73,7 @@ export function TaskRepairPanel({ scope, taskKey, onClose, onApplied }: {
       if (!request.isCurrent(scopeRef.current)) return;
       if (!samePlayScope(value, scope)) throw new Error("章节资料与当前时间线不一致。");
       setDiagnostics(value);
-    }).catch((failure: unknown) => { if (request.isCurrent(scopeRef.current)) setError(String(failure)); })
+    }).catch(() => { if (request.isCurrent(scopeRef.current)) setError("暂时无法读取当前章节，请重新载入；原进度没有变化。"); })
       .finally(() => { if (request.isCurrent(scopeRef.current)) setLoading(false); });
     return () => { guard.current.invalidate(); };
   }, [scope.worldbookId, scope.branchId, taskKey, reload]);
@@ -86,7 +88,8 @@ export function TaskRepairPanel({ scope, taskKey, onClose, onApplied }: {
       if (!request.isCurrent(scopeRef.current)) return;
       if (!taskPreviewMatches(result, base)) throw new Error("返回的预案与当前任务不一致，未应用。请重新载入。");
       setPreview(result);
-    } catch (failure) { if (request.isCurrent(scopeRef.current)) setError(`${String(failure)}。未应用预案，不会自动重试。`); }
+    } catch (failure) { if (request.isCurrent(scopeRef.current)) setError(authoringReviewMessage(failure)
+      ?? "玩法预案未能完成，尚未应用，原进度与输入已保留。请先重新载入核对当前进度，再决定是否再次提出；不会自动重试。"); }
     finally { if (request.isCurrent(scopeRef.current)) { lock.current = false; setBusy(null); } }
   }
   async function apply() {
@@ -100,7 +103,8 @@ export function TaskRepairPanel({ scope, taskKey, onClose, onApplied }: {
       if (!samePlayScope(result, scopeRef.current)) throw new Error("保存返回的时间线不一致，请重新载入确认。");
       await callbacks.current.onApplied(result);
     } catch (failure) {
-      if (request.isCurrent(scopeRef.current)) { setUncertainSave(true); setError(`${String(failure)}。请先重新载入核对结果，不会重复应用。`); }
+      if (request.isCurrent(scopeRef.current)) { setUncertainSave(true); setError(authoringReviewMessage(failure)
+        ?? "暂时无法确认预案是否已应用。请先重新载入核对结果，不会重复应用。"); }
     } finally { if (request.isCurrent(scopeRef.current)) { lock.current = false; setBusy(null); } }
   }
   const task = diagnostics?.tasks.find((item) => item.taskKey === taskKey);
@@ -114,7 +118,7 @@ export function TaskRepairPanel({ scope, taskKey, onClose, onApplied }: {
     </header>
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5">
       {loading ? <p role="status">正在核对章节、可用人物和地点…</p> : null}
-      {error ? <p role="alert" className="whitespace-pre-wrap break-words text-sm text-amber-700">{error}</p> : null}
+      {error ? <p role="alert" className="whitespace-pre-wrap break-words rounded-lg border-l-2 border-[var(--play-warning)] bg-[var(--play-warning-soft)] px-3 py-3 text-xs leading-6 text-[var(--play-warning)]">{error}</p> : null}
       {unavailable ? <p className="text-sm text-[var(--text-muted)]">{unavailable}</p> : null}
       {!loading && !busy ? <button type="button" onClick={() => setReload((value) => value + 1)} className="text-xs text-indigo-600">重新载入当前进度（丢弃预览）</button> : null}
       {task && !unavailable ? <>

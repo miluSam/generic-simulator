@@ -23,6 +23,7 @@ use crate::{
         WorldbuildingDialogueMessageDto, WorldbuildingDialogueTurnDto,
     },
     services::{
+        authoring_review::{self, AuthoringReviewRequest},
         state_machine::RuntimeActionResolverContext,
         world_properties::{parse_property_schema, resolve_property_definition},
         world_runtime::load_default_chat_model,
@@ -132,9 +133,39 @@ pub fn create_worldbook(
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
     let genre = input.genre.clone().unwrap_or_default();
-    let payload = prepare_worldbook_payload(input, &genre)?;
+    let payload = prepare_worldbook_payload_for_creation(&connection, input, &genre)?;
     let worldbook_version_id = create_worldbook_in_connection(&mut connection, payload, &genre)?;
     get_worldbook_version_summary(&connection, worldbook_version_id)
+}
+
+fn new_world_review_request(draft: &Value) -> Result<AuthoringReviewRequest, String> {
+    AuthoringReviewRequest::new(draft.clone(), json!({"kind":"NEW_WORLD"}))
+}
+
+/// AI creation accepts only the exact draft covered by a persisted approval.
+/// Manual imports remain explicit and do not inherit an AI review claim.
+fn prepare_worldbook_payload_for_creation(
+    connection: &Connection,
+    mut input: CreateWorldbookInput,
+    genre: &str,
+) -> Result<PreparedWorldbookPayload, String> {
+    if input.mode.trim().eq_ignore_ascii_case("AI_REVIEWED_JSON") {
+        let call_id = input
+            .authoring_review_id
+            .filter(|id| *id > 0)
+            .ok_or("AI 共创草案缺少已通过的作者核验，请继续整理草案")?;
+        let draft: Value = serde_json::from_str(
+            input
+                .template_json
+                .as_deref()
+                .ok_or("AI 共创草案不能为空")?,
+        )
+        .map_err(|_| "AI 共创草案不是有效 JSON")?;
+        let request = new_world_review_request(&draft)?;
+        authoring_review::verify_receipt(connection, call_id, &request, None)?;
+        input.mode = "TEMPLATE_JSON".into();
+    }
+    prepare_worldbook_payload(input, genre)
 }
 
 /// Both the real create command and an isolated readiness check use this exact
@@ -891,7 +922,8 @@ impl WorldbuildingCallReceipt {
 }
 
 /// Both transports share one receipt and preserve it even when parsing or DTO
-/// conversion cannot succeed. This function never creates a world or retries.
+/// conversion cannot succeed. Structurally ready drafts receive one separately
+/// audited authoring review. This function never creates a world or retries.
 async fn execute_worldbuilding_dialogue_audited<F>(
     connection: &mut Connection,
     model: ResolvedModelConfig,
@@ -971,7 +1003,66 @@ where
         }
     };
     receipt.save(connection, &model, latency_ms)?;
-    result
+    let (mut dialogue, _) = result?;
+    if dialogue.ready_to_create {
+        review_worldbuilding_draft(connection, &model, encryption_key_path, &mut dialogue).await;
+    }
+    let serialized = serde_json::to_string(&dialogue)
+        .map_err(|_| "格式化世界共创结果失败；原始响应已记录，请查看运行观测")?;
+    Ok((dialogue, serialized))
+}
+
+fn block_worldbuilding_creation(dialogue: &mut WorldbuildingDialogueTurnDto, issues: Vec<String>) {
+    dialogue.ready_to_create = false;
+    dialogue.authoring_review_id = None;
+    let issues = if issues.is_empty() {
+        vec!["作者结局核验尚未通过，请继续修订草案".to_string()]
+    } else {
+        issues
+    };
+    for issue in &issues {
+        if !dialogue.missing_fields.contains(issue) {
+            dialogue.missing_fields.push(issue.clone());
+        }
+    }
+    dialogue.assistant_reply.push_str(&format!(
+        "\n\n创建前还需处理：{}。草案已保留，未自动修改或重发。",
+        issues.join("；")
+    ));
+}
+
+async fn review_worldbuilding_draft(
+    connection: &mut Connection,
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    dialogue: &mut WorldbuildingDialogueTurnDto,
+) {
+    let request = match new_world_review_request(&dialogue.world_draft) {
+        Ok(request) => request,
+        Err(_) => {
+            block_worldbuilding_creation(
+                dialogue,
+                vec!["草案无法形成完整的作者核验请求，请检查章节与材料或精简草案".into()],
+            );
+            return;
+        }
+    };
+    let outcome = authoring_review::execute_review(model, &request, encryption_key_path).await;
+    let call_id = match outcome.save(connection, model, None) {
+        Ok(call_id) => call_id,
+        Err(_) => {
+            block_worldbuilding_creation(
+                dialogue,
+                vec!["作者核验记录保存失败，当前不能创建世界，请先检查运行观测".into()],
+            );
+            return;
+        }
+    };
+    if outcome.approved {
+        dialogue.authoring_review_id = Some(call_id);
+    } else {
+        block_worldbuilding_creation(dialogue, outcome.issue_messages());
+    }
 }
 
 fn ensure_worldbook_branch(
@@ -1996,6 +2087,7 @@ fn incomplete_worldbuilding_turn(
         missing_fields: vec!["可创建的世界草案".to_string()],
         // Never feed a synthetic complete template back as the next turn's authored draft.
         world_draft: current_draft.cloned().unwrap_or_else(|| json!({})),
+        authoring_review_id: None,
     }
 }
 
@@ -2060,6 +2152,7 @@ fn parse_worldbuilding_dialogue_response(
         ready_to_create,
         missing_fields,
         world_draft,
+        authoring_review_id: None,
     }
 }
 
@@ -2502,6 +2595,10 @@ fn extract_transition_rules_from_draft(
 mod worldbuilding_audit_tests;
 
 #[cfg(test)]
+#[path = "worldbuilding_authoring_tests.rs"]
+mod worldbuilding_authoring_tests;
+
+#[cfg(test)]
 mod worldbuilding_dialogue_tests {
     use super::*;
 
@@ -2846,7 +2943,7 @@ mod worldbuilding_dialogue_tests {
         }
     }
 
-    fn authored_world() -> Value {
+    pub(super) fn authored_world() -> Value {
         json!({
             "meta": {"genre": "悬疑"},
             "world": {

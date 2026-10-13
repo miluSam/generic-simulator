@@ -197,7 +197,7 @@ describe("play feedback", () => {
     current.payload = { progression: { ...data, completedObjectiveIds: {} } };
     expect(() => journalFor(graph(current))).not.toThrow();
   });
-  it("opens authored findings and chapter results only after matching committed evidence", () => {
+  it.each(["EVIDENCE_SUMMARY", "AUTHORED_RESOLUTION"])("opens %s chapter summaries only after matching committed evidence", (claimScope) => {
     const makeTask = () => {
       const completed = task("章节", "COMPLETED");
       const finding = { id: "receipt", title: "一张收据", content: "收据写着周二送货。" };
@@ -207,7 +207,7 @@ describe("play feedback", () => {
         confirmedFindings: [{ ...finding, taskKey: "章节", objectiveId: "inspect", locationKey: "hall", sourceNodeId: 8, claimScope: "OBSERVED_ARTIFACT" }],
         chapter: { question: "货物何时到？", resolution: "收据记载周二到货，尚未核对实物。", nextHook: "向码头核对签收人" },
         chapterResolution: { taskKey: "章节", question: "货物何时到？", summary: "收据记载周二到货，尚未核对实物。", findingIds: ["receipt"],
-          claimScope: "EVIDENCE_SUMMARY", sourceNodeId: 8, nextHook: { text: "向码头核对签收人", status: "UNVERIFIED_LEAD" } } } };
+          claimScope, sourceNodeId: 8, nextHook: { text: "向码头核对签收人", status: "UNVERIFIED_LEAD" } } } };
       return completed;
     };
     const completed = makeTask();
@@ -217,6 +217,8 @@ describe("play feedback", () => {
     const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal, ready: true, onClose: () => {} }));
     expect(html).toContain("后续线索（待查证）");
     expect(html).toContain("现场观察到的材料");
+    expect(html).toContain("阶段归纳");
+    expect(html).toContain("作者依据本章材料作的归纳，并非对世界事实的独立证明");
     const progression = () => (completed.payload as { progression: Record<string, unknown> }).progression;
     completed.status = "IN_PROGRESS";
     expect(journalFor(graph(completed)).current?.resolution).toBeNull();
@@ -243,6 +245,12 @@ describe("play feedback", () => {
     completed.payload = makeTask().payload;
     (progression().chapterResolution as Record<string, unknown>).sourceNodeId = 9;
     expect(journalFor(graph(completed)).completed[0].resolution).toBeNull();
+    completed.payload = makeTask().payload;
+    (progression().chapterResolution as Record<string, unknown>).claimScope = "WORLD_TRUTH";
+    const invalid = journalFor(graph(completed)).completed[0];
+    expect(invalid.resolution).toBeNull();
+    expect(invalid.objectives[0].status).toBe("completed");
+    expect(invalid.objectives[0].observedFinding?.content).toBe("收据写着周二送货。");
   });
   it("makes an ordinary completed investigation readable without inventing a confirmed finding", () => {
     const completed = task("仓库调查", "COMPLETED");

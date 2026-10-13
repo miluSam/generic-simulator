@@ -21,6 +21,8 @@ pub struct WorldbookVersionSummaryDto {
 pub struct CreateWorldbookInput {
     pub mode: String,
     pub template_json: Option<String>,
+    #[serde(default)]
+    pub authoring_review_id: Option<i64>,
     pub world_name: Option<String>,
     pub world_summary: Option<String>,
     pub world_tone: Option<String>,
@@ -79,6 +81,7 @@ pub struct WorldbuildingDialogueTurnDto {
     pub ready_to_create: bool,
     pub missing_fields: Vec<String>,
     pub world_draft: Value,
+    pub authoring_review_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

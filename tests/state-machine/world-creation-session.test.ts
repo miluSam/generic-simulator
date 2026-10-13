@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { emptyWorldCreationSession, enterCreatedWorld, worldCreationSessionReducer } from "@app/components/world-creation-session";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { emptyWorldCreationSession, enterCreatedWorld, reviewedWorldCreation, worldCreationSessionReducer, worldInputAfterReview } from "@app/components/world-creation-session";
+import { WorldDraftRevisionCard } from "@app/components/WorldDraftRevisionCard";
 import type { WorldbuildingDialogueTurn } from "@app/tauri/types";
 
-const turn = (name: string): WorldbuildingDialogueTurn => ({ assistantReply: `${name}的世界草案`, worldDraft: { world: { name } }, readyToCreate: true });
+const turn = (name: string): WorldbuildingDialogueTurn => ({ assistantReply: `${name}的世界草案`, worldDraft: { world: { name } }, readyToCreate: true, missingFields: [], authoringReviewId: 7 });
 
 describe("world creation session", () => {
   it("starts a new world with no previous history, draft or create permission", () => {
@@ -12,7 +15,7 @@ describe("world creation session", () => {
     const before = session;
     expect(session.ready).toBe(true);
     session = worldCreationSessionReducer(session, { type: "reset" });
-    expect(session).toEqual({ epoch: 1, messages: [], draft: null, ready: false, createdWorldId: null });
+    expect(session).toEqual({ epoch: 1, messages: [], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: null });
     // Navigation itself does not dispatch reset: the original state remains resumable.
     expect(before.draft).toContain("A");
     session = worldCreationSessionReducer(session, { type: "append", epoch: 1, message: { role: "user", content: "创造B" } });
@@ -31,6 +34,75 @@ describe("world creation session", () => {
     expect(created).toMatchObject({ createdWorldId: 10, draft: null, ready: false });
     expect(worldCreationSessionReducer(created, { type: "turn", epoch: 0, turn: turn("旧回复") })).toBe(created);
     expect(worldCreationSessionReducer(created, { type: "reset" })).toEqual(emptyWorldCreationSession(1));
+  });
+  it("creates only the exact reviewed AI draft and never falls back to manual template import", () => {
+    const ready = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: turn("A") });
+    expect(reviewedWorldCreation(ready)).toEqual({ mode: "AI_REVIEWED_JSON", templateJson: ready.draft, authoringReviewId: 7 });
+    for (const authoringReviewId of [null, undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const legacy = { ...ready, authoringReviewId } as typeof ready;
+      expect(reviewedWorldCreation(legacy)).toBeNull();
+      expect(worldInputAfterReview("  请保留修订方向\n不要提前下结论。  ", legacy)).toBe("  请保留修订方向\n不要提前下结论。  ");
+    }
+    expect(reviewedWorldCreation({ ...ready, ready: false })).toBeNull();
+    expect(reviewedWorldCreation({ ...ready, missingFields: ["阶段结论材料不足"] })).toBeNull();
+    expect(worldInputAfterReview("已审核的方向", ready)).toBe("");
+  });
+  it("keeps draft and revision reasons, revokes the old approval, and ignores late decisions", () => {
+    let session = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: turn("A") });
+    const oldDraft = session.draft;
+    session = worldCreationSessionReducer(session, { type: "append", epoch: 0, message: { role: "user", content: "结论改为待核实" } });
+    expect(session).toMatchObject({ draft: oldDraft, ready: false, authoringReviewId: null });
+    expect(reviewedWorldCreation(session)).toBeNull();
+    const rejected = { ...turn("A修订"), readyToCreate: false, authoringReviewId: undefined, missingFields: ["数量缺少材料依据", "保留人物说法的归属"] };
+    session = worldCreationSessionReducer(session, { type: "turn", epoch: 0, turn: rejected });
+    expect(session).toMatchObject({ missingFields: rejected.missingFields, authoringReviewId: null });
+    expect(session.draft).toContain("A修订");
+    expect(worldInputAfterReview("结论改为待核实", session)).toBe("结论改为待核实");
+    const html = renderToStaticMarkup(createElement(WorldDraftRevisionCard, { session }));
+    expect(html).toContain("数量缺少材料依据");
+    expect(html).toContain("草案已保留");
+    expect(html).not.toContain("<button");
+    session = worldCreationSessionReducer(session, { type: "reset" });
+    expect(worldCreationSessionReducer(session, { type: "turn", epoch: 0, turn: turn("迟到审核") })).toBe(session);
+  });
+  it("explains that old ready sessions need review, without exposing a create action", () => {
+    const legacy = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: { ...turn("旧草案"), authoringReviewId: undefined } });
+    const html = renderToStaticMarkup(createElement(WorldDraftRevisionCard, { session: legacy }));
+    expect(html).toContain("旧草案还没有可用的审核凭据");
+    expect(html).toContain("每次发送会调用模型");
+    expect(reviewedWorldCreation(legacy)).toBeNull();
+    const ready = worldCreationSessionReducer(legacy, { type: "turn", epoch: 0, turn: turn("审核后草案") });
+    expect(renderToStaticMarkup(createElement(WorldDraftRevisionCard, { session: ready }))).toBe("");
+  });
+  it("retains editable revision input when the creation page leaves and returns, and after failure", () => {
+    const text = "  保留数量待核实，不要补写答案。\n";
+    let session = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: turn("A") });
+    session = worldCreationSessionReducer(session, { type: "input", epoch: 0, value: text });
+    session = worldCreationSessionReducer(session, { type: "append", epoch: 0, message: { role: "user", content: text.trim() } });
+    const parentWhilePageUnmounted = session;
+    // Navigation remounts the page from the same parent session, without reset.
+    expect(parentWhilePageUnmounted.input).toBe(text);
+    expect(parentWhilePageUnmounted.draft).toContain("A");
+    session = worldCreationSessionReducer(parentWhilePageUnmounted, { type: "turn", epoch: 0,
+      turn: { ...turn("A修订"), readyToCreate: false, authoringReviewId: null, missingFields: ["材料不足"] }, submittedInput: text });
+    expect(session.input).toBe(text);
+    expect(session.missingFields).toEqual(["材料不足"]);
+    expect(reviewedWorldCreation(session)).toBeNull();
+    // A transport error does not dispatch a new turn or erase the parent input.
+    expect({ ...session }.input).toBe(text);
+  });
+  it("clears only the reviewed submitted input and ignores old-epoch edits or replies", () => {
+    let session = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "input", epoch: 0, value: "旧修订" });
+    session = worldCreationSessionReducer(session, { type: "input", epoch: 0, value: "后来写的新修订" });
+    session = worldCreationSessionReducer(session, { type: "turn", epoch: 0, turn: turn("A"), submittedInput: "旧修订" });
+    expect(session.input).toBe("后来写的新修订");
+    session = worldCreationSessionReducer(session, { type: "turn", epoch: 0, turn: turn("A2"), submittedInput: "后来写的新修订" });
+    expect(session.input).toBe("");
+    session = worldCreationSessionReducer(session, { type: "reset" });
+    session = worldCreationSessionReducer(session, { type: "input", epoch: 1, value: "新世界的方向" });
+    expect(worldCreationSessionReducer(session, { type: "input", epoch: 0, value: "旧世界" })).toBe(session);
+    expect(worldCreationSessionReducer(session, { type: "turn", epoch: 0, turn: turn("旧世界"), submittedInput: "新世界的方向" })).toBe(session);
+    expect(session.input).toBe("新世界的方向");
   });
   it("enters a created world after retiring its draft without preparing paid custom modules", async () => {
     const events: string[] = [], enter = vi.fn();

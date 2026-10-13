@@ -78,6 +78,7 @@ export type WorldbookVersionSummary = {
 export type CreateWorldbookInput = {
   mode: string;
   templateJson: string | null;
+  authoringReviewId?: number | null;
   worldName: string | null;
   worldSummary: string | null;
   worldTone: string | null;
@@ -126,6 +127,7 @@ export type WorldbuildingDialogueTurn = {
   readyToCreate: boolean;
   missingFields: string[];
   worldDraft: unknown;
+  authoringReviewId?: number | null;
 };
 
 export type ModelNetworkMode = "DEFAULT" | "DIRECT";

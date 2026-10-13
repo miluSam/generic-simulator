@@ -2,6 +2,7 @@ import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, Na
 import { canConfirmInspectionInput, inferSceneInteraction, interactionEntityNames, isCurrentSceneObservation, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type InteractionInference, type PreparedSceneSubmission, type SceneInteraction } from "./interaction-inference";
 import { asRecord, readStringArray } from "./types";
 import type { TaskSourceReference } from "./task-source";
+import { authoringReviewMessage } from "./authoring-review";
 
 /** Match only host-authored error envelopes; never infer a verdict from model text. */
 export function narrativeFailureKind(error: unknown): NarrativeGenerationFailureKind {
@@ -29,7 +30,7 @@ export function narrativeFailureMessage(kind: NarrativeGenerationFailureKind | n
 /** Live events and rejected IPC calls must not display raw candidate prose or
  * provider errors. Recovery uses the same safe presenter with a stored kind. */
 export function narrativeErrorMessage(error: unknown): string {
-  return narrativeFailureMessage(narrativeFailureKind(error));
+  return authoringReviewMessage(error) ?? narrativeFailureMessage(narrativeFailureKind(error));
 }
 
 /** A committed record is not necessarily an executed action. Warnings about
@@ -320,7 +321,7 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
     const findingIds = findings.map((finding) => finding.id);
     const resolutionIds = Array.isArray(resolution.findingIds) ? resolution.findingIds : [];
     const validResolution = task.status === "COMPLETED" && completed === objectives.length && findingIds.length > 0
-      && resolution.taskKey === task.entityKey && resolution.claimScope === "EVIDENCE_SUMMARY"
+      && resolution.taskKey === task.entityKey && ["AUTHORED_RESOLUTION", "EVIDENCE_SUMMARY"].includes(resolution.claimScope as string)
       && positiveNode(resolution.sourceNodeId) && asRecord(evidenceById[objectives[objectives.length - 1].id]).sourceNodeId === resolution.sourceNodeId
       && resolutionIds.length === findingIds.length && new Set(resolutionIds).size === resolutionIds.length && resolutionIds.every((id) => findingIds.includes(id))
       && nonempty(resolution.question) && resolution.question === authoredChapter.question

@@ -1,6 +1,7 @@
 pub(crate) mod action_effect_commit;
 pub(crate) mod action_effects;
 pub(crate) mod action_match;
+pub(crate) mod authoring_review;
 pub mod desktop_logging;
 pub(crate) mod model_narrative_authority;
 pub(crate) mod narrative_call_audit;

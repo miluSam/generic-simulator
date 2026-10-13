@@ -885,7 +885,21 @@ where
             Some(plan)
         } else { None }
     } else { None };
-    let deferred_writer_chunks = mechanical_review_plan.is_some();
+    // A chapter opening is an unpublished author plan until both the authoring
+    // review and the original transaction/CAS succeed.
+    let deferred_writer_chunks = mechanical_review_plan.is_some() || continuing_story;
+    let continuation_review_model = if continuing_story {
+        Some(prepared_turn.as_ref().and_then(|(prepared, _)| prepared.selected_model.clone())
+            .ok_or("AUTHORING_REVIEW_UNAVAILABLE")?)
+    } else { None };
+    let continuation_origin = if continuing_story {
+        let head: Option<i64> = connection.query_row(
+            "SELECT headNodeId FROM NarrativeBranch WHERE id=?1 AND worldbookId=?2",
+            params![branch.id,input.worldbook_id], |row| row.get(0),
+        ).map_err(|_| "读取续章作者来源失败")?;
+        json!({"worldbookId":input.worldbook_id,"worldbookVersionId":latest_state.worldbook_version_id,
+            "branchId":branch.id,"headNodeId":head})
+    } else { Value::Null };
     audit.stage(TurnAuditStage::Cas);
     validate_baseline(&connection, input.worldbook_id, &npc_baseline)?;
     audit.stage(TurnAuditStage::Output);
@@ -927,6 +941,15 @@ where
     } else {
         None
     };
+    let continuation_review_call_id = if let Some(plan) = &continuation_plan {
+        let request = story_continuation::prepare_authoring_review(
+            &action_context, plan, continuation_origin,
+        )?;
+        Some(story_continuation::review_before_commit(
+            &paths, continuation_review_model.as_ref().ok_or("AUTHORING_REVIEW_UNAVAILABLE")?,
+            &request, input.worldbook_id, latest_state.worldbook_version_id, branch.id,
+        ).await?)
+    } else { None };
     validate_npc_reply(
         &mut runtime_result,
         npc_turn.as_ref(),
@@ -1662,6 +1685,7 @@ where
             planning["storyContinuation"] = json!({
                 "mode":"CONTINUE_STORY", "sourceNodeId":node_id,
                 "taskKey":format!("chapter-node-{node_id}"),
+                "authoringReviewCallId":continuation_review_call_id,
             });
         }
         if local_authored_turn {

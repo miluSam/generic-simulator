@@ -127,8 +127,9 @@ export function StoryJournalPanel({ journal, ready, scope = null, onClose, diagn
             <summary className="cursor-pointer py-1 text-sm leading-6 text-[var(--text-secondary)]">{task.name}<span className="ml-2 text-xs text-[var(--text-faint)]">{task.completed} / {task.total}</span></summary>
             <TaskObjectives task={task} canRead={Boolean(scope)} onRead={openSource} />
             {task.resolution ? <section className="mt-4 space-y-2 rounded-xl bg-[var(--control-bg)] px-3 py-3 text-xs leading-6 text-[var(--text-secondary)]">
-              <h5 className="font-medium">本段结果 · {task.resolution.question}</h5>
+              <h5 className="font-medium">阶段归纳 · {task.resolution.question}</h5>
               <p className="whitespace-pre-wrap break-words">{task.resolution.summary}</p>
+              <p className="text-[var(--text-muted)]">这是作者依据本章材料作的归纳，并非对世界事实的独立证明。</p>
               <p className="text-[var(--text-muted)]">后续线索（待查证）：{task.resolution.nextHook}</p>
             </section> : null}
           </details>)}</div> : <p className="mt-2 text-sm text-[var(--text-faint)]">完成任务后，可以在这里回看目标和线索。</p>}

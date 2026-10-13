@@ -26,7 +26,9 @@ import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
 import { actorStatusDisplay, type ActorStatusScope } from "@core/state-machine/actor-status-view";
 import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc-profile-editor";
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
-import { emptyWorldCreationSession, enterCreatedWorld, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
+import { emptyWorldCreationSession, enterCreatedWorld, reviewedWorldCreation, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
+import { WorldDraftRevisionCard } from "@app/components/WorldDraftRevisionCard";
+import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 import { isAvailableChatModel, worldSkillDraftFromPublished } from "@core/skill/model-setup";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1995,7 +1997,7 @@ function ChatPanel({
                 {message && !(latestNoExecution && !actionsRefreshing && !isSubmitting
                   && message === narrativeOutcomeMessage("NOT_EXECUTED", false, latestNode?.progress)) ? (
                   <div className="w-full">
-                    <Notice text={message} />
+                    <Notice text={message} className="whitespace-pre-wrap leading-6" />
                   </div>
                 ) : null}
 
@@ -3211,8 +3213,8 @@ function WorldCreationPanel({
   onSessionChange: Dispatch<WorldCreationSessionAction>;
   isSessionCurrent: (epoch: number) => boolean;
 }) {
-  const { messages: worldChatMessages, draft: worldChatDraft, ready: worldChatReady, epoch } = session;
-  const [chatInput, setChatInput] = useState("");
+  const { messages: worldChatMessages, draft: worldChatDraft, input: chatInput, epoch } = session;
+  const reviewedCreation = reviewedWorldCreation(session);
   const [streamingText, setStreamingText] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -3238,6 +3240,7 @@ function WorldCreationPanel({
   }, [worldChatMessages, streamingText]);
 
   async function handleSendChat() {
+    const submittedInput = chatInput;
     const trimmed = chatInput.trim();
     if (!trimmed || submittingRef.current || !requestIsCurrent() || session.createdWorldId !== null) return;
 
@@ -3247,7 +3250,6 @@ function WorldCreationPanel({
     setStreamingText("");
     rawStreamRef.current = "";
     clearStreamingTimer(worldStreamFlushTimerRef);
-    setChatInput("");
 
     onSessionChange({ type: "append", epoch, message: { role: "user", content: trimmed } });
 
@@ -3270,9 +3272,12 @@ function WorldCreationPanel({
           clearStreamingTimer(worldStreamFlushTimerRef);
           try {
             const turn: WorldbuildingDialogueTurn = JSON.parse(payload.content);
-            onSessionChange({ type: "turn", epoch, turn });
+            if (typeof turn.assistantReply !== "string" || typeof turn.readyToCreate !== "boolean"
+              || !turn.worldDraft || typeof turn.worldDraft !== "object" || Array.isArray(turn.worldDraft)) throw new Error("invalid authoring turn");
+            const action = { type: "turn", epoch, turn, submittedInput } as const;
+            onSessionChange(action);
           } catch {
-            onSessionChange({ type: "append", epoch, message: { role: "assistant", content: payload.content ?? "" } });
+            setMessage("世界共创结果未能读取，草案与输入已保留。请稍后明确再发送一次，不会自动重试。");
           }
           rawStreamRef.current = "";
           setStreamingText("");
@@ -3280,7 +3285,7 @@ function WorldCreationPanel({
           submittingRef.current = false;
           unlisten?.();
         } else if (payload.stage === "error") {
-          setMessage(payload.error ?? "世界共创失败");
+          setMessage(authoringReviewMessage(payload.error) ?? "世界共创未完成，草案与输入已保留。请检查模型连接或稍后再发送，不会自动重试。");
           clearStreamingTimer(worldStreamFlushTimerRef);
           rawStreamRef.current = "";
           setStreamingText("");
@@ -3301,7 +3306,7 @@ function WorldCreationPanel({
     } catch (error) {
       unlisten?.();
       if (!requestIsCurrent()) return;
-      setMessage(formatError("世界共创失败", error));
+      setMessage(authoringReviewMessage(error) ?? "世界共创未完成，草案与输入已保留。请检查模型连接或稍后再发送，不会自动重试。");
       clearStreamingTimer(worldStreamFlushTimerRef);
       rawStreamRef.current = "";
       setStreamingText("");
@@ -3316,13 +3321,17 @@ function WorldCreationPanel({
       setMessage("还没有生成世界草案，无法创建。请继续和助手对话。");
       return;
     }
+    const creation = reviewedWorldCreation(session);
+    if (!creation) {
+      setMessage("当前草案还没有可用的审核凭据。请补充说明并发送审核，再创建世界；草案已保留。");
+      return;
+    }
     submittingRef.current = true;
     setIsSubmitting(true);
     setMessage(null);
     try {
       const createdWorld = await desktopApi.createWorldbook({
-        mode: "TEMPLATE_JSON",
-        templateJson: worldChatDraft,
+        ...creation,
         worldName: null,
         worldSummary: null,
         worldTone: null,
@@ -3348,7 +3357,7 @@ function WorldCreationPanel({
         isCurrent: requestIsCurrent, reload: reloadDashboard, enter: onEnterWorld });
     } catch (error) {
       if (!requestIsCurrent()) return;
-      const msg = formatError("创建世界失败", error);
+      const msg = authoringReviewMessage(error) ?? "创建世界未完成，草案已保留。请先核对世界列表；若尚未创建，补充说明并重新审核后再创建。";
       setMessage(msg);
       onSessionChange({ type: "append", epoch, message: { role: "assistant", content: msg } });
     } finally {
@@ -3361,7 +3370,7 @@ function WorldCreationPanel({
 
   return (
     <div className="world-creation flex h-full min-h-0 flex-col">
-      {message ? <div className="px-4 pt-3"><Notice text={message} /></div> : null}
+      {message ? <div className="px-4 pt-3"><Notice text={message} className="whitespace-pre-wrap leading-6" /></div> : null}
       {session.createdWorldId !== null && !isSubmitting ? <div className="px-4 pt-3">
         <PrimaryButton onClick={() => onEnterWorld(session.createdWorldId!, "世界已创建。")}>进入已创建的世界</PrimaryButton>
       </div> : null}
@@ -3399,7 +3408,8 @@ function WorldCreationPanel({
           {isSubmitting && !streamingText ? (
             <LoadingBanner text="⏳ 正在处理，请等待..." />
           ) : null}
-          {worldChatReady && worldChatDraft && !isSubmitting ? (
+          {!isSubmitting ? <WorldDraftRevisionCard session={session} /> : null}
+          {reviewedCreation && !isSubmitting ? (
             <div className="flex justify-center py-2">
               <button
                 type="button"
@@ -3430,7 +3440,7 @@ function WorldCreationPanel({
             rows={2}
             placeholder={session.createdWorldId !== null ? "世界已创建，可进入游玩或点击新建世界。" : inputLocked ? "正在生成中，请等待..." : "描述你想要的世界..."}
             value={chatInput}
-            onChange={(e) => setChatInput(e.target.value)}
+            onChange={(e) => onSessionChange({ type: "input", epoch, value: e.target.value })}
             onKeyDown={(e) => {
               if (shouldSubmitTextOnEnter(e.nativeEvent)) {
                 e.preventDefault();

@@ -5,15 +5,57 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::{
-    llm::{model_protocol, ModelProtocol},
+    app_state::AppPaths,
+    llm::{model_protocol, ModelProtocol, ResolvedModelConfig},
     models::{GenerateNarrativeTurnInput, InteractiveEntitySummaryDto, InteractiveRelationDto},
     services::{
+        authoring_review::{execute_review, AuthoringReviewRequest},
         state_machine::RuntimeActionResolverContext,
+        story_continuation::{prepare_task_authoring_context, StoryContinuationPlan},
         world_runtime::{
             load_default_chat_model, prepare_world_runtime_skill, PreparedWorldRuntimeSkill,
         },
     },
 };
+
+/// Review what the local validator will actually publish, including normalized
+/// travel descriptions; raw author output remains in its separate call audit.
+pub(super) fn review_plan_value(plan: &StoryContinuationPlan) -> Value {
+    let progression = &plan.state_proposal["entities"][0]["payload"]["progression"];
+    json!({
+        "title":plan.task_name,"prose":plan.prose,"summary":plan.summary,
+        "chapter":progression["chapter"],"objectives":progression["objectives"],
+    })
+}
+
+pub(super) fn prepare_authoring_review(
+    context: &RuntimeActionResolverContext,
+    plan: &StoryContinuationPlan,
+    origin: Value,
+) -> Result<AuthoringReviewRequest, String> {
+    let mut sources = prepare_task_authoring_context(context)?;
+    sources["origin"] = origin;
+    AuthoringReviewRequest::new(review_plan_value(plan), sources)
+        .map_err(|_| "AUTHORING_REVIEW_UNAVAILABLE".into())
+}
+
+pub(super) async fn review_before_commit(
+    paths: &AppPaths,
+    model: &ResolvedModelConfig,
+    request: &AuthoringReviewRequest,
+    world: i64,
+    version: Option<i64>,
+    branch: i64,
+) -> Result<i64, String> {
+    let outcome = execute_review(model, request, &paths.encryption_key_path).await;
+    // No business transaction is held during the call. Even a rejected plan or
+    // a later CAS failure keeps this independently committed review audit.
+    let connection = Connection::open(&paths.database_path)
+        .map_err(|_| "保存创作依据核验审计失败；请查看运行观测，勿自动重发请求")?;
+    let call_id = outcome.save(&connection, model, Some((world, version, branch)))?;
+    outcome.ensure_approved()?;
+    Ok(call_id)
+}
 
 pub(super) fn is_continuation(input: &GenerateNarrativeTurnInput) -> bool {
     input.mode.trim().eq_ignore_ascii_case("CONTINUE_STORY")
@@ -132,8 +174,9 @@ pub(super) fn prepare_continuation_skill(
         "\n你是当前分支的后续章节作者。已完成章节是背景，新章节必须由玩家实际行动推进。\
          延续 latestNarrativeExcerpt 中已发生场景的未解问题和当前世界风格，不凭地名另起无关故事，不重复完成原任务。\
          摘录中的角色说法只是说法，不升级成世界真相或传播为所有NPC已知的信息。\
-         confirmedFindings 是实际已取得的观察，chapterResolutions 是已完成章节的归纳，优先于摘录中的修辞或推测；\
-         存在矛盾时不重复错误的版本，也不要重新把已取得的同一线索包装成新发现。\
+         confirmedFindings 只证明曾观察到所记载的材料，其中身份、因果、数量等解释不自动为真；\
+         chapterResolutions 的 AUTHORED_RESOLUTION 仅表示作者对旧材料的归纳，不是独立证据，也不优先于原材料。\
+         不用旧结论与其重复摘录互相证明；保留矛盾和未知，不将旧推断升级为新章节事实，也不要重新把已取得的同一线索包装成新发现。\
          只能使用 continuationContext 中列出的已有地点、连通路线、NPC 与其允许使用的线索。\
          可以在已有地点创作新的可观察痕迹、文字或事物细节，作为一次调查才能获得的 authoredFinding；\
          这些是可见证据，证据记载的说法不自动为真。不得直接宣布隐藏身份、幕后真相、NPC未说过的私事。\
@@ -179,6 +222,10 @@ pub(super) fn prepare_continuation_skill(
     ));
     Ok(prepared)
 }
+
+#[cfg(test)]
+#[path = "story_continuation_review_tests.rs"]
+mod review_tests;
 
 #[cfg(test)]
 mod tests {
@@ -338,5 +385,56 @@ mod tests {
         assert!(prepared
             .rendered_system_prompt
             .contains("不能将其转成 NPC 本人 knownFacts、TALK 的 requiredReplyText"));
+        assert!(prepared
+            .rendered_system_prompt
+            .contains("不是独立证据，也不优先于原材料"));
+        assert!(!prepared.rendered_system_prompt.contains("优先于摘录"));
+    }
+
+    #[test]
+    fn authoring_review_uses_the_locally_validated_plan_without_graph_private_payloads() {
+        let context = crate::services::story_continuation::tests::context();
+        let mut response = crate::services::story_continuation::tests::response();
+        response["objectives"][1]["description"] = json!("拿走全部未持有材料并前往北档案室");
+        let plan = crate::services::story_continuation::validate_story_continuation(
+            &context, 45, &response,
+        )
+        .unwrap();
+        let actual = review_plan_value(&plan);
+        assert_eq!(actual["chapter"], response["chapter"]);
+        assert_eq!(actual["objectives"][0], response["objectives"][0]);
+        assert_ne!(
+            actual["objectives"][1]["description"],
+            response["objectives"][1]["description"]
+        );
+        assert!(!actual["objectives"][1]["description"]
+            .as_str()
+            .unwrap()
+            .contains("拿走"));
+        assert!(prepare_authoring_review(
+            &context,
+            &plan,
+            json!({"worldbookId":1,"worldbookVersionId":1,"branchId":3,"headNodeId":45})
+        )
+        .is_ok());
+        let public = prepare_task_authoring_context(&context)
+            .unwrap()
+            .to_string();
+        for secret in [
+            "PLAYER_SECRET",
+            "NPC_SECRET",
+            "WORLD_SECRET",
+            "PRIVATE_MEMORY",
+            "OLD_NPC_REPLY",
+        ] {
+            assert!(!public.contains(secret), "{secret}");
+        }
+        response["objectives"][0]["targetKey"] = json!("does-not-exist");
+        assert!(
+            crate::services::story_continuation::validate_story_continuation(
+                &context, 45, &response
+            )
+            .is_err()
+        );
     }
 }

@@ -67,6 +67,8 @@ describe("legacy chapter repair scope and author confirmation", () => {
     expect(html).not.toContain("<details open");
     expect(html).toContain("体力从 5 消耗至 4");
     expect(html).toContain("电量从 4 消耗至 3");
+    expect(html).toContain("查看阶段归纳预案");
+    expect(html).toContain("作者依据预设材料作的归纳，尚未发生，并非独立事实证明");
   });
 });
 

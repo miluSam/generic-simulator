@@ -118,7 +118,7 @@ fn bounded(text: &str) -> String {
 /// Match complete errors emitted by our adapters, not provider text or loose
 /// keywords. Keep the broad errorType for existing consumers; the stable code
 /// in errorMessage distinguishes known host failures without retaining secrets.
-fn safe_provider_failure_detail(error: &str) -> Option<String> {
+pub(crate) fn safe_provider_failure_detail(error: &str) -> Option<String> {
     let http_status = error
         .strip_prefix("模型调用失败：")
         .and_then(|rest| rest.split_once(' '))
