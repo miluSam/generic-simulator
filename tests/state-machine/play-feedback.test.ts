@@ -1,12 +1,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeErrorMessage, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, narrativeErrorMessage, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
+import { createPlaySessionStore, reconcilePlayReceipt } from "@core/state-machine/play-session";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
 import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
-import type { InteractionAction, InteractionEntity, InteractiveEntitySummary, NarrativeChoice, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
+import type { InteractionAction, InteractionEntity, InteractiveEntitySummary, NarrativeChoice, NarrativeTurnResult, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
 
 const actor = (key: string): InteractionEntity => ({ entityType: "ACTOR", entityKey: key, name: key, payload: {}, status: "ACTIVE", summary: null });
 const action = (label: string, intent = "talk"): InteractionAction => ({ id: "shared-template", label, intent, kind: "INTERACT", difficulty: "低", available: true, reasons: [] });
@@ -261,6 +262,75 @@ describe("play feedback", () => {
     expect(html).toContain("查看调查记录");
     expect(html).toContain("旁白摘录");
     expect(html).toContain("未经独立核实");
+  });
+  it.each(["live", "recovered"] as const)("shows a committed local inspection's next action and source while clearing only its submitted draft (%s)", (delivery) => {
+    const scope = { worldbookId: 1, branchId: 2 };
+    const input = "检查交接记录，不要取走物品";
+    const current = task("仓库调查", "ACTIVE");
+    const objective = { id: "inspect", kind: "INSPECT", targetKey: "warehouse", description: "检查交接记录" };
+    current.payload = { progression: { version: 1, objectives: [objective], completedObjectiveIds: [] } };
+    const next = task("前往码头", "OPEN");
+    next.payload = { progression: { version: 1, completedObjectiveIds: [],
+      objectives: [{ id: "travel", kind: "TRAVEL", targetKey: "harbor", description: "前往码头" }] } };
+    const model = scene();
+    model.location = { ...actor("warehouse"), entityType: "LOCATION", name: "堤岸仓库" };
+    model.actionGroups = [{ targetType: "LOCATION", targetKey: "warehouse", targetName: "堤岸仓库",
+      actions: [{ ...action("检查堤岸仓库", "inspect"), id: "inspect-warehouse", kind: "LOCATION" }] }];
+    const before = journalFor(graph(current, next));
+    const option = inspectionInputOptions(input, before, model)[0];
+    expect(option).toBeDefined();
+    expect(prepareInspectionSubmission({ input, journal: before, model, option })).toMatchObject({ status: "ready",
+      submission: { customInput: input, actionId: "inspect-warehouse", targetEntityType: "LOCATION", targetEntityKey: "warehouse" } });
+    expect(before.current?.objectives[0].source).toBeNull();
+
+    // A previous saved no-op must preserve this input until a new explicit
+    // request commits. LOCAL_INSPECTION_RESULT uses the normal outcome DTO;
+    // neither its provider name nor a zero token count grants completion.
+    const session = createPlaySessionStore();
+    session.update(scope, "chatInput", input);
+    session.update(scope, "chapterDirection", "尚未提交的续章方向");
+    session.begin(scope, "old-noop", "chatInput");
+    session.finish(scope, "old-noop", "NOT_EXECUTED");
+    expect(session.read(scope).chatInput).toBe(input);
+    session.begin(scope, "inspection", "chatInput");
+    const result: NarrativeTurnResult = {
+      nodeId: 31, branchId: 2, outcome: "COMPLETED", modelName: "local-inspection-result", providerName: "local",
+      prose: "你在堤岸仓库完成了本次调查。\n\n铁皮柜第二层放着一叠交接单，纸边发潮、字迹发淡。",
+      summary: "调查堤岸仓库，完成当前调查目标。", currentScene: "堤岸仓库", currentTask: "前往码头", currentTime: "午后",
+      choiceSet: [], taskIds: [], errorType: null, errorMessage: null,
+      progress: { summary: "调查堤岸仓库，完成当前调查目标。", currentObjective: "前往码头",
+        changes: [{ kind: "OBJECTIVE_COMPLETED", label: "完成目标：检查交接记录" },
+          { kind: "TASK_COMPLETED", label: "完成任务：仓库调查" }, { kind: "TASK_ACTIVATED", label: "开始任务：前往码头" }] },
+    };
+    if (delivery === "live") expect(session.finish(scope, "inspection", result.outcome)).toBe(true);
+    else expect(reconcilePlayReceipt(session, scope, { ...scope, running: false, requestId: "inspection", startedAtMs: 1,
+      stage: "SUCCEEDED", resultNodeId: result.nodeId, outcome: result.outcome, failureKind: null })).toBe(true);
+    expect(session.read(scope)).toEqual({ chatInput: "", chapterDirection: "尚未提交的续章方向" });
+    expect(session.pending(scope)).toBeNull();
+    expect(narrativeOutcomeMessage(result.outcome)).toBeNull();
+    expect(renderToStaticMarkup(createElement(TurnOutcomeBadge, { outcome: result.outcome }))).toBe("");
+
+    // Refresh reads committed task evidence, rather than deriving progress from
+    // the local model label or from the returned prose.
+    current.status = "COMPLETED";
+    current.payload = { progression: { version: 1, objectives: [objective], completedObjectiveIds: ["inspect"],
+      objectiveEvidence: { inspect: { objectiveId: "inspect", kind: "INSPECT", targetKey: "warehouse", sourceNodeId: result.nodeId,
+        evidence: { source: "ACTION", actionId: "inspect-warehouse", text: result.prose } } } } };
+    next.status = "ACTIVE";
+    const after = journalFor(graph(current, next));
+    model.exits = [{ ...actor("harbor"), entityType: "LOCATION", name: "码头" }];
+    model.actionGroups.push({ targetType: "LOCATION", targetKey: "harbor", targetName: "码头",
+      actions: [{ ...action("前往码头", "travel"), id: "travel", kind: "LOCATION" }] });
+    expect(currentObjectiveActions(after, model).map(({ group, action }) => [group.targetKey, action.id])).toEqual([["harbor", "travel"]]);
+    expect(after.completed[0].objectives[0].source).toEqual({ kind: "INSPECT", targetKey: "warehouse", sourceNodeId: result.nodeId });
+    expect(after.completed[0].objectives[0].observedFinding).toBeNull();
+    const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal: after, ready: true, scope, onClose: () => {} }));
+    expect(html).toContain("查看调查记录");
+    expect(html).toContain("前往码头");
+    expect(html).toContain("下一步");
+    const feedback = renderToStaticMarkup(createElement(TurnProgressCard, { progress: result.progress!, prose: result.prose }));
+    expect(feedback).toContain("完成目标：检查交接记录");
+    expect(feedback).not.toContain("本轮未执行");
   });
   it("opens full NPC speech by a verified completion reference without returning private receipt fields", () => {
     const completed = task("问话", "COMPLETED");

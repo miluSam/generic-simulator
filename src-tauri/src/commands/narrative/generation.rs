@@ -31,6 +31,8 @@ pub mod history;
 
 #[path = "authored_turn.rs"]
 mod authored_turn;
+#[path = "local_inspection.rs"]
+mod local_inspection;
 
 #[path = "actor_status.rs"]
 mod actor_status;
@@ -508,6 +510,31 @@ where
         &context.current_time,
     )?;
     let local_authored_turn = authored_result.is_some();
+    let inspection_result = if !continuing_story
+        && !local_authored_turn
+        && selected_action.as_ref().is_some_and(|action| {
+            action.target_location_key.is_some()
+                && matches!(
+                    action.intent.to_ascii_lowercase().as_str(),
+                    "inspect" | "observe" | "investigate" | "inspect_location"
+                )
+        })
+    {
+        let scene = crate::commands::state_machine::interaction::build_scene_interactions(
+            &connection,
+            input.worldbook_id,
+            Some(branch.id),
+        )?;
+        local_inspection::prepare_local_inspection_turn(
+            &action_context,
+            selected_action.as_ref(),
+            brief_effect_time,
+            &scene,
+        )?
+    } else {
+        None
+    };
+    let local_inspection_turn = inspection_result.is_some();
     let travel_result = if !continuing_story
         && !local_authored_turn
         && selected_action
@@ -530,7 +557,10 @@ where
         None
     };
     let local_travel_turn = travel_result.is_some();
-    let local_result = authored_result.or(travel_result).or(action_effect_result);
+    let local_result = authored_result
+        .or(inspection_result)
+        .or(travel_result)
+        .or(action_effect_result);
     let world_rules = if local_result.is_none() && !continuing_story
         && !is_targeted_npc_dialogue(selected_action.as_ref()) {
         authored_rules::load_world_rules(
@@ -990,6 +1020,12 @@ where
                     .and_then(|action| action.target_location_key.as_deref()),
             },
         )?;
+        if local_inspection_turn {
+            local_inspection::validate_local_inspection_completion(
+                &runtime_result,
+                &story_outcome,
+            )?;
+        }
         if let Some(plan) = &continuation_plan {
             // The author cannot move the player or advance one of the newly authored goals.
             guarded_draft.prose = plan.prose.clone();
@@ -1554,6 +1590,9 @@ where
         }
         if local_authored_turn {
             planning["authoredResult"] = runtime_result.data["authoredResult"].clone();
+        }
+        if local_inspection_turn {
+            planning["inspectionResult"] = runtime_result.data["inspectionResult"].clone();
         }
         if local_travel_turn {
             planning["travelResult"] = runtime_result.data["travelResult"].clone();

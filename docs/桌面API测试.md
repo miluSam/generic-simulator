@@ -592,3 +592,18 @@ HOST writer 与 reviewer 共用同一次筛选的 `history/playerIdentity`，原
 共新增12条应用调用审计：3 writer、3 reviewer、3本地回退、1本地移动及2压缩；可得用量输入42,505/output7,905 tokens，一份流式失败调用用量未知，所有费用未知。上述数字不包含独立四次 Jev 回放，不能把日志的已知费用和0当作零费用。压缩31/32均完成且retryCount=0，待处理0。只读 `settle` 脚本初次提前关闭连接，补上等待后重新观察，没有重发任何模型或业务动作。原主线/源分支/快照hash不变，活动分支恢复13/29、3/17；最终严格核对路径/hash后关闭进程7064。
 
 隔离和普通 Debug 构建日志分别为 `.codex-tmp/reliable-text-hidden-build-20261013.log`、`reliable-text-normal-build-20261013.log`，均成功且保留14条既有 warning。正常产物恢复普通 identifier，SHA-256 `1300DEAF1C68CE92B14321B105978B2008B8BF461A3D6254C67F0FD15431C0A0`，未启动。开放式正文质量、正例误拒和实际界面体验继续列为未完成事项。
+## 2026-10-13 后续：已确定调查独立于 AI 旁白
+
+用户指出连续“本轮未执行”会阻断剧情。根因是旧受管调查虽已有行动完成合同，却因缺少新章节的 `authoredFinding` 而走普通 writer；旁白拒绝后清空 `selected_action`，连本地目标证据也被撤掉。新增 `LOCAL_INSPECTION_RESULT` 在模型调用前处理这类当前同地、无成本/风险/事件且有公开描述的调查。已有章节发现路径保持独立，未知自由意图和泛 SELF 观察不因此算作调查成功。
+
+新路径复用实时行动解析与 `INSPECT` 目标匹配，支持旧 LOCATION 和默认 INTERACT→LOCATION 模板，逐字展示完整公开 `payload.description`；不读旧旁白、私密字段或未来预案。准备时和实际推进后都核对目标、行动、证据正文与任务 patch，再沿原 CAS/事务保存。结果是正常 `COMPLETED` 及 ACTION 证据，没有旧 no-op 标记，也不新增 confirmedFindings/OBSERVED_ARTIFACT。当前 UI、历史和来源回看无需放宽权限即可复用。
+
+完整 **460项 Rust、419项前端、类型检查通过**，默认忽略一项真实服务回放。Rust 日志 `.codex-tmp/local-inspection-rust-20261013.log`；新增六组后端回归覆盖合法完成/来源 stamp、默认模板、目标/作用域/在场拒绝、成本/事件/章节隔离、整条公开描述以及实际证据/patch 不一致。前端增加即时和重入的组合检查：旧未执行保稿，本地真实完成清稿、显示下一目标及来源按钮。本阶段没有重跑四例 Jev 或三轮远程 writer。
+
+隔离产物 `app/local-inspection-proof/generic-simulator-desktop.exe` SHA-256 `6FEC4629FFE7ED0AE9168647A9AE34B3DA8859077E40BA735B4F7ED7FB0061D6`，隐藏进程31736。`local-inspection-flow-20261013.cjs/.json` 从快照5派生世界3分支43/root285：本地移动节点286到堤岸仓库，随后通过正式输入确认发送“检查交接记录，不要取走物品”，流式保存节点287，modelName=`local-inspection-result`，outcome=`COMPLETED`。
+
+两步骤15项检查通过：受管调查完成、旧码头变为ACTIVE、下一任务激活但其目标仍0；库存、资源、NPC不变；来源接口全文与节点完全相同，`sourceNodeId=287`，证据类型为ACTION；未生成新发现、未泄露未提交结果，done/receipt/history一致。正文是“你在堤岸仓库完成了本次调查。”加原公开地点描述，包含柜中交接单、受潮淡字、货单编号位置与条码涂改，没有 AI 追加的原因或编号。**前景提供方调用0**，仅本地审计310/311；受保护原主线/源分支/快照hash未变，活动分支恢复17。这证明该明确调查已不再受旁白误拒阻断，不代表任意自由输入均能本地完成。
+
+后台压缩33调用312发生连接失败（5007ms），状态FAILED、用量与费用未知，没有重试，调查节点与任务结果保持已提交。原验收 `finalVerification.passed=false` 保留：脚本误将 `retryCount=1` 等同额外调用；实际 `memory.rs::mark_task_failed` 首次失败就加1，处理器只选PENDING，报告只有一次压缩调用。独立 `accountingReview` 记录前景功能通过和真实次数，同时明确 `compressionResolved=false`；没有改原请求、原断言或后台失败记录。
+
+只读 `local-inspection-hidden-proof-20261013.json` 确认 `main.visible=false`；待处理0、恢复分支后按进程路径/hash关闭31736，没有桌面输入或 GUI 渲染检查。隔离/正常 Debug 构建日志分别为 `.codex-tmp/local-inspection-hidden-build-20261013.log`、`local-inspection-normal-build-20261013.log`，均成功且仍14条warning。正常产物 SHA-256 `FBF78EA4BF2A78B12AAE36A1C9835A9D3A6AA7FCD7CA174E411EC94E8D62C09B`，普通 identifier 已恢复，未启动。

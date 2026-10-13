@@ -695,6 +695,118 @@ fn inspect_target_matches(
             && targets_location_inspection(action, &target.entity_key))
 }
 
+/// A legacy INSPECT objective records an admitted inspection action, not a new
+/// model-discovered fact. The command additionally checks the scene/event gate,
+/// absence of effects, and a public description before using a local result.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PendingLocalInspection {
+    pub worldbook_id: i64,
+    pub branch_id: i64,
+    pub task_key: String,
+    pub objective_id: String,
+    pub location_key: String,
+}
+
+pub(crate) fn pending_local_inspection(
+    context: &RuntimeActionResolverContext,
+    selected_action: Option<&RuntimeResolvedAction>,
+) -> Option<PendingLocalInspection> {
+    let action = selected_action?;
+    if !matches!(action.kind.as_str(), "LOCATION" | "INTERACT")
+        || action.is_dialogue_action
+        || action.target_actor_key.is_some()
+        || action.target_actor_name.is_some()
+        || action.target_item_key.is_some()
+        || action.target_item_name.is_some()
+        || action.target_task_key.is_some()
+        || action.target_task_name.is_some()
+        || !action_still_allowed(context, action)
+    {
+        return None;
+    }
+    let player = context.entities.iter().find(|entity| {
+        entity.entity_type == "ACTOR" && entity.entity_key == context.player_entity_key
+    })?;
+    let mut ids = HashSet::new();
+    let mut keys = HashSet::new();
+    if player.worldbook_id <= 0
+        || player.branch_id <= 0
+        || context.entities.iter().any(|entity| {
+            entity.worldbook_id != player.worldbook_id
+                || entity.branch_id != player.branch_id
+                || !ids.insert(entity.id)
+                || !keys.insert(entity.entity_key.as_str())
+        })
+    {
+        return None;
+    }
+    let mut tasks = context.entities.iter().filter(|entity| {
+        entity.entity_type == "TASK" && entity.name.trim() == context.current_task.trim()
+    });
+    let task = tasks.next()?;
+    if tasks.next().is_some() || !matches!(task.status.as_str(), "ACTIVE" | "IN_PROGRESS") {
+        return None;
+    }
+    let progression = &task.payload["progression"];
+    // New chapters and malformed authoring records stay on their existing
+    // dedicated path. Never turn a missing authored discovery into a success.
+    if progression.get("chapter").is_some() {
+        return None;
+    }
+    let objectives = objectives(progression).ok()?;
+    if objectives
+        .iter()
+        .any(|objective| objective.get("authoredFinding").is_some())
+    {
+        return None;
+    }
+    let completed = progression["completedObjectiveIds"].as_array()?;
+    let mut completed_ids = HashSet::new();
+    if completed.iter().any(|id| {
+        !id.is_string()
+            || !completed_ids.insert(id.as_str().unwrap_or_default())
+            || !objectives
+                .iter()
+                .any(|objective| objective.get("id") == Some(id))
+    }) {
+        return None;
+    }
+    let objective = objectives
+        .iter()
+        .find(|objective| !completed.iter().any(|id| objective.get("id") == Some(id)))?;
+    if text(objective, "kind") != "INSPECT" {
+        return None;
+    }
+    let target = context.entities.iter().find(|entity| {
+        entity.entity_type == "LOCATION" && entity.entity_key == text(objective, "targetKey")
+    })?;
+    // This local shortcut needs positive location evidence. Do not use the
+    // legacy scene-name fallback when ACTOR_AT is absent or contradictory.
+    let positions = context
+        .relations
+        .iter()
+        .filter(|relation| {
+            relation.relation_type == "ACTOR_AT"
+                && relation.status == "ACTIVE"
+                && relation.from_entity_id == player.id
+        })
+        .collect::<Vec<_>>();
+    if positions.len() != 1
+        || positions[0].to_entity_id != target.id
+        || target.name != context.current_scene
+        || !inspect_target_matches(context, task, action, target)
+    {
+        return None;
+    }
+    Some(PendingLocalInspection {
+        worldbook_id: player.worldbook_id,
+        branch_id: player.branch_id,
+        task_key: task.entity_key.clone(),
+        objective_id: text(objective, "id"),
+        location_key: target.entity_key.clone(),
+    })
+}
+
 /// Only this turn's next, allowed, local inspection may reveal an authored
 /// artifact. Merely travelling to it or asking an NPC does not grant knowledge.
 pub fn pending_story_finding(
