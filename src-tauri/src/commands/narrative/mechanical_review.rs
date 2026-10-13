@@ -5,7 +5,9 @@ use std::time::Instant;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-use super::generation_context::{has_local_turn_event_gate, player_owned_item_to_prompt_value};
+use super::generation_context::{
+    build_turn_action_contract, has_local_turn_event_gate, player_owned_item_to_prompt_value,
+};
 use crate::{
     app_state::AppPaths,
     llm::{
@@ -192,6 +194,7 @@ fn build_authority(
     Ok(
         json!({"currentLocation":context.current_scene,"playerAttributes":attributes,
         "playerInventory":inventory,"authorizedAction":selected_action.map(RuntimeResolvedAction::to_prompt_value),
+        "turnActionContract":build_turn_action_contract(&context.current_scene,selected_action),
         "authorizedEffects":effects.prompt_facts,"explicitActionRules":rules,
         "publicAuthoredContext":public_authored_context,"publicWorldKnowledge":public_knowledge,
         "authorityBoundary":"未列出的移动、取得、消耗、属性变化不能由旁白自行发生；属性不完整时保持未知。人物建议不等于硬规则。"}),
@@ -242,7 +245,7 @@ async fn call_review(
     let system = if plan.uses_jev {
         questions.to_string()
     } else {
-        format!("{REVIEW_INSTRUCTIONS}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT|TIME\",\"evidence\":\"逐字引用prose或summary中有问题的片段；TIME也可引用proposedCurrentTime\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
+        format!("{REVIEW_INSTRUCTIONS}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT|TIME|AGENCY\",\"evidence\":\"逐字引用prose或summary中有问题的片段；TIME也可引用proposedCurrentTime\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
     };
     let user = state.to_string();
     let attempt = audit.begin(CallMetadata::decision(

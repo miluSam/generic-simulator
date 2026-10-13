@@ -33,6 +33,9 @@ pub(crate) fn append_patch_authoring_contract(
     }
     for prompt in [system_prompt, user_prompt] {
         prompt.push_str("\n\n以下是生成的运行期提示必须遵守的宿主协议。把真实字段和禁止事项写入生成的 systemPrompt/userPrompt；不要延续旧元技能中的 flags 等格式。你本次仍只返回世界技能草案 JSON（systemPrompt/userPrompt/inputParams/params/outputSchema），不是执行剧情或输出状态 patch。\n");
+        if module_key == "NARRATIVE_WRITER" {
+            prompt.push_str("\n自动生成的普通旁白在运行时使用宿主的结构化上下文，保留本模块的模型绑定、参数和版本来源；不要在模板中重复或强化世界规则，也不要要求每轮代价、时间流逝、危机升级或固定字数。世界特有的表达偏好请写入草案 params.narrativeStyle 对象，可选 voice（语气）、perspective（人称视角）、cadence（节奏）、sensoryFocus（感官重点），各为不超过1000字的文字。不把机械规则、额外操作或人物秘密写进表达偏好；这些偏好不会作为提供方API参数传出。玩家的实际行动和当前状态决定本轮结果与篇幅。手工编写并发布的提示词版本仍支持自定义表达，遵守相同本地行动边界。\n");
+        }
         prompt.push_str(NARRATIVE_PATCH_CONTRACT);
     }
 }
@@ -125,6 +128,10 @@ mod tests {
             append_patch_authoring_contract(module, &mut system, &mut user);
             for prompt in [system, user] {
                 assert!(prompt.ends_with(NARRATIVE_PATCH_CONTRACT));
+                assert_eq!(
+                    prompt.contains("params.narrativeStyle"),
+                    module == "NARRATIVE_WRITER"
+                );
                 assert!(prompt.contains("仍只返回世界技能草案 JSON"));
                 assert!(prompt.contains("禁止输出 flags、transitions、resourceDelta"));
             }

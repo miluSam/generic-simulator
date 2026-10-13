@@ -17,6 +17,10 @@ mod narrator_context;
 mod mechanical_review;
 #[path = "narrative_time.rs"]
 mod narrative_time;
+#[path = "authored_rules.rs"]
+mod authored_rules;
+#[path = "writer_context.rs"]
+mod writer_context;
 
 #[path = "history.rs"]
 pub mod history;
@@ -523,6 +527,13 @@ where
     };
     let local_travel_turn = travel_result.is_some();
     let local_result = authored_result.or(travel_result).or(action_effect_result);
+    let world_rules = if local_result.is_none() && !continuing_story
+        && !is_targeted_npc_dialogue(selected_action.as_ref()) {
+        authored_rules::load_world_rules(
+            &connection, input.worldbook_id, latest_state.worldbook_version_id,
+        )?
+    } else { json!([]) };
+    let mut writer_context_receipt = None;
     // The admitted result is already known locally. Do not invoke style/loop
     // guards, a narrator, or an NPC model to invent a second version.
     let mut prepared_turn = if local_result.is_some() {
@@ -571,7 +582,7 @@ where
                     &paths,
                     &connection,
                     latest_state.worldbook_version_id,
-                    &world,
+                    &world_rules,
                     &context,
                     audit,
                 )?
@@ -626,6 +637,9 @@ where
                 build_turn_action_contract(&context.current_scene, selected_action.as_ref()),
             );
             narrative_variables.insert("worldKnowledge".into(), world_knowledge);
+            narrative_variables.insert("worldRules".into(), world_rules.clone());
+            narrative_variables.insert("worldbookId".into(), json!(input.worldbook_id));
+            narrative_variables.insert("branchId".into(), json!(branch.id));
             narrative_variables.insert("pendingFinding".into(), Value::Null);
             narrative_variables.insert("briefEffectTurn".into(), json!(brief_effect_turn));
             if brief_effect_turn {
@@ -712,9 +726,17 @@ where
                         .ok()
                         .flatten()
                 });
-            let prepared = prepared
-                .map(|prepared| append_narrative_guards(prepared, &context, &narrative_variables))
+            let mut prepared = prepared
                 .ok_or_else(|| "无可用叙事技能：未发布世界技能且无可用对话模型".to_string())?;
+            if !is_targeted_npc_dialogue(selected_action.as_ref()) {
+                let receipt = writer_context::project_writer(&mut prepared, &narrative_variables);
+                if receipt["mode"] != "HOST_CONTEXT_V1" {
+                    prepared = append_narrative_guards(prepared, &context, &narrative_variables);
+                }
+                writer_context_receipt = Some(receipt);
+            } else {
+                prepared = append_narrative_guards(prepared, &context, &narrative_variables);
+            }
 
             let npc_plan = prepare_npc_dialogue_plan(
                 &connection,
@@ -756,6 +778,7 @@ where
                 prepared.selected_model.as_ref().ok_or("正文验收缺少本轮文字模型")?,
                 json!({"worldName":context.world_name,"worldSummary":context.world_summary,
                     "worldBackground":context.world_background,
+                    "worldbookVersionId":latest_state.worldbook_version_id,"worldRules":world_rules,
                     "playerName":context.playable_actor_name,"playerRole":context.playable_actor_role,
                     "playerBiography":context.playable_actor_biography}),
                 &format!("{action_text}\n{}",context.current_scene), brief_effect_time,
@@ -1505,6 +1528,9 @@ where
         }
         if let Some(receipt) = &mechanical_receipt {
             planning["mechanicalReview"] = receipt.clone();
+        }
+        if let Some(receipt) = &writer_context_receipt {
+            planning["writerContext"] = receipt.clone();
         }
         if let Some(policy) = &narrative_time_policy {
             planning["timeContract"] = policy.contract();
@@ -2287,7 +2313,7 @@ fn resolve_style_guide(
     paths: &AppPaths,
     connection: &Connection,
     worldbook_version_id: Option<i64>,
-    world: &WorldContext,
+    world_rules: &Value,
     context: &NarrativeContext,
     audit: &mut NarrativeCallAudit,
 ) -> Result<String, String> {
@@ -2304,10 +2330,7 @@ fn resolve_style_guide(
     );
     variables.insert(
         "worldRules".to_string(),
-        world
-            .regions
-            .clone()
-            .unwrap_or_else(|| Value::Array(Vec::new())),
+        world_rules.clone(),
     );
     let prepared =
         prepare_world_runtime_skill(connection, worldbook_version_id, "STYLE_GUARD", &variables)?;

@@ -1229,12 +1229,12 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
                 "你是 {} 的专属叙事作者，负责把叙事规划转化为小说体正文。\n\
                 写作原则：\n\
                 1. prose 是连续小说体——有场景描写、人物对话、心理活动、动作描写，不是流水账。\n\
-                2. 每段 200-500 字，有起承转合，结尾留有悬念或抉择空间。\n\
+                2. 篇幅随本轮实际行动的信息量；安静观察可以简短，有明确发现时充分表达，不强制悬念、代价或新危机。\n\
                 3. 保持人称和视角一致。对话要有角色特征——不同角色说话方式不同。\n\
                 4. 必须严格遵守 playableActorIdentity。不要把非人类、变身态、拟态、宠物态、妖物、AI、幽灵等主控角色默认写成人类；如果身份目标是“成为某种存在”，正文必须围绕该身份冲突推进。\n\
                 5. 状态变更必须与 prose 内容一致。\n\
-                6. 必须读取 currentTaskState。任务状态只能使用 OPEN/ACTIVE/FOCUSED/BLOCKED/IN_PROGRESS/SUSPENDED/RESOLVED/FAILED/COMPLETED；如果连续重复同一任务，应改变阻力、阶段或结果，而不是把同一句目标越滚越长。\n\
-                7. choiceSet 提供 2-4 个有实质差异的选项，没有明显最优解。\n\
+                6. 必须读取 currentTaskState。任务状态只能使用 OPEN/ACTIVE/FOCUSED/BLOCKED/IN_PROGRESS/SUSPENDED/RESOLVED/FAILED/COMPLETED；任务推进由本地规则决定；重复观察或等待不授权新增阻力、阶段或结果。\n\
+                7. choiceSet 只引用当前可用动作的原始 id；没有合适项时可以为空，不编造工具门槛或行动。\n\
                 8. 遵循风格护栏。\n\
                 只输出 JSON。",
                 context.world_name
@@ -1258,7 +1258,7 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
                 最近状态记忆：{{{{activeStoryState}}}}\n\
                 Loop Guard：{{{{loopGuard}}}}\n\
                 风格护栏：{{{{styleGuide}}}}\n\n\
-                输出：prose（200-500 字连续小说体）、summary（一句话摘要）、currentScene、currentTask、currentTime、\
+                输出：prose（与本轮行动相称的连续正文）、summary（一句话摘要）、currentScene、currentTask、currentTime、\
                 choiceSet（每项含 id/label/intent/difficulty）、stateProposal（可选状态变更提案）。",
                 context.genre, playable_actor, actor_role, actor_biography, context.world_summary, world_rules
             ),

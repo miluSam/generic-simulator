@@ -128,7 +128,7 @@ fn prompt_projection(row: &Entry, worldbook_id: i64, source_key: &str) -> Value 
         json!({
             "memoryId":row.id,"worldbookId":worldbook_id,"branchId":row.branch_id,
             "actorId":row.actor_id,"sourceNodeId":row.node_id,"memoryType":row.memory_type,
-            "isPermanent":row.permanent,"sourceKind":source_kind,
+            "isPermanent":row.permanent,"sourceKind":source_kind,"sourceKey":source_key,
         }),
     );
     projected.insert(

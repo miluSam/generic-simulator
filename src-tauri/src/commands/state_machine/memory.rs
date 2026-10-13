@@ -10,6 +10,9 @@ mod compression;
 pub(crate) mod keys;
 
 use compression::CompressionSource;
+#[cfg(test)]
+#[path = "memory_audit_tests.rs"]
+mod audit_tests;
 
 use crate::{
     app_state::{AppPaths, AppState},
@@ -17,9 +20,12 @@ use crate::{
         AsyncTaskSummaryDto, CreatePermanentMemoryInput, MemoryCompressionInput,
         MemoryEntrySummaryDto, PromoteToPermanentMemoryInput,
     },
-    services::world_runtime::{
-        execute_prepared_world_runtime_skill, load_default_chat_model, prepare_world_runtime_skill,
-        PreparedWorldRuntimeSkill,
+    services::{
+        narrative_call_audit::{NarrativeCallAudit, TurnAuditStage},
+        world_runtime::{
+            execute_prepared_world_runtime_skill_audited, load_default_chat_model,
+            prepare_world_runtime_skill, PreparedWorldRuntimeSkill,
+        },
     },
 };
 
@@ -367,6 +373,32 @@ pub(crate) async fn process_pending_async_tasks_internal(
 }
 
 async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Result<(), String> {
+    let mut audit = NarrativeCallAudit::default();
+    let mut scope = None;
+    let result =
+        process_memory_compression_task_audited(paths, task_id, &mut audit, &mut scope).await;
+    // The inner future has returned and dropped its transaction and connections.
+    // Failure receipts must survive its rollback, without changing memory/task
+    // state or duplicating the existing successful compression log.
+    if let Some((worldbook_id, branch_id)) = scope {
+        if let Err(audit_error) = audit.flush(paths, worldbook_id, branch_id, result.is_ok()) {
+            log::error!("记忆压缩失败调用审计未保存：{audit_error}");
+            if let Err(error) = result {
+                return Err(format!("{error}；{audit_error}"));
+            }
+            // A completed compression remains completed. Audit storage failure
+            // must not turn it into a retriable paid task.
+        }
+    }
+    result
+}
+
+async fn process_memory_compression_task_audited(
+    paths: &AppPaths,
+    task_id: i64,
+    audit: &mut NarrativeCallAudit,
+    scope: &mut Option<(i64, i64)>,
+) -> Result<(), String> {
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
     let claimed = connection
@@ -404,6 +436,8 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         .ok_or_else(|| "记忆压缩任务缺少 branchId".to_string())?;
     let actor_id = payload.get("actorId").and_then(Value::as_i64);
     let worldbook_version_id = payload.get("worldbookVersionId").and_then(Value::as_i64);
+    *scope = Some((worldbook_id, branch_id));
+    audit.worldbook_version_id = worldbook_version_id;
     let branch_key = payload
         .get("branchKey")
         .and_then(Value::as_str)
@@ -476,21 +510,25 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
             &mut prepared.rendered_user_prompt,
             &batch,
         );
-        execute_prepared_world_runtime_skill(paths, prepared).await?
+        execute_prepared_world_runtime_skill_audited(paths, prepared, audit).await?
     };
 
+    audit.stage(TurnAuditStage::Output);
     let summary_content = compression::summary_content(&runtime_result.data, &batch)?;
     let summary_key = format!(
         "{}summary-{}",
         branch_memory_prefix(branch_id),
         current_millis()
     );
+    audit.stage(TurnAuditStage::Commit);
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("重新打开数据库失败：{error}"))?;
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|error| format!("开始记忆压缩保存事务失败：{error}"))?;
+    audit.stage(TurnAuditStage::Cas);
     compression::mark_sources_compressed(&transaction, &batch)?;
+    audit.stage(TurnAuditStage::Commit);
     transaction
     .execute(
       r#"

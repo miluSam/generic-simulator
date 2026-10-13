@@ -490,7 +490,11 @@ fn build_request_body(
     let mut body = serde_json::Map::new();
     if let Some(Value::Object(object)) = params {
         for (key, value) in object {
-            body.insert(key, value);
+            // A world writer's expression preferences belong to host context,
+            // not the provider's generation-parameter protocol.
+            if key != "narrativeStyle" {
+                body.insert(key, value);
+            }
         }
     }
     // Parameters may tune generation, but cannot replace the selected model,
@@ -739,7 +743,7 @@ mod protocol_tests {
             "selected-model",
             "https://proxy.invalid",
             messages.clone(),
-            Some(json!({"model":"other","messages":[],"stream":true,"temperature":0.4,"topP":0.6})),
+            Some(json!({"model":"other","messages":[],"stream":true,"temperature":0.4,"topP":0.6,"narrativeStyle":{"voice":"克制"}})),
             false,
         );
         assert_eq!(body["model"], "selected-model");
@@ -747,6 +751,7 @@ mod protocol_tests {
         assert_eq!(body["stream"], false);
         assert_eq!(body["temperature"], 0.4);
         assert_eq!(body["top_p"], 0.6);
+        assert!(body.get("narrativeStyle").is_none());
     }
 
     #[test]
