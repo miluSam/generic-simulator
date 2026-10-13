@@ -7,8 +7,8 @@ use reqwest::{Client, Url};
 use serde_json::{json, Map, Value};
 
 use super::{
-    decrypt_if_present, http_status_error, transport_error, ModelCallResult, ResolvedModelConfig,
-    LLM_CONNECT_TIMEOUT, LLM_REQUEST_TIMEOUT,
+    decrypt_if_present, http_status_error, read_response_json, transport_error, ModelCallResult,
+    ResolvedModelConfig, LLM_CONNECT_TIMEOUT, LLM_REQUEST_TIMEOUT,
 };
 
 fn endpoint(model: &ResolvedModelConfig, streaming: bool) -> Result<Url, String> {
@@ -254,10 +254,7 @@ pub(super) async fn call(
     encryption_key_path: &Path,
 ) -> Result<ModelCallResult, String> {
     let response = send(model, messages, params, encryption_key_path, false).await?;
-    let value: Value = response
-        .json()
-        .await
-        .map_err(|_| "Gemini 返回无效 JSON".to_string())?;
+    let value = read_response_json(response, "Gemini 返回无效 JSON").await?;
     let (content, stopped) = response_text(&value)?;
     if !stopped {
         return Err("Gemini 响应缺少正常结束标记，本轮结果无效".to_string());

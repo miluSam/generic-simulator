@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
-import { currentObjectiveActions, inspectionInputOptions, prepareInspectionSubmission, type StoryJournal } from "@core/state-machine/play-feedback";
+import { currentObjectiveActions, inspectionInputOptions, prepareInspectionSubmission, singleInspectionInputOption, type StoryJournal } from "@core/state-machine/play-feedback";
 import type { InteractionAction, SceneInteractionModel } from "../../app/tauri/types";
 
 // Public action shapes captured in the real warehouse acceptance: recall and
@@ -21,6 +21,46 @@ function fixture() {
 }
 
 describe("explicit investigation input confirmation", () => {
+  it("uses the unique investigation offer for the main send action without dropping the original limits", () => {
+    const { model, journal } = fixture();
+    const input = "  核对交接记录，不取走物品。\n";
+    const view = { headNodeId: 267, sceneVersion: 4 };
+    // The old ordinary-send route had no physical action, although the goal
+    // already provided a legitimate investigation that the player can confirm.
+    expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready", submission: { actionId: null } });
+    const primary = singleInspectionInputOption(inspectionInputOptions(input, journal, model, view));
+    expect(primary).not.toBeNull();
+    expect(prepareInspectionSubmission({ input, model, journal, option: primary!, view: { ...view } }))
+      .toMatchObject({ status: "ready", submission: { mode: "CHOICE", actionId: "inspect",
+        targetEntityType: "LOCATION", targetEntityKey: "warehouse", customInput: input } });
+  });
+
+  it("does not pick a first investigation or silently discard an unavailable alternative", () => {
+    const { model, journal } = fixture();
+    const input = "核对交接记录";
+    model.actionGroups[1].actions.push({ ...model.actionGroups[1].actions[0], id: "inspect-carefully", label: "仔细调查堤岸仓库" });
+    const options = inspectionInputOptions(input, journal, model);
+    expect(options).toHaveLength(2);
+    expect(singleInspectionInputOption(options)).toBeNull();
+    expect(singleInspectionInputOption([...options].reverse())).toBeNull();
+    expect(singleInspectionInputOption([{ ...options[0], action: { ...options[0].action, available: false } }])).toBeNull();
+    expect(singleInspectionInputOption([])).toBeNull();
+  });
+
+  it("expires a loaded confirmation after a new node or scene refresh while allowing an unchanged render", () => {
+    const { model, journal } = fixture();
+    const input = "检查交接记录，不要取走物品";
+    const view = { headNodeId: 267, sceneVersion: 4 };
+    expect(inspectionInputOptions(input, journal, model, { headNodeId: null, sceneVersion: 4 })).toEqual([]);
+    const option = singleInspectionInputOption(inspectionInputOptions(input, journal, model, view))!;
+    expect(prepareInspectionSubmission({ input, model, journal, option, view: { ...view } }).status).toBe("ready");
+    for (const changedView of [{ headNodeId: null, sceneVersion: 4 }, { headNodeId: 268, sceneVersion: 4 }, { headNodeId: 267, sceneVersion: 5 }, undefined]) {
+      expect(prepareInspectionSubmission({ input, model, journal, option, view: changedView })).toMatchObject({ status: "blocked" });
+    }
+    const refreshed = singleInspectionInputOption(inspectionInputOptions(input, journal, model, { headNodeId: 268, sceneVersion: 5 }))!;
+    expect(prepareInspectionSubmission({ input, model, journal, option: refreshed, view: { headNodeId: 268, sceneVersion: 5 } }).status).toBe("ready");
+  });
+
   it.each(["检查交接记录", "  检查交接记录，不要取走物品。\n", "检查交接记录，不移动地点，也不使用物品", "核对交接记录，到此为止"]) (
     "retains the original focus and limits only after explicit confirmation: %s", (input) => {
       const { model, journal } = fixture();
@@ -40,6 +80,7 @@ describe("explicit investigation input confirmation", () => {
     "does not offer consent for a denial, question, hypothetical or additional positive step: %s", (input) => {
       const { model, journal } = fixture();
       expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+      expect(singleInspectionInputOption(inspectionInputOptions(input, journal, model))).toBeNull();
     },
   );
 
@@ -67,6 +108,9 @@ describe("explicit investigation input confirmation", () => {
       (value: ReturnType<typeof fixture>) => { value.journal.current!.objectives[0].status = "completed"; },
       (value: ReturnType<typeof fixture>) => { value.model.actionGroups[1].actions[0].available = false; },
       (value: ReturnType<typeof fixture>) => { value.model.actionGroups[1].targetKey = "other"; },
+      (value: ReturnType<typeof fixture>) => { value.model.actionGroups[1].actions[0].id = "other-action"; },
+      (value: ReturnType<typeof fixture>) => { value.model.actionGroups[1].actions[0].intent = "use_item"; },
+      (value: ReturnType<typeof fixture>) => { value.model.actionGroups[1].actions[0].label = "更改后的调查"; },
       (value: ReturnType<typeof fixture>) => { value.model.mode = "STORY_LOCKED"; },
       (value: ReturnType<typeof fixture>) => { value.model.freeInputAllowed = false; },
     ]) {

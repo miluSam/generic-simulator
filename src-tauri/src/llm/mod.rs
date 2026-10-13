@@ -13,6 +13,8 @@ mod anthropic;
 mod gemini;
 pub mod jev;
 mod json_output;
+#[cfg(test)]
+mod json_response_tests;
 mod ollama;
 mod response;
 mod security;
@@ -297,6 +299,21 @@ pub(super) fn transport_error(error: &reqwest::Error) -> String {
     }
 }
 
+/// Reading JSON includes receiving the body. A timeout or broken body after
+/// HTTP headers arrived is still a transport failure, not malformed JSON.
+pub(super) async fn read_response_json(
+    response: reqwest::Response,
+    invalid_json_message: &'static str,
+) -> Result<Value, String> {
+    // reqwest may classify an incomplete HTTP body as `decode` as well. Keep
+    // the body-read boundary explicit instead of guessing from that flag.
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| transport_error(&error))?;
+    serde_json::from_slice(&body).map_err(|_| invalid_json_message.to_string())
+}
+
 async fn call_chat_completions(
     model: &ResolvedModelConfig,
     messages: Vec<Value>,
@@ -333,10 +350,7 @@ async fn call_chat_completions(
         return Err(http_status_error(response.status().as_u16()));
     }
 
-    let parsed: Value = response
-        .json()
-        .await
-        .map_err(|_| "解析模型响应失败：服务未返回兼容的 JSON".to_string())?;
+    let parsed = read_response_json(response, "解析模型响应失败：服务未返回兼容的 JSON").await?;
     let content = message_content(&parsed)?;
     let prompt_tokens = parsed
         .get("usage")

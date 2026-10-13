@@ -434,13 +434,24 @@ export function currentObjectiveActions(journal: StoryJournal, model: SceneInter
   });
 }
 
+export type InspectionView = { headNodeId: number | null; sceneVersion: number };
 export type InspectionInputOption = SceneInteraction & {
   worldbookId: number; branchId: number; taskKey: string; objectiveId: string; input: string;
+  /** Optional for pure/API callers; the play UI binds confirmations to its loaded view. */
+  view?: InspectionView;
 };
+
+/** The main button may confirm one unambiguous offer, never a filtered subset. */
+export function singleInspectionInputOption(options: InspectionInputOption[]): InspectionInputOption | null {
+  return options.length === 1 && options[0].action.available ? options[0] : null;
+}
 
 /** Offers an explicit site/goal binding, not semantic permission for an unknown
  * object. Only current available targeted investigations can be confirmed. */
-export function inspectionInputOptions(input: string, journal: StoryJournal, model: SceneInteractionModel | null): InspectionInputOption[] {
+export function inspectionInputOptions(input: string, journal: StoryJournal, model: SceneInteractionModel | null, view?: InspectionView): InspectionInputOption[] {
+  // The play UI must finish its formal opening before confirming another turn.
+  // Existing API callers without a UI view retain their explicit-action path.
+  if (view && view.headNodeId === null) return [];
   const objective = journal.current?.objectives.find((item) => item.status === "next");
   if (objective && Object.prototype.hasOwnProperty.call(objective, "toolAction")) {
     if (!model || !journal.current || !objective.toolAction || objective.kind !== "INSPECT"
@@ -473,7 +484,7 @@ export function inspectionInputOptions(input: string, journal: StoryJournal, mod
       .replace(/^(?:测量|检测|扫描)/u, "检查");
     if (!canConfirmInspectionInput(operation, model, objective.targetKey)) return [];
     return [{ ...candidate, worldbookId: model.worldbookId, branchId: model.branchId,
-      taskKey: journal.current.key, objectiveId: objective.id, input }];
+      taskKey: journal.current.key, objectiveId: objective.id, input, ...(view ? { view: { ...view } } : {}) }];
   }
   if (!model || !journal.current || objective?.kind !== "INSPECT" || !objective.targetKey
     || !canConfirmInspectionInput(input, model, objective.targetKey)) return [];
@@ -482,13 +493,16 @@ export function inspectionInputOptions(input: string, journal: StoryJournal, mod
     || !["inspect", "observe", "investigate", "inspect_location"].includes(inferred.action.intent.toLowerCase()))) return [];
   return currentObjectiveActions(journal, model).map((item) => ({ ...item,
     worldbookId: model.worldbookId, branchId: model.branchId, taskKey: journal.current!.key,
-    objectiveId: objective.id, input,
+    objectiveId: objective.id, input, ...(view ? { view: { ...view } } : {}),
   }));
 }
 
-export function prepareInspectionSubmission({ input, journal, model, option }: {
-  input: string; journal: StoryJournal; model: SceneInteractionModel | null; option: InspectionInputOption;
+export function prepareInspectionSubmission({ input, journal, model, option, view }: {
+  input: string; journal: StoryJournal; model: SceneInteractionModel | null; option: InspectionInputOption; view?: InspectionView;
 }): PreparedSceneSubmission {
+  if (option.view && (!view || option.view.headNodeId !== view.headNodeId || option.view.sceneVersion !== view.sceneVersion)) {
+    return { status: "blocked", message: "当前进度已刷新，请按新目标重新确认调查。" };
+  }
   const current = inspectionInputOptions(input, journal, model).find((item) => item.worldbookId === option.worldbookId
     && item.branchId === option.branchId && item.taskKey === option.taskKey && item.objectiveId === option.objectiveId
     && item.input === option.input && interactionKey(item) === interactionKey(option)

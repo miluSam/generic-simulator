@@ -8,8 +8,8 @@ use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Value};
 
 use super::{
-    decrypt_if_present, http_status_error, transport_error, ModelCallResult, ResolvedModelConfig,
-    LLM_CONNECT_TIMEOUT, LLM_REQUEST_TIMEOUT,
+    decrypt_if_present, http_status_error, read_response_json, transport_error, ModelCallResult,
+    ResolvedModelConfig, LLM_CONNECT_TIMEOUT, LLM_REQUEST_TIMEOUT,
 };
 
 fn endpoint(base: &str) -> Result<String, String> {
@@ -198,10 +198,7 @@ pub(super) async fn call(
     if !response.status().is_success() {
         return Err(http_status_error(response.status().as_u16()));
     }
-    let parsed: Value = response
-        .json()
-        .await
-        .map_err(|_| "解析模型响应失败：Claude 未返回兼容的 JSON".to_string())?;
+    let parsed = read_response_json(response, "解析模型响应失败：Claude 未返回兼容的 JSON").await?;
     response_content(&parsed)
 }
 

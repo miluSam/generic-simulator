@@ -2,7 +2,7 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
@@ -1409,8 +1409,12 @@ function ChatPanel({
     ? itemRecordActions(sceneInteractions) : [], [readiness, timelineNodes.length, sceneInteractions]);
   const recordInputOption = useMemo(() => !dialogueTarget && readiness === "ready" && timelineNodes.length > 0
     ? itemRecordInputOption(chatInput, sceneInteractions) : null, [chatInput, dialogueTarget, readiness, timelineNodes.length, sceneInteractions]);
-  const inspectionOptions = useMemo(() => !dialogueTarget && !recordInputOption && readiness === "ready"
-    ? inspectionInputOptions(chatInput, journal, sceneInteractions) : [], [chatInput, dialogueTarget, recordInputOption, readiness, journal, sceneInteractions]);
+  const inspectionHeadNodeId = narrativeResult?.nodeId ?? latestNode?.id ?? null;
+  const inspectionSceneVersion = sceneLoadIdRef.current;
+  const inspectionOptions = useMemo(() => !dialogueTarget && !recordInputOption && readiness === "ready" && timelineNodes.length > 0
+    ? inspectionInputOptions(chatInput, journal, sceneInteractions, { headNodeId: inspectionHeadNodeId, sceneVersion: inspectionSceneVersion }) : [],
+  [chatInput, dialogueTarget, recordInputOption, readiness, timelineNodes.length, journal, sceneInteractions, inspectionHeadNodeId, inspectionSceneVersion]);
+  const primaryInspectionOption = singleInspectionInputOption(inspectionOptions);
   const actionsRefreshing = readiness !== "ready";
   const confirmedTaskDiagnostics = readiness === "ready" && taskDiagnosticsMatch(taskDiagnostics, playScopeRef.current) ? taskDiagnostics : null;
   const canContinueStory = Boolean(confirmedTaskDiagnostics?.continuation.allowed);
@@ -1512,6 +1516,11 @@ function ChatPanel({
       await handleConfirmItemRecords(recordInputOption);
       return;
     }
+    if (!choice && !interaction && !dialogueTarget && inspectionOptions.length > 0) {
+      if (primaryInspectionOption) await handleConfirmInspection(primaryInspectionOption);
+      else setMessage("有多个可用调查，请在上方明确选择本次要执行的一个。");
+      return;
+    }
     const prepared = prepareSceneSubmission({
       input: chatInput,
       model: sceneInteractions,
@@ -1537,9 +1546,10 @@ function ChatPanel({
   }
 
   async function handleConfirmInspection(option: InspectionInputOption) {
-    if (actionsRefreshing || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
+    if (actionsRefreshing || timelineNodes.length === 0 || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
       || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
-    const prepared = prepareInspectionSubmission({ input: chatInput, journal, model: sceneInteractions, option });
+    const prepared = prepareInspectionSubmission({ input: chatInput, journal, model: sceneInteractions, option,
+      view: { headNodeId: inspectionHeadNodeId, sceneVersion: sceneLoadIdRef.current } });
     if (prepared.status !== "ready") { setMessage(prepared.message); return; }
     await submitNarrativeTurn(prepared.submission);
   }
@@ -1998,21 +2008,23 @@ function ChatPanel({
                   {actionsRefreshing ? <span role="status">{readiness === "error" ? "进度加载失败，请重试" : "正在加载当前进度…"}</span> : null}
                 </label>
                 {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由行动。</p>
-                  : recordInputOption ? null
+                  : recordInputOption || primaryInspectionOption ? null
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
                   : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <p className="text-amber-600">{inputInference.message}</p>
                   : <p className="text-[var(--text-faint)]">描述你要做的具体动作；与人物交谈时，可以先选择对话对象。</p>}
                 {recordInputOption ? <ItemRecordInputConfirmation option={recordInputOption} /> : null}
                 {inspectionOptions.length > 0 ? <div className="space-y-1.5" aria-label="确认当前目标调查">
+                  {primaryInspectionOption ? <p className="font-medium text-indigo-700">本次调查：{primaryInspectionOption.group.targetName} · {primaryInspectionOption.action.label}。点击「按当前目标调查」或按 Enter 确认。</p> : null}
                   <p className="text-[var(--text-muted)]">{inspectionOptions.some((option) => option.group.targetType === "ITEM")
-                    ? "按这段输入实际使用下方工具进行调查，并按行动规则结算资源；保留你写下的限制。"
+                    ? "按这段输入实际使用所选工具进行调查，并按行动规则结算资源；保留你写下的限制。"
+                    : primaryInspectionOption ? "保留完整输入及你写下的限制；未知物件仍需实际查证。"
                     : "按当前目标调查，并保留你写下的限制。请选择调查对象；未知物件仍需实际查证。"}</p>
-                  <div className="flex flex-wrap gap-2">{inspectionOptions.map((option) => <button key={interactionKey(option)} type="button"
+                  {!primaryInspectionOption ? <div className="flex flex-wrap gap-2">{inspectionOptions.map((option) => <button key={interactionKey(option)} type="button"
                     disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                     onClick={() => void handleConfirmInspection(option)}
                     className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-left text-xs font-medium text-indigo-700 disabled:opacity-50">
                     用这段输入 · {option.group.targetName} · {option.action.label}
-                  </button>)}</div>
+                  </button>)}</div> : null}
                 </div> : !dialogueTarget && journal.current?.objectives.some((objective) => objective.status === "next" && objective.kind === "INSPECT")
                   && objectiveActions.length === 0 && readiness === "ready" ? <p className="text-amber-600">当前还不能调查这个目标。请先抵达目标地点或查看行动条件；普通观察不会完成它。</p> : null}
               </div>
@@ -2043,7 +2055,7 @@ function ChatPanel({
                   disabled={isSubmitting || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                   onClick={() => void handleSendAction()}
                 >
-                {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
+                {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
               </button>
             </div>
           </div>

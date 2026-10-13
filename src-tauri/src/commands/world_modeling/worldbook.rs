@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Instant;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -12,8 +13,8 @@ use crate::{
         default_entity_types_with_payload, default_transition_rules,
     },
     llm::{
-        call_openai_compatible_model, estimate_token_count, extract_json_payload, render_template,
-        stream_openai_compatible_model, ResolvedModelConfig,
+        call_openai_compatible_model, extract_json_payload, render_template,
+        stream_openai_compatible_model, ModelCallResult, ResolvedModelConfig,
     },
     models::{
         CreateWorldbookInput, GenerateWorldbuildingDialogueTurnInput, PayloadAttributeType,
@@ -512,7 +513,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
     input: GenerateWorldbuildingDialogueTurnInput,
 ) -> Result<WorldbuildingDialogueTurnDto, String> {
     let paths = state.current_paths()?;
-    let connection = Connection::open(&paths.database_path)
+    let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
     let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
@@ -531,8 +532,6 @@ pub async fn generate_worldbuilding_dialogue_turn(
     }
 
     let skill = load_world_generation_skill(&connection)?;
-    let mut raw_response = None;
-    let mut model_result = None;
 
     // 解析模型：优先使用技能绑定的模型，否则回退到默认对话模型
     let resolved_model = skill
@@ -540,7 +539,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
         .and_then(|s| s.model.clone())
         .or_else(|| load_default_chat_model(&connection).ok().flatten());
 
-    let dialogue_result = if let Some(model) = resolved_model.as_ref() {
+    if let Some(model) = resolved_model {
         let system_prompt = match skill.as_ref() {
             Some(s) => build_worldbuilding_dialogue_system_prompt(
                 s.system_prompt.as_deref(),
@@ -574,63 +573,21 @@ pub async fn generate_worldbuilding_dialogue_turn(
             ),
         }));
 
-        let started_at = Instant::now();
-        let result = call_openai_compatible_model(
+        let (dialogue, _) = execute_worldbuilding_dialogue_audited(
+            &mut connection,
             model,
             messages,
             skill.as_ref().and_then(|s| s.params.clone()),
             &paths.encryption_key_path,
+            working_draft,
+            current_draft,
+            None::<fn(String)>,
         )
         .await?;
-        let latency_ms = started_at.elapsed().as_millis() as i64;
-        raw_response = Some(result.content.clone());
-        model_result = Some((result.clone(), latency_ms, model.clone()));
-
-        finalize_worldbuilding_dialogue_response(
-            result.content.as_str(),
-            working_draft,
-            current_draft.as_ref(),
-        )
+        Ok(dialogue)
     } else {
-        return Err(
-            "未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string(),
-        );
-    };
-
-    if let Some((result, latency_ms, model)) = model_result {
-        let response_json = serde_json::to_string_pretty(&dialogue_result)
-            .map_err(|error| format!("格式化世界共创结果失败：{error}"))?;
-        connection
-            .execute(
-                r#"
-          INSERT INTO LlmCallLog (
-            worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
-            skillKey, skillVersion, modelName, providerName, skill, response,
-            inputTokens, outputTokens, latencyMs, errorType, errorMessage,
-            generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
-          )
-          VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
-          "#,
-                params![
-                    rusqlite::types::Null,
-                    model.name.as_str(),
-                    model.provider.as_deref(),
-                    build_worldbuilding_log_prompt(
-                        world_defaults.0.as_str(),
-                        world_defaults.1.as_str(),
-                        &input.history,
-                        input.user_message.as_str(),
-                    ),
-                    raw_response.unwrap_or(response_json),
-                    result.prompt_tokens,
-                    result.completion_tokens,
-                    latency_ms,
-                ],
-            )
-            .map_err(|error| format!("写入世界共创日志失败：{error}"))?;
+        Err("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".to_string())
     }
-
-    Ok(dialogue_result)
 }
 
 #[tauri::command]
@@ -659,14 +616,17 @@ pub async fn stream_worldbuilding_dialogue_turn(
 
         let result: Result<String, String> = async {
             let paths = app_state.current_paths()?;
-            let connection = Connection::open(&paths.database_path)
+            let mut connection = Connection::open(&paths.database_path)
                 .map_err(|error| format!("打开数据库失败：{error}"))?;
 
             let world_defaults = ("新世界".to_string(), "自由".to_string());
 
             let brief = build_worldbuilding_brief(&input.history, input.user_message.as_str());
-            let mut working_draft =
-                build_worldbook_draft_template(world_defaults.0.as_str(), world_defaults.1.as_str(), brief.as_str());
+            let mut working_draft = build_worldbook_draft_template(
+                world_defaults.0.as_str(),
+                world_defaults.1.as_str(),
+                brief.as_str(),
+            );
             let current_draft = parse_optional_json_object(input.current_draft_json.as_deref());
             if let Some(existing_draft) = current_draft.as_ref() {
                 merge_json_value(&mut working_draft, existing_draft);
@@ -715,19 +675,16 @@ pub async fn stream_worldbuilding_dialogue_turn(
                 ),
             }));
 
-            let params = skill.as_ref().and_then(|s| s.params.clone());
-            let rendered_prompt_for_log = messages
-                .iter()
-                .filter_map(|message| message.get("content").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n\n");
             let rid = request_id.clone();
-            let streamed = stream_openai_compatible_model(
-                &model,
+            let (_, result_json) = execute_worldbuilding_dialogue_audited(
+                &mut connection,
+                model,
                 messages,
-                params,
+                skill.as_ref().and_then(|s| s.params.clone()),
                 &paths.encryption_key_path,
-                |chunk| {
+                working_draft,
+                current_draft,
+                Some(|chunk| {
                     emit(StreamProgressDto {
                         request_id: rid.clone(),
                         stage: "chunk".to_string(),
@@ -735,42 +692,9 @@ pub async fn stream_worldbuilding_dialogue_turn(
                         content: None,
                         error: None,
                     });
-                },
+                }),
             )
             .await?;
-
-            let dialogue_result = finalize_worldbuilding_dialogue_response(
-                streamed.as_str(),
-                working_draft,
-                current_draft.as_ref(),
-            );
-
-            let result_json = serde_json::to_string(&dialogue_result)
-                .map_err(|error| format!("格式化世界共创结果失败：{error}"))?;
-            let input_tokens = estimate_token_count(rendered_prompt_for_log.as_str());
-            let output_tokens = estimate_token_count(streamed.as_str());
-
-            // 写日志
-            let _ = connection.execute(
-                r#"
-                INSERT INTO LlmCallLog (
-                    worldbookId, worldbookVersionId, worldSkillPackId, worldSkillModuleKey, worldSkillModuleVersionId,
-                    skillKey, skillVersion, modelName, providerName, skill, response,
-                    inputTokens, outputTokens, latencyMs, errorType, errorMessage,
-                    generatedFromMetaSkillKey, generatedFromMetaSkillVersion, branchId, createdAt
-                )
-                VALUES (?1, NULL, NULL, NULL, NULL, 'world_generation_dialogue', 1, ?2, ?3, 'stream', ?4, ?5, ?6, NULL, NULL, NULL, NULL, NULL, NULL, CURRENT_TIMESTAMP)
-                "#,
-                params![
-                    rusqlite::types::Null,
-                    model.name.as_str(),
-                    model.provider.as_deref(),
-                    &result_json,
-                    input_tokens,
-                    output_tokens,
-                ],
-            );
-
             Ok(result_json)
         }
         .await;
@@ -798,6 +722,181 @@ pub async fn stream_worldbuilding_dialogue_turn(
     });
 
     Ok(input.request_id)
+}
+
+const WORLDBUILDING_AUDIT_TEXT_LIMIT: usize = 64_000;
+
+enum WorldbuildingCallFailure {
+    Provider(String),
+    Json,
+    Output,
+    Serialization,
+}
+
+impl WorldbuildingCallFailure {
+    fn fields(&self) -> (&'static str, &str) {
+        match self {
+            Self::Provider(message) => ("PROVIDER_CALL_FAILED", message),
+            Self::Json => (
+                "MODEL_JSON_INVALID",
+                "共创响应不是有效 JSON；原响应已保留，未自动重试。",
+            ),
+            Self::Output => (
+                "MODEL_OUTPUT_INVALID",
+                "共创响应未提供有效草案或未通过其声称可创建的校验；原响应已保留，未自动重试。",
+            ),
+            Self::Serialization => (
+                "MODEL_OUTPUT_INVALID",
+                "提供方已返回，但共创结果无法转换为输出；原响应已保留，未自动重试。",
+            ),
+        }
+    }
+}
+
+fn safe_worldbuilding_provider_error(error: &str) -> String {
+    let status = error
+        .strip_prefix("模型调用失败：")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|word| word.parse::<u16>().ok())
+        .filter(|code| (100..600).contains(code));
+    let detail = if let Some(status) = status {
+        format!("HTTP {status}")
+    } else if error.contains("超时") {
+        "请求超时".into()
+    } else if error.contains("无法连接") {
+        "连接失败".into()
+    } else {
+        "请求或响应协议未成功".into()
+    };
+    // Do not copy error bodies, credentials, endpoint URLs or adapter details.
+    format!("世界共创模型调用失败（{detail}）；正文和用量仅记录实际可得值，未自动重试。")
+}
+
+fn bounded_worldbuilding_audit_text(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut result: String = chars
+        .by_ref()
+        .take(WORLDBUILDING_AUDIT_TEXT_LIMIT)
+        .collect();
+    if chars.next().is_some() {
+        result.push_str("\n[审计内容已截断]");
+    }
+    result
+}
+
+struct WorldbuildingCallReceipt {
+    prompt: String,
+    response: Option<String>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    failure: Option<WorldbuildingCallFailure>,
+}
+
+impl WorldbuildingCallReceipt {
+    fn save(
+        &self,
+        connection: &Connection,
+        model: &ResolvedModelConfig,
+        latency_ms: i64,
+    ) -> Result<(), String> {
+        let failure = self.failure.as_ref().map(WorldbuildingCallFailure::fields);
+        // A co-creation conversation does not own a world or branch yet. Never
+        // pass placeholder IDs to the narrative transaction audit service.
+        connection.execute(r#"INSERT INTO LlmCallLog (
+            worldbookId,worldbookVersionId,branchId,skillKey,skillVersion,
+            modelName,providerName,skill,response,inputTokens,outputTokens,latencyMs,errorType,errorMessage
+        ) VALUES (NULL,NULL,NULL,'world_generation_dialogue',1,?1,?2,?3,?4,?5,?6,?7,?8,?9)"#,
+            params![model.name,model.provider,bounded_worldbuilding_audit_text(&self.prompt),
+                self.response.as_deref().map(bounded_worldbuilding_audit_text),
+                self.input_tokens.filter(|value| *value >= 0),self.output_tokens.filter(|value| *value >= 0),
+                latency_ms,failure.map(|value|value.0),failure.map(|value|value.1)])
+            .map_err(|_| "保存世界共创调用审计失败；请先查看运行观测，勿自动重复请求".to_string())?;
+        Ok(())
+    }
+}
+
+/// Both transports share one receipt and preserve it even when parsing or DTO
+/// conversion cannot succeed. This function never creates a world or retries.
+async fn execute_worldbuilding_dialogue_audited<F>(
+    connection: &mut Connection,
+    model: ResolvedModelConfig,
+    messages: Vec<Value>,
+    request_params: Option<Value>,
+    encryption_key_path: &Path,
+    working_draft: Value,
+    current_draft: Option<Value>,
+    on_chunk: Option<F>,
+) -> Result<(WorldbuildingDialogueTurnDto, String), String>
+where
+    F: FnMut(String) + Send,
+{
+    let mut receipt = WorldbuildingCallReceipt {
+        // Capture the actual role/content messages, including the current draft
+        // and system contract, not a reconstructed summary or provider config.
+        prompt: serde_json::to_string(&messages).map_err(|_| "序列化共创提示失败")?,
+        response: None,
+        input_tokens: None,
+        output_tokens: None,
+        failure: None,
+    };
+    let started = Instant::now();
+    let called = if let Some(mut emit) = on_chunk {
+        let mut partial = String::new();
+        let mut remaining = WORLDBUILDING_AUDIT_TEXT_LIMIT + 1;
+        let result = stream_openai_compatible_model(
+            &model,
+            messages,
+            request_params,
+            encryption_key_path,
+            |chunk| {
+                let retained: String = chunk.chars().take(remaining).collect();
+                remaining -= retained.chars().count();
+                partial.push_str(&retained);
+                emit(chunk);
+            },
+        )
+        .await;
+        if !partial.is_empty() {
+            receipt.response = Some(partial);
+        }
+        // The adapter's stream API exposes text, not usage. Estimates must not
+        // masquerade as provider measurements, on success or on failure.
+        result.map(|content| ModelCallResult {
+            content,
+            prompt_tokens: None,
+            completion_tokens: None,
+        })
+    } else {
+        call_openai_compatible_model(&model, messages, request_params, encryption_key_path).await
+    };
+    let latency_ms = started.elapsed().as_millis() as i64;
+    let result = match called {
+        Err(error) => {
+            let message = safe_worldbuilding_provider_error(&error);
+            receipt.failure = Some(WorldbuildingCallFailure::Provider(message.clone()));
+            Err(message)
+        }
+        Ok(result) => {
+            receipt.response = Some(result.content.clone());
+            receipt.input_tokens = result.prompt_tokens;
+            receipt.output_tokens = result.completion_tokens;
+            let (dialogue, failure) = finalize_worldbuilding_dialogue_with_audit(
+                &result.content,
+                working_draft,
+                current_draft.as_ref(),
+            );
+            receipt.failure = failure;
+            match serde_json::to_string(&dialogue) {
+                Ok(serialized) => Ok((dialogue, serialized)),
+                Err(_) => {
+                    receipt.failure = Some(WorldbuildingCallFailure::Serialization);
+                    Err("格式化世界共创结果失败；原始响应已记录，请查看运行观测".into())
+                }
+            }
+        }
+    };
+    receipt.save(connection, &model, latency_ms)?;
+    result
 }
 
 fn ensure_worldbook_branch(
@@ -1767,14 +1866,36 @@ fn build_worldbuilding_dialogue_user_prompt(
 }
 
 /// Both response modes validate authored data before using any template defaults.
+#[cfg(test)]
 fn finalize_worldbuilding_dialogue_response(
     content: &str,
     working_draft: Value,
     current_draft: Option<&Value>,
 ) -> WorldbuildingDialogueTurnDto {
+    finalize_worldbuilding_dialogue_with_audit(content, working_draft, current_draft).0
+}
+
+fn finalize_worldbuilding_dialogue_with_audit(
+    content: &str,
+    working_draft: Value,
+    current_draft: Option<&Value>,
+) -> (
+    WorldbuildingDialogueTurnDto,
+    Option<WorldbuildingCallFailure>,
+) {
     match extract_json_payload(content) {
-        Ok(payload) => parse_worldbuilding_dialogue_response(payload, working_draft, current_draft),
-        Err(_) => incomplete_worldbuilding_turn(content, current_draft),
+        Ok(payload) => {
+            let has_draft = authored_dialogue_draft(&payload).is_some();
+            let claims_ready = payload.get("readyToCreate").and_then(Value::as_bool) == Some(true);
+            let turn = parse_worldbuilding_dialogue_response(payload, working_draft, current_draft);
+            let failure = (!has_draft || (claims_ready && !turn.ready_to_create))
+                .then_some(WorldbuildingCallFailure::Output);
+            (turn, failure)
+        }
+        Err(_) => (
+            incomplete_worldbuilding_turn(content, current_draft),
+            Some(WorldbuildingCallFailure::Json),
+        ),
     }
 }
 
@@ -1797,17 +1918,8 @@ fn incomplete_worldbuilding_turn(
     }
 }
 
-fn parse_worldbuilding_dialogue_response(
-    payload: Value,
-    _working_draft: Value,
-    current_draft: Option<&Value>,
-) -> WorldbuildingDialogueTurnDto {
-    let reply = payload
-        .get("assistantReply")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
-    let Some(model_draft) = payload.get("worldDraft").filter(|draft| {
+fn authored_dialogue_draft(payload: &Value) -> Option<&Value> {
+    payload.get("worldDraft").filter(|draft| {
         draft.as_object().is_some_and(|object| {
             [
                 "meta",
@@ -1823,7 +1935,20 @@ fn parse_worldbuilding_dialogue_response(
             .iter()
             .any(|key| object.contains_key(*key))
         })
-    }) else {
+    })
+}
+
+fn parse_worldbuilding_dialogue_response(
+    payload: Value,
+    _working_draft: Value,
+    current_draft: Option<&Value>,
+) -> WorldbuildingDialogueTurnDto {
+    let reply = payload
+        .get("assistantReply")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let Some(model_draft) = authored_dialogue_draft(&payload) else {
         return incomplete_worldbuilding_turn(reply.unwrap_or_default(), current_draft);
     };
 
@@ -1938,7 +2063,12 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
 
 fn validate_worldbuilding_runtime(world_draft: &Value) -> Result<(), String> {
     let payload = prepare_template_worldbook(Some(world_draft.to_string()))?;
-    if !payload.world_seed.quests.iter().any(|quest| quest.chapter.is_some()) {
+    if !payload
+        .world_seed
+        .quests
+        .iter()
+        .any(|quest| quest.chapter.is_some())
+    {
         return Err("至少一处有具体发现和阶段结局的地点调查".into());
     }
     let mut preview = crate::db::open_ephemeral_database()?;
@@ -1974,23 +2104,6 @@ fn merge_json_value(target: &mut Value, source: &Value) {
             *target_val = source_val.clone();
         }
     }
-}
-
-fn build_worldbuilding_log_prompt(
-    world_name: &str,
-    genre: &str,
-    history: &[WorldbuildingDialogueMessageDto],
-    user_message: &str,
-) -> String {
-    let history_text = history
-        .iter()
-        .map(|message| format!("{}: {}", message.role, message.content))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "世界名：{world_name}\n题材：{genre}\n历史对话：\n{history_text}\n\n本轮用户输入：{}",
-        user_message.trim()
-    )
 }
 
 #[tauri::command]
@@ -2302,6 +2415,10 @@ fn extract_transition_rules_from_draft(
     }
     Ok(default_transition_rules())
 }
+
+#[cfg(test)]
+#[path = "worldbuilding_audit_tests.rs"]
+mod worldbuilding_audit_tests;
 
 #[cfg(test)]
 mod worldbuilding_dialogue_tests {
@@ -2764,7 +2881,9 @@ mod worldbuilding_dialogue_tests {
         let second = &mut draft["initialQuest"]["nextQuest"];
         second.as_object_mut().unwrap().remove("nextQuest");
         second["chapter"] = discovery["chapter"].clone();
-        second["objectives"].as_array_mut().unwrap()
+        second["objectives"]
+            .as_array_mut()
+            .unwrap()
             .push(discovery["objectives"][0].clone());
         let mut defaults = template();
         defaults["playableActor"]["initialResources"] =
@@ -2787,11 +2906,21 @@ mod worldbuilding_dialogue_tests {
         let mut draft = authored_world();
         let discovery = &mut draft["initialQuest"]["nextQuest"]["nextQuest"];
         discovery.as_object_mut().unwrap().remove("chapter");
-        discovery["objectives"][0].as_object_mut().unwrap().remove("authoredFinding");
-        let turn = finalize_worldbuilding_dialogue_response(&response(draft.clone()), template(), None);
+        discovery["objectives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("authoredFinding");
+        let turn =
+            finalize_worldbuilding_dialogue_response(&response(draft.clone()), template(), None);
         assert!(!turn.ready_to_create);
-        assert!(turn.missing_fields.iter().any(|message| message.contains("具体发现和阶段结局")));
-        assert_eq!(turn.world_draft, draft, "readiness must not invent a result");
+        assert!(turn
+            .missing_fields
+            .iter()
+            .any(|message| message.contains("具体发现和阶段结局")));
+        assert_eq!(
+            turn.world_draft, draft,
+            "readiness must not invent a result"
+        );
         let imported = prepare_template_worldbook(Some(draft.to_string())).unwrap();
         let mut database = crate::db::open_ephemeral_database().unwrap();
         create_worldbook_in_connection(&mut database, imported, "悬疑").unwrap();
