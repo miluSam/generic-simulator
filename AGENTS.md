@@ -59,6 +59,10 @@ NPC 运行规则：`ACTOR.payload.npcState` 与 `ACTOR_RELATION.payload.npcRelat
 
 不再保留 Web 发布能力，不再以 `Next.js / App Router / Server Action / Electron` 为产品主线。
 
+HOST 普通 writer 的最终输入使用 `TURN_FACT_PACKET_V1`：按主体区分玩家当前属性与每件随身物品，授权效果、作者资料、公开观察、带归属历史分别投影。去除无写权旁白不需要的 `payloadSchema` 默认值、未选行动菜单、重复状态和通用自由入口标签；只发送简短的空提案合同。模型返回的候选不进入 HOST 可执行菜单，原响应留在审计，提交后仍由本地 resolver 生成行动。手工模块保持既有提示与选项兼容。
+
+写作事实包和生产 reviewer 共用同一次读取的原始来源，但不是同一个 JSON 形状；收据标记 writer=`TURN_FACT_PACKET_V1`、reviewer=`GROUNDING_V1`、`identicalWireFormat=false`。曾实验让 reviewer 直接读取事实包和简化问题，但四个固定 Jev 样例仅一项符合预期，三个合法正例均被拒；该路径已撤回，仅保留为默认忽略的测试实验。生产继续旧核验输入与问题、0.90 门槛和单次调用，不自动重试。结构消噪不能当成语义质量或完整文字体验已达标的证明。
+
 ## 开发命令
 
 Tauri 与 Rust 测试命令通过 `scripts/run-local-bin.cjs` 包装器执行，该脚本会将 `HOME/TEMP` 重定向到 `.codex-home` / `.codex-tmp`，并保留原用户目录下的 `.cargo` / `.rustup` 或显式指定的 `CARGO_HOME` / `RUSTUP_HOME`：

@@ -293,6 +293,65 @@ pub(super) struct WriterProjection {
     pub grounding_context: Option<Value>,
 }
 
+pub(super) fn retain_local_choices(
+    receipt: Option<&mut Value>,
+    choices: &mut Vec<crate::models::NarrativeChoiceDto>,
+) {
+    let Some(receipt) = receipt.filter(|r| r["factPacket"]["source"] == "HOST_TURN_FACT_PACKET")
+    else {
+        return;
+    };
+    // Never turn an ignored output-contract deviation into new executable
+    // narrative choices. The commit regenerates choices from the local resolver.
+    receipt["ignoredModelChoiceCount"] = json!(choices.len());
+    choices.clear();
+}
+
+/// Final host-only projection, after the shared local authority is available.
+/// The narrator cannot patch entities, so schema defaults and unselected action
+/// menus are irrelevant material, not extra opportunities for the writer.
+pub(super) fn bind_turn_facts(
+    prepared: &mut PreparedWorldRuntimeSkill,
+    packet: &Value,
+) -> Result<(), String> {
+    let source = prepared
+        .rendered_user_prompt
+        .strip_prefix("narrativeContext = ")
+        .ok_or("普通旁白缺少宿主写作上下文")?;
+    let mut context: Value =
+        serde_json::from_str(source).map_err(|_| "普通旁白宿主写作上下文格式无效")?;
+    let object = context
+        .as_object_mut()
+        .ok_or("普通旁白宿主写作上下文不是对象")?;
+    for key in [
+        "payloadSchema",
+        "allowedActions",
+        "selectedAction",
+        "turnActionContract",
+        "history",
+        "playerIdentity",
+        "currentScene",
+        "currentTime",
+        "actionText",
+    ] {
+        object.remove(key);
+    }
+    prepared.rendered_system_prompt = format!(
+        "你是当前世界的普通旁白作者。只回应 turnFactPacket.request 中玩家这一轮的意图与停止点。\n\
+        先按主体读取 currentState 的现有事实，再看 authorizedChanges 允许的变化。核对已有值不是使用设备或造成变化；未知保持未知。\n\
+        authoredStatements 与 publicObservations 提供原文资料，attributedHistory 只供带归属的叙事衔接。不要为了衔接而重演、扩写旧说法。\n\
+        题材和人物形态由资料决定，愿望不等于已发生的转变；locationVisitContext 中再访地点不得写成初次抵达。\n\
+        写具体、自然的回应：简单观察通常一至两段就足够。只写与本次输入有关的细节，允许普通感官与比喻；不为篇幅插入装备特写、人物往事、NPC新对白或下一步行动。\n\
+        expressionAdvice 只控制语气、视角、节奏、感官，不授权代价、危机或时间跳跃。行动选项由本地规则提供，choiceSet 输出空数组。\n\
+        只输出 JSON：{{\"prose\":\"本轮正文\",\"summary\":\"仅概括本轮内容\",\"currentScene\":\"合同地点\",\"currentTask\":\"narrativeContext.currentTask\",\"currentTime\":\"时间合同标签\",\"choiceSet\":[],\"stateProposal\":{{\"entities\":[],\"relations\":[]}}}}。\n\
+        你没有状态写入权。stateProposal 只允许缺省或空 entities/relations 数组，不输出 null、flags、transitions、resourceDelta 或任何实体/关系/属性修改。合法状态及任务结算由本地执行；正文获准不扩大写入权限。\n{}",
+        super::turn_facts::FACT_PACKET_BOUNDARY,
+    );
+    prepared.rendered_user_prompt =
+        format!("narrativeContext = {context}\n\nturnFactPacket = {packet}");
+    Ok(())
+}
+
 pub(super) fn project_writer(
     prepared: &mut PreparedWorldRuntimeSkill,
     variables: &HashMap<String, Value>,
@@ -374,6 +433,25 @@ pub(super) fn project_writer(
 mod tests {
     use super::*;
     use crate::llm::ResolvedModelConfig;
+
+    #[test]
+    fn packet_writer_cannot_reintroduce_invented_actions_in_its_output() {
+        let invented = super::super::parse_choice_set(Some(&json!([
+            {"id":"find-unmodeled-tool","label":"寻找38mm专用头","intent":"换工具","difficulty":"低"}
+        ])));
+        assert_eq!(invented.len(), 1);
+        let mut choices = invented.clone();
+        let mut receipt = json!({"factPacket":{"source":"HOST_TURN_FACT_PACKET"}});
+        retain_local_choices(Some(&mut receipt), &mut choices);
+        assert!(choices.is_empty());
+        assert_eq!(receipt["ignoredModelChoiceCount"], 1);
+        // This is not a migration of custom writers or an audit/raw-response rewrite.
+        let mut custom = json!({"mode":"CUSTOM_PROMPT"});
+        let mut custom_choices = invented.clone();
+        retain_local_choices(Some(&mut custom), &mut custom_choices);
+        assert_eq!(custom_choices[0].id, invented[0].id);
+        assert!(custom.get("ignoredModelChoiceCount").is_none());
+    }
 
     #[test]
     fn restored_canonical_history_dedup_keeps_independent_same_text_and_manual_memory() {

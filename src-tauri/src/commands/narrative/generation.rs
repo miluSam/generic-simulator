@@ -25,6 +25,8 @@ mod writer_context;
 mod narrative_provenance;
 #[path = "public_observation.rs"]
 mod public_observation;
+#[path = "turn_facts.rs"]
+mod turn_facts;
 
 #[path = "history.rs"]
 pub mod history;
@@ -831,7 +833,10 @@ where
                 public_observation_context.clone(),
             )?;
             plan.attach_grounding_context(writer_grounding_context.clone());
-            plan.bind_writer(prepared);
+            plan.bind_writer(prepared)?;
+            if let Some(receipt) = &mut writer_context_receipt {
+                receipt["factPacket"] = plan.fact_packet_receipt();
+            }
             narrative_time_policy = Some(time_policy);
             Some(plan)
         } else { None }
@@ -981,6 +986,9 @@ where
             &context,
             selected_action.as_ref(),
             brief_effect_turn.then_some(brief_effect_time),
+        );
+        writer_context::retain_local_choices(
+            writer_context_receipt.as_mut(), &mut guarded_draft.choice_set,
         );
         if let Some(policy) = &narrative_time_policy {
             policy.constrain_draft(&mut guarded_draft);

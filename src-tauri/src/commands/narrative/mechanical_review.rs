@@ -32,6 +32,7 @@ pub(super) struct MechanicalReviewPlan {
     authority: Value,
     public_observation_context: Value,
     grounding_context: Option<Value>,
+    fact_packet: Option<Value>,
     model: ResolvedModelConfig,
     uses_jev: bool,
     fallback: Option<Value>,
@@ -42,12 +43,34 @@ impl MechanicalReviewPlan {
     /// Custom templates continue to use the existing mechanical review scope.
     pub(super) fn attach_grounding_context(&mut self, context: Option<Value>) {
         self.grounding_context = context.filter(|value| value["version"].as_u64() == Some(1));
+        self.fact_packet = self.grounding_context.as_ref().map(|grounding| {
+            super::turn_facts::build_turn_fact_packet(
+                &self.authority,
+                &self.public_observation_context,
+                grounding,
+            )
+        });
+    }
+
+    pub(super) fn fact_packet_receipt(&self) -> Value {
+        self.fact_packet.as_ref().map(|packet| json!({
+            "version":packet["version"], "source":"HOST_TURN_FACT_PACKET",
+            "serializedChars":packet.to_string().chars().count(),
+            "wholeRecordsOnly":true,"reviewShape":"ORIGINAL_SHARED_SOURCES","writerContract":"TURN_FACT_PACKET_V1","reviewerContract":"GROUNDING_V1","identicalWireFormat":false,
+            "omittedWriterFields":["payloadSchema","allowedActions","selectedAction","turnActionContract","history","playerIdentity","currentScene","currentTime","actionText"],
+        })).unwrap_or(Value::Null)
     }
 
     /// The writer must see exactly the authority used by its acceptance check.
     /// Keep authored modules intact while correcting older style requirements
     /// that otherwise force a new cost, obstacle or clock change on every turn.
-    pub(super) fn bind_writer(&self, prepared: &mut PreparedWorldRuntimeSkill) {
+    pub(super) fn bind_writer(
+        &self,
+        prepared: &mut PreparedWorldRuntimeSkill,
+    ) -> Result<(), String> {
+        if let Some(packet) = &self.fact_packet {
+            return super::writer_context::bind_turn_facts(prepared, packet);
+        }
         prepared.rendered_system_prompt.push_str(
             "\n\n## 本轮写作合同（覆盖模板中冲突的节奏要求）\n\
             下方 mechanicalAuthority 是本轮实际状态、已授权行动及本地效果，也是正文验收使用的同一份资料。\
@@ -75,6 +98,7 @@ impl MechanicalReviewPlan {
             "\n\n本轮共同事实依据 mechanicalAuthority = {}",
             self.authority
         ));
+        Ok(())
     }
 
     fn review_state(
@@ -150,6 +174,7 @@ pub(super) fn prepare_review_plan(
         authority,
         public_observation_context,
         grounding_context: None,
+        fact_packet: None,
         uses_jev: decision.is_some(),
         model: decision.unwrap_or_else(|| chat_model.clone()),
         fallback,
@@ -233,6 +258,7 @@ fn build_authority(
         .collect::<Vec<_>>();
     Ok(
         json!({"currentLocation":context.current_scene,"playerAttributes":attributes,
+        "playerEntityKey":context.player_entity_key,"playerStatus":player.status,
         "playerInventory":inventory,"authorizedAction":selected_action.map(RuntimeResolvedAction::to_prompt_value),
         "turnActionContract":build_turn_action_contract(&context.current_scene,selected_action),
         "authorizedEffects":effects.prompt_facts,"explicitActionRules":rules,
@@ -465,6 +491,10 @@ pub(super) async fn verify_prose(
 }
 
 #[cfg(test)]
+#[path = "turn_facts_live_tests.rs"]
+mod turn_facts_live_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::InteractiveEntitySummaryDto;
@@ -613,6 +643,7 @@ mod tests {
         let plan = MechanicalReviewPlan {
             authority: authority.clone(),
             grounding_context: None,
+            fact_packet: None,
             public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[
                 {"entityKey":"warehouse","payload":{"description":"铁皮柜第二层放着交接单，字迹发淡。"}}]}}),
             model: model.clone(),
@@ -633,7 +664,7 @@ mod tests {
             generated_from_meta_skill_version: None,
         };
         let original = prepared.clone();
-        plan.bind_writer(&mut prepared);
+        plan.bind_writer(&mut prepared).unwrap();
         let shared = prepared
             .rendered_user_prompt
             .split_once("mechanicalAuthority = ")
@@ -708,6 +739,15 @@ mod tests {
             ("worldbookId".into(), json!(3)),
             ("branchId".into(), json!(36)),
             (
+                "payloadSchema".into(),
+                json!({"attributes":[{"key":"battery","default":"UNUSED_SCHEMA_DEFAULT"}]}),
+            ),
+            (
+                "allowedActions".into(),
+                json!([{"kind":"ITEM","label":"UNSELECTED_DEVICE_OPERATION"}]),
+            ),
+            ("selectedAction".into(), json!({"label":"FREE_ENTRY_LABEL"})),
+            (
                 "playableActorIdentity".into(),
                 json!({"species":"幽灵","currentForm":"灵体","desiredForm":"人"}),
             ),
@@ -738,12 +778,13 @@ mod tests {
             authority: json!({"publicAuthoredContext":{"playerBiography":"做纸质档案修复十一年"}}),
             public_observation_context: json!({"mechanicalAuthority":false}),
             grounding_context: None,
+            fact_packet: None,
             model,
             uses_jev: false,
             fallback: None,
         };
         plan.attach_grounding_context(projection.grounding_context);
-        plan.bind_writer(&mut prepared);
+        plan.bind_writer(&mut prepared).unwrap();
         let state = plan
             .review_state("你查看纸面，窗影缓缓移开。", "查看记录", None)
             .unwrap();
@@ -788,15 +829,46 @@ mod tests {
             assert!(!state.to_string().contains(excluded));
             assert!(!prepared.rendered_user_prompt.contains(excluded));
         }
-        let tail = prepared
+        for excluded in [
+            "UNUSED_SCHEMA_DEFAULT",
+            "UNSELECTED_DEVICE_OPERATION",
+            "FREE_ENTRY_LABEL",
+        ] {
+            assert!(!prepared.rendered_user_prompt.contains(excluded));
+        }
+        let (prefix, tail) = prepared
             .rendered_user_prompt
-            .split_once("mechanicalAuthority = ")
-            .unwrap()
-            .1;
+            .split_once("\n\nturnFactPacket = ")
+            .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(tail).unwrap(),
-            state["mechanicalAuthority"]
+            super::super::turn_facts::build_turn_fact_packet(
+                &state["mechanicalAuthority"],
+                &state["publicObservationContext"],
+                &state["narrativeGroundingContext"]
+            )
         );
+        let reduced: Value =
+            serde_json::from_str(prefix.strip_prefix("narrativeContext = ").unwrap()).unwrap();
+        for omitted in [
+            "payloadSchema",
+            "allowedActions",
+            "selectedAction",
+            "turnActionContract",
+            "history",
+            "playerIdentity",
+            "currentScene",
+            "currentTime",
+            "actionText",
+        ] {
+            assert!(
+                reduced.get(omitted).is_none(),
+                "unexpected writer field {omitted}"
+            );
+        }
+        assert!(state.get("turnFactPacket").is_none());
+        assert!(!prepared.rendered_system_prompt.contains("GROUNDING_V1"));
+        assert!(!prepared.rendered_system_prompt.contains("STATE_UPDATER"));
         // Neither half is oversized alone; their combined serialized package
         // still must be rejected instead of silently clipping a negation.
         plan.public_observation_context = json!({"description":"字".repeat(24_000)});
@@ -840,6 +912,7 @@ mod tests {
                 authority: json!({}),
                 public_observation_context: json!({}),
                 grounding_context: None,
+                fact_packet: None,
                 model,
                 uses_jev,
                 fallback: Some(fallback()),
@@ -882,8 +955,12 @@ mod tests {
                         .to_string(),
                 )
             };
-            assert_eq!(state["narrativeGroundingContext"], grounding);
+            assert_eq!(
+                state["narrativeGroundingContext"]["history"],
+                grounding["history"]
+            );
             assert!(instructions.contains(crate::services::narrative_mechanics::GROUNDING_BOUNDARY));
+            assert!(!state.as_object().unwrap().contains_key("turnFactPacket"));
             assert_eq!(result.receipt["accepted"], false);
             assert_eq!(
                 result.fallback.unwrap().data["mechanicalFallback"]["actionCompleted"],
@@ -900,6 +977,7 @@ mod tests {
         let plan = MechanicalReviewPlan {
             authority: json!({"explicitActionRules":[]}),
             grounding_context: None,
+            fact_packet: None,
             public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[]}}),
             model,
             uses_jev: true,
@@ -955,6 +1033,7 @@ mod tests {
             let plan = MechanicalReviewPlan {
                 authority: json!({}),
                 grounding_context: None,
+                fact_packet: None,
                 public_observation_context: json!({}),
                 model,
                 uses_jev: true,
@@ -990,6 +1069,7 @@ mod tests {
         let plan = MechanicalReviewPlan {
             authority: json!({}),
             grounding_context: None,
+            fact_packet: None,
             public_observation_context: json!({"mechanicalAuthority":false,"currentTaskState":{"summary":"人物说有记录，尚未证实。"}}),
             model,
             uses_jev: false,
@@ -1029,6 +1109,7 @@ mod tests {
         let plan = MechanicalReviewPlan {
             authority: json!({}),
             grounding_context: None,
+            fact_packet: None,
             public_observation_context: json!({}),
             model,
             uses_jev: true,
