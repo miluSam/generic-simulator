@@ -1979,7 +1979,10 @@ function ChatPanel({
       {journalOpen ? <div className="absolute inset-0 z-40 flex justify-end">
         <button type="button" aria-label="收起剧情与任务" className="absolute inset-0 bg-black/20" onClick={() => setJournalOpen(false)} />
         <div className="relative h-full w-[min(440px,100%)] border-l border-[var(--glass-border)] shadow-2xl">
-          <StoryJournalPanel journal={journal} ready={readiness === "ready"} onClose={() => setJournalOpen(false)} />
+          <StoryJournalPanel key={`${narrativeDraft.worldbookId}:${requestedBranchId ?? stateGraph?.branchId ?? "loading"}`}
+            journal={journal} ready={readiness === "ready"}
+            scope={readiness === "ready" && stateGraph ? { worldbookId: stateGraph.worldbookId, branchId: stateGraph.branchId } : null}
+            onClose={() => setJournalOpen(false)} />
         </div>
       </div> : null}
       {npcProfileScope && npcProfileScope.worldbookId === activeWorldbookId

@@ -103,6 +103,37 @@ pub struct NarrativeNodePageDto {
     pub next_before_node_id: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskObjectiveSourceKind {
+    BranchNode,
+    FrozenSnapshot,
+    SavedExcerpt,
+    Unavailable,
+}
+
+/// Public task evidence and the narrative containing it remain separate. A
+/// node can append a chapter conclusion after an NPC's actual reply.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskObjectiveSourceDto {
+    pub worldbook_id: i64,
+    pub branch_id: i64,
+    pub task_key: String,
+    pub objective_id: String,
+    pub kind: String,
+    pub target_key: String,
+    pub source_node_id: i64,
+    pub source_kind: TaskObjectiveSourceKind,
+    pub text: Option<String>,
+    pub claim_scope: String,
+    pub evidence_text: String,
+    pub evidence_claim_scope: String,
+    pub npc_reply: Option<String>,
+    pub created_at: Option<String>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NarrativeTurnResultDto {

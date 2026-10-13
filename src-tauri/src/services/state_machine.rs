@@ -34,6 +34,22 @@ pub struct RuntimeResolvedAction {
 }
 
 impl RuntimeResolvedAction {
+    /// A free-input template accepts intent; its label is not state authority.
+    /// Keep this capability boundary aligned with the FREE_INPUT turn contract.
+    pub fn is_free_input_entry(&self) -> bool {
+        self.availability.available
+            && self.kind == "SELF"
+            && self.is_dialogue_action
+            && self.target_actor_key.is_none()
+            && self.target_actor_name.is_none()
+            && self.target_location_key.is_none()
+            && self.target_location_name.is_none()
+            && self.target_item_key.is_none()
+            && self.target_item_name.is_none()
+            && self.target_task_key.is_none()
+            && self.target_task_name.is_none()
+    }
+
     pub fn to_prompt_value(&self) -> Value {
         json!({
             "id": self.id,
@@ -1184,20 +1200,23 @@ pub fn validate_narrative_state_patch(
         return errors;
     }
 
-    // Unbound authored choices can continue prose at the current place, but
-    // cannot invent an action's costs, rewards, inventory changes or new routes.
+    // A free-input entry or unbound authored choice is not authority to edit
+    // entity facts (including descriptive fields that can change later actions).
     // Locally settled effects / story progress use separate trusted proposals.
-    if context
-        .selected_action
-        .as_ref()
-        .is_some_and(|action| action.kind == "NARRATIVE_CHOICE")
-        && ["entities", "relations"].iter().any(|field| {
-            root.get(*field)
-                .and_then(Value::as_array)
-                .is_some_and(|items| !items.is_empty())
-        })
-    {
-        return vec!["未绑定具体行动的剧情选项只能原地叙述，不能变更人物、资源、物品或地图；请从当前可用行动中选择".into()];
+    let has_graph_changes = ["entities", "relations"].iter().any(|field| {
+        root.get(*field)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    });
+    if has_graph_changes {
+        if let Some(action) = context.selected_action.as_ref() {
+            if action.kind == "NARRATIVE_CHOICE" {
+                return vec!["未绑定具体行动的剧情选项只能原地叙述，不能变更人物、资源、物品或地图；请从当前可用行动中选择".into()];
+            }
+            if action.is_free_input_entry() {
+                return vec!["自由输入只能表达行动意图，不能直接改写人物、物品或地图状态；需要改变状态时，请选择当前可用的具体行动".into()];
+            }
+        }
     }
 
     let proposed_entities = root
@@ -1954,6 +1973,10 @@ fn stable_text_key(prefix: &str, value: &str) -> String {
     normalized.hash(&mut hasher);
     format!("{prefix}-{:x}", hasher.finish())
 }
+
+#[cfg(test)]
+#[path = "free_input_patch_tests.rs"]
+mod free_input_patch_tests;
 
 #[cfg(test)]
 mod action_selection_tests {

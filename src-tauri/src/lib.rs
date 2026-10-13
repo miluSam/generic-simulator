@@ -59,6 +59,7 @@ pub fn run() {
             commands::world_modeling::world_skill::publish_world_skill_version,
             commands::narrative::generation::list_narrative_nodes,
             commands::narrative::generation::history::list_narrative_node_page,
+            commands::narrative::journal_source::get_task_objective_source,
             commands::narrative::generation::generate_narrative_turn,
             commands::narrative::generation::stream_narrative_turn,
             commands::narrative::generation::get_narrative_generation_status,

@@ -30,6 +30,7 @@ import type {
   NarrativeNodePage,
   NarrativeTurnResult,
   NarrativeGenerationStatus,
+  TaskObjectiveSourceDto,
   PlayableActorStatus,
   PromoteToPermanentMemoryInput,
   RuntimeLogSummary,
@@ -101,6 +102,8 @@ export const desktopApi = {
     desktopInvoke<NarrativeNodeSummary[]>("list_narrative_nodes", { worldbookId, branchId, limit }),
   listNarrativeNodePage: (worldbookId: number, branchId: number | null, beforeNodeId: number | null = null, limit = 50) =>
     desktopInvoke<NarrativeNodePage>("list_narrative_node_page", { worldbookId, branchId, beforeNodeId, limit }),
+  getTaskObjectiveSource: (worldbookId: number, branchId: number, taskKey: string, objectiveId: string) =>
+    desktopInvoke<TaskObjectiveSourceDto>("get_task_objective_source", { worldbookId, branchId, taskKey, objectiveId }),
   generateNarrativeTurn: (input: GenerateNarrativeTurnInput) =>
     desktopInvoke<NarrativeTurnResult>("generate_narrative_turn", { input }),
   streamNarrativeTurn: (input: StreamNarrativeGenerationInput) =>

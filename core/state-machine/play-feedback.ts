@@ -1,6 +1,7 @@
 import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, NarrativeTurnOutcome, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
 import { isCurrentSceneObservation, isNpcDialogueInteraction, type SceneInteraction } from "./interaction-inference";
 import { asRecord, readStringArray } from "./types";
+import type { TaskSourceReference } from "./task-source";
 
 /** Match only our authored abort messages; never infer a verdict from a model's text. */
 export function narrativeFailureKind(error: unknown): NarrativeGenerationFailureKind {
@@ -93,6 +94,8 @@ export type PublicTaskObjective = {
   kind: string;
   targetKey: string | null;
   heardClue: string | null;
+  actionExcerpt: string | null;
+  source: TaskSourceReference | null;
   observedFinding: { title: string; content: string } | null;
 };
 export type PublicTaskRecord = {
@@ -138,16 +141,27 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
       if (!done) nextFound = true;
       const evidence = asRecord(evidenceById[id]);
       const source = asRecord(evidence.evidence);
-      const heard = done && objective.kind === "TALK" && typeof objective.targetKey === "string" && objective.targetKey.trim()
+      const matchingEvidence = evidence.objectiveId === undefined || evidence.objectiveId === id;
+      const heard = done && matchingEvidence && objective.kind === "TALK" && typeof objective.targetKey === "string" && objective.targetKey.trim()
         && evidence.kind === "TALK" && evidence.targetKey === objective.targetKey
         && source.source === "NPC_REPLY" && source.claimScope === "NPC_SAID" && typeof source.text === "string" ? source.text.trim() : "";
       const quote = Array.from(heard);
+      const inspection = done && matchingEvidence && objective.kind === "INSPECT" && nonempty(objective.targetKey)
+        && evidence.kind === "INSPECT" && evidence.targetKey === objective.targetKey
+        && source.source === "ACTION" && nonempty(source.actionId);
+      // The server validates the committed node/snapshot again. A completion
+      // flag alone must never open an arbitrary narrative source.
+      const canReadSource = (Boolean(heard) || inspection) && evidence.objectiveId === id
+        && positiveNode(evidence.sourceNodeId);
+      const actionText = inspection && nonempty(source.text) ? Array.from(source.text.trim()) : [];
       const finding = findings.find((item) => item.objectiveId === id);
       return {
         id, description: typeof objective.description === "string" && objective.description.trim() ? objective.description.trim() : "未命名目标",
         status, kind: typeof objective.kind === "string" ? objective.kind : "",
         targetKey: typeof objective.targetKey === "string" ? objective.targetKey : null,
         heardClue: heard ? quote.slice(0, 240).join("") + (quote.length > 240 ? "…" : "") : null,
+        actionExcerpt: actionText.length ? actionText.slice(0, 240).join("") + (actionText.length > 240 ? "…" : "") : null,
+        source: canReadSource ? { kind: objective.kind as "INSPECT" | "TALK", targetKey: objective.targetKey as string, sourceNodeId: evidence.sourceNodeId as number } : null,
         observedFinding: finding ? { title: finding.title as string, content: finding.content as string } : null,
       };
     });

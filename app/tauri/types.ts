@@ -538,6 +538,24 @@ export type SceneInteractionModel = {
 
 export type NarrativeTurnOutcome = "COMPLETED" | "NOT_EXECUTED";
 
+export type TaskObjectiveSourceDto = {
+  worldbookId: number;
+  branchId: number;
+  taskKey: string;
+  objectiveId: string;
+  kind: "INSPECT" | "TALK";
+  targetKey: string;
+  sourceNodeId: number;
+  sourceKind: "BRANCH_NODE" | "FROZEN_SNAPSHOT" | "SAVED_EXCERPT" | "UNAVAILABLE";
+  text: string | null;
+  claimScope: "GENERATED_NARRATIVE_CLAIM" | "NPC_SAID" | "ACTION_EVIDENCE";
+  evidenceText: string;
+  evidenceClaimScope: "NPC_SAID" | "ACTION_EVIDENCE";
+  npcReply: string | null;
+  createdAt: string | null;
+  message: string | null;
+};
+
 export type NarrativeNodeSummary = {
   id: number;
   worldbookId: number;

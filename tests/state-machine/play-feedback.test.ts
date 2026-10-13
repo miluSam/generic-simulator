@@ -204,6 +204,77 @@ describe("play feedback", () => {
     (progression().chapterResolution as Record<string, unknown>).sourceNodeId = 9;
     expect(journalFor(graph(completed)).completed[0].resolution).toBeNull();
   });
+  it("makes an ordinary completed investigation readable without inventing a confirmed finding", () => {
+    const completed = task("仓库调查", "COMPLETED");
+    const prose = "柜中保存的交接单。\n" + "仍需核对。".repeat(70);
+    completed.payload = { progression: { version: 1, completedObjectiveIds: ["inspect"],
+      objectives: [{ id: "inspect", kind: "INSPECT", targetKey: "warehouse", description: "查阅仓库交接单" }],
+      objectiveEvidence: { inspect: { objectiveId: "inspect", kind: "INSPECT", targetKey: "warehouse", sourceNodeId: 267,
+        evidence: { source: "ACTION", actionId: "inspect-warehouse", text: prose } } } } };
+    const journal = journalFor(graph(completed));
+    const objective = journal.completed[0].objectives[0];
+    expect(objective.source).toEqual({ kind: "INSPECT", targetKey: "warehouse", sourceNodeId: 267 });
+    expect(objective.actionExcerpt).toContain("\n");
+    expect(Array.from(objective.actionExcerpt!)).toHaveLength(241);
+    expect(objective.observedFinding).toBeNull();
+    const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal, ready: true,
+      scope: { worldbookId: 1, branchId: 2 }, onClose: () => {} }));
+    expect(html).toContain("查看调查记录");
+    expect(html).toContain("旁白摘录");
+    expect(html).toContain("未经独立核实");
+  });
+  it("opens full NPC speech by a verified completion reference without returning private receipt fields", () => {
+    const completed = task("问话", "COMPLETED");
+    completed.payload = { progression: { version: 1, completedObjectiveIds: ["talk"],
+      objectives: [{ id: "talk", kind: "TALK", targetKey: "npc", description: "向叶岚询问", requiredReplyText: "PRIVATE_ANCHOR" }],
+      objectiveEvidence: { talk: { objectiveId: "talk", kind: "TALK", targetKey: "npc", sourceNodeId: 266,
+        evidence: { source: "NPC_REPLY", claimScope: "NPC_SAID", text: "原话。".repeat(120),
+          anchorMatch: { request: { requiredInformation: "PRIVATE_FACT", npcReply: "PRIVATE_RECEIPT" } } } } } } };
+    const journal = journalFor(graph(completed));
+    expect(journal.completed[0].objectives[0].source).toEqual({ kind: "TALK", targetKey: "npc", sourceNodeId: 266 });
+    expect(Array.from(journal.completed[0].objectives[0].heardClue!)).toHaveLength(241);
+    expect(JSON.stringify(journal)).not.toContain("PRIVATE");
+    const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal, ready: true,
+      scope: { worldbookId: 1, branchId: 2 }, onClose: () => {} }));
+    expect(html).toContain("查看原话记录");
+  });
+  it("does not offer source lookup for unfinished, forged or unscoped completion evidence", () => {
+    function fixture() {
+      const current = task("调查", "ACTIVE");
+      const progression = { version: 1, completedObjectiveIds: ["inspect"],
+        objectives: [{ id: "inspect", kind: "INSPECT", targetKey: "hall", description: "检查大厅" }],
+        objectiveEvidence: { inspect: { objectiveId: "inspect", kind: "INSPECT", targetKey: "hall", sourceNodeId: 267,
+          evidence: { source: "ACTION", actionId: "inspect", text: "旧叙述" } } } };
+      current.payload = { progression }; return { current, progression, evidence: progression.objectiveEvidence.inspect };
+    }
+    for (const corrupt of [
+      (value: ReturnType<typeof fixture>) => { value.progression.completedObjectiveIds = []; },
+      (value: ReturnType<typeof fixture>) => { value.evidence.objectiveId = "other"; },
+      (value: ReturnType<typeof fixture>) => { value.evidence.targetKey = "other-location"; },
+      (value: ReturnType<typeof fixture>) => { value.evidence.kind = "TRAVEL"; },
+      (value: ReturnType<typeof fixture>) => { value.evidence.sourceNodeId = 0; },
+      (value: ReturnType<typeof fixture>) => { value.evidence.evidence.source = "MODEL_CLAIM"; },
+      (value: ReturnType<typeof fixture>) => { value.evidence.evidence.actionId = ""; },
+    ]) {
+      const value = fixture(); corrupt(value);
+      expect(journalFor(graph(value.current)).current?.objectives[0].source).toBeNull();
+    }
+    const value = fixture(); value.current.branchId = 3;
+    expect(journalFor(graph(value.current))).toEqual({ current: null, completed: [] });
+  });
+  it("keeps a legacy excerpt honest when it lacks a recoverable source node", () => {
+    const completed = task("旧调查", "COMPLETED");
+    completed.payload = { progression: { version: 1, completedObjectiveIds: ["inspect"],
+      objectives: [{ id: "inspect", kind: "INSPECT", targetKey: "hall", description: "检查大厅" }],
+      objectiveEvidence: { inspect: { kind: "INSPECT", targetKey: "hall", evidence: { source: "ACTION", actionId: "inspect", text: "只有这段旧摘录。" } } } } };
+    const journal = journalFor(graph(completed));
+    expect(journal.completed[0].objectives[0].source).toBeNull();
+    const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal, ready: true,
+      scope: { worldbookId: 1, branchId: 2 }, onClose: () => {} }));
+    expect(html).toContain("只有这段旧摘录");
+    expect(html).toContain("仅有已保存摘录");
+    expect(html).not.toContain("查看调查记录");
+  });
   it("recommends the exact current goal target despite shared action IDs and labels", () => {
     const model = scene();
     model.actionGroups.forEach((group) => { group.actions = [action("交谈")]; });

@@ -275,3 +275,86 @@ fn only_available_bound_routes_keep_movement_authority() {
     let destination_key: String = db.query_row("SELECT target.entityKey FROM SimulationRelation r JOIN SimulationEntity actor ON actor.id=r.fromEntityId JOIN SimulationEntity target ON target.id=r.toEntityId WHERE actor.entityKey='actor-7' AND r.relationType='ACTOR_AT' AND r.status='ACTIVE'", [], |row| row.get(0)).unwrap();
     assert_eq!(destination_key, corridor_key);
 }
+
+#[test]
+fn manual_writer_variables_exclude_legacy_suggestions_but_keep_explicit_selection() {
+    let (_, resolver) = fixture();
+    let real_actions = resolve_dynamic_actions(&resolver);
+    let expected = json!(real_actions
+        .iter()
+        .map(RuntimeResolvedAction::to_prompt_value)
+        .collect::<Vec<_>>());
+    let mut legacy = unknown_choice(&resolver);
+    legacy.id = "find_38head".into();
+    legacy.label = "去维修间找38专用头".into();
+    let mut mixed_actions = real_actions;
+    mixed_actions.push(legacy.clone());
+    let memory = NarrativeMemoryContext {
+        permanent_memories: vec![],
+        summary_memories: vec![],
+        active_story_state: None,
+        recent_context: vec![],
+    };
+    let lifecycle = crate::services::state_machine::EventLifecycleState {
+        status: "DORMANT".into(),
+        active_event_key: None,
+        phase: None,
+        locked_action_ids: vec![],
+        cooldown_until: None,
+    };
+    let stored_template = "候选={{allowedActions}}\n所选={{selectedAction}}";
+    for selected in [None, Some(&legacy)] {
+        let variables = build_narrative_variables(
+            &context(),
+            None,
+            "CHOICE",
+            "核对当前工具",
+            &mixed_actions,
+            selected,
+            Some("FREE_ROAM"),
+            &lifecycle,
+            &memory,
+            "",
+            "",
+            Value::Null,
+            Value::Null,
+            None,
+        );
+        assert_eq!(variables["allowedActions"], expected);
+        assert_eq!(
+            variables["selectedAction"],
+            selected
+                .map(RuntimeResolvedAction::to_prompt_value)
+                .unwrap_or(Value::Null)
+        );
+        let rendered = crate::llm::render_template(stored_template, &variables);
+        let mut prepared = PreparedWorldRuntimeSkill {
+            world_skill_pack_id: 9,
+            world_skill_module_key: "NARRATIVE_WRITER".into(),
+            world_skill_module_version_id: 19,
+            skill_key: "manual.narrative".into(),
+            skill_version: 3,
+            rendered_system_prompt: "按我的文字风格叙述。".into(),
+            rendered_user_prompt: rendered.clone(),
+            params: None,
+            selected_model: None,
+            generated_from_meta_skill_key: None,
+            generated_from_meta_skill_version: None,
+        };
+        let receipt = writer_context::project_writer(&mut prepared, &variables);
+        assert_eq!(receipt["mode"], "CUSTOM_PROMPT");
+        assert_eq!(prepared.rendered_user_prompt, rendered);
+        assert_eq!(prepared.rendered_system_prompt, "按我的文字风格叙述。");
+        assert_eq!(prepared.world_skill_module_version_id, 19);
+        let (candidates, selected_text) = rendered.split_once("\n所选=").unwrap();
+        assert!(!candidates.contains("find_38head"));
+        assert!(!candidates.contains("38专用头"));
+        assert_eq!(selected_text.contains("find_38head"), selected.is_some());
+    }
+    assert_eq!(
+        stored_template,
+        "候选={{allowedActions}}\n所选={{selectedAction}}"
+    );
+    assert_eq!(mixed_actions.last().unwrap().id, "find_38head");
+    assert!(!legacy.allows_location_change());
+}

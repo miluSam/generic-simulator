@@ -252,6 +252,11 @@ pub(super) fn build_turn_action_contract(
             "只生成目标人物对玩家本轮言行的回应；不得替玩家补说下一句、作承诺或转移地点。",
             None,
         ),
+        Some(action) if action.is_free_input_entry() => (
+            "FREE_INPUT",
+            "selectedAction 是接收自由输入的入口；其 label、intent、isDialogueAction 是入口配置，不表示玩家本轮要说话。具体意图以 actionText 中玩家实际写出的观察、言语或行动为准，遵守原文否定与停止点。没有要求发言时，不添加开口、说完、问句或对白；没有要求操作时，不补做按键、拆卸或试装。只表达本地授权范围内的意图，不能因自由输入新增移动、取得物品、工具要求、任务完成或时间与资源变化；授权效果与时间仍以 mechanicalAuthority 为准，历史说法不能补造物品损伤或过去操作。stateProposal 的 entities 和 relations 必须为空数组，本地效果与任务变化由宿主单独提交。",
+            None,
+        ),
         Some(action) if matches!(action.intent.as_str(), "inspect" | "observe" | "investigate" | "inspect_location" | "inspect_task") => (
             "INSPECT",
             "只描写对本轮目标的观察过程和允许发现的细节；停在发现之后，不替玩家发问或说话，不让旁人开口补充知识、线索或代答；不替玩家认定凶手、作承诺、收走或毁坏物品、奔赴下一地点。需要询问人物的信息留待下一轮定向交谈。",
@@ -612,6 +617,7 @@ pub(super) fn append_interaction_prompt(
          过去经历、变质或其它性质变化。感官描写可以自然具体，但不得与已记录的属性和物品描述矛盾。\n\
          turnActionContract 是本轮允许叙述的行动范围，必须遵守其停止点。玩家文本中若有多个行为，\
          只完成 selectedAction 已获准的一个；其余可作后续建议，不能写成已经发生。\
+         FREE_INPUT 表示 selectedAction 只是自由输入入口，标签如“说点什么”不要求玩家发言；本轮具体意图以 actionText 为准，仍受本地效果、时间和目标权限约束。\
          不替玩家补写对白、意愿、承诺或结论。描写需要行动才能知道的隐藏细节时，必须有当前调查授权。\
          pendingFinding 仅为本轮获准调查的作者设置；调查正文可描写观察过程，确切发现由系统在本轮末尾展示并归档。\
          不把发现改写成相反含义，不扩写成凶手身份等未经证实结论。该字段为空时不自行补写新关键线索，\
@@ -1498,6 +1504,40 @@ mod tests {
             build_turn_action_contract("广场", Some(&talk_action()))["kind"],
             "NPC_INTERACTION"
         );
+    }
+
+    #[test]
+    fn targetless_free_input_is_not_an_instruction_to_speak_its_template_label() {
+        let mut action = talk_action();
+        action.kind = "SELF".into();
+        action.target_actor_key = None;
+        action.target_actor_name = None;
+        action.is_dialogue_action = true;
+        for id in ["dialogue", "free_input", "custom-observe-entry"] {
+            action.id = id.into();
+            action.label = "说点什么".into();
+            action.intent = "engage".into();
+            let original = action.to_prompt_value();
+            let contract = build_turn_action_contract("值班台", Some(&action));
+            assert_eq!(contract["kind"], "FREE_INPUT");
+            assert_eq!(contract["startScene"], "值班台");
+            assert!(contract["destinationScene"].is_null());
+            assert!(contract["boundary"].as_str().unwrap().contains("具体意图以 actionText"));
+            assert!(contract["boundary"].as_str().unwrap().contains("授权效果与时间仍以 mechanicalAuthority 为准"));
+            assert_eq!(action.to_prompt_value(), original, "projection cannot change action permissions");
+        }
+        action.target_actor_key = Some("chen".into());
+        assert_eq!(build_turn_action_contract("值班台", Some(&action))["kind"], "NPC_INTERACTION");
+        action.target_actor_key = None;
+        action.target_item_key = Some("tool".into());
+        assert_ne!(build_turn_action_contract("值班台", Some(&action))["kind"], "FREE_INPUT");
+        action.target_item_key = None;
+        action.is_dialogue_action = false;
+        action.intent = "inspect".into();
+        assert_eq!(build_turn_action_contract("值班台", Some(&action))["kind"], "INSPECT");
+        action.is_dialogue_action = true;
+        action.availability.available = false;
+        assert_ne!(build_turn_action_contract("值班台", Some(&action))["kind"], "FREE_INPUT");
     }
 
     #[test]

@@ -2596,6 +2596,9 @@ fn build_narrative_variables(
         Value::Array(
             available_actions
                 .iter()
+                // Both manual and host-projected templates receive real action
+                // candidates. A selected legacy intention stays separate below.
+                .filter(|action| action.kind != "NARRATIVE_CHOICE")
                 .map(RuntimeResolvedAction::to_prompt_value)
                 .collect(),
         ),
@@ -2652,7 +2655,7 @@ fn build_narrative_variables(
                 .unwrap_or(Value::Array(Vec::new()));
         variables.insert("actionTemplates".to_string(), action_templates_value);
 
-        // payloadSchema: 让叙事 LLM 知道可以变更哪些动态属性
+        // payloadSchema: 声明属性结构，不授予本轮写入权限。
         let payload_schemas: HashMap<String, Value> = schema
             .entity_types
             .iter()
