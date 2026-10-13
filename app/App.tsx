@@ -2,7 +2,7 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
@@ -1155,7 +1155,7 @@ function ChatPanel({
         playScopeRef.current = scope;
         const recovered = reconcilePlayReceipt(playSession, scope, generation.value);
         if ((recovered || generation.value.stage === "FAILED") && !localSubmitting) setMessage(generation.value.stage === "FAILED"
-          ? "上次生成未完成，输入已保留；可检查模型后再次发送。"
+          ? narrativeFailureMessage(generation.value.failureKind)
           : "后台生成已完成，已载入这条时间线的最新进度。");
         setGenerationStatus(generation.value);
         setBackgroundRunning(generation.value.running);
@@ -1215,7 +1215,7 @@ function ChatPanel({
       readStatus: (target) => desktopApi.getNarrativeGenerationStatus(target.worldbookId, target.branchId),
       isCurrent: () => mountedRef.current && samePlayScope(playScopeRef.current, scope),
       onComplete: async (status) => {
-        if (status.stage === "FAILED") setMessage("后台生成未完成，输入已保留；可检查模型后再次发送。");
+        if (status.stage === "FAILED") setMessage(narrativeFailureMessage(status.failureKind));
         else if (status.stage === "SUCCEEDED") setMessage("后台生成已完成，已载入最新进度。");
         // Promote the initially implicit active branch before an explicit refresh;
         // otherwise history.branchId would differ from the requested null scope.
@@ -1548,7 +1548,8 @@ function ChatPanel({
           unlisten?.();
         } else if (payload.stage === "error") {
           playSession.finish(scope, requestId, false);
-          setMessage(payload.error ?? "剧情推进失败");
+          const failure = narrativeFailureKind(payload.error);
+          setMessage(failure === "UNKNOWN" ? payload.error ?? narrativeFailureMessage(failure) : narrativeFailureMessage(failure));
           clearStreamingTimer(narrativeStreamFlushTimerRef);
           narrativeRawStreamRef.current = "";
           setNarrativeStreamText("");
@@ -1573,7 +1574,8 @@ function ChatPanel({
       unlisten?.();
       if (!isCurrent()) return;
       playSession.finish(scope, requestId, false);
-      setMessage(formatError("剧情推进失败", error));
+      const failure = narrativeFailureKind(error);
+      setMessage(failure === "UNKNOWN" ? formatError("剧情推进失败", error) : narrativeFailureMessage(failure));
       clearStreamingTimer(narrativeStreamFlushTimerRef);
       narrativeRawStreamRef.current = "";
       setNarrativeStreamText("");

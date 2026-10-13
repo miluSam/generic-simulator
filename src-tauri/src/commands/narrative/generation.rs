@@ -149,7 +149,7 @@ pub fn generate_narrative_turn(
     let result = generate_narrative_turn_inner(&request_state, input);
     match &result {
         Ok(dto) => lease.succeed(dto.node_id),
-        Err(_) => lease.fail(),
+        Err(error) => lease.fail_with_error(error),
     }
     if let Err(error) = &result {
         if let Ok(paths) = request_state.current_paths() {
@@ -240,7 +240,7 @@ pub async fn stream_narrative_turn(
                 });
             }
             Err(error) => {
-                lease.fail();
+                lease.fail_with_error(&error);
                 emit(StreamProgressDto {
                     request_id: request_id.clone(),
                     stage: "error".to_string(),
@@ -523,7 +523,7 @@ where
     let local_result = authored_result.or(travel_result).or(action_effect_result);
     // The admitted result is already known locally. Do not invoke style/loop
     // guards, a narrator, or an NPC model to invent a second version.
-    let prepared_turn = if local_result.is_some() {
+    let mut prepared_turn = if local_result.is_some() {
         None
     } else {
         let (prepared, npc_plan) = if let Some(continuation_context) = &continuation_context {
@@ -599,7 +599,13 @@ where
 
             let mut narrative_variables = build_narrative_variables(
                 &context,
-                latest_node.as_ref().and_then(|node| node.prose.clone()),
+                latest_node.as_ref().and_then(|node| {
+                    node.prose.as_deref().map(|prose| {
+                        narrator_context::previous_prose_with_provenance(
+                            prose, Some(node.id), input.worldbook_id, branch.id,
+                        )
+                    })
+                }),
                 current_mode,
                 action_text.as_str(),
                 &available_actions,
@@ -731,9 +737,9 @@ where
     // Ordinary remote prose has one acceptance check before it can be shown or
     // saved. NPC speech, authored chapters and all existing local result routes
     // retain their own contracts and do not incur this additional call.
-    let mechanical_review_plan = if let Some((prepared, npc_plan)) = &prepared_turn {
+    let mechanical_review_plan = if let Some((prepared, npc_plan)) = &mut prepared_turn {
         if !continuing_story && npc_plan.is_none() {
-            Some(mechanical_review::prepare_review_plan(
+            let plan = mechanical_review::prepare_review_plan(
                 &connection, input.worldbook_id, branch.id, &action_context,
                 selected_action.as_ref(), &effect_plan,
                 prepared.selected_model.as_ref().ok_or("正文验收缺少本轮文字模型")?,
@@ -742,7 +748,9 @@ where
                     "playerName":context.playable_actor_name,"playerRole":context.playable_actor_role,
                     "playerBiography":context.playable_actor_biography}),
                 &format!("{action_text}\n{}",context.current_scene), brief_effect_time,
-            )?)
+            )?;
+            plan.bind_writer(prepared);
+            Some(plan)
         } else { None }
     } else { None };
     let deferred_writer_chunks = mechanical_review_plan.is_some();
@@ -2245,7 +2253,7 @@ fn load_narrative_memory_context(
     actor_id: i64,
     include_legacy: bool,
 ) -> Result<NarrativeMemoryContext, String> {
-    narrative_memory::load(connection, worldbook_id, branch_id, actor_id, include_legacy)
+    narrative_memory::load_for_prompt(connection, worldbook_id, branch_id, actor_id, include_legacy)
 }
 
 fn resolve_style_guide(
@@ -3289,8 +3297,9 @@ fn build_default_narrative_skill(
     }
     if let Some(Value::String(prev)) = variables.get("previousProse") {
         if !prev.is_empty() {
-            let truncated = prev.chars().take(600).collect::<String>();
-            user_parts.push(format!("上轮叙事：{truncated}"));
+            // The projection includes source metadata and a complete quoted
+            // body. Slicing here can drop a qualification or cut its envelope.
+            user_parts.push(format!("上轮叙事资料：{prev}"));
         }
     }
     if let Some(Value::String(mode)) = variables.get("mode") {

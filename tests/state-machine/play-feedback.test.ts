@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
 import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
@@ -27,6 +27,35 @@ const chapter = (stateGraph: SimulationStateGraph | null, currentTaskName = "末
 const journalFor = (stateGraph: SimulationStateGraph | null) => storyJournal({ graph: stateGraph, worldbookId: 1, branchId: 2 });
 
 describe("play feedback", () => {
+  it("uses the same safe factual-review explanation for immediate errors and recovered receipts", () => {
+    const rejected = "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";
+    const unavailable = "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";
+    expect(narrativeFailureKind(rejected)).toBe("FACT_REVIEW_REJECTED");
+    expect(narrativeFailureKind(new Error(unavailable))).toBe("FACT_REVIEW_UNAVAILABLE");
+    expect(narrativeFailureMessage(narrativeFailureKind(rejected))).toBe(narrativeFailureMessage("FACT_REVIEW_REJECTED"));
+    expect(narrativeFailureMessage("FACT_REVIEW_REJECTED")).toContain("无法确认");
+    expect(narrativeFailureMessage("FACT_REVIEW_UNAVAILABLE")).toContain("未能完成");
+    for (const kind of ["FACT_REVIEW_REJECTED", "FACT_REVIEW_UNAVAILABLE"] as const) {
+      const message = narrativeFailureMessage(kind);
+      expect(message).toContain("输入已保留");
+      expect(message).toContain("其他可用行动");
+      expect(message).toContain("不会自动重试");
+      expect(message).not.toMatch(/检查模型|余额|错误的物品|资源已扣除/);
+    }
+  });
+
+  it("never treats embedded verdict words or unrecognized failure data as a factual explanation", () => {
+    const raw = "provider body: AI 旁白未通过事实验收 secret-token";
+    expect(narrativeFailureKind(raw)).toBe("UNKNOWN");
+    expect(narrativeFailureKind({ message: raw })).toBe("UNKNOWN");
+    expect(narrativeFailureKind(null)).toBe("UNKNOWN");
+    for (const kind of ["UNKNOWN", null, undefined] as const) {
+      expect(narrativeFailureMessage(kind)).not.toContain("secret-token");
+      expect(narrativeFailureMessage(kind)).not.toContain("检查模型");
+      expect(narrativeFailureMessage(kind)).toContain("输入已保留");
+    }
+  });
+
   it("waits for this world's and branch's history even when an old world was empty", () => {
     const ready = { worldbookId: 1, activeWorldbookId: 1, branchId: 2, history: { worldbookId: 1, branchId: 2, status: "ready" as const }, scene: scene(), graph: graph(), refreshing: false };
     expect(narrativeReadiness(ready)).toBe("ready");

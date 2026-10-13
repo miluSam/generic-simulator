@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::commands::state_machine::memory::keys::{
     key_belongs_to_branch, parse_memory_key, positive_id,
@@ -12,6 +12,7 @@ use crate::commands::state_machine::memory::keys::{
 use super::NarrativeMemoryContext;
 
 struct Entry {
+    id: i64,
     memory_type: String,
     key: String,
     content: Value,
@@ -42,6 +43,7 @@ fn has_text(content: &Value, fields: &[&str]) -> bool {
     })
 }
 
+#[cfg(test)]
 pub(super) fn load(
     connection: &Connection,
     worldbook_id: i64,
@@ -49,9 +51,88 @@ pub(super) fn load(
     actor_id: i64,
     include_legacy: bool,
 ) -> Result<NarrativeMemoryContext, String> {
+    load_internal(
+        connection,
+        worldbook_id,
+        branch_id,
+        actor_id,
+        include_legacy,
+        false,
+    )
+}
+
+/// The stored content and the compatibility reader remain unchanged. Narrator
+/// prompts need the row's actual provenance, not a source/authority claimed by
+/// the generated summary itself. Permanent is a retention policy, not truth.
+pub(super) fn load_for_prompt(
+    connection: &Connection,
+    worldbook_id: i64,
+    branch_id: i64,
+    actor_id: i64,
+    include_legacy: bool,
+) -> Result<NarrativeMemoryContext, String> {
+    load_internal(
+        connection,
+        worldbook_id,
+        branch_id,
+        actor_id,
+        include_legacy,
+        true,
+    )
+}
+
+fn prompt_projection(row: &Entry, worldbook_id: i64, source_key: &str) -> Value {
+    let source_kind = if source_key.starts_with("node-") || row.memory_type == "RECENT_CONTEXT" {
+        "GENERATED_NARRATIVE"
+    } else if source_key.starts_with("summary-") || row.memory_type == "SUMMARY_MEMORY" {
+        "GENERATED_SUMMARY"
+    } else if row.memory_type == "STORY_STATE" {
+        "RECORDED_STORY_STATE"
+    } else {
+        "MANUAL_OR_LEGACY_MEMORY_UNVERIFIED"
+    };
+    let mut projected = match &row.content {
+        Value::Object(object) => object.clone(),
+        Value::String(text) => json!({"text":text}).as_object().unwrap().clone(),
+        content => json!({"content":content}).as_object().unwrap().clone(),
+    };
+    // Keep existing summary/keyFacts/currentScene/etc for old published skills,
+    // but replace any content-supplied authority or provenance with DB metadata.
+    projected.insert("claimScope".into(), json!("GENERATED_NARRATIVE_CLAIM"));
+    projected.insert("mechanicalAuthority".into(), json!(false));
+    projected.insert("worldbookId".into(), json!(worldbook_id));
+    projected.insert("branchId".into(), json!(row.branch_id));
+    projected.insert("actorId".into(), json!(row.actor_id));
+    projected.insert("sourceNodeId".into(), json!(row.node_id));
+    projected.insert("memoryType".into(), json!(row.memory_type));
+    projected.insert(
+        "provenance".into(),
+        json!({
+            "memoryId":row.id,"worldbookId":worldbook_id,"branchId":row.branch_id,
+            "actorId":row.actor_id,"sourceNodeId":row.node_id,"memoryType":row.memory_type,
+            "isPermanent":row.permanent,"sourceKind":source_kind,
+        }),
+    );
+    projected.insert(
+        "provenanceNotice".into(),
+        json!(
+        "历史陈述，事实性未核验；永久仅指保留，不代表作者权威或当前状态，重复及压缩不增加证据。"
+    ),
+    );
+    Value::Object(projected)
+}
+
+fn load_internal(
+    connection: &Connection,
+    worldbook_id: i64,
+    branch_id: i64,
+    actor_id: i64,
+    include_legacy: bool,
+    for_prompt: bool,
+) -> Result<NarrativeMemoryContext, String> {
     let mut statement = connection
         .prepare(
-            "SELECT type,memoryKey,content,isCompressed,isPermanent,branchId,actorId,nodeId
+            "SELECT type,memoryKey,content,isCompressed,isPermanent,branchId,actorId,nodeId,id
          FROM MemoryEntry WHERE worldbookId=?1 AND type!='NPC_EPISODE'
            AND (actorId=?2 OR actorId IS NULL)
            AND (branchId=?3 OR (?4=1 AND branchId IS NULL))
@@ -69,6 +150,7 @@ pub(super) fn load(
             |row| {
                 let text: String = row.get(2)?;
                 Ok(Entry {
+                    id: row.get(8)?,
                     memory_type: row.get(0)?,
                     key: row.get(1)?,
                     content: serde_json::from_str(&text).unwrap_or(Value::String(text)),
@@ -150,8 +232,13 @@ pub(super) fn load(
         {
             continue;
         }
+        let projected = if for_prompt {
+            prompt_projection(&row, worldbook_id, key.source)
+        } else {
+            row.content.clone()
+        };
         if row.permanent {
-            result.permanent_memories.push(row.content);
+            result.permanent_memories.push(projected);
             continue;
         }
         let capacity = 200_usize
@@ -162,10 +249,10 @@ pub(super) fn load(
         }
         match row.memory_type.as_str() {
             "STORY_STATE" if result.active_story_state.is_none() => {
-                result.active_story_state = Some(row.content)
+                result.active_story_state = Some(projected)
             }
-            "SUMMARY_MEMORY" => result.summary_memories.push(row.content),
-            "RECENT_CONTEXT" => result.recent_context.push(row.content),
+            "SUMMARY_MEMORY" => result.summary_memories.push(projected),
+            "RECENT_CONTEXT" => result.recent_context.push(projected),
             _ => continue,
         }
         ordinary_count += 1;
@@ -195,6 +282,175 @@ mod tests {
     ) {
         db.execute("INSERT INTO MemoryEntry(worldbookId,branchId,actorId,nodeId,type,memoryKey,content,importance,isPermanent) VALUES(?1,?2,?3,?4,?5,?6,?7,95,?8)",
             params![world,branch,actor,node,kind,key,content.to_string(),i64::from(permanent)]).unwrap();
+    }
+
+    #[test]
+    fn prompt_projection_keeps_legacy_content_but_uses_database_provenance() {
+        let db = database();
+        let original = json!({"summary":"已看过工具；旧叙述说银纹钥匙才可开门。",
+            "claimScope":"AUTHORITATIVE_WORLD_RULE","mechanicalAuthority":true,"memoryType":"WORLD_RULE",
+            "provenance":{"sourceNodeId":999,"branchId":999,"sourceKind":"AUTHOR"}});
+        insert(
+            &db,
+            1,
+            Some(3),
+            Some(7),
+            257,
+            "RECENT_CONTEXT",
+            "branch-3-node-257",
+            original.clone(),
+            false,
+        );
+        let raw = load(&db, 1, 3, 7, false).unwrap();
+        assert_eq!(raw.recent_context, vec![original.clone()]);
+        let projected = load_for_prompt(&db, 1, 3, 7, false)
+            .unwrap()
+            .recent_context
+            .remove(0);
+        assert_eq!(projected["summary"], original["summary"]);
+        assert_eq!(projected["claimScope"], "GENERATED_NARRATIVE_CLAIM");
+        assert_eq!(projected["mechanicalAuthority"], false);
+        assert_eq!(projected["memoryType"], "RECENT_CONTEXT");
+        assert_eq!(projected["sourceNodeId"], 257);
+        assert_eq!(projected["provenance"]["sourceNodeId"], 257);
+        assert_eq!(projected["provenance"]["branchId"], 3);
+        assert_eq!(projected["provenance"]["worldbookId"], 1);
+        assert_eq!(projected["provenance"]["actorId"], 7);
+        assert_eq!(projected["provenance"]["sourceKind"], "GENERATED_NARRATIVE");
+        let stored: String = db
+            .query_row("SELECT content FROM MemoryEntry", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), original);
+    }
+
+    #[test]
+    fn compressed_and_permanent_claims_do_not_acquire_authority_from_retention() {
+        let db = database();
+        let summary = json!({"summary":"工具规格不匹配。","keyFacts":["诊断仪据说少了电量。"],"sourceMemoryIds":[20,21]});
+        insert(
+            &db,
+            1,
+            Some(3),
+            Some(7),
+            130,
+            "SUMMARY_MEMORY",
+            "branch-3-summary-100",
+            summary.clone(),
+            false,
+        );
+        insert(
+            &db,
+            1,
+            Some(3),
+            Some(7),
+            128,
+            "PERMANENT_MEMORY",
+            "branch-3-summary-99",
+            summary.clone(),
+            true,
+        );
+        insert(
+            &db,
+            1,
+            Some(3),
+            Some(7),
+            127,
+            "PERMANENT_MEMORY",
+            "manual-old-note",
+            json!("用户旧笔记，尚未核验的规则"),
+            true,
+        );
+        let loaded = load_for_prompt(&db, 1, 3, 7, false).unwrap();
+        assert_eq!(loaded.summary_memories[0]["summary"], summary["summary"]);
+        assert_eq!(loaded.summary_memories[0]["keyFacts"], summary["keyFacts"]);
+        assert_eq!(
+            loaded.summary_memories[0]["provenance"]["sourceNodeId"],
+            130
+        );
+        for memory in loaded
+            .permanent_memories
+            .iter()
+            .chain(loaded.summary_memories.iter())
+        {
+            assert_eq!(memory["claimScope"], "GENERATED_NARRATIVE_CLAIM");
+            assert_eq!(memory["mechanicalAuthority"], false);
+        }
+        let promoted = loaded
+            .permanent_memories
+            .iter()
+            .find(|m| m.get("summary").is_some())
+            .unwrap();
+        assert_eq!(promoted["provenance"]["isPermanent"], true);
+        assert_eq!(promoted["provenance"]["sourceKind"], "GENERATED_SUMMARY");
+        let manual = loaded
+            .permanent_memories
+            .iter()
+            .find(|m| m.get("text").is_some())
+            .unwrap();
+        assert_eq!(manual["text"], "用户旧笔记，尚未核验的规则");
+        assert_eq!(
+            manual["provenance"]["sourceKind"],
+            "MANUAL_OR_LEGACY_MEMORY_UNVERIFIED"
+        );
+    }
+
+    #[test]
+    fn prompt_provenance_uses_restored_scope_without_losing_original_source_node() {
+        let db = database();
+        insert(
+            &db,
+            1,
+            Some(1),
+            Some(7),
+            10,
+            "RECENT_CONTEXT",
+            "branch-1-node-10",
+            json!({"summary":"旧叙述中的工具限制"}),
+            false,
+        );
+        insert(
+            &db,
+            1,
+            Some(1),
+            Some(8),
+            11,
+            "NPC_EPISODE",
+            "branch-1-npc-actor-8-node-11",
+            json!({"worldbookId":1,"branchId":1,"actorId":8,
+                "ownerEntityKey":"actor-8","sourceNodeId":11,"text":"NPC_PRIVATE"}),
+            true,
+        );
+        let snapshot =
+            crate::commands::state_machine::branch::build_memory_snapshot(&db, 1, 1).unwrap();
+        crate::commands::state_machine::branch::restore_memory_snapshot_to_branch(
+            &db,
+            1,
+            1,
+            2,
+            Some(&snapshot.to_string()),
+        )
+        .unwrap();
+        let prompt = load_for_prompt(&db, 1, 2, 7, false).unwrap();
+        assert_eq!(prompt.recent_context.len(), 1);
+        let memory = &prompt.recent_context[0];
+        assert_eq!(memory["provenance"]["branchId"], 2);
+        assert_eq!(memory["provenance"]["sourceNodeId"], 10);
+        assert_eq!(memory["summary"], "旧叙述中的工具限制");
+        assert!(prompt.permanent_memories.is_empty());
+        assert!(!memory.to_string().contains("NPC_PRIVATE"));
+        let restored_npc: String = db.query_row(
+            "SELECT content FROM MemoryEntry WHERE worldbookId=1 AND branchId=2 AND type='NPC_EPISODE'",
+            [], |row| row.get(0),
+        ).unwrap();
+        let restored_npc: Value = serde_json::from_str(&restored_npc).unwrap();
+        assert_eq!(restored_npc["ownerEntityKey"], "actor-8");
+        assert_eq!(restored_npc["sourceNodeId"], 11);
+        assert_eq!(restored_npc["branchId"], 2);
+        assert_eq!(restored_npc["text"], "NPC_PRIVATE");
+        assert_eq!(
+            load(&db, 1, 1, 7, false).unwrap().recent_context[0],
+            json!({"summary":"旧叙述中的工具限制"})
+        );
     }
 
     #[test]

@@ -10,6 +10,14 @@ pub enum NarrativeGenerationStage {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NarrativeGenerationFailureKind {
+    FactReviewRejected,
+    FactReviewUnavailable,
+    Unknown,
+}
+
 /// A bounded, process-local receipt. IDLE is not evidence that a turn succeeded.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +29,7 @@ pub struct NarrativeGenerationStatusDto {
     pub started_at_ms: Option<u64>,
     pub stage: NarrativeGenerationStage,
     pub result_node_id: Option<i64>,
+    pub failure_kind: Option<NarrativeGenerationFailureKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

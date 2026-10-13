@@ -6,7 +6,7 @@ const main = { worldbookId: 1, branchId: 2 };
 const otherBranch = { worldbookId: 1, branchId: 3 };
 const otherWorld = { worldbookId: 2, branchId: 2 };
 function receipt(extra: Partial<NarrativeGenerationStatus> = {}): NarrativeGenerationStatus {
-  return { ...main, running: false, requestId: "turn-1", startedAtMs: 10, stage: "SUCCEEDED", resultNodeId: 15, ...extra };
+  return { ...main, running: false, requestId: "turn-1", startedAtMs: 10, stage: "SUCCEEDED", resultNodeId: 15, failureKind: null, ...extra };
 }
 
 describe("play session drafts and background receipts", () => {
@@ -68,6 +68,23 @@ describe("play session drafts and background receipts", () => {
     expect(session.hasAttempted(main)).toBe(true);
     expect(session.hasAttempted(otherBranch)).toBe(false);
     expect(session.pending(main)).toBeNull();
+  });
+
+  it.each(["FACT_REVIEW_REJECTED", "FACT_REVIEW_UNAVAILABLE"] as const)("preserves input and dialogue target for %s, then allows a new explicit request", (failureKind) => {
+    const session = createPlaySessionStore();
+    session.update(main, "chatInput", "  我再仔细看看\n");
+    session.update(main, "chapterDirection", "还未提交的续章方向");
+    session.setDialogueTarget(main, { targetKey: "actor-4", actionId: "talk" });
+    session.begin(main, "turn-1", "chatInput");
+    expect(reconcilePlayReceipt(session, main, receipt({ stage: "FAILED", resultNodeId: null, failureKind }))).toBe(true);
+    expect(session.read(main)).toEqual({ chatInput: "  我再仔细看看\n", chapterDirection: "还未提交的续章方向" });
+    expect(session.dialogueTarget(main)).toEqual({ targetKey: "actor-4", actionId: "talk" });
+    expect(session.pending(main)).toBeNull();
+    session.begin(main, "turn-2", "chatInput");
+    expect(reconcilePlayReceipt(session, main, receipt({ stage: "FAILED", resultNodeId: null, failureKind }))).toBe(false);
+    expect(session.pending(main)).toBe("turn-2");
+    expect(reconcilePlayReceipt(session, main, receipt({ requestId: "turn-2" }))).toBe(true);
+    expect(session.read(main).chatInput).toBe("");
   });
 
   it("does not erase edited drafts, unsent chat beside a button action, or another pending request", () => {

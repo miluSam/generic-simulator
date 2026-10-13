@@ -7,10 +7,26 @@ use std::{
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use crate::models::{NarrativeGenerationStage, NarrativeGenerationStatusDto};
+use crate::models::{
+    NarrativeGenerationFailureKind, NarrativeGenerationStage, NarrativeGenerationStatusDto,
+};
 
 const RECEIPT_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_FINISHED_RECEIPTS: usize = 256;
+
+// Only classify errors authored by our mechanical-review boundary. Provider
+// messages and rejected prose must never enter the process-local receipt.
+fn failure_kind(error: &str) -> NarrativeGenerationFailureKind {
+    match error {
+        "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型" => {
+            NarrativeGenerationFailureKind::FactReviewRejected
+        }
+        "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型" => {
+            NarrativeGenerationFailureKind::FactReviewUnavailable
+        }
+        _ => NarrativeGenerationFailureKind::Unknown,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GenerationScope {
@@ -29,6 +45,7 @@ impl GenerationScope {
             started_at_ms: None,
             stage: NarrativeGenerationStage::Idle,
             result_node_id: None,
+            failure_kind: None,
         }
     }
 }
@@ -135,14 +152,18 @@ impl NarrativeGenerationLease {
     }
 
     pub(crate) fn succeed(&self, node_id: i64) {
-        self.finish(Some(node_id));
+        self.finish(Some(node_id), None);
     }
 
     pub(crate) fn fail(&self) {
-        self.finish(None);
+        self.finish(None, Some(NarrativeGenerationFailureKind::Unknown));
     }
 
-    fn finish(&self, node_id: Option<i64>) {
+    pub(crate) fn fail_with_error(&self, error: &str) {
+        self.finish(None, Some(failure_kind(error)));
+    }
+
+    fn finish(&self, node_id: Option<i64>, failure_kind: Option<NarrativeGenerationFailureKind>) {
         let mut registry = self
             .registry
             .lock()
@@ -156,6 +177,7 @@ impl NarrativeGenerationLease {
                     NarrativeGenerationStage::Failed
                 };
                 entry.status.result_node_id = node_id;
+                entry.status.failure_kind = failure_kind;
                 entry.finished_at = Some(Instant::now());
             }
         }
@@ -350,6 +372,63 @@ mod tests {
         assert_eq!(receipt.stage, NarrativeGenerationStage::Failed);
         assert_eq!(receipt.result_node_id, None);
         assert!(acquire_in(registry, key, None).is_ok());
+    }
+
+    #[test]
+    fn narrative_failure_receipts_keep_only_known_kinds_and_reset_for_the_next_turn() {
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let key = scope("a.sqlite", 1, 2);
+        for (message, kind, serialized) in [
+            (
+                "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型",
+                NarrativeGenerationFailureKind::FactReviewRejected,
+                "FACT_REVIEW_REJECTED",
+            ),
+            (
+                "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型",
+                NarrativeGenerationFailureKind::FactReviewUnavailable,
+                "FACT_REVIEW_UNAVAILABLE",
+            ),
+            (
+                "provider body: AI 旁白未通过事实验收 secret-token",
+                NarrativeGenerationFailureKind::Unknown,
+                "UNKNOWN",
+            ),
+        ] {
+            let lease = acquire_in(registry.clone(), key.clone(), Some("failed".into())).unwrap();
+            assert_eq!(status_in(&registry, &key).failure_kind, None);
+            lease.fail_with_error(message);
+            drop(lease); // The fallback Drop must not replace a known failure.
+            let status = status_in(&registry, &key);
+            assert_eq!(status.stage, NarrativeGenerationStage::Failed);
+            assert_eq!(status.failure_kind, Some(kind));
+            assert_eq!(status.result_node_id, None);
+            let value = serde_json::to_value(&status).unwrap();
+            assert_eq!(value["failureKind"], serialized);
+            assert!(value.get("rawError").is_none());
+            assert!(!value.to_string().contains("secret-token"));
+            assert_eq!(status_in(&registry, &scope("a.sqlite", 1, 3)).failure_kind, None);
+
+            let next = acquire_in(registry.clone(), key.clone(), Some("retry".into())).unwrap();
+            assert_eq!(status_in(&registry, &key).failure_kind, None);
+            next.succeed(44);
+            assert_eq!(status_in(&registry, &key).failure_kind, None);
+        }
+    }
+
+    #[test]
+    fn narrative_abandoned_generation_has_unknown_failure_without_a_false_fact_verdict() {
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let key = scope("a.sqlite", 1, 2);
+        let lease = acquire_in(registry.clone(), key.clone(), None).unwrap();
+        drop(lease);
+        let status = status_in(&registry, &key);
+        assert_eq!(status.stage, NarrativeGenerationStage::Failed);
+        assert_eq!(
+            status.failure_kind,
+            Some(NarrativeGenerationFailureKind::Unknown)
+        );
+        assert_eq!(status.result_node_id, None);
     }
 
     #[test]

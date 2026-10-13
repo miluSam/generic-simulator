@@ -608,6 +608,8 @@ export type NarrativeTurnResult = {
   progress?: NarrativeProgress | null;
 };
 
+export type NarrativeGenerationFailureKind = "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN";
+
 export type NarrativeGenerationStatus = {
   worldbookId: number;
   branchId: number;
@@ -616,6 +618,7 @@ export type NarrativeGenerationStatus = {
   startedAtMs: number | null;
   stage: "IDLE" | "GENERATING" | "STREAMING" | "SUCCEEDED" | "FAILED";
   resultNodeId: number | null;
+  failureKind: NarrativeGenerationFailureKind | null;
 };
 
 export type MemoryCompressionInput = {

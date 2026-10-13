@@ -1,6 +1,26 @@
-import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeProgress, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
+import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
 import { isCurrentSceneObservation, isNpcDialogueInteraction, type SceneInteraction } from "./interaction-inference";
 import { asRecord } from "./types";
+
+/** Match only our authored abort messages; never infer a verdict from a model's text. */
+export function narrativeFailureKind(error: unknown): NarrativeGenerationFailureKind {
+  const message = error instanceof Error ? error.message : error;
+  if (message === "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型") return "FACT_REVIEW_REJECTED";
+  if (message === "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型") return "FACT_REVIEW_UNAVAILABLE";
+  return "UNKNOWN";
+}
+
+/** A Noul probability does not identify a particular false claim or its cause. */
+export function narrativeFailureMessage(kind: NarrativeGenerationFailureKind | null | undefined): string {
+  switch (kind) {
+    case "FACT_REVIEW_REJECTED":
+      return "本轮正文未通过事实核验，无法确认它符合当前行动规则，因此未保存。输入已保留，可重新发送或选择其他可用行动；不会自动重试。";
+    case "FACT_REVIEW_UNAVAILABLE":
+      return "本轮事实核验未能完成，结果未保存。输入已保留，可稍后重新发送或选择其他可用行动；不会自动重试。";
+    default:
+      return "上次生成未完成，输入已保留；可重新发送或选择其他可用行动。";
+  }
+}
 
 /** Compact only text already visible in this node's prose; keep the persisted
  * summary and journal unchanged, including any additional summary information. */

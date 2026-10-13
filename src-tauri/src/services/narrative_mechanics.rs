@@ -95,7 +95,11 @@ pub(crate) fn safe_local_fallback(
     if let Some(action) = action {
         if !action.availability.available
             || action.target_actor_key.is_some()
+            || action.target_actor_name.is_some()
+            || action.target_item_key.is_some()
+            || action.target_item_name.is_some()
             || action.target_task_key.is_some()
+            || action.target_task_name.is_some()
             || action.allows_location_change()
             || !matches!(
                 action.difficulty.trim().to_ascii_lowercase().as_str(),
@@ -104,10 +108,15 @@ pub(crate) fn safe_local_fallback(
         {
             return None;
         }
-        // Never turn a model-authored choice/unknown action into a claimed
-        // success. Free input can be acknowledged without executing it.
-        if action.id != "free_input"
-            && !(action.kind == "SELF"
+        // Free-input templates have author-chosen IDs and intents. Their
+        // explicit capability, not a reserved-looking ID, permits a no-op
+        // acknowledgement. A bound target remains a distinct action.
+        let targetless_self = action.kind == "SELF"
+            && action.target_location_key.is_none()
+            && action.target_location_name.is_none();
+        let free_input = targetless_self && action.is_dialogue_action;
+        if !free_input
+            && !(targetless_self
                 && matches!(
                     action.intent.as_str(),
                     "observe" | "inspect" | "wait" | "rest" | "arrange" | "tidy" | "organize"
@@ -126,7 +135,7 @@ pub(crate) fn safe_local_fallback(
     Some(
         json!({"prose":prose,"summary":"尚未确认新的行动结果，当前位置、物品和状态保持不变。",
         "currentScene":scene_name,"currentTask":current_task,"currentTime":current_time,
-        "choiceSet":[],"stateProposal":null,
+        "choiceSet":[],"stateProposal":{"entities":[],"relations":[]},
         "stateDelta":{"sceneChanged":false,"taskChanged":false,"roundAdvanced":false},
         "mechanicalFallback":{"source":"LOCAL_MECHANICAL_REVIEW_FALLBACK","actionCompleted":false,"objectiveEvidence":false}}),
     )
@@ -210,7 +219,10 @@ mod tests {
             assert_eq!(result["currentScene"], scene);
             assert_eq!(result["currentTask"], "调查线索");
             assert_eq!(result["currentTime"], "");
-            assert!(result["stateProposal"].is_null());
+            assert_eq!(
+                result["stateProposal"],
+                json!({"entities":[],"relations":[]})
+            );
             assert_eq!(result["mechanicalFallback"]["objectiveEvidence"], false);
             assert_eq!(result["stateDelta"]["roundAdvanced"], false);
             assert!(!result["prose"].as_str().unwrap().contains("完成了"));
@@ -320,5 +332,142 @@ mod tests {
             false
         )
         .is_none());
+    }
+
+    #[test]
+    fn authored_free_input_capability_can_recover_without_claiming_action_success() {
+        let mut dialogue = action("SELF", "engage");
+        dialogue.id = "dialogue".into();
+        dialogue.is_dialogue_action = true;
+        let result = safe_local_fallback(
+            Some(&dialogue),
+            &ActionEffectPlan::default(),
+            "温室值班台",
+            "找到原因并把这班收掉",
+            "晚班第19分钟",
+            false,
+        )
+        .unwrap();
+        assert_eq!(result["currentScene"], "温室值班台");
+        assert_eq!(result["currentTask"], "找到原因并把这班收掉");
+        assert_eq!(result["currentTime"], "晚班第19分钟");
+        assert_eq!(result["mechanicalFallback"]["actionCompleted"], false);
+        assert_eq!(result["mechanicalFallback"]["objectiveEvidence"], false);
+        assert_eq!(result["stateDelta"]["roundAdvanced"], false);
+        assert_eq!(
+            result["stateProposal"],
+            json!({"entities":[],"relations":[]})
+        );
+        assert_eq!(result["choiceSet"], json!([]));
+
+        // An identical-looking ID without the declared capability grants
+        // nothing. A genuine ordinary observation is covered separately.
+        dialogue.id = "free_input".into();
+        dialogue.is_dialogue_action = false;
+        assert!(safe_local_fallback(
+            Some(&dialogue),
+            &ActionEffectPlan::default(),
+            "值班台",
+            "",
+            "",
+            false
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn free_input_capability_does_not_bypass_targets_risk_effects_or_event_gates() {
+        let mut dialogue = action("SELF", "engage");
+        dialogue.id = "dialogue".into();
+        dialogue.is_dialogue_action = true;
+        for variant in 0..11 {
+            let mut candidate = dialogue.clone();
+            match variant {
+                0 => candidate.target_actor_key = Some("npc".into()),
+                1 => candidate.target_actor_name = Some("角色".into()),
+                2 => candidate.target_item_key = Some("tool".into()),
+                3 => candidate.target_item_name = Some("工具".into()),
+                4 => candidate.target_location_key = Some("hall".into()),
+                5 => candidate.target_location_name = Some("值班台".into()),
+                6 => candidate.target_task_key = Some("task".into()),
+                7 => candidate.target_task_name = Some("任务".into()),
+                8 => candidate.kind = "INTERACT".into(),
+                9 => candidate.difficulty = "高".into(),
+                10 => candidate.availability.available = false,
+                _ => unreachable!(),
+            }
+            assert!(
+                safe_local_fallback(
+                    Some(&candidate),
+                    &ActionEffectPlan::default(),
+                    "值班台",
+                    "",
+                    "",
+                    false
+                )
+                .is_none(),
+                "variant {variant} must retain its boundary"
+            );
+        }
+        assert!(safe_local_fallback(
+            Some(&dialogue),
+            &ActionEffectPlan::default(),
+            "值班台",
+            "",
+            "",
+            true
+        )
+        .is_none());
+        let mut effects = ActionEffectPlan::default();
+        effects
+            .changes
+            .push(super::super::action_effects::ActionEffectChange {
+                kind: "RESOURCE_CONSUMED".into(),
+                entity_key: "player".into(),
+                label: "电量减少".into(),
+                before: json!(4),
+                after: json!(3),
+                source: json!({"entityType":"ACTOR"}),
+            });
+        assert!(safe_local_fallback(Some(&dialogue), &effects, "值班台", "", "", false).is_none());
+    }
+
+    #[test]
+    fn trusted_fallback_empty_proposal_passes_commit_protection_without_accepting_model_null() {
+        let effects = ActionEffectPlan::default();
+        let schemas = std::collections::HashMap::new();
+        let result = safe_local_fallback(
+            Some(&action("SELF", "observe")),
+            &effects,
+            "值班台",
+            "核对记录",
+            "晚班",
+            false,
+        )
+        .unwrap();
+        // Use the same protection function called before generation commits:
+        // a trusted no-op must be a valid empty proposal, not JSON null.
+        let protected = crate::services::action_effect_commit::protect_action_effects(
+            &result["stateProposal"],
+            &effects,
+            &schemas,
+        )
+        .unwrap();
+        assert_eq!(protected.proposal, json!({"entities":[],"relations":[]}));
+        assert!(protected.ignored_fields.is_empty());
+        assert!(!result["mechanicalFallback"]["actionCompleted"]
+            .as_bool()
+            .unwrap());
+        assert!(!result["mechanicalFallback"]["objectiveEvidence"]
+            .as_bool()
+            .unwrap());
+        assert!(
+            crate::services::action_effect_commit::protect_action_effects(
+                &Value::Null,
+                &effects,
+                &schemas,
+            )
+            .is_err()
+        );
     }
 }

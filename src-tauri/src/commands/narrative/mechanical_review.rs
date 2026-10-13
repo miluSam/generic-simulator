@@ -21,7 +21,7 @@ use crate::{
         state_machine::{RuntimeActionResolverContext, RuntimeResolvedAction},
         world_knowledge::select_world_knowledge,
         world_properties::project_current_attributes,
-        world_runtime::RuntimeExecutionResult,
+        world_runtime::{PreparedWorldRuntimeSkill, RuntimeExecutionResult},
     },
 };
 
@@ -30,6 +30,31 @@ pub(super) struct MechanicalReviewPlan {
     model: ResolvedModelConfig,
     uses_jev: bool,
     fallback: Option<Value>,
+}
+
+impl MechanicalReviewPlan {
+    /// The writer must see exactly the authority used by its acceptance check.
+    /// Keep authored modules intact while correcting older style requirements
+    /// that otherwise force a new cost, obstacle or clock change on every turn.
+    pub(super) fn bind_writer(&self, prepared: &mut PreparedWorldRuntimeSkill) {
+        prepared.rendered_system_prompt.push_str(
+            "\n\n## 本轮写作合同（覆盖模板中冲突的节奏要求）\n\
+            下方 mechanicalAuthority 是本轮实际状态、已授权行动及本地效果，也是正文验收使用的同一份资料。\
+            写作前以它核对当前位置、玩家属性、随身物品与精确行动条件；此前旁白、记忆摘要和 NPC 原话仅提供叙事连续性，不能补充机械规则。\
+            本轮只表现玩家这一次输入和已授权行动，不替玩家追加操作、向 NPC 发问或作决定。\
+            authorizedEffects 为空时，不以现实常识、物品名称、剧情紧迫感或旧叙述推导耗电、扣氧、损坏、取得物品等结果。\
+            规格记录只说明物品自身规格；没有确切作者规则或 explicitActionRules 时，不推导另一个装置需要该规格、必然不兼容或必须更换工具。\
+            已出现的 NPC 建议可以保留为某人的意见；不得由旁白替它背书成客观必需条件。\
+            文风、styleGuide、loopGuard 和已发布模板中的每轮代价、每轮升级阻力、固定字数、强制悬念或推进时间要求，均服从本轮行动的信息量。\
+            对原地停留、聆听、核对等无机械变化的输入，可以用一到三段有现场感的观察、感受或思考回应，保持尚未确认的事为未知，沿用当前时间标签。\
+            不为凑篇幅引入新危机、隐藏损伤、数值变化或额外行动，也无需把正常正文写成系统报错或空洞的暂无变化。\
+            对有明确结果的行动，准确表达授权结果并保留人物、环境与剧情的连续性。摘要只能概括这次正文中的获准内容。",
+        );
+        prepared.rendered_user_prompt.push_str(&format!(
+            "\n\n本轮共同事实依据 mechanicalAuthority = {}",
+            self.authority
+        ));
+    }
 }
 
 pub(super) struct MechanicalReviewResult {
@@ -55,7 +80,7 @@ pub(super) fn prepare_review_plan(
         "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",
         [], |row| Ok(ResolvedModelConfig {name:row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?}),
     ).optional().map_err(|_| "读取正文验收模型失败")?;
-    let authority = build_authority(
+    let mut authority = build_authority(
         worldbook_id,
         branch_id,
         context,
@@ -64,6 +89,7 @@ pub(super) fn prepare_review_plan(
         public_authored_context,
         select_world_knowledge(worldbook_id, branch_id, &context.entities, None, topic)?,
     )?;
+    authority["currentTime"] = json!(current_time);
     let scene = crate::commands::state_machine::interaction::build_scene_interactions(
         connection,
         worldbook_id,
@@ -518,6 +544,61 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn published_writer_receives_the_same_authority_as_its_review() {
+        let model = ResolvedModelConfig {
+            name: "writer".into(),
+            provider: Some("test".into()),
+            api_url: "unused".into(),
+            api_key: None,
+            protocol: None,
+        };
+        let authority = json!({"currentLocation":"书阁","currentTime":"午后",
+            "playerAttributes":{"灵力":12},"playerInventory":[{"name":"青玉符","quantity":2}],
+            "authorizedEffects":[],"explicitActionRules":[]});
+        let plan = MechanicalReviewPlan {
+            authority: authority.clone(),
+            model: model.clone(),
+            uses_jev: false,
+            fallback: None,
+        };
+        let mut prepared = PreparedWorldRuntimeSkill {
+            world_skill_pack_id: 4,
+            world_skill_module_key: "NARRATIVE_WRITER".into(),
+            world_skill_module_version_id: 9,
+            skill_key: "published-writer".into(),
+            skill_version: 3,
+            rendered_system_prompt: "古风叙述。每轮必须消耗灵力、增加阻碍并推进时间。".into(),
+            rendered_user_prompt: "previousProse: 没有金符不能进门。".into(),
+            params: Some(json!({"temperature":0.7})),
+            selected_model: Some(model),
+            generated_from_meta_skill_key: None,
+            generated_from_meta_skill_version: None,
+        };
+        let original = prepared.clone();
+        plan.bind_writer(&mut prepared);
+        let shared = prepared
+            .rendered_user_prompt
+            .split_once("mechanicalAuthority = ")
+            .unwrap()
+            .1;
+        assert_eq!(
+            serde_json::from_str::<Value>(shared).unwrap(),
+            review_state(authority, "廊下风轻。", "").unwrap()["mechanicalAuthority"]
+        );
+        assert!(prepared
+            .rendered_system_prompt
+            .starts_with(&original.rendered_system_prompt));
+        assert!(prepared
+            .rendered_system_prompt
+            .ends_with("摘要只能概括这次正文中的获准内容。"));
+        assert!(prepared
+            .rendered_system_prompt
+            .contains("覆盖模板中冲突的节奏要求"));
+        assert_eq!(prepared.params, original.params);
+        assert_eq!(prepared.world_skill_module_version_id, 9);
+        assert_eq!(prepared.selected_model.unwrap().name, "writer");
+    }
+    #[test]
     fn jev_rejection_preserves_actual_receipt_and_produces_honest_local_noop_once() {
         let (model, server) = mock(
             "200 OK",
@@ -545,7 +626,10 @@ mod tests {
         assert_eq!(local.model_name, "local-mechanical-fallback");
         assert_eq!(local.provider_name.as_deref(), Some("local"));
         assert_eq!(local.input_tokens, Some(0));
-        assert!(local.data["stateProposal"].is_null());
+        assert_eq!(
+            local.data["stateProposal"],
+            json!({"entities":[],"relations":[]})
+        );
         assert_eq!(local.data["mechanicalFallback"]["objectiveEvidence"], false);
         assert!(!local.raw_content.contains("银纹钥匙"));
         assert_eq!(result.audit.unwrap().model_name, "jev-mock-actual");
