@@ -125,8 +125,8 @@ function withoutQuotedInstructions(text: string, model: SceneInteractionModel): 
   });
 }
 
-const routineWords = /饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾/;
-const routineStart = /^(饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾)/;
+const routineWords = /饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾|等待|等候/;
+const routineStart = /^(饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾|等待|等候)/;
 const routineIntents: Record<string, string[]> = {
   喝: ["drink", "consume", "use", "use_item"], 饮用: ["drink", "consume", "use", "use_item"],
   吃: ["eat", "consume", "use", "use_item"], 服用: ["eat", "consume", "use", "use_item"], 吞服: ["eat", "consume", "use", "use_item"],
@@ -134,10 +134,12 @@ const routineIntents: Record<string, string[]> = {
   休息: ["rest", "recover", "relax"], 歇息: ["rest", "recover", "relax"], 歇会儿: ["rest", "recover", "relax"],
   调息: ["recover", "rest", "meditate"], 打坐: ["meditate", "recover", "rest"],
   整理: ["arrange", "tidy", "organize"], 收拾: ["arrange", "tidy", "organize"],
+  等待: ["wait"], 等候: ["wait"],
 };
 
 function actionCommand(text: string): string {
   return text.trim().replace(/^(?:我(?:想要|想|要|准备)?|现在|先|接着|然后|再|请)+/, "")
+    .replace(/^继续(?=等待|等候)/, "")
     .replace(/^(?:稍微|稍作|坐下来|坐下)(?=休息|歇息|歇一会)/, "")
     .replace(/^歇一会儿?/, "休息一会儿")
     .replace(/^(整理|收拾)一下/, "$1")
@@ -151,13 +153,61 @@ function actionLabelCommand(label: string): string {
   return actionCommand(text);
 }
 
+function isActionQuestion(text: string): boolean {
+  return /[？?]|(?:吗|么|呢)[。！!，,]*$|会不会|能不能|可不可以|是否|能否|可否|是不是|为什么|怎么办|多少|多久/.test(text);
+}
+
 function isUnconfirmedAction(text: string): boolean {
-  return /[？?]|(?:吗|么|呢)[。！!，,]*$|会不会|能不能|可不可以|是否|能否|可否|是不是|为什么|怎么办|多少|多久/.test(text)
+  return isActionQuestion(text)
     || /(?:先不|暂不|暂时不|不要|不用|不必|别急着|稍后再|以后再|回头再)|(?:这件事|这个行动).*?(?:不做|不执行)|(?:之前|以前|前)[，,]?(?:我)?(?:先)?(?:去|问|询问|喝|吃|使用|休息|整理)/.test(text);
 }
 
 function hasCompoundActions(text: string): boolean {
-  return /(?:然后|接着|再|并且|并|且|顺便|同时|和|以及|[，,；;])(?:我)?(?:先)?(?:喝|饮用|吃|服用|使用|休息|调息|打坐|整理|收拾|去|问|观察|查看|检查|调查|看看|看一看)/.test(text);
+  return /(?:然后|接着|再|并且|并|且|顺便|同时|和|以及|[，,；;])(?:我)?(?:先)?(?:继续(?=等待|等候))?(?:喝|饮用|吃|服用|使用|休息|调息|打坐|整理|收拾|去|问|观察|查看|检查|调查|看看|看一看|等待|等候)/.test(text);
+}
+
+/** A separate passive narration can explain why no action is being performed.
+ * Do not infer a target from the explicitly negated clauses in that narration.
+ * This is deliberately narrower than a general negation/intent classifier. */
+function isNonExecutingNarration(text: string, model: SceneInteractionModel): boolean {
+  if (isActionQuestion(text) || /如果|假如|假设|要是/.test(text)) return false;
+  const clauses = text.split(/[，,。.!！；;]/).map((clause) => clause.trim()).filter(Boolean);
+  if (clauses.length < 2) return false;
+  let hasPassiveDescription = false;
+  let hasDenial = false;
+  const currentPlaces = new Set(["原地", "这里", "此处", "当前地点", "当前场景",
+    ...(model.location ? interactionEntityNames(model.location) : []),
+  ]);
+  for (const clause of clauses) {
+    const mentions = mentionsIn(clause, model);
+    const actionWords = [...intentRules.map((rule) => rule.words), new RegExp(routineWords.source, "g"),
+      /操作|执行|消耗|补充|扣除|增加|减少|恢复|拿走|丢掉|卸下|拆卸|修复|拧动/g,
+    ];
+    const matches = actionWords.flatMap((words) => [...clause.matchAll(words)])
+      .filter((match) => !mentions.some((mention) => match.index! >= mention.start && match.index! < mention.end))
+      .map((match) => ({ start: match.index!, end: match.index! + match[0].length }));
+    const predicates = matches.filter((match, index) => !matches.some((other, otherIndex) =>
+      other.start <= match.start && other.end >= match.end
+      && (other.start < match.start || other.end > match.end || otherIndex < index)));
+    const denial = /^(?:我)?(?:也|并|且)?(?:先|暂时|仍然|仍|还)?(?:不|没有|没|未)/.exec(clause);
+    if (denial) {
+      // A contrast or another coordinated predicate may introduce an actual
+      // action. Keep such mixed statements on the normal conservative path.
+      if (/但|却|而是|不过|然后|接着|再|并|同时|以及|和|也|或者/.test(clause.slice(denial[0].length))) return false;
+      // Negation must apply directly to the single recognized predicate:
+      // e.g. "不停地使用" or "不接触物品就打开瓶子" is not a denial of all actions.
+      if (predicates.length !== 1 || !/^(?:想|要|会|准备|打算)?$/.test(clause.slice(denial[0].length, predicates[0].start))) return false;
+      hasDenial = true;
+      continue;
+    }
+    if (predicates.length) return false;
+    const description = clause.replace(/^(?:我)?(?:(?:仍然|仍|继续|只是|只|正|先))*/, "");
+    const stationary = /^(?:留|停留|停|待|站|坐)在(.+)$/.exec(description);
+    const listening = /^(?:(?:安静地?|静静地?))?(?:听|聆听|倾听)(?:着|一会儿?|一下)?.+$/.test(description);
+    if (!(stationary && currentPlaces.has(stationary[1])) && !listening) return false;
+    hasPassiveDescription = true;
+  }
+  return hasPassiveDescription && hasDenial;
 }
 
 function inferCurrentSceneObservation(text: string, model: SceneInteractionModel, mentions: Mention[]): InteractionInference | null {
@@ -245,9 +295,14 @@ function inferRoutineInteraction(text: string, model: SceneInteractionModel, men
       && group.targetKey === targets[0].entity.entityKey && intents.includes(action.intent.toLowerCase())));
   }
   const candidates = ordinary.filter(({ group, action }) => group.targetType === "SELF" && intents.includes(action.intent.toLowerCase()));
+  const waiting = verb === "等待" || verb === "等候";
+  // An intention to wait does not create a timed action in worlds without one.
+  if (waiting && !candidates.length) return null;
   // For named chores, a verb alone must not choose a different object. A full
   // label prefix may have a harmless purpose suffix; otherwise require choice.
-  const named = candidates.filter(({ action }) => command.startsWith(actionLabelCommand(action.label)));
+  // Waiting for a person/event or for an authored duration requires its complete
+  // label; a generic wait must not absorb arbitrary conditions or time spans.
+  const named = waiting ? [] : candidates.filter(({ action }) => command.startsWith(actionLabelCommand(action.label)));
   if (named.length) return chooseRoutine(named);
   const remainder = command.slice(verb!.length);
   if (!/^(?:一下|一会儿?|会儿?|片刻|一阵|吧|一下吧)*$/.test(remainder)) {
@@ -293,6 +348,7 @@ export function inferSceneInteraction(input: string, model: SceneInteractionMode
   if (locked) return { status: "blocked", message: locked };
   const text = withoutQuotedInstructions(original, model);
   const mentions = mentionsIn(text, model);
+  if (isNonExecutingNarration(text, model)) return { status: "no-match" };
   const routine = inferRoutineInteraction(text, model, mentions);
   if (routine) return routine;
   const observation = inferCurrentSceneObservation(text, model, mentions);
@@ -314,12 +370,16 @@ export function inferSceneInteraction(input: string, model: SceneInteractionMode
     if (/^(?:他|她|它|他们|她们|它们|有人|别人|对方)/.test(prefix)
       || mentions.some((mention) => mention.type === "ACTOR" && mention.end <= verb.start)) return { status: "no-match" };
   }
+  // Mentioning an item or place is not an instruction to operate it. This also
+  // applies to unavailable objects and to descriptions naming several objects.
+  // Direct NPC greetings and authored action labels still resolve as before.
+  const actorGreeting = !verb && mentions.some((mention) => mention.type === "ACTOR" && mention.start === 0);
+  if (!verb && !actorGreeting) return { status: "no-match" };
   if (!mentions.length) {
     return verb && !verb.rule.intents.some((intent) => ["talk", "dialogue", "ask", "chat"].includes(intent))
       ? { status: "blocked", message: "当前场景没有与这次行动匹配的已知目标，请从人物与地点选择实际可用的行动。" }
       : { status: "no-match" };
   }
-  const actorGreeting = !verb && mentions.some((mention) => mention.type === "ACTOR" && mention.start === 0);
   const candidates = verb
     ? directTargets(text, mentions.filter((mention) => verb.rule.types.includes(mention.type)), verb.start, verb.end)
     : distinctTargets(mentions.filter((mention) => actorGreeting ? mention.type === "ACTOR" : true));

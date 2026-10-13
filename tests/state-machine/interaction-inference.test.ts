@@ -404,6 +404,182 @@ describe("typed everyday actions use the same submission as actual buttons", () 
   });
 });
 
+describe("typed waiting uses only an existing authored wait", () => {
+  function waitingScene(): SceneInteractionModel {
+    const model = routineFixture();
+    model.actionGroups.find((group) => group.targetType === "SELF")!.actions.push({
+      ...action("wait", "self", "等候片刻（体力 −1）"), id: "wait_for_a_moment", kind: "SELF",
+    });
+    return model;
+  }
+
+  it.each(["我继续等待", "继续等候", "我等待一下", "再等待一会儿", "  我继续等待。\n"]) (
+    "binds %s to the authored action while preserving the input", (input) => {
+      expect(prepareSceneSubmission({ input, model: waitingScene() })).toMatchObject({
+        status: "ready", submission: {
+          mode: "CHOICE", actionId: "wait_for_a_moment", selectedChoice: "等候片刻（体力 −1）",
+          customInput: input, targetEntityType: null, targetEntityKey: null,
+        },
+      });
+    },
+  );
+
+  it("does not invent a wait or bind waiting to an unrelated rest template", () => {
+    expect(prepareSceneSubmission({ input: "我继续等待", model: routineFixture() })).toMatchObject({
+      status: "ready", submission: { mode: "DIALOGUE", actionId: null, targetEntityKey: null, customInput: "我继续等待" },
+    });
+  });
+
+  it("keeps disabled wait reasons and respects the scene input lock", () => {
+    const model = waitingScene();
+    const wait = model.actionGroups.find((group) => group.targetType === "SELF")!.actions.at(-1)!;
+    wait.available = false;
+    wait.reasons = ["此处不能停留"];
+    expect(prepareSceneSubmission({ input: "我继续等待", model })).toEqual({ status: "blocked", message: "此处不能停留" });
+    wait.available = true;
+    model.freeInputAllowed = false;
+    model.lockedReason = "当前事件尚未结束";
+    expect(prepareSceneSubmission({ input: "我继续等待", model })).toEqual({ status: "blocked", message: "当前事件尚未结束" });
+  });
+
+  it("does not select one of multiple waits, including a disabled alternative", () => {
+    const model = waitingScene();
+    const self = model.actionGroups.find((group) => group.targetType === "SELF")!;
+    self.actions.push({ ...action("wait", "shift", "等候换班", false), kind: "SELF" });
+    expect(prepareSceneSubmission({ input: "我继续等待", model }).status).toBe("ambiguous");
+    expect(prepareSceneSubmission({ input: "等候片刻", model })).toMatchObject({ status: "ready", submission: { actionId: "wait_for_a_moment" } });
+    expect(prepareSceneSubmission({ input: "等候换班", model }).status).toBe("blocked");
+  });
+
+  it.each(["我不继续等待", "不要等待", "如果等待", "我能继续等待吗？", "继续等待多久", "等待以后再说", "昨天等待"]) (
+    "does not settle negated, hypothetical, past or unconfirmed input: %s", (input) => {
+      expect(prepareSceneSubmission({ input, model: waitingScene() }).status).toBe("blocked");
+    },
+  );
+
+  it.each(["等待然后喝温茶", "喝温茶然后等待", "等待并去院子", "整理柜台，继续等待", "等待然后继续等候"]) (
+    "does not settle part of a compound action: %s", (input) => {
+      expect(prepareSceneSubmission({ input, model: waitingScene() }).status).toBe("ambiguous");
+    },
+  );
+
+  it.each(["“继续等待”", "我说‘等待’", "他继续等待", "老陈继续等待", "这是同等规格", "我的等级不够"]) (
+    "does not bind a quotation, another actor or incidental character: %s", (input) => {
+      expect(prepareSceneSubmission({ input, model: waitingScene() })).toMatchObject({
+        status: "ready", submission: { actionId: null, targetEntityKey: null, customInput: input },
+      });
+    },
+  );
+
+  it("does not append arbitrary time or conditions to a generic wait label", () => {
+    const model = waitingScene();
+    model.actionGroups.find((group) => group.targetType === "SELF")!.actions.at(-1)!.label = "等待";
+    for (const input of ["等待三天", "等待雨停", "等待老陈"]) {
+      expect(prepareSceneSubmission({ input, model }).status).toBe("blocked");
+    }
+  });
+
+  it("keeps waiting suggestions addressed to an NPC in dialogue", () => {
+    const model = waitingScene();
+    const input = "老陈，继续等待吧";
+    expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready",
+      submission: { actionId: "talk:chen", targetEntityKey: "chen", customInput: input },
+    });
+    expect(prepareSceneSubmission({ input: "我继续等待", model,
+      dialogueTarget: { group: model.actionGroups[0], action: model.actionGroups[0].actions[0] },
+    })).toMatchObject({ status: "ready", submission: { actionId: "talk:chen", targetEntityKey: "chen", customInput: "我继续等待" } });
+  });
+});
+
+describe("non-executing narration in the captured world 13 / branch 33 scene", () => {
+  // Public names/actions from grounding-inspect.json; no profile, task content
+  // or inventory payload is needed to reproduce these two live UI failures.
+  function groundingScene(): SceneInteractionModel {
+    const desk = entity("LOCATION", "location-933724f21ba39e42", "温室值班台");
+    const corridor = entity("LOCATION", "location-f31dd03b0bee0d04", "灌溉走廊");
+    const maintenance = entity("LOCATION", "location-cb92bc5ae5ee0a71", "维修间");
+    const tang = entity("ACTOR", "actor-39", "唐岑");
+    const wrench = entity("ITEM", "seal_wrench", "密封扳手");
+    const diagnostic = entity("ITEM", "handheld_diagnostic", "手持诊断仪");
+    const oxygen = entity("ITEM", "spare_oxy_tank", "便携补氧瓶");
+    const cell = entity("ITEM", "portable_power_cell", "备用电源块");
+    return {
+      worldbookId: 13, branchId: 33, mode: "FREE_ROAM", location: desk,
+      visibleActors: [tang], activeEvents: [], exits: [corridor], usableItems: [wrench, diagnostic, oxygen, cell],
+      freeInputAllowed: true, lockedReason: null,
+      actionGroups: [
+        { targetType: "SELF", targetKey: desk.entityKey, targetName: desk.name, actions: [
+          { ...action("observe", "self", "观察周围"), id: "observe", kind: "SELF" },
+          { ...action("engage", "self", "说点什么"), id: "dialogue", kind: "SELF" },
+        ] },
+        group(tang, { ...action("talk", tang.entityKey, "与唐岑交谈"), id: "talk_actor-39" }),
+        group(desk, action("inspect", desk.entityKey, "检查温室值班台")),
+        group(corridor, { ...action("travel", corridor.entityKey, "前往灌溉走廊"), kind: "LOCATION" }),
+        group(maintenance, action("inspect", maintenance.entityKey, "检查维修间", false)),
+        group(diagnostic, { ...action("use_item", diagnostic.entityKey, "用诊断仪测一次（手持诊断仪）"), id: "scan_with_diagnostic", kind: "ITEM" }),
+        group(oxygen, { ...action("use_item", oxygen.entityKey, "接上便携补氧瓶补氧"), id: "hook_spare_tank", kind: "ITEM" }),
+        group(cell, { ...action("use_item", cell.entityKey, "换上备用电源块"), id: "swap_power_cell", kind: "ITEM" }),
+      ],
+    };
+  }
+
+  it.each([
+    "我仍留在值班台，核对随身的密封扳手和诊断仪。先不操作阀门，也不消耗或补充资源。",
+    "我留在原地，安静听一会儿风机的声音，不接触物品，也不执行其它行动。",
+    "我随身带着密封扳手和手持诊断仪。",
+    "密封扳手还在包里。",
+    "我想起了温室值班台和灌溉走廊。",
+    "我停在这里，静静听着雨声，不使用手持诊断仪。",
+    "我留在原地，倾听风声，也不去维修间。",
+    "我仍站在温室值班台，不接触密封扳手。",
+  ])("preserves passive description without binding an action or target: %s", (input) => {
+    expect(prepareSceneSubmission({ input, model: groundingScene() })).toEqual({
+      status: "ready", submission: {
+        mode: "DIALOGUE", selectedChoice: null, customInput: input,
+        targetEntityType: null, targetEntityKey: null, actionId: null, interactionMode: "FREE_ROAM",
+      },
+    });
+  });
+
+  it.each([
+    "不使用手持诊断仪", "不去维修间", "如果我留在原地，不使用手持诊断仪", "我留在原地，不使用手持诊断仪可以吗？",
+    "我留在原地，使用手持诊断仪。", "我安静听风声，同时使用手持诊断仪。",
+    "我留在原地，不去维修间，但使用手持诊断仪。", "我留在原地，不接触物品也使用手持诊断仪。",
+    "我留在原地，不接触物品就打开便携补氧瓶。", "我留在原地，不停地使用手持诊断仪。",
+    "我留在原地，不接触物品，也打开便携补氧瓶。", "我留在原地，使用便携补氧瓶和备用电源块。",
+    "我安静听风声，检查维修间。",
+  ])("does not turn an unconfirmed, unavailable or compound action into free narration: %s", (input) => {
+    const model = groundingScene();
+    model.actionGroups.find((group) => group.targetKey === "handheld_diagnostic")!.actions[0].available = false;
+    expect(prepareSceneSubmission({ input, model }).status).not.toBe("ready");
+  });
+
+  it("retains actual observation, NPC addressing and disabled action checks", () => {
+    const model = groundingScene();
+    expect(prepareSceneSubmission({ input: "观察周围", model })).toMatchObject({ status: "ready", submission: { actionId: "observe" } });
+    const input = "唐岑，我留在原地，安静听风声，不接触物品。";
+    expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready",
+      submission: { actionId: "talk_actor-39", targetEntityKey: "actor-39", customInput: input },
+    });
+    const diagnostic = model.actionGroups.find((group) => group.targetKey === "handheld_diagnostic")!.actions[0];
+    diagnostic.available = false;
+    diagnostic.reasons = ["电量不足"];
+    expect(prepareSceneSubmission({ input: "使用手持诊断仪", model })).toEqual({ status: "blocked", message: "电量不足" });
+    expect(prepareSceneSubmission({ input: "手持诊断仪还在包里", model })).toMatchObject({ status: "ready", submission: { actionId: null } });
+  });
+
+  it("applies scene locks before allowing passive descriptions", () => {
+    const model = groundingScene();
+    const input = "我留在原地，静静听风声，不使用手持诊断仪。";
+    model.freeInputAllowed = false;
+    model.lockedReason = "当前不可自由行动";
+    expect(prepareSceneSubmission({ input, model })).toEqual({ status: "blocked", message: "当前不可自由行动" });
+    model.freeInputAllowed = true;
+    model.mode = "STORY_LOCKED";
+    expect(prepareSceneSubmission({ input, model }).status).toBe("blocked");
+  });
+});
+
 describe("the native locked-location scene contract", () => {
   // Captured from get_scene_interactions for world 12 / branch 27 after the
   // real UI reproduction. Only payloads and summaries were removed: names,

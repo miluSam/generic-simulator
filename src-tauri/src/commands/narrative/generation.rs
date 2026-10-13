@@ -15,6 +15,8 @@ mod generation_context;
 mod narrator_context;
 #[path = "mechanical_review.rs"]
 mod mechanical_review;
+#[path = "narrative_time.rs"]
+mod narrative_time;
 
 #[path = "history.rs"]
 pub mod history;
@@ -737,8 +739,17 @@ where
     // Ordinary remote prose has one acceptance check before it can be shown or
     // saved. NPC speech, authored chapters and all existing local result routes
     // retain their own contracts and do not incur this additional call.
+    let mut narrative_time_policy = None;
     let mechanical_review_plan = if let Some((prepared, npc_plan)) = &mut prepared_turn {
         if !continuing_story && npc_plan.is_none() {
+            let scene = crate::commands::state_machine::interaction::build_scene_interactions(
+                &connection, input.worldbook_id, Some(branch.id),
+            )?;
+            let time_policy = narrative_time::NarrativeTimePolicy::prepare(
+                selected_action.as_ref(), &effect_plan,
+                generation_context::has_local_turn_event_gate(&scene),
+                brief_effect_time, &action_text,
+            );
             let plan = mechanical_review::prepare_review_plan(
                 &connection, input.worldbook_id, branch.id, &action_context,
                 selected_action.as_ref(), &effect_plan,
@@ -748,8 +759,10 @@ where
                     "playerName":context.playable_actor_name,"playerRole":context.playable_actor_role,
                     "playerBiography":context.playable_actor_biography}),
                 &format!("{action_text}\n{}",context.current_scene), brief_effect_time,
+                time_policy.contract(),
             )?;
             plan.bind_writer(prepared);
+            narrative_time_policy = Some(time_policy);
             Some(plan)
         } else { None }
     } else { None };
@@ -815,6 +828,11 @@ where
     let mut mechanical_notice = None;
     let mut mechanical_receipt = None;
     let mut mechanical_fallback = false;
+    // Keep the original writer response in raw_content for call audit. Only the
+    // candidate's redundant time label is normalized before shared review; its
+    // prose is still checked for unauthorized elapsed time.
+    let time_normalization = narrative_time_policy.as_ref()
+        .and_then(|policy| policy.normalize_output(&mut runtime_result.data));
     if let Some(plan) = mechanical_review_plan {
         let reviewed = mechanical_review::verify_prose(&paths, plan, &runtime_result, audit).await?;
         mechanical_review_audit = reviewed.audit;
@@ -881,6 +899,9 @@ where
             selected_action.as_ref(),
             brief_effect_turn.then_some(brief_effect_time),
         );
+        if let Some(policy) = &narrative_time_policy {
+            policy.constrain_draft(&mut guarded_draft);
+        }
         if mechanical_fallback {
             guarded_draft.current_scene = context.current_scene.clone();
             guarded_draft.current_task = context.current_task.clone();
@@ -1484,6 +1505,12 @@ where
         }
         if let Some(receipt) = &mechanical_receipt {
             planning["mechanicalReview"] = receipt.clone();
+        }
+        if let Some(policy) = &narrative_time_policy {
+            planning["timeContract"] = policy.contract();
+        }
+        if let Some(normalization) = &time_normalization {
+            planning["timeNormalization"] = normalization.clone();
         }
         if mechanical_fallback {
             planning["mechanicalFallback"] = runtime_result.data["mechanicalFallback"].clone();

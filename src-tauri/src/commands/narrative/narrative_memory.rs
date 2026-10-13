@@ -96,6 +96,24 @@ fn prompt_projection(row: &Entry, worldbook_id: i64, source_key: &str) -> Value 
         Value::String(text) => json!({"text":text}).as_object().unwrap().clone(),
         content => json!({"content":content}).as_object().unwrap().clone(),
     };
+    // Versioned compression keeps complete frozen parents in storage/snapshots,
+    // but sending those texts again would undo compression and repeat old claims.
+    // Legacy content is left intact; only our locally written schema is compacted.
+    if let Some(compression) = projected.get_mut("compression").filter(|value| {
+        value.get("version").and_then(Value::as_i64) == Some(1)
+            && value.get("sourceRelation").and_then(Value::as_str) == Some("PARENT_SOURCE_SET")
+    }) {
+        if let Some(sources) = compression
+            .get_mut("parentSources")
+            .and_then(Value::as_array_mut)
+        {
+            for source in sources {
+                if let Some(record) = source.as_object_mut() {
+                    record.remove("content");
+                }
+            }
+        }
+    }
     // Keep existing summary/keyFacts/currentScene/etc for old published skills,
     // but replace any content-supplied authority or provenance with DB metadata.
     projected.insert("claimScope".into(), json!("GENERATED_NARRATIVE_CLAIM"));
@@ -264,6 +282,47 @@ fn load_internal(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn versioned_compression_does_not_reinject_frozen_parent_text_into_writer() {
+        let original = json!({"summary":"唐岑曾提出建议，仍未核实。","keyFacts":["人物说法不是适配规则。"],
+            "compression":{"version":1,"sourceRelation":"PARENT_SOURCE_SET",
+                "claims":[{"fact":"唐岑曾提出建议。","uncertainty":"未核实"}],
+                "parentSources":[{"source":{"memoryId":8,"sourceNodeId":108,"branchId":3},
+                    "content":{"summary":"OLD_UNVERIFIED_TOOL_REQUIREMENT"}}]}});
+        let row = Entry {
+            id: 9,
+            memory_type: "SUMMARY_MEMORY".into(),
+            key: "branch-4-summary-12".into(),
+            content: original.clone(),
+            compressed: false,
+            permanent: true,
+            branch_id: Some(4),
+            actor_id: Some(2),
+            node_id: Some(108),
+        };
+        let projected = prompt_projection(&row, 1, "summary-12");
+        assert!(!projected
+            .to_string()
+            .contains("OLD_UNVERIFIED_TOOL_REQUIREMENT"));
+        assert_eq!(
+            projected["compression"]["parentSources"][0]["source"]["sourceNodeId"],
+            108
+        );
+        assert_eq!(
+            projected["compression"]["claims"][0]["uncertainty"],
+            "未核实"
+        );
+        assert_eq!(projected["keyFacts"], original["keyFacts"]);
+        assert_eq!(row.content, original);
+        let legacy = Entry {
+            content: json!({"summary":"旧摘要","compression":{"parentSources":[{"content":"LEGACY_TEXT"}]}}),
+            ..row
+        };
+        assert!(prompt_projection(&legacy, 1, "summary-12")
+            .to_string()
+            .contains("LEGACY_TEXT"));
+    }
 
     fn database() -> Connection {
         crate::db::open_ephemeral_database().unwrap()

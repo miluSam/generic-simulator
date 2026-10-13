@@ -1370,7 +1370,7 @@ function ChatPanel({
   const journal = useMemo(() => storyJournal({ graph: readiness === "ready" ? stateGraph : null,
     worldbookId: narrativeDraft.worldbookId, branchId: requestedBranchId, currentTaskName,
   }), [readiness, stateGraph, narrativeDraft.worldbookId, requestedBranchId, currentTaskName]);
-  const objectiveActions = useMemo(() => currentObjectiveActions(journal, sceneInteractions), [journal, sceneInteractions]);
+  const objectiveActions = useMemo(() => currentObjectiveActions(journal, sceneInteractions, stateGraph), [journal, sceneInteractions, stateGraph]);
   const otherChoices = useMemo(() => {
     const focusedActions = new Set(objectiveActions.map(interactionKey));
     return quickChoices.filter((choice) => {
@@ -1876,10 +1876,13 @@ function ChatPanel({
 
                 {objectiveActions.length > 0 && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope ? <section className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-4 py-3" aria-label="当前目标行动">
                   <p className="text-xs font-medium text-[var(--text-muted)]">当前目标 · {chapterFeedback.currentObjective}</p>
-                  <div className="mt-2 flex flex-wrap gap-2">{objectiveActions.map((interaction) => <button type="button" key={interactionKey(interaction)}
-                    onClick={() => chooseSceneAction(interaction)} className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
-                    {interaction.group.targetName} · {interaction.action.label}
-                  </button>)}</div>
+                  <div className="mt-2 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
+                    {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
+                    <button type="button" onClick={() => chooseSceneAction(interaction)} className="max-w-full rounded-xl bg-indigo-600 px-4 py-2 text-left text-sm font-medium text-white hover:bg-indigo-700">
+                      {interaction.group.targetName} · {interaction.action.label}
+                    </button>
+                  </div>)}</div>
+                  {objectiveActions.some((interaction) => interaction.guidance) ? <p className="mt-2 text-xs text-[var(--text-faint)]">抵达后会根据当时的状态更新下一步行动。</p> : null}
                 </section> : null}
                 {otherChoices.length > 0 && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing ? (
                   <div className="pt-2">

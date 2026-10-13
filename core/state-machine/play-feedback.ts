@@ -1,6 +1,6 @@
 import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
 import { isCurrentSceneObservation, isNpcDialogueInteraction, type SceneInteraction } from "./interaction-inference";
-import { asRecord } from "./types";
+import { asRecord, readStringArray } from "./types";
 
 /** Match only our authored abort messages; never infer a verdict from a model's text. */
 export function narrativeFailureKind(error: unknown): NarrativeGenerationFailureKind {
@@ -160,18 +160,114 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
   return { current: current ? publicTask(current) : null, completed: tasks.filter((task) => task.status === "COMPLETED").map(publicTask).reverse() };
 }
 
+export type ObjectiveInteraction = SceneInteraction & { guidance?: string };
+
+function openRoutePayload(payload: unknown): boolean {
+  const value = asRecord(payload);
+  const visibility = typeof value.visibility === "string" ? value.visibility.trim().toUpperCase() : "VISIBLE";
+  return value.unlocked !== false && value.isUnlocked !== false && value.isVisible !== false
+    && !["HIDDEN", "SECRET"].includes(visibility);
+}
+
+function openRouteLocation(entity: InteractionEntity): boolean {
+  return entity.entityType === "LOCATION"
+    && !["LOCKED", "HIDDEN", "DESTROYED", "DISABLED", "INACTIVE"].includes(entity.status.trim().toUpperCase())
+    && openRoutePayload(entity.payload);
+}
+
+/** Only the first action is authorized now. The remaining path is an open,
+ * directed map connection, not a promise about future resources or event gates. */
+function travelFirstHops(model: SceneInteractionModel, graph: SimulationStateGraph | null | undefined,
+  targetKey: string, candidates: SceneInteraction[]): ObjectiveInteraction[] {
+  if (!graph || !model.location || graph.worldbookId !== model.worldbookId || graph.branchId !== model.branchId
+    || graph.entities.some((entity) => entity.worldbookId !== model.worldbookId || entity.branchId !== model.branchId)) return [];
+  const allLocations = graph.entities.filter((entity) => entity.entityType === "LOCATION");
+  const locations = allLocations.filter(openRouteLocation);
+  const byId = new Map(locations.map((entity) => [entity.id, entity]));
+  const byKey = new Map(locations.map((entity) => [entity.entityKey, entity]));
+  if (byId.size !== locations.length || byKey.size !== locations.length) return [];
+  const start = byKey.get(model.location.entityKey);
+  const target = byKey.get(targetKey);
+  if (!start || !target || start.id === target.id || !openRouteLocation(model.location)) return [];
+
+  const outgoing = new Map<number, Set<number>>();
+  const incoming = new Map<number, Set<number>>();
+  const routes = graph.relations.filter((relation) => relation.relationType === "LOCATION_CONNECTS");
+  // A legacy payload must not revive an explicitly closed/hidden relation.
+  const closed = new Set(routes.filter((relation) => relation.status !== "ACTIVE" || !openRoutePayload(relation.payload))
+    .map((relation) => `${relation.fromEntityId}:${relation.toEntityId}`));
+  function connect(from: number, to: number) {
+    if (from === to || !byId.has(from) || !byId.has(to) || closed.has(`${from}:${to}`)) return;
+    if (!outgoing.has(from)) outgoing.set(from, new Set());
+    if (!incoming.has(to)) incoming.set(to, new Set());
+    outgoing.get(from)!.add(to);
+    incoming.get(to)!.add(from);
+  }
+  for (const relation of routes) {
+    if (relation.status === "ACTIVE") connect(relation.fromEntityId, relation.toEntityId);
+  }
+  // Match native legacy declarations only to actual, unambiguous locations.
+  const byName = new Map<string, typeof locations>();
+  for (const location of allLocations) byName.set(location.name, [...(byName.get(location.name) ?? []), location]);
+  for (const location of locations) {
+    const payload = asRecord(location.payload);
+    for (const key of readStringArray(payload.connectedLocationKeys)) {
+      const to = byKey.get(key);
+      if (to) connect(location.id, to.id);
+    }
+    const namedConnections = Object.prototype.hasOwnProperty.call(payload, "connectedLocationNames")
+      ? payload.connectedLocationNames : payload.connections;
+    for (const name of readStringArray(namedConnections)) {
+      const matches = byName.get(name);
+      if (matches?.length === 1) connect(location.id, matches[0].id);
+    }
+  }
+
+  // Exclude the current place from the remaining route: a dead-end detour that
+  // only returns here must not mask an unavailable first step on the real route.
+  const distance = new Map([[target.id, 0]]);
+  const pending = [target.id];
+  for (let index = 0; index < pending.length; index += 1) {
+    const to = pending[index];
+    for (const from of incoming.get(to) ?? []) {
+      if (from === start.id || distance.has(from)) continue;
+      distance.set(from, distance.get(to)! + 1);
+      pending.push(from);
+    }
+  }
+  const reachable = candidates.flatMap((interaction) => {
+    const next = byKey.get(interaction.group.targetKey ?? "");
+    const remaining = next ? distance.get(next.id) : undefined;
+    return next && outgoing.get(start.id)?.has(next.id) && remaining !== undefined
+      ? [{ interaction, next, remaining }] : [];
+  });
+  const shortest = Math.min(...reachable.map((item) => item.remaining));
+  return reachable.filter((item) => item.remaining === shortest)
+    .map(({ interaction, next }) => next.id === target.id ? interaction : { ...interaction, guidance: `先前往${next.name}` });
+}
+
 /** Keep the complete target with each recommendation: template IDs repeat across NPCs. */
-export function currentObjectiveActions(journal: StoryJournal, model: SceneInteractionModel | null): SceneInteraction[] {
+export function currentObjectiveActions(journal: StoryJournal, model: SceneInteractionModel | null,
+  graph?: SimulationStateGraph | null): ObjectiveInteraction[] {
   const objective = journal.current?.objectives.find((item) => item.status === "next");
   if (!objective?.targetKey || !model || model.mode === "STORY_LOCKED") return [];
   const visible = new Set(model.visibleActors.map((actor) => actor.entityKey));
-  return model.actionGroups.flatMap((group) => group.actions.map((action) => ({ group, action }))).filter((item) => {
+  const interactions = model.actionGroups.flatMap((group) => group.actions.map((action) => ({ group, action })));
+  if (objective.kind === "TRAVEL") {
+    if (objective.targetKey === model.location?.entityKey) return [];
+    const candidates = interactions.filter(({ group, action }) => action.available && action.kind === "LOCATION"
+      && group.targetType === "LOCATION" && group.targetKey && group.targetKey !== model.location?.entityKey
+      && ["travel", "force_travel", "risk"].includes(action.intent.toLowerCase()));
+    const direct = candidates.filter((item) => item.group.targetKey === objective.targetKey);
+    // Native risk/force_travel may explicitly authorize a locked destination.
+    // The map only constrains inferred detours, never revokes a direct action.
+    return direct.length ? direct : travelFirstHops(model, graph, objective.targetKey, candidates);
+  }
+  return interactions.filter((item) => {
     const { group, action } = item;
     if (!action.available) return false;
     const intent = action.intent.toLowerCase();
     if (objective.kind === "TALK") return group.targetKey === objective.targetKey && visible.has(objective.targetKey!) && isNpcDialogueInteraction(item);
-    if (objective.kind === "TRAVEL") return group.targetType === "LOCATION" && group.targetKey === objective.targetKey
-      && group.targetKey !== model.location?.entityKey && ["travel", "move", "force_travel", "risk"].includes(intent);
     if (objective.kind === "INSPECT") return (objective.targetKey === model.location?.entityKey && isCurrentSceneObservation(item, model))
       || (group.targetKey === objective.targetKey && group.targetKey === journal.current?.key && group.targetType === "TASK" && intent === "inspect_task");
     return false;

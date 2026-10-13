@@ -1405,16 +1405,16 @@ fn build_reference_draft(module_key: &str, context: &WorldContext) -> GeneratedD
         "MEMORY_COMPRESSOR" => GeneratedDraft {
             system_prompt: format!(
                 "你负责压缩 {} 的累积记忆，在保留关键信息的前提下减少上下文占用。\n\
-                永远不丢失：主线任务进展、关键关系变化、角色秘密、世界规则。\n\
+                保留输入中重要的行动记录、人物说法与任务历史，以及否定、条件、归属和未核实状态；不引入未提供的秘密或世界规则。\n\
                 可以压缩：重复场景描述、已过时任务细节、低重要性日常事件。\n\
-                合并同类项；越早且不重要的记忆被更积极地压缩。\n\
+                合并同源重复陈述，但重复不构成独立证据；历史旁白和 NPC 说法不能升级为作者规则或当前机械状态。\n\
                 只输出 JSON。",
                 context.world_name
             ),
             user_prompt: format!(
                 "主控角色：{playable_actor}\n\
                 近期记忆：{{{{recentMemories}}}}\n\n\
-                输出：summary（叙事时间线摘要，不超过 300 字）、keyFacts（关键事实数组，每项含 fact/importance/category）、\
+                输出：summary（带归属和不确定性的叙事时间线摘要，不超过 300 字）、keyFacts（历史陈述数组，每项含 fact/importance/category，可含 uncertainty/attribution；不是已核实事实）、\
                 discardedCount、compressionRatio。"
             ),
             input_params: None,

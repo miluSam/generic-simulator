@@ -46,7 +46,8 @@ impl MechanicalReviewPlan {
             规格记录只说明物品自身规格；没有确切作者规则或 explicitActionRules 时，不推导另一个装置需要该规格、必然不兼容或必须更换工具。\
             已出现的 NPC 建议可以保留为某人的意见；不得由旁白替它背书成客观必需条件。\
             文风、styleGuide、loopGuard 和已发布模板中的每轮代价、每轮升级阻力、固定字数、强制悬念或推进时间要求，均服从本轮行动的信息量。\
-            对原地停留、聆听、核对等无机械变化的输入，可以用一到三段有现场感的观察、感受或思考回应，保持尚未确认的事为未知，沿用当前时间标签。\
+            时间以 timeContract 为准：PRESERVE 时沿用 currentTime，正文也不跳过时间；NARRATIVE 时只表达本轮已授权行动或请求合理产生的时间经过。\
+            对原地停留、聆听、核对等无机械变化的输入，可以用一到三段有现场感的观察、感受或思考回应，保持尚未确认的事为未知。\
             不为凑篇幅引入新危机、隐藏损伤、数值变化或额外行动，也无需把正常正文写成系统报错或空洞的暂无变化。\
             对有明确结果的行动，准确表达授权结果并保留人物、环境与剧情的连续性。摘要只能概括这次正文中的获准内容。",
         );
@@ -75,6 +76,7 @@ pub(super) fn prepare_review_plan(
     public_authored_context: Value,
     topic: &str,
     current_time: &str,
+    time_contract: Value,
 ) -> Result<MechanicalReviewPlan, String> {
     let decision = connection.query_row(
         "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",
@@ -90,6 +92,7 @@ pub(super) fn prepare_review_plan(
         select_world_knowledge(worldbook_id, branch_id, &context.entities, None, topic)?,
     )?;
     authority["currentTime"] = json!(current_time);
+    authority["timeContract"] = time_contract;
     let scene = crate::commands::state_machine::interaction::build_scene_interactions(
         connection,
         worldbook_id,
@@ -239,7 +242,7 @@ async fn call_review(
     let system = if plan.uses_jev {
         questions.to_string()
     } else {
-        format!("{REVIEW_INSTRUCTIONS}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT\",\"evidence\":\"逐字引用prose或summary中有问题的片段\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
+        format!("{REVIEW_INSTRUCTIONS}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT|TIME\",\"evidence\":\"逐字引用prose或summary中有问题的片段；TIME也可引用proposedCurrentTime\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
     };
     let user = state.to_string();
     let attempt = audit.begin(CallMetadata::decision(
@@ -318,6 +321,7 @@ async fn call_review(
             &data,
             state["prose"].as_str().unwrap_or(""),
             state["summary"].as_str().unwrap_or(""),
+            state["proposedCurrentTime"].as_str(),
         )
         .map_err(|error| {
             audit.fail(attempt, CallFailure::Output);
@@ -351,6 +355,7 @@ pub(super) async fn verify_prose(
         plan.authority.clone(),
         writer.data["prose"].as_str().unwrap_or(""),
         writer.data["summary"].as_str().unwrap_or(""),
+        writer.data["currentTime"].as_str(),
     );
     // One call at most. A transport failure is not a verdict, and never triggers
     // a second provider or a rewrite. A no-op fallback is explicitly identified.
@@ -583,7 +588,7 @@ mod tests {
             .1;
         assert_eq!(
             serde_json::from_str::<Value>(shared).unwrap(),
-            review_state(authority, "廊下风轻。", "").unwrap()["mechanicalAuthority"]
+            review_state(authority, "廊下风轻。", "", None).unwrap()["mechanicalAuthority"]
         );
         assert!(prepared
             .rendered_system_prompt
@@ -610,16 +615,19 @@ mod tests {
             uses_jev: true,
             fallback: Some(fallback()),
         };
+        let mut generated = writer();
+        generated.data["currentTime"] = json!("次日清晨");
         let result = tauri::async_runtime::block_on(verify_prose(
             &paths(),
             plan,
-            &writer(),
+            &generated,
             &mut NarrativeCallAudit::default(),
         ))
         .unwrap();
         let request = server.join().unwrap();
         assert_eq!(request["questions"], review_question());
         assert!(request["state"].get("prose").is_some());
+        assert_eq!(request["state"]["proposedCurrentTime"], "次日清晨");
         assert_eq!(result.receipt["accepted"], false);
         assert_eq!(result.receipt["probability"], 0.03);
         let local = result.fallback.unwrap();

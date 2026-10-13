@@ -26,6 +26,29 @@ const graph = (...entities: InteractiveEntitySummary[]): SimulationStateGraph =>
 const chapter = (stateGraph: SimulationStateGraph | null, currentTaskName = "末段") => storyChapterFeedback({ graph: stateGraph, worldbookId: 1, branchId: 2, currentTaskName });
 const journalFor = (stateGraph: SimulationStateGraph | null) => storyJournal({ graph: stateGraph, worldbookId: 1, branchId: 2 });
 
+function travelFixture() {
+  const locations = ["hall", "passage", "harbor", "dead-end"].map((key, index): InteractiveEntitySummary => ({
+    ...actor(key), id: index + 1, worldbookId: 1, branchId: 2, entityType: "LOCATION",
+    name: ({ hall: "大厅", passage: "连廊", harbor: "码头", "dead-end": "后巷" })[key]!,
+    lastStateKind: null, lastStateLabel: null, updatedAt: null,
+  }));
+  const current = task("前往码头", "ACTIVE");
+  current.id = 100;
+  current.payload = { progression: { version: 1, objectives: [{ id: "travel", kind: "TRAVEL", targetKey: "harbor", description: "前往码头" }] } };
+  const stateGraph = graph(...locations, current);
+  const connect = (from: number, to: number) => stateGraph.relations.push({ id: stateGraph.relations.length + 1,
+    fromEntityId: from, toEntityId: to, relationType: "LOCATION_CONNECTS", status: "ACTIVE", payload: {}, updatedAt: null });
+  connect(1, 2); connect(2, 3); connect(1, 4); connect(4, 1);
+  const model = scene();
+  model.location = locations[0];
+  model.exits = [locations[1], locations[3]];
+  model.actionGroups = model.exits.map((location) => ({ targetType: "LOCATION", targetKey: location.entityKey, targetName: location.name,
+    actions: [{ ...action(`前往${location.name}（体力 −1）`, "travel"), id: "travel", kind: "LOCATION" }] }));
+  const journal = journalFor(stateGraph);
+  const recommend = () => currentObjectiveActions(journal, model, stateGraph);
+  return { locations, stateGraph, model, journal, connect, recommend };
+}
+
 describe("play feedback", () => {
   it("uses the same safe factual-review explanation for immediate errors and recovered receipts", () => {
     const rejected = "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";
@@ -176,8 +199,8 @@ describe("play feedback", () => {
   });
   it("highlights current-place investigation and travel only to another target", () => {
     const model = scene();
-    model.actionGroups.push({ targetType: "LOCATION", targetKey: "hall", targetName: "大厅", actions: [action("调查大厅", "observe"), action("前往大厅", "travel")] });
-    model.actionGroups.push({ targetType: "LOCATION", targetKey: "harbor", targetName: "码头", actions: [action("调查码头", "inspect"), action("前往码头", "travel")] });
+    model.actionGroups.push({ targetType: "LOCATION", targetKey: "hall", targetName: "大厅", actions: [action("调查大厅", "observe"), { ...action("前往大厅", "travel"), kind: "LOCATION" }] });
+    model.actionGroups.push({ targetType: "LOCATION", targetKey: "harbor", targetName: "码头", actions: [action("调查码头", "inspect"), { ...action("前往码头", "travel"), kind: "LOCATION" }] });
     const current = task("调查", "ACTIVE");
     const objective = { id: "goal", kind: "INSPECT", targetKey: "hall", description: "调查大厅" };
     current.payload = { progression: { version: 1, objectives: [objective] } };
@@ -189,6 +212,129 @@ describe("play feedback", () => {
     expect(matches()).toEqual(["前往码头"]);
     objective.targetKey = "hall";
     expect(matches()).toEqual([]);
+  });
+
+  it("guides an indirect travel goal using the exact authorized first action, then the destination action after arrival", () => {
+    const fixture = travelFixture();
+    const [next] = fixture.recommend();
+    expect(fixture.recommend()).toHaveLength(1);
+    expect(next.guidance).toBe("先前往连廊");
+    expect(next.group).toBe(fixture.model.actionGroups[0]);
+    expect(next.action).toBe(fixture.model.actionGroups[0].actions[0]);
+    expect(next.action.label).toContain("体力 −1");
+    expect(prepareSceneSubmission({ input: "", model: fixture.model, interaction: next })).toMatchObject({
+      status: "ready", submission: { actionId: "travel", targetEntityType: "LOCATION", targetEntityKey: "passage", customInput: null },
+    });
+    fixture.model.location = fixture.locations[1];
+    fixture.model.exits = [fixture.locations[2]];
+    fixture.model.actionGroups = [{ targetType: "LOCATION", targetKey: "harbor", targetName: "码头",
+      actions: [{ ...action("前往码头", "travel"), kind: "LOCATION" }] }];
+    expect(fixture.recommend()).toEqual([{ group: fixture.model.actionGroups[0], action: fixture.model.actionGroups[0].actions[0] }]);
+    fixture.model.location = fixture.locations[2];
+    expect(fixture.recommend()).toEqual([]);
+  });
+
+  it("does not route through closed or hidden intermediate places or a closed destination", () => {
+    for (const index of [1, 2]) {
+      for (const patch of [{ status: "LOCKED" }, { status: "HIDDEN" }, { status: "DESTROYED" }, { status: "DISABLED" },
+        { payload: { unlocked: false } }, { payload: { isUnlocked: false } }, { payload: { isVisible: false } },
+        { payload: { visibility: " hidden " } }, { payload: { visibility: "SECRET" } }]) {
+        const fixture = travelFixture();
+        Object.assign(fixture.locations[index], patch);
+        expect(fixture.recommend(), `${index}: ${JSON.stringify(patch)}`).toEqual([]);
+      }
+    }
+  });
+
+  it("preserves a native available direct risk or forced journey even when the destination is locked", () => {
+    for (const intent of ["risk", "force_travel"]) {
+      const fixture = travelFixture();
+      fixture.locations[2].status = "LOCKED";
+      fixture.locations[2].payload = { unlocked: false };
+      const direct = { targetType: "LOCATION" as const, targetKey: "harbor", targetName: "码头",
+        actions: [{ ...action("冒险前往码头（体力 −2）", intent), kind: "LOCATION" }] };
+      fixture.model.actionGroups.push(direct);
+      expect(fixture.recommend()).toEqual([{ group: direct, action: direct.actions[0] }]);
+      direct.actions[0].available = false;
+      expect(fixture.recommend()).toEqual([]);
+    }
+  });
+
+  it("honors directed, active routes and does not resurrect a closed edge from legacy declarations", () => {
+    const fixture = travelFixture();
+    const onward = fixture.stateGraph.relations[1];
+    onward.status = "LOCKED";
+    fixture.locations[1].payload = { connectedLocationKeys: ["harbor"] };
+    expect(fixture.recommend()).toEqual([]);
+    fixture.locations[1].payload = {};
+    onward.status = "ACTIVE";
+    onward.payload = { visibility: "HIDDEN" };
+    expect(fixture.recommend()).toEqual([]);
+    onward.payload = {};
+    [onward.fromEntityId, onward.toEntityId] = [onward.toEntityId, onward.fromEntityId];
+    expect(fixture.recommend()).toEqual([]);
+    onward.relationType = "ACTOR_AT";
+    expect(fixture.recommend()).toEqual([]);
+  });
+
+  it("avoids a detour back to the current place when the useful first step is disabled, and can choose an open longer route", () => {
+    const fixture = travelFixture();
+    fixture.model.actionGroups[0].actions[0].available = false;
+    expect(fixture.recommend()).toEqual([]); // The back alley only returns to the blocked first step.
+    const garden = { ...fixture.locations[1], id: 5, entityKey: "garden", name: "花园" };
+    const bridge = { ...fixture.locations[1], id: 6, entityKey: "bridge", name: "石桥" };
+    fixture.stateGraph.entities.push(garden, bridge);
+    fixture.connect(1, 5); fixture.connect(5, 6); fixture.connect(6, 3);
+    fixture.model.actionGroups.push({ targetType: "LOCATION", targetKey: "garden", targetName: "花园",
+      actions: [{ ...action("前往花园", "travel"), kind: "LOCATION" }] });
+    expect(fixture.recommend().map((item) => item.guidance)).toEqual(["先前往花园"]);
+    fixture.model.actionGroups[0].actions[0].available = true;
+    expect(fixture.recommend().map((item) => item.guidance)).toEqual(["先前往连廊"]);
+  });
+
+  it("does not invent an action or bypass story locks and only permits the native movement capability", () => {
+    for (const patch of [{ available: false }, { kind: "INTERACT" }, { intent: "inspect" }, { intent: "move" }]) {
+      const fixture = travelFixture();
+      Object.assign(fixture.model.actionGroups[0].actions[0], patch);
+      expect(fixture.recommend()).toEqual([]);
+    }
+    const fixture = travelFixture();
+    fixture.model.mode = "STORY_LOCKED";
+    expect(fixture.recommend()).toEqual([]);
+    fixture.model.mode = "EVENT_LOCKED";
+    fixture.model.actionGroups[0].actions[0].available = false;
+    expect(fixture.recommend()).toEqual([]);
+    fixture.model.mode = "FREE_ROAM";
+    fixture.model.actionGroups = [];
+    expect(fixture.recommend()).toEqual([]);
+  });
+
+  it("rejects missing or foreign map scope without borrowing another branch's route", () => {
+    const fixture = travelFixture();
+    expect(currentObjectiveActions(fixture.journal, fixture.model)).toEqual([]);
+    expect(currentObjectiveActions(fixture.journal, fixture.model, { ...fixture.stateGraph, branchId: 3 })).toEqual([]);
+    expect(currentObjectiveActions(fixture.journal, fixture.model, { ...fixture.stateGraph, worldbookId: 2 })).toEqual([]);
+    fixture.locations[1].branchId = 3;
+    expect(fixture.recommend()).toEqual([]);
+  });
+
+  it("supports explicit legacy links only to real unambiguous places, without treating names as implicit two-way roads", () => {
+    const fixture = travelFixture();
+    fixture.stateGraph.relations = [];
+    fixture.locations[0].payload = { connectedLocationKeys: ["passage", "unknown"] };
+    fixture.locations[1].payload = { connections: ["码头"] };
+    expect(fixture.recommend().map((item) => item.guidance)).toEqual(["先前往连廊"]);
+    fixture.locations[1].payload = { connectedLocationNames: null, connections: ["码头"] };
+    expect(fixture.recommend()).toEqual([]); // Native lookup does not fall back when the first field exists as null.
+    fixture.locations[1].payload = { connections: ["码头"] };
+    fixture.stateGraph.entities.push({ ...fixture.locations[2], id: 9, entityKey: "other-harbor" });
+    expect(fixture.recommend()).toEqual([]);
+    fixture.stateGraph.entities.at(-1)!.status = "HIDDEN";
+    expect(fixture.recommend()).toEqual([]); // A duplicated name is not a reliable legacy reference.
+    fixture.stateGraph.entities.pop();
+    fixture.locations[1].payload = {};
+    fixture.locations[2].payload = { connectedLocationNames: ["连廊"] };
+    expect(fixture.recommend()).toEqual([]);
   });
   it("recommends an available SELF observation only for the current place's goal", () => {
     const model = scene();

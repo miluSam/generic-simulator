@@ -4,8 +4,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::State;
 
+#[path = "memory_compression.rs"]
+mod compression;
 #[path = "memory_keys.rs"]
 pub(crate) mod keys;
+
+use compression::CompressionSource;
 
 use crate::{
     app_state::{AppPaths, AppState},
@@ -251,8 +255,13 @@ pub(crate) fn enqueue_memory_compression_task_internal(
     let worldbook_version_id =
         load_latest_worldbook_version_id(connection, worldbook_id, branch.id)?;
 
-    let recent_entries =
-        load_recent_context_entries(connection, worldbook_id, branch.id, branch.include_legacy)?;
+    let recent_entries = load_recent_context_entries(
+        connection,
+        worldbook_id,
+        branch.id,
+        actor_id,
+        branch.include_legacy,
+    )?;
     if recent_entries.len() <= 4 {
         return Ok(None);
     }
@@ -360,16 +369,19 @@ pub(crate) async fn process_pending_async_tasks_internal(
 async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Result<(), String> {
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
-    connection
+    let claimed = connection
         .execute(
             r#"
       UPDATE AsyncTask
       SET status = 'RUNNING', startedAt = CURRENT_TIMESTAMP, lastError = NULL
-      WHERE id = ?1
+      WHERE id = ?1 AND status = 'PENDING'
       "#,
             [task_id],
         )
         .map_err(|error| format!("更新记忆压缩任务状态失败：{error}"))?;
+    if claimed == 0 {
+        return Ok(());
+    }
 
     let payload_text = connection
         .query_row(
@@ -399,8 +411,13 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         .to_string();
     let include_legacy = branch_key == "main";
 
-    let recent_entries =
-        load_recent_context_entries(&connection, worldbook_id, branch_id, include_legacy)?;
+    let recent_entries = load_recent_context_entries(
+        &connection,
+        worldbook_id,
+        branch_id,
+        actor_id,
+        include_legacy,
+    )?;
     if recent_entries.len() <= 4 {
         connection
             .execute(
@@ -415,13 +432,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         return Ok(());
     }
 
-    let entries_to_compress = recent_entries.into_iter().skip(3).collect::<Vec<_>>();
-    let normalized = entries_to_compress
-        .iter()
-        .map(|entry| memory_content_to_text(&entry.content))
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>();
-    let key_facts = normalized.iter().take(4).cloned().collect::<Vec<_>>();
+    let batch = compression::build_batch(&recent_entries)?;
 
     let worldbook_name =
         load_worldbook_name(&connection, worldbook_id)?.unwrap_or_else(|| "伊甸世界".to_string());
@@ -441,7 +452,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
         );
         variables.insert(
             "recentMemories".to_string(),
-            Value::Array(normalized.iter().cloned().map(Value::String).collect()),
+            Value::Array(batch.records.clone()),
         );
         let prepared = if let Some(version_id) = worldbook_version_id {
             prepare_world_runtime_skill(&connection, version_id, "MEMORY_COMPRESSOR", &variables)?
@@ -453,52 +464,34 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
                 &connection,
                 worldbook_name.as_str(),
                 actor_name.as_str(),
-                &normalized,
+                &batch.records,
             )
             .ok()
             .flatten()
         });
-        let prepared = prepared
+        let mut prepared = prepared
             .ok_or_else(|| "无可用记忆压缩技能：未发布世界技能且无可用对话模型".to_string())?;
+        compression::append_contract(
+            &mut prepared.rendered_system_prompt,
+            &mut prepared.rendered_user_prompt,
+            &batch,
+        );
         execute_prepared_world_runtime_skill(paths, prepared).await?
     };
 
-    let summary_text = runtime_result
-        .data
-        .get("summary")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .unwrap_or("近期剧情已压缩")
-        .to_string();
-    let parsed_key_facts = runtime_result
-        .data
-        .get("keyFacts")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|text| text.trim().to_string())
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-        })
-        .filter(|items| !items.is_empty())
-        .unwrap_or_else(|| key_facts.clone());
+    let summary_content = compression::summary_content(&runtime_result.data, &batch)?;
     let summary_key = format!(
         "{}summary-{}",
         branch_memory_prefix(branch_id),
         current_millis()
     );
-    let summary_content = json!({
-      "summary": summary_text,
-      "keyFacts": parsed_key_facts,
-      "sourceMemoryIds": entries_to_compress.iter().map(|entry| entry.id).collect::<Vec<_>>(),
-    });
-
-    let connection = Connection::open(&paths.database_path)
+    let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("重新打开数据库失败：{error}"))?;
-    connection
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| format!("开始记忆压缩保存事务失败：{error}"))?;
+    compression::mark_sources_compressed(&transaction, &batch)?;
+    transaction
     .execute(
       r#"
       INSERT INTO MemoryEntry (
@@ -510,7 +503,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
       params![
         worldbook_id,
         branch_id,
-        entries_to_compress.first().and_then(|entry| entry.node_id),
+        batch.sources.last().and_then(|entry| entry.node_id),
         actor_id,
         summary_key,
         serde_json::to_string_pretty(&summary_content).map_err(|error| format!("序列化摘要记忆失败：{error}"))?,
@@ -518,25 +511,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     )
     .map_err(|error| format!("写入摘要记忆失败：{error}"))?;
 
-    let memory_ids = entries_to_compress
-        .iter()
-        .map(|entry| entry.id)
-        .collect::<Vec<_>>();
-    if !memory_ids.is_empty() {
-        let placeholders = std::iter::repeat_n("?", memory_ids.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        connection
-      .execute(
-        &format!(
-          r#"UPDATE MemoryEntry SET isCompressed = 1, updatedAt = CURRENT_TIMESTAMP WHERE id IN ({placeholders})"#
-        ),
-        rusqlite::params_from_iter(memory_ids.iter()),
-      )
-      .map_err(|error| format!("标记原始近期记忆为已压缩失败：{error}"))?;
-    }
-
-    connection
+    transaction
     .execute(
       r#"
       INSERT INTO LlmCallLog (
@@ -574,7 +549,7 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
     )
     .map_err(|error| format!("写入记忆压缩日志失败：{error}"))?;
 
-    connection
+    transaction
         .execute(
             r#"
       UPDATE AsyncTask
@@ -584,6 +559,10 @@ async fn process_memory_compression_task(paths: &AppPaths, task_id: i64) -> Resu
             [task_id],
         )
         .map_err(|error| format!("更新记忆压缩任务完成状态失败：{error}"))?;
+
+    transaction
+        .commit()
+        .map_err(|error| format!("提交记忆压缩事务失败：{error}"))?;
 
     Ok(())
 }
@@ -644,13 +623,6 @@ struct BranchContext {
     id: i64,
     key: String,
     include_legacy: bool,
-}
-
-#[derive(Clone)]
-struct RecentMemoryEntry {
-    id: i64,
-    node_id: Option<i64>,
-    content: Value,
 }
 
 fn resolve_branch_context(
@@ -757,22 +729,22 @@ fn load_recent_context_entries(
     connection: &Connection,
     worldbook_id: i64,
     branch_id: i64,
+    actor_id: Option<i64>,
     include_legacy: bool,
-) -> Result<Vec<RecentMemoryEntry>, String> {
-    let branch_prefix = format!("{}node-", branch_memory_prefix(branch_id));
-    let legacy_prefix = "node-".to_string();
-
+) -> Result<Vec<CompressionSource>, String> {
     let mut statement = connection
         .prepare(
             r#"
-      SELECT id, nodeId, content
+      SELECT id, nodeId, content, branchId, actorId, memoryKey, createdAt
       FROM MemoryEntry
       WHERE worldbookId = ?1
         AND type = 'RECENT_CONTEXT'
         AND isCompressed = 0
+        AND isPermanent = 0
+        AND (actorId IS NULL OR actorId = ?3)
         AND (
-          (branchId = ?2 AND memoryKey LIKE ?3)
-          OR (?4 = 1 AND branchId IS NULL AND memoryKey LIKE ?5)
+          branchId = ?2
+          OR (?4 = 1 AND branchId IS NULL)
         )
       ORDER BY createdAt DESC, id DESC
       "#,
@@ -784,24 +756,40 @@ fn load_recent_context_entries(
             params![
                 worldbook_id,
                 branch_id,
-                format!("{branch_prefix}%"),
+                actor_id,
                 if include_legacy { 1 } else { 0 },
-                format!("{legacy_prefix}%"),
             ],
             |row| {
-                let content_text: String = row.get(2)?;
-                Ok(RecentMemoryEntry {
+                Ok(CompressionSource {
                     id: row.get(0)?,
                     node_id: row.get(1)?,
-                    content: serde_json::from_str(&content_text)
-                        .unwrap_or_else(|_| Value::String(content_text)),
+                    raw_content: row.get(2)?,
+                    branch_id: row.get(3)?,
+                    actor_id: row.get(4)?,
+                    memory_key: row.get(5)?,
+                    created_at: row.get(6)?,
+                    worldbook_id,
                 })
             },
         )
         .map_err(|error| format!("执行近期记忆查询失败：{error}"))?;
 
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("读取近期记忆失败：{error}"))
+    let entries = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取近期记忆失败：{error}"))?;
+    Ok(entries
+        .into_iter()
+        .filter(|entry| {
+            keys::parse_memory_key(&entry.memory_key).is_some_and(|key| {
+                keys::key_belongs_to_branch(&key, entry.branch_id)
+                    && key
+                        .source
+                        .strip_prefix("node-")
+                        .and_then(keys::positive_id)
+                        .is_some_and(|node| entry.node_id == Some(node))
+            })
+        })
+        .collect())
 }
 
 fn load_worldbook_name(
@@ -829,18 +817,6 @@ fn load_actor_name(connection: &Connection, actor_id: i64) -> Result<Option<Stri
         .map_err(|error| format!("读取角色名称失败：{error}"))
 }
 
-fn memory_content_to_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Object(map) => map
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default()),
-        _ => serde_json::to_string(value).unwrap_or_default(),
-    }
-}
-
 pub(crate) fn branch_memory_prefix(branch_id: i64) -> String {
     format!("branch-{branch_id}-")
 }
@@ -858,7 +834,7 @@ fn build_default_compression_skill(
     connection: &Connection,
     worldbook_name: &str,
     actor_name: &str,
-    recent_memories: &[String],
+    recent_memories: &[Value],
 ) -> Result<Option<PreparedWorldRuntimeSkill>, String> {
     let model = load_default_chat_model(connection)?;
     let Some(model) = model else {
@@ -870,11 +846,12 @@ fn build_default_compression_skill(
          严格只输出 JSON，格式如下：\n\
          {{\n\
            \"summary\": \"压缩后的一段摘要文本（100-300字）\",\n\
-           \"keyFacts\": [\"关键事实1\", \"关键事实2\", ...]\n\
+           \"keyFacts\": [{{\"fact\": \"保留说话者、条件和不确定性的历史陈述\", \"category\": \"历史陈述\"}}]\n\
          }}\n\
-         要求：保留关键人物、地点、任务进展、重要决策，删除冗余细节。"
+         要求：保留关键人物、地点、任务进展、重要决策及其归属与不确定性，删除冗余细节；压缩不核实历史陈述。"
     );
-    let memories_text = recent_memories.join("\n---\n");
+    let memories_text = serde_json::to_string(recent_memories)
+        .map_err(|error| format!("序列化默认压缩来源失败：{error}"))?;
     let user_prompt =
         format!("以下是需要压缩的近期记忆：\n\n{memories_text}\n\n请压缩为摘要，只输出 JSON。");
 
@@ -891,4 +868,66 @@ fn build_default_compression_skill(
         generated_from_meta_skill_key: None,
         generated_from_meta_skill_version: None,
     }))
+}
+
+#[cfg(test)]
+mod compression_source_tests {
+    use super::*;
+
+    #[test]
+    fn compression_sources_exclude_private_other_actor_world_branch_and_permanent_rows() {
+        let db = crate::db::open_ephemeral_database().unwrap();
+        for (world, branch, actor, kind, key, permanent) in [
+            (1, Some(2), Some(3), "RECENT_CONTEXT", "branch-2-node-11", 0),
+            (1, Some(2), Some(4), "RECENT_CONTEXT", "branch-2-node-12", 0),
+            (1, Some(3), Some(3), "RECENT_CONTEXT", "branch-3-node-13", 0),
+            (2, Some(2), Some(3), "RECENT_CONTEXT", "branch-2-node-14", 0),
+            (1, Some(2), Some(3), "NPC_EPISODE", "branch-2-node-15", 0),
+            (1, Some(2), Some(3), "RECENT_CONTEXT", "branch-2-node-16", 1),
+            (1, None, Some(3), "RECENT_CONTEXT", "node-17", 0),
+        ] {
+            let node: i64 = key.rsplit('-').next().unwrap().parse().unwrap();
+            db.execute("INSERT INTO MemoryEntry(worldbookId,branchId,actorId,nodeId,type,memoryKey,content,isPermanent) VALUES(?1,?2,?3,?4,?5,?6,'{\"summary\":\"历史陈述\"}',?7)",
+                params![world,branch,actor,node,kind,key,permanent]).unwrap();
+        }
+        let rows = load_recent_context_entries(&db, 1, 2, Some(3), false).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].memory_key, "branch-2-node-11");
+        let main_compatible = load_recent_context_entries(&db, 1, 2, Some(3), true).unwrap();
+        assert_eq!(main_compatible.len(), 2);
+    }
+
+    #[test]
+    fn compression_reads_inherited_keys_and_restored_scope_from_frozen_memory() {
+        use crate::commands::state_machine::branch::{
+            build_memory_snapshot, restore_memory_snapshot_to_branch,
+        };
+        let db = crate::db::open_ephemeral_database().unwrap();
+        for node in 1..=5 {
+            db.execute("INSERT INTO MemoryEntry(worldbookId,branchId,actorId,nodeId,type,memoryKey,content) VALUES(1,3,7,?1,'RECENT_CONTEXT',?2,?3)",
+                params![node,format!("branch-3-branch-2-branch-1-node-{node}"),json!({"branchId":3,"sourceNodeId":node,"summary":"尚未确认的旧说法"}).to_string()]).unwrap();
+        }
+        let before = load_recent_context_entries(&db, 1, 3, Some(7), false).unwrap();
+        assert_eq!(before.len(), 5);
+        let snapshot = build_memory_snapshot(&db, 1, 3).unwrap();
+        restore_memory_snapshot_to_branch(&db, 1, 3, 4, Some(&snapshot.to_string())).unwrap();
+        let after = load_recent_context_entries(&db, 1, 4, Some(7), false).unwrap();
+        assert_eq!(after.len(), 5);
+        let batch = compression::build_batch(&after).unwrap();
+        assert_eq!(batch.sources.len(), 2);
+        assert!(batch
+            .records
+            .iter()
+            .all(|record| record["source"]["branchId"] == 4));
+        assert!(batch
+            .sources
+            .iter()
+            .all(|source| source.memory_key.starts_with("branch-4-node-")));
+        assert_eq!(
+            load_recent_context_entries(&db, 1, 3, Some(7), false)
+                .unwrap()
+                .len(),
+            5
+        );
+    }
 }
