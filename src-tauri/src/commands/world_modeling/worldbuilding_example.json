@@ -1,0 +1,57 @@
+{
+  "meta": {"templateVersion":"3.0.0","genre":"日常记录","language":"zh-CN"},
+  "world": {
+    "name":"岸边记录站",
+    "summary":"整理岸边记录站的一张旧纸签与对应登记栏目。",
+    "tone":"安静、细致",
+    "background":"记录站接收居民送来的样本，靠纸签和登记簿流转。",
+    "timeScale":"清晨，随行动推进",
+    "coreConflict":{"description":"一张字迹模糊的纸签需要与登记栏目核对。","history":"旧纸签的字迹逐渐变淡。","stakes":"先分清记录了什么，再决定如何整理。","keyFactions":["记录站"]},
+    "geography":[{"name":"记录站","description":"设有样本台、记录架和门廊。"}],
+    "factions":[{"name":"记录站","description":"负责整理样本记录的小组。"}],
+    "rules":[],"keyEvents":[],"worldSecrets":[]
+  },
+  "payloadSchema": {
+    "ACTOR":{"attributes":[{"key":"powerReserve","name":"随身电源余量","type":"number","min":0,"max":20}]},
+    "ITEM":{"attributes":[{"key":"lightBand","name":"照明波段","type":"text"}]}
+  },
+  "playableActor": {
+    "name":"小满","role":"记录员","biography":"负责协助两位同事整理送来的样本。",
+    "motivation":"把这张纸签上的记录核对清楚。","species":"人类","bodyForm":"人类","currentForm":"人类","desiredForm":"人类","selfConcept":"做事细致的记录员",
+    "tags":["记录员"],"initialStatus":"平静","stats":{"powerReserve":20},
+    "initialResources":[{"key":"inspection_lamp","name":"检验灯","quantity":1,"description":"接随身电源，用光线辨认纸签痕迹。灯自身不单独保存电量。","tags":["检验工具"],"attributes":{"lightBand":"紫外"}}]
+  },
+  "supportingActors": [
+    {"name":"阿禾","role":"样本整理员","biography":"整理样本时耐心，讲话习惯先说自己亲眼见过的部分。","agenda":"先把纸签读清楚，避免把不确定记录写死。","initialLocation":"样本台","knownFacts":["这张旧纸签的字迹很淡，可以借助检验灯辨认；我没有核对过它对应哪份登记。"],"initialResources":[]},
+    {"name":"阿岚","role":"登记员","biography":"管理记录架，讲话简短，遇到空白栏目会明确说不知道。","agenda":"把已填写和未填写的记录分清楚。","initialLocation":"记录架","knownFacts":["接收簿按日期整理，查到编号后还要逐项看该栏实际写了什么。"],"initialResources":[]}
+  ],
+  "locations": [
+    {"name":"样本台","description":"靠窗的桌面上放着待整理的纸签和托盘。","connections":["记录架","门廊"],"unlocked":true},
+    {"name":"记录架","description":"墙边的木架上有按年份收放的登记簿。","connections":["样本台","门廊"],"unlocked":true},
+    {"name":"门廊","description":"临水的门廊可用来短暂休息。","connections":["样本台","记录架"],"unlocked":true}
+  ],
+  "initialState":{"location":"样本台","task":"辨认纸签","taskContext":"先向阿禾了解纸签的情况，再尝试辨认字迹。","resources":[],"flags":[]},
+  "initialQuest": {
+    "name":"辨认纸签","description":"问清纸签状况，并用检验灯观察上面的痕迹。","unlockLocations":[],
+    "objectives":[
+      {"id":"ask-label","kind":"TALK","targetName":"阿禾","description":"询问阿禾怎样辨认纸签。","requiredReplyText":"检验灯"},
+      {"id":"inspect-label","kind":"INSPECT","targetName":"样本台","description":"在样本台用检验灯观察纸签。","toolAction":{"actionId":"use_inspection_lamp","itemKey":"inspection_lamp"},"authoredFinding":{"id":"label-mark","title":"灯下的纸签","content":"检验灯照射下，纸签左上角可辨出字符‘E3’，其余字迹仍无法辨认。纸签没有可辨认的署名或数量。"}}
+    ],
+    "chapter":{"question":"纸签上还有什么可辨认的标记？","resolution":"纸签上读到了‘E3’，其余字迹仍无法辨认。这次观察不能确定署名或数量。","nextHook":"可以去记录架询问如何查找编号，尚未核对它对应的记录。"},
+    "nextQuest": {
+      "name":"核对登记栏目","description":"询问登记方式，再查看与纸签编号相同的栏目。","unlockLocations":[],
+      "objectives":[
+        {"id":"ask-register","kind":"TALK","targetName":"阿岚","description":"询问阿岚接收记录如何查找。","requiredReplyText":"接收簿"},
+        {"id":"inspect-register","kind":"INSPECT","targetName":"记录架","description":"翻看登记簿中的相关栏目。","authoredFinding":{"id":"register-column","title":"接收簿的一栏","content":"接收簿中有一栏编号写着‘E3’，日期写着‘五月十一日’，数量栏留空。这一栏未填写交接者姓名，也没有描述样本外观。"}}
+      ],
+      "chapter":{"question":"登记簿里同编号的栏目写了什么？","resolution":"接收簿中同样标着‘E3’的一栏写有五月十一日，数量与交接者姓名未填。编号相同还不足以证明它与纸签属于同一次接收，当前只能记录这些文字。","nextHook":"为何有栏目留空仍未查清，可以继续向现有人物了解登记习惯。"},
+      "nextQuest":null
+    }
+  },
+  "actionTemplates": [
+    {"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
+    {"id":"inspect_{targetKey}","name":"查看地点","intent":"inspect","kind":"INTERACT","targetEntityType":"LOCATION","labelTemplate":"查看{targetName}","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
+    {"id":"travel_{targetKey}","name":"前往地点","intent":"travel","kind":"LOCATION","targetEntityType":"LOCATION","labelTemplate":"前往{targetName}","isDialogueAction":false,"preconditions":[{"type":"LOCATION_REACHABLE"},{"type":"LOCATION_STATUS_NOT","status":"LOCKED"}],"effects":[]},
+    {"id":"use_{itemKey}","name":"使用检验灯","intent":"use_item","kind":"ITEM","labelTemplate":"使用{itemName}","isDialogueAction":false,"preconditions":[{"type":"PLAYER_HAS_ITEM","itemKey":"inspection_lamp"},{"type":"TARGET_ITEM_IS","itemKey":"inspection_lamp"},{"type":"PLAYER_RESOURCE_GTE","resource":"powerReserve","value":2}],"effects":[{"type":"CONSUME_RESOURCE","resource":"powerReserve","amount":2}]}
+  ]
+}

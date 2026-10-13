@@ -26,6 +26,8 @@ pub fn protected_npc_fields(payload: &Value, relationship: bool) -> Vec<String> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum NpcStimulusKind {
+    /// Host-only absence of a reliable decision; never accepted by the model parser.
+    Unknown,
     Neutral,
     Apology,
     Comfort,
@@ -56,6 +58,8 @@ pub struct NpcStimulus {
     confidence: f64,
     evidence: String,
     rejection_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 impl NpcStimulus {
@@ -81,6 +85,7 @@ impl NpcStimulus {
             confidence: 0.0,
             evidence: String::new(),
             rejection_reason: Some(reason.to_string()),
+            source: None,
         }
     }
 }
@@ -113,6 +118,7 @@ pub fn parse_npc_stimulus(raw: Option<&Value>, player_input: &str) -> NpcStimulu
             confidence,
             evidence: String::new(),
             rejection_reason: None,
+            source: None,
         };
     }
     if confidence < MIN_CONFIDENCE {
@@ -126,11 +132,12 @@ pub fn parse_npc_stimulus(raw: Option<&Value>, player_input: &str) -> NpcStimulu
     if !has_speech_cue(kind, evidence) {
         return NpcStimulus::neutral("unsupported_evidence");
     }
-    NpcStimulus { kind, confidence, evidence: evidence.to_string(), rejection_reason: None }
+    NpcStimulus { kind, confidence, evidence: evidence.to_string(), rejection_reason: None, source: None }
 }
 
 fn has_speech_cue(kind: NpcStimulusKind, evidence: &str) -> bool {
     let cues: &[&str] = match kind {
+        NpcStimulusKind::Unknown => return false,
         NpcStimulusKind::Neutral => return true,
         NpcStimulusKind::Apology => &["对不起", "抱歉", "道歉", "是我的错", "我错了", "赔不是", "sorry", "apolog"],
         NpcStimulusKind::Comfort => &["别怕", "别担心", "不要怕", "放心", "我陪着你", "我在这里", "会好起来", "没关系", "don't worry", "do not worry", "here for you", "not your fault"],
@@ -213,6 +220,25 @@ pub struct NpcTransition {
     pub stimulus: NpcStimulus,
 }
 
+/// A host receipt for missing/unsupported classification. Reading defaults is only
+/// for dialogue context: persistence must preserve the original payloads exactly.
+pub fn prepare_unknown_transition(
+    actor_payload: &Value,
+    relationship_payload: &Value,
+    source: &str,
+    reason: &str,
+) -> NpcTransition {
+    let state = NpcState::from_payload(actor_payload);
+    let relationship = NpcRelationship::from_payload(relationship_payload);
+    NpcTransition {
+        rule_version: NPC_RULE_VERSION,
+        previous_state: state.clone(), previous_relationship: relationship.clone(),
+        state, relationship,
+        stimulus: NpcStimulus { kind: NpcStimulusKind::Unknown, confidence: 0.0,
+            evidence: String::new(), rejection_reason: Some(reason.to_string()), source: Some(source.to_string()) },
+    }
+}
+
 /// Read only explicit numeric traits; never infer stable personality from the latest dialogue.
 /// Missing/invalid values are neutral (0.5), and profile is never modified.
 pub fn prepare_transition(
@@ -232,6 +258,10 @@ pub fn prepare_transition(
     let mut relationship = previous_relationship.clone();
 
     match stimulus.kind {
+        NpcStimulusKind::Unknown => return NpcTransition {
+            rule_version: NPC_RULE_VERSION, previous_state, previous_relationship,
+            state, relationship, stimulus: stimulus.clone(),
+        },
         NpcStimulusKind::Neutral => {
             state.anger -= 3.0 * calming;
             state.fear -= 2.0 * calming;
@@ -317,6 +347,24 @@ mod tests {
     fn next(previous: &NpcTransition, stimulus: &NpcStimulus) -> NpcTransition {
         prepare_transition(&Value::Null, &json!({"npcState": previous.state}),
             &json!({"npcRelationship": previous.relationship}), stimulus)
+    }
+
+    #[test]
+    fn unknown_is_host_only_and_preserves_every_persistent_value() {
+        let actor = json!({"npcState":{"anger":40,"fear":12,"warmth":25,
+            "successfulInteractions":7,"lastStimulus":"INSULT"}});
+        let relation = json!({"npcRelationship":{"trust":18,"affinity":22,"apologyCount":2,"repairBudget":0.5}});
+        let unknown = prepare_unknown_transition(&actor, &relation, "JEV", "CLASSIFIER_UNAVAILABLE");
+        assert_eq!(unknown.state, unknown.previous_state);
+        assert_eq!(unknown.relationship, unknown.previous_relationship);
+        assert_eq!(unknown.stimulus.kind(), NpcStimulusKind::Unknown);
+        assert_eq!(serde_json::to_value(&unknown).unwrap()["stimulus"]["source"], "JEV");
+        let untrusted = parse_npc_stimulus(Some(&json!({"kind":"UNKNOWN","confidence":1,"evidence":"对不起"})), "对不起");
+        assert_eq!(untrusted.rejection_reason(), Some("unknown_kind"));
+        let neutral = prepare_transition(&Value::Null, &actor, &relation, &stimulus("NEUTRAL", ""));
+        assert_eq!(neutral.state.anger, 37.0);
+        assert_eq!(neutral.state.successful_interactions, 8);
+        assert_eq!(neutral.relationship, unknown.previous_relationship);
     }
 
     #[test]

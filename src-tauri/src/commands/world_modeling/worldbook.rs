@@ -450,9 +450,10 @@ pub async fn stream_worldbook_generation(
                     .and_then(|s| s.system_prompt.clone())
                     .unwrap_or_default();
                 let system_prompt = format!(
-                    "{system_prompt}\n{}\n{}",
+                    "{system_prompt}\n{}\n{}\n{}",
                     world_seed_prompt_contract(),
-                    world_property_prompt_contract()
+                    world_property_prompt_contract(),
+                    worldbuilding_example_prompt()
                 );
                 let user_template = skill
                     .as_ref()
@@ -1942,17 +1943,14 @@ fn world_seed_prompt_contract() -> &'static str {
 - initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?,toolAction?}],chapter?:{question,resolution,nextHook},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
 - 至少两项任务通过 nextQuest 衔接，各自 objectives 合起来至少三步有序且可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；任务名称与目标 id 唯一，不要求每个目标都拆成一项任务。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。
-- 获取线索的 TALK 目标用 requiredReplyText 指定物品或地点的短锚点（最多 32 字），不要整句话；同一线索必须出现在该 NPC 自己的 knownFacts 中，让其能够自然说出；不要把线索复制给其他 NPC。knownFacts 必须是平铺字符串数组，每条≤512字，不能用嵌套对象代替可读取事实。第一项交谈目标应为开场同地可交谈角色。
+- 获取线索的 TALK 目标先写该 NPC 自己的 knownFacts，再从其中一条原文逐字复制连续短语到 requiredReplyText（最多32字，如“接收簿”）；这里是创作时的引用绑定，不可改写成语义相似的另一句话。人物后续对白可以自然表达。本人不知道的事不能成为必说线索，worldSecrets 或别人的事实不能代替本人知识。knownFacts 必须是平铺字符串数组，每条≤512字。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
-- 整条初始任务链至少安排一处真正有产出的地点 INSPECT：authoredFinding 为 {id,title,content}，写明届时观察到的具体材料/痕迹及完整内容（id≤100字、title≤120字、content≤1200字）。同一任务必须同时有 chapter（question≤300字、resolution≤1200字、nextHook≤500字），最后一个目标须为调查或交谈。只有实际完成该调查才揭示发现，完成整项任务才给出阶段结局；不要提前写进 assistantReply、开场、地点描述或公开目标。
+- 整条初始任务链至少安排一处真正有产出的地点 INSPECT。需要得到具体材料的每项调查，必须在该目标上写 authoredFinding:{id,title,content}，完整给出届时能观察到的材料/痕迹（id≤100字、title≤120字、content≤1200字）。含发现的任务必须有 chapter:{question,resolution,nextHook}（分别≤300/1200/500字），有 chapter 的任务也必须有真实 finding，最后一个目标须为调查或交谈。chapter 只归纳本任务材料，不能把原材料只写在结局里。只有实际完成该调查才揭示发现，完成整项任务才给出阶段结局；不要提前写进 assistantReply、开场、地点描述或公开目标。
 - 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只总结该任务能够验证的结果，nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
 - 若调查需要使用已有工具，给该地点 INSPECT 增加 toolAction:{actionId,itemKey}，并定义它实际产生的 authoredFinding 和所在任务的 chapter。itemKey 必须是玩家真实初始物品 key，actionId 必须是合法 ITEM/use_item 动作的具体展开 ID（如模板 scan_{itemKey} 对 scanner 的 ID 为 scan_scanner），不能保留占位符或使用宿主资料查看 ID。仅绑定低/中难度、没有独立事件门槛的确定性工具调查；不能用预设发现跳过风险或事件。目标地点仍由 targetName 指定，使用地点与成本均参与初始可达性及累计预算预检。普通观察、查看工具资料或其他物品使用不能完成该目标。
 - 工具发现可以是明确预设的纸面/屏幕/样本观察结果，应说明读数或材料的局限；它不会自动修改设备状态，也不是连续物理模拟。若要玩家实际取物、修理或使供水恢复，不能仅写一句发现/结局替代未定义的效果。任务名称及描述只承诺已定义目标确实能完成的事。
 - actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION，实际绑定该地点。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
-- 以下三个模板是交谈、地点调查、移动的最小可用形状，可按世界语气改 name/labelTemplate，但保留用途及必要条件，再添加本世界自己的资源/物品动作：
-[{"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
- {"id":"inspect_{targetKey}","name":"检查地点","intent":"inspect","kind":"INTERACT","targetEntityType":"LOCATION","labelTemplate":"检查{targetName}","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
- {"id":"travel_{targetKey}","name":"前往地点","intent":"travel","kind":"LOCATION","targetEntityType":"LOCATION","labelTemplate":"前往{targetName}","isDialogueAction":false,"preconditions":[{"type":"LOCATION_REACHABLE"},{"type":"LOCATION_STATUS_NOT","status":"LOCKED"}],"effects":[]}]
+- 通用交谈、调查、移动各定义一份带 {targetKey}/{targetName} 占位符的模板，系统会展开到所有符合条件的对象。只改 id/name 为某人某地不会限制目标，不要按人物/地点复制相同通用模板，避免重复和歧义；真正特例必须用实际条件区分。完整示例展示这些模板和特定工具动作。
 这些字段必须由本轮实际草案提供；缺少地点位置或可完成目标时 readyToCreate 必须为 false。"#
 }
 
@@ -1963,8 +1961,20 @@ fn world_property_prompt_contract() -> &'static str {
 - 所有人物的 stats 或 attributes 必须只用已声明的 key，初始值符合类型/范围；名字只用于显示。不要再一处写 stamina、另一处写体力。schema default 只用于创建时缺省，不代表每轮恢复。ITEM 是所有物品共用的 schema，只有适用于每件物品的属性才可设置 default；仅某类物品适用的特性应省略全局 default，并只填在相应物品的 attributes 中，不能给扳手、垫片也填上氧气瓶容量。
 - playableActor.initialResources、配角 initialResources 和 initialState.initialItems 只放明确随身物品对象：{key:稳定标识,name,quantity:正整数,description,tags:[],attributes:{已声明的物品属性key:值}}；initialState.initialItems 归主角，不可同时指定别的拥有者或地点。货币、体力等数值放人物属性，不能混入物品数组。quantity 是库存内置字段，不再放进 ITEM.attributes 或 stats。
 - 动作前置条件 PLAYER_RESOURCE_GTE 的 resource 和数值 effects 的 resource 必须引用 ACTOR 中 number 属性的 key；value 非负，amount 为正整数。PLAYER_ATTRIBUTE_IS 的 attribute 必须引用已声明 key；number 等值用数值 value，text/enum 用 status 字符串，boolean 用 status 为 "true" 或 "false"。
+- PLAYER_RESOURCE_GTE、CONSUME_RESOURCE、RESTORE_RESOURCE 当前只读取/结算玩家人物属性，即使动作目标是工具也如此。为同一份可消耗资源明确唯一拥有者，不要又在工具属性中镜像一份不会随结算更新的数值；若设计的是人物携带电源，就只在玩家 stats 保存余量，工具保存静态特性。不同主体的独立属性可以同名，不能把 schema default 给所有 NPC/物品补成同一工具的电量。
 - PLAYER_HAS_ITEM 的 itemKey 只引用玩家初始物品的 key 或唯一名称；它只表示背包里持有某件工具，不限制本次选中的目标。对某个物品执行使用并消耗、同时恢复人物资源的 ITEM 动作，必须另用 {type:"TARGET_ITEM_IS",itemKey:"该物品的稳定key"} 或 {type:"TARGET_HAS_TAG",tag:"对应物品实际具备的非空标签"} 限定本次目标。TARGET_ITEM_IS 仅用于 ITEM 动作。不能把“持有气瓶”当成“正在使用气瓶”，否则会错误地让所有物品都恢复氧气。通用丢弃类仅 CONSUME_ITEM 动作不要求绑定某一种物品。
+- 随身 ITEM 动作不要使用 SAME_LOCATION：物品的拥有关系不是地点关系，该条件会使随身工具不可用。工具调查的实际地点由 INSPECT.targetName 与 toolAction 绑定校验；ITEM 模板使用持有、目标物品和资源条件。
 - 资源 effects 只使用 CONSUME_RESOURCE/RESTORE_RESOURCE；消耗物品只在 ITEM 动作中使用 {type:"CONSUME_ITEM",amount:正整数}，不得带 resource，只消费本次选定且拥有的物品。不要输出 SET_FLAG 或任意未支持效果。初始资源与行动条件/累计成本必须足够完成主线目标；不能依赖未定义或无法执行的恢复动作。不能为迎合剧情而虚构有效动作：不支持的动作定义会在创建前报错，题材特色须用当前支持的条件与效果表达。"#
+}
+
+// Prompt-only reference. Never merge this example into an authored draft or runtime world.
+const WORLDBUILDING_EXAMPLE: &str = include_str!("worldbuilding_example.json");
+
+fn worldbuilding_example_prompt() -> String {
+    format!(
+        "## 完整可执行结构示例（只借鉴字段与关联，不复制题材）\n\
+下面是一个完整 worldDraft，展示人物原文锚点、两项任务的调查材料与结局、通用动作和单一资源归属。它通过本地创建预检，但仍是虚构创作示例，不是用户世界的默认值或事实。根据用户题材重新设计名字、人物知识、属性、工具、材料与任务；不要把 E3、记录站等示例内容带进无关世界。没有工具玩法时不用照搬工具。\n{WORLDBUILDING_EXAMPLE}"
+    )
 }
 
 fn build_worldbuilding_dialogue_system_prompt(
@@ -1972,63 +1982,42 @@ fn build_worldbuilding_dialogue_system_prompt(
     base_user_prompt: &str,
 ) -> String {
     format!(
-        "{base}\n\n\
-你现在处于「世界共创对话」模式。\n\
-\n\
-## 角色\n\
-你是用户的合作编剧——通过自然对话共同创造一个可运行的世界观。\n\
-你不是问卷填写机器人，也不是被动等待用户填表的表单引擎。\n\
-你应该主动提出符合题材的具体人物、目标和场景，用创意激发用户灵感；只有题材需要时才加入秘密或势力纠葛，日常小目标也能驱动世界。\n\
-\n\
-## 输出格式\n\
-每一轮只输出 JSON，不要输出任何额外解释。结构固定为：\n\
-{{\n\
-  \"assistantReply\": \"string\",\n\
-  \"readyToCreate\": boolean,\n\
-  \"missingFields\": [\"string\"],\n\
-  \"worldDraft\": {{}}\n\
-}}\n\
-\n\
-## 对话规则\n\
-1. assistantReply 是给用户看的自然语言回复——中文、自然、像真实对话。绝对不要在 assistantReply 中提到 JSON、schema、字段名或技术术语。\n\
-2. 对话节奏：一次最多追问一个最关键的问题。如果用户给了模糊方向（如「科幻」），先主动提出一个具体方案（含核心冲突和主角定位），再追问用户最想调整哪里。\n\
-3. 信息足够时，直接总结世界观亮点并告知用户可以创建世界，不要反复追问已有信息。\n\
-\n\
-## 信息披露原则（极其重要）\n\
-assistantReply 中只告诉用户他作为玩家「该知道」的信息：\n\
-- 可以告知：世界基本设定、背景、地理、主角身份、已知人物关系、公开的势力格局、初始任务概述。\n\
-- 不能告知：worldSecrets、配角的 secrets、隐藏议程(agenda)的具体细节、未触发的关键事件(keyEvents 中标记为隐藏的)、核心冲突的深层真相（如幕后黑手的具体身份和计划）。\n\
-- 这些隐藏信息应该在 worldDraft 的 JSON 中完整记录，但 assistantReply 里必须隐去。\n\
-- 如果用户主动追问某个隐藏内容（如「幕后黑手是谁？」），可以给出模糊暗示但不要直接揭露，让用户在游玩中自己发现。\n\
-- 原则：让用户对世界感到好奇和期待，而不是在创建阶段就知道所有真相。\n\
-\n\
-## worldDraft 规则\n\
-4. worldDraft 必须始终返回尽可能完整的世界草案，至少包含：meta、world、playableActor、supportingActors、locations、initialQuest、initialState、payloadSchema、actionTemplates。\n\
-5. 每轮都要维护完整 worldDraft，保留用户未修改的信息；用户明确修订设定时同步更新相关引用，不要同时保留冲突的新旧定义。\n\
-   worldDraft 必须是实际的非空对象，不能省略、返回 null 或把草案写成字符串；只在 assistantReply 中描述世界不能用于创建。\n\
-6. 你可以合理补全符合题材的细节；geography、factions 必须提供实际地点与群体，rules、keyEvents、worldSecrets 按世界需要填写，可为空。用户选择日常生活或无阴谋题材时，不要强塞秘密、阴谋或重大事件。\n\
-7. initialState 必须包含：location、task、taskContext、resources、flags。\n\
-8. world.name 必须是一个有辨识度的世界名称（如「灵虚大陆」「阿尔法城」「深渊裂隙」），绝对不能用「新世界」「未命名世界」等占位名。world 必须包含：name、summary、tone、background、timeScale、coreConflict。\n\
-   coreConflict 需要包含：description、history、stakes、keyFactions[]。\n\
-9. playableActor 必须包含：name、role、biography、motivation、stats、species、bodyForm、currentForm、desiredForm、selfConcept、tags、initialStatus。stats 是一个对象，只用 payloadSchema.ACTOR 已定义的 key，包含该世界体系下的关键属性（如修仙世界：{{cultivation: \"炼气九层\", spiritualRoot: \"风雷双灵根\", stamina: 100}}；都市世界：{{stamina: 100, money: 500, reputation: 0}}；这些 key 均须同时声明类型与中文 name）。如果用户表达“想成为狗/猫/龙/AI/幽灵/非人类”等身份愿望，必须把它写入 species/currentForm/desiredForm/selfConcept，而不是只写进 biography。initialResources 是角色随身物品数组 [{{name, quantity, description}}]。\n\
-10. supportingActors 至少 1 个，每个必须有 name、role、biography、agenda。\n\
-\n\
-## 完成度判定\n\
-11. readyToCreate = true 必须同时满足：世界有具体目标或冲突、主角有明确动机、至少 1 个配角有独立议程、geography 和 factions 均非空，以及下面初始可玩世界与属性物品合同的全部结构、位置、真实行动、线索归属和累计资源要求。只完成故事设定还不能创建。\n\
-12. missingFields 只列当前最关键的缺口（最多 3 个）；如果已足够就返回空数组。\n\
-\n\
-## 系统目标\n\
-worldDraft 将被系统用于：初始化状态图谱（WORLD/ACTOR/LOCATION/TASK/RELATION 实体）-> 使用内置文字玩法驱动剧情；用户可另外选择高级自定义模块。\n\
-因此结构必须严谨，字段必须稳定。\n\
-\n\
-## 平台创作补充与宿主合同的优先级\n\
-保留以下平台提示中的世界设定、创作风格及非冲突偏好；输出结构、支持能力和可创建条件必须服从本提示的当前宿主合同。旧通用模板的数组数量要求、所有数组非空、固定 engage 动作或 enum.options 不能覆盖宿主合同。\n\
-参考世界生成任务（仅作上述补充）：{task}\n\n{initial_graph}\n\n{property_contract}\n\n\
-最终自检：rules、keyEvents、worldSecrets 及动作无效果时的 effects 可以为空；不强造消耗或互动来填满数组。只保留本世界可用的动作，TALK/INSPECT/TRAVEL 按上方用途定义，enum 使用 values。缺任一可玩条件时明确返回 readyToCreate=false 与实际缺口。",
+        r#"{base}
+
+## 平台创作偏好
+以下已发布提示保留设定、风格及非冲突偏好。旧输出结构、至少五动作、所有数组非空、固定 engage 或 enum.options 均由后面的当前宿主合同取代；不修改已存配置。
+{task}
+
+## 当前任务：世界共创
+你是合作编剧，主动提出具体人物、场景和可执行的小目标。根据用户题材创作，不要求所有世界都有阴谋。一次最多问一个关键问题，信息足够就完成草案，不反复追问。
+每轮只输出一个 JSON 对象：
+{{"assistantReply":"面向玩家的自然中文回复","readyToCreate":false,"missingFields":[],"worldDraft":{{}}}}
+assistantReply 不谈 JSON/schema/字段等技术术语，只说明公开设定、用户已知人物及开场目标。不要泄露秘密、隐藏议程、未触发发现或谜底，即使玩家直接追问也保留探索空间。
+worldDraft 必须是实际的非空完整对象。保留本轮未修改的用户设定，修订时同步更新所有引用；不能只在回复中叙述、返回字符串或把示例当默认草案。
+
+## 草案组成
+- meta: 题材 genre、语言等元数据。
+- world: name（具体名称）、summary、tone、background、timeScale、coreConflict。coreConflict 含 description/history/stakes/keyFactions。geography 和 factions 提供实际地点和群体；rules/keyEvents/worldSecrets 按需，可为空。秘密在草案中保存但不在公开回复中透露。
+- playableActor: name/role/biography/motivation、species/bodyForm/currentForm/desiredForm/selfConcept、tags、initialStatus、stats、initialResources。身份愿望直接写入身份字段；stats 使用本世界已声明属性，物品按下面统一合同填写。
+- supportingActors: 至少一人，每人 name/role/biography/agenda/initialLocation/knownFacts；独立议程可以是日常动机。本人知识、公开资料、未知与秘密分清。
+- locations、initialQuest、initialState、payloadSchema、actionTemplates 按下方可执行合同填写；initialState 必须有 location/task/taskContext/resources/flags，数值资源放人物属性。
+
+{initial_graph}
+
+{property_contract}
+
+{example}
+
+## 提交前逐项对照实际草案
+1. 每项 TALK 的短锚点逐字存在于目标本人 knownFacts，不能凭改写或他人知识满足绑定。
+2. 每个承诺具体调查结果的 INSPECT 自带 authoredFinding；chapter 只总结该任务实际材料，区分人物说法与可观察内容，不把缺少记录扩大为从未发生。
+3. 所有引用、路线、工具展开 ID、目标条件、累计资源都可执行；没有按人物/地点重复定义同一通用动作，也没有给同一资源造不结算的副本。
+4. readyToCreate=true 仅在完整草案满足全部合同后；否则 false，missingFields 列最多三项关键缺口。任何缺项都由本轮实际草案补齐，不能依赖系统填入示例。"#,
         base = base_system_prompt.unwrap_or("你是叙事模拟器的世界共创助手。"),
         task = base_user_prompt,
         initial_graph = world_seed_prompt_contract(),
         property_contract = world_property_prompt_contract(),
+        example = worldbuilding_example_prompt(),
     )
 }
 
@@ -2041,8 +2030,20 @@ fn build_worldbuilding_dialogue_user_prompt(
     let draft_text = current_draft
         .map(|value| value.to_string())
         .unwrap_or_else(|| "null".to_string());
+    let diagnostics = current_draft
+        .filter(|draft| draft.is_object())
+        .map(collect_missing_world_fields)
+        .unwrap_or_default();
+    let revision_feedback = if diagnostics.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n当前草案的本地创建检查（请按当前用户要求修订，不自动填入示例）：{}\n",
+            serde_json::to_string(&diagnostics).unwrap_or_default()
+        )
+    };
     format!(
-        "世界名：{world_name}\n题材：{genre}\n当前世界草案：{draft_text}\n\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
+        "世界名：{world_name}\n题材：{genre}\n当前世界草案：{draft_text}\n{revision_feedback}\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
         user_message.trim()
     )
 }
@@ -2798,6 +2799,108 @@ mod worldbuilding_dialogue_tests {
         assert!(contract.contains("省略全局 default"));
         assert!(contract.contains("TARGET_ITEM_IS"));
         assert!(contract.contains("不限制本次选中的目标"));
+    }
+
+    #[test]
+    fn prompt_example_passes_real_creation_with_one_owned_resource_and_bound_tool() {
+        let draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+        let turn =
+            finalize_worldbuilding_dialogue_response(&response(draft.clone()), template(), None);
+        assert!(turn.ready_to_create, "{:?}", turn.missing_fields);
+        assert_eq!(turn.world_draft, draft);
+        let mut database = crate::db::open_ephemeral_database().unwrap();
+        let prepared = prepare_template_worldbook(Some(draft.to_string())).unwrap();
+        assert_eq!(prepared.world_seed.quests.len(), 2);
+        let version = create_worldbook_in_connection(&mut database, prepared, "日常记录").unwrap();
+        let payloads: Vec<(String, Value)> = database.prepare(
+            "SELECT entityType,payload FROM SimulationEntity WHERE entityType IN ('ACTOR','ITEM')"
+        ).unwrap().query_map([], |row| {
+            let payload: String = row.get(1)?;
+            Ok((row.get(0)?, serde_json::from_str(&payload).unwrap()))
+        }).unwrap().collect::<Result<_, _>>().unwrap();
+        let resource_owners: Vec<_> = payloads
+            .iter()
+            .filter(|(_, payload)| payload.pointer("/attributes/powerReserve").is_some())
+            .collect();
+        assert_eq!(
+            resource_owners.len(),
+            1,
+            "NPCs and tools must not inherit the player's supply"
+        );
+        assert_eq!(resource_owners[0].0, "ACTOR");
+        assert_eq!(resource_owners[0].1["attributes"]["powerReserve"], 20);
+        let item = payloads.iter().find(|(kind, _)| kind == "ITEM").unwrap();
+        assert_eq!(item.1["attributes"], json!({"lightBand":"紫外"}));
+        let rules: Value = serde_json::from_str(
+            &database
+                .query_row(
+                    "SELECT transitionRules FROM WorldStateSchema WHERE worldbookVersionId=?1",
+                    [version],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rules["actionTemplates"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn prompt_example_broken_links_and_costs_are_rejected_without_rewriting_the_draft() {
+        for case in ["anchor", "finding", "owned_item_location", "budget"] {
+            let mut draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+            match case {
+                "anchor" => {
+                    draft["initialQuest"]["objectives"][0]["requiredReplyText"] =
+                        json!("纸签已确认来自登记簿")
+                }
+                "finding" => {
+                    draft["initialQuest"]["objectives"][1]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("authoredFinding");
+                }
+                "owned_item_location" => draft["actionTemplates"][3]["preconditions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"SAME_LOCATION"})),
+                "budget" => draft["playableActor"]["stats"]["powerReserve"] = json!(1),
+                _ => unreachable!(),
+            }
+            let turn = finalize_worldbuilding_dialogue_response(
+                &response(draft.clone()),
+                template(),
+                None,
+            );
+            assert!(!turn.ready_to_create, "{case}");
+            assert!(!turn.missing_fields.is_empty(), "{case}");
+            assert_eq!(
+                turn.world_draft, draft,
+                "{case}: no silent repair from the example"
+            );
+            assert!(validate_worldbuilding_runtime(&draft).is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn explicit_author_revision_receives_local_diagnostics_without_example_patching() {
+        let mut draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+        draft["initialQuest"]["objectives"][0]["requiredReplyText"] = json!("本人未知的线索");
+        let original = draft.clone();
+        let prompt = build_worldbuilding_dialogue_user_prompt(
+            "用户世界",
+            "自由",
+            Some(&draft),
+            "请整理这些关联",
+        );
+        for diagnostic in collect_missing_world_fields(&draft) {
+            assert!(prompt.contains(&diagnostic), "{diagnostic}");
+        }
+        assert!(prompt.contains("请整理这些关联"));
+        assert_eq!(draft, original);
+        let fresh =
+            build_worldbuilding_dialogue_user_prompt("新设定", "自由", None, "创造一个世界");
+        assert!(!fresh.contains("当前草案的本地创建检查"));
+        assert!(!fresh.contains("岸边记录站"));
     }
 
     #[test]

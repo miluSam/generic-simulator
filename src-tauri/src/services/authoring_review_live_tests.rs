@@ -14,6 +14,17 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
     {
         return Err("须明确启用固定案例且仅使用指定密钥文件".into());
     }
+    let mode = match env::var("YIDIAN_AUTHOR_REVIEW_MODE") {
+        Ok(mode) => Some(mode),
+        Err(env::VarError::NotPresent) => None,
+        Err(_) => return Err("作者核验测试模式不是有效文本".into()),
+    };
+    let context = match env::var("YIDIAN_AUTHOR_REVIEW_CONTEXT") {
+        Ok(context) if matches!(context.as_str(), "DEFAULT" | "MATERIAL_INDEX") => Some(context),
+        Ok(_) => return Err("未知作者核验测试上下文；仅允许 DEFAULT 或 MATERIAL_INDEX".into()),
+        Err(env::VarError::NotPresent) => None,
+        Err(_) => return Err("作者核验测试上下文不是有效文本".into()),
+    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../.codex-tmp/desktop-smoke")
         .canonicalize()
@@ -33,7 +44,13 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
     // Validate every request before paying for any of them.
     let requests = cases
         .iter()
-        .map(|case| AuthoringReviewRequest::new(case["plan"].clone(), case["sources"].clone()))
+        .map(|case| {
+            review_test_request(
+                case["plan"].clone(),
+                case["sources"].clone(),
+                context.as_deref(),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if cases
         .iter()
@@ -61,6 +78,7 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
     }
     // Explicit test-only routing; do not edit the user's saved configuration.
     model.network_mode = Some("DIRECT".into());
+    let actual_params = review_test_params(&model, mode.as_deref())?;
     let report_path = PathBuf::from(required_env("YIDIAN_AUTHOR_REVIEW_REPORT")?);
     if !report_path.is_absolute() || report_path.extension().is_none_or(|ext| ext != "json") {
         return Err("报告需要新的绝对JSON路径".into());
@@ -77,12 +95,17 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
         .create_new(true)
         .open(&report_path)
         .map_err(|_| "报告已存在或无法创建，不覆盖或续跑")?;
-    let mut report = json!({"contract":CONTRACT,"kind":"AUTHORING_FIXED_CASES","readOnlyDatabase":true,"networkMode":"DIRECT","modelName":model.name,"productionParams":review_params(&model)?,"maximumCalls":cases.len(),"retries":0,"fixture":fixture,"cases":[],"passed":false});
+    let mut report = json!({"contract":CONTRACT,"kind":"AUTHORING_FIXED_CASES","readOnlyDatabase":true,"networkMode":"DIRECT","modelName":model.name,"productionParams":review_params(&model)?,"mode":mode.as_deref().unwrap_or("DEFAULT"),"actualParams":actual_params,"testOnlyOverride":mode.as_deref()==Some("LOW_16384"),"context":context.as_deref().unwrap_or("DEFAULT"),"testOnlyContext":context.as_deref()==Some("MATERIAL_INDEX"),"maximumCalls":cases.len(),"retries":0,"fixture":fixture,"cases":[],"passed":false});
     persist_report(&mut file, &report)?;
     for (case, request) in cases.iter().zip(&requests) {
         report["pendingCase"] = case["id"].clone();
         persist_report(&mut file, &report)?;
-        let outcome = tauri::async_runtime::block_on(execute_review(&model, request, &key));
+        let outcome = tauri::async_runtime::block_on(execute_review_with_params(
+            &model,
+            request,
+            &key,
+            Ok(actual_params.clone()),
+        ));
         let valid = outcome.verdict.is_some();
         let passed = valid && outcome.approved == case["expectedApproved"].as_bool().unwrap();
         let result = json!({"id":case["id"],"expectedApproved":case["expectedApproved"],"approved":outcome.approved,"validVerdict":valid,"passed":passed,"prompt":request.prompt,"response":outcome.response,"inputTokens":outcome.input_tokens,"outputTokens":outcome.output_tokens,"latencyMs":outcome.latency_ms,"errorType":outcome.error_type,"failureDetail":outcome.failure_detail,"safeResult":outcome.ensure_approved().err(),"cost":null});

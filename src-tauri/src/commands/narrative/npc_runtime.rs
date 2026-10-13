@@ -628,44 +628,54 @@ pub(super) fn commit_npc_turn(
     {
         return Err("NPC 状态规则的输入基线与当前分支不一致".into());
     }
-    npc.payload["npcState"] =
-        serde_json::to_value(&transition.state).map_err(|error| error.to_string())?;
-    relationship_payload["npcRelationship"] =
-        serde_json::to_value(&transition.relationship).map_err(|error| error.to_string())?;
-    let changed = transaction.execute(
+    let classification_unknown =
+        transition.stimulus.kind() == crate::services::npc_state::NpcStimulusKind::Unknown;
+    if classification_unknown
+        && (transition.state != transition.previous_state
+            || transition.relationship != transition.previous_relationship)
+    {
+        return Err("未判定的 NPC 刺激不能修改情绪或关系".into());
+    }
+    if !classification_unknown {
+        npc.payload["npcState"] =
+            serde_json::to_value(&transition.state).map_err(|error| error.to_string())?;
+        relationship_payload["npcRelationship"] =
+            serde_json::to_value(&transition.relationship).map_err(|error| error.to_string())?;
+        let changed = transaction.execute(
         "UPDATE SimulationEntity SET payload = ?1, sourceNodeId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?3 AND worldbookId = ?4 AND branchId = ?5 AND payload = ?6",
         params![npc.payload.to_string(), node_id, npc.id, worldbook_id, branch_id, npc.payload_text],
     ).map_err(|error| format!("更新 NPC 情绪状态失败：{error}"))?;
-    if changed != 1 {
-        return Err("NPC 状态比较更新失败".into());
-    }
-    if let Some((id, _, previous_payload)) = relation {
-        let changed = transaction.execute(
+        if changed != 1 {
+            return Err("NPC 状态比较更新失败".into());
+        }
+        if let Some((id, _, previous_payload)) = relation {
+            let changed = transaction.execute(
             "UPDATE SimulationRelation SET payload = ?1, sourceNodeId = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?3 AND worldbookId = ?4 AND branchId = ?5 AND payload = ?6 AND status = 'ACTIVE'",
             params![relationship_payload.to_string(), node_id, id, worldbook_id, branch_id, previous_payload],
         ).map_err(|error| format!("更新 NPC 定向关系失败：{error}"))?;
-        if changed != 1 {
-            return Err("NPC 关系比较更新失败".into());
-        }
-    } else {
-        transaction.execute(
+            if changed != 1 {
+                return Err("NPC 关系比较更新失败".into());
+            }
+        } else {
+            transaction.execute(
             "INSERT INTO SimulationRelation (worldbookId, branchId, fromEntityId, toEntityId, relationType, status, payload, sourceNodeId) VALUES (?1, ?2, ?3, ?4, 'ACTOR_RELATION', 'ACTIVE', ?5, ?6)",
             params![worldbook_id, branch_id, npc.id, player.id, relationship_payload.to_string(), node_id],
         ).map_err(|error| format!("建立 NPC 定向关系失败：{error}"))?;
-    }
-    let caused_by = format!("npc_state_rule_v{}", transition.rule_version);
-    for (kind, payload) in [
-        ("NPC_RUNTIME", npc.payload),
-        (
-            "NPC_RELATIONSHIP",
-            json!({"fromEntityKey": npc_entity_key, "toEntityKey": player_entity_key,
+        }
+        let caused_by = format!("npc_state_rule_v{}", transition.rule_version);
+        for (kind, payload) in [
+            ("NPC_RUNTIME", npc.payload),
+            (
+                "NPC_RELATIONSHIP",
+                json!({"fromEntityKey": npc_entity_key, "toEntityKey": player_entity_key,
             "relationType": "ACTOR_RELATION", "status": "ACTIVE", "payload": relationship_payload}),
-        ),
-    ] {
-        transaction.execute(
+            ),
+        ] {
+            transaction.execute(
             "INSERT INTO SimulationEntityState (entityId, worldbookId, branchId, nodeId, stateKind, stateLabel, payload, causedBy) VALUES (?1, ?2, ?3, ?4, ?5, 'NPC 文字交互', ?6, ?7)",
             params![npc.id, worldbook_id, branch_id, node_id, kind, payload.to_string(), caused_by],
         ).map_err(|error| format!("写入 NPC 完整状态快照失败：{error}"))?;
+        }
     }
     let content = json!({
         "version": 1,
@@ -687,7 +697,7 @@ pub(super) fn commit_npc_turn(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::services::npc_state::{parse_npc_stimulus, prepare_transition};
 
@@ -901,7 +911,7 @@ mod tests {
         assert_eq!(result.retrieval["omittedSourceEntries"], 1);
     }
 
-    fn fixture() -> Connection {
+    pub(in crate::commands::narrative) fn fixture() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(r#"
             CREATE TABLE Worldbook (id INTEGER PRIMARY KEY, activeBranchId INTEGER);
@@ -994,6 +1004,123 @@ mod tests {
             .execute("INSERT INTO NarrativeNode VALUES (10,1,1)", [])
             .unwrap();
         transaction
+    }
+
+    #[test]
+    fn unknown_stimulus_saves_dialogue_memory_without_touching_state_or_inventing_a_relation() {
+        use crate::services::npc_state::prepare_unknown_transition;
+        for missing_relation in [false, true] {
+            let mut connection = fixture();
+            if missing_relation {
+                connection
+                    .execute("DELETE FROM SimulationRelation WHERE id=1", [])
+                    .unwrap();
+                connection.execute("UPDATE SimulationEntity SET payload = '{\"actorId\":2,\"profile\":{\"personality\":\"谨慎\"},\"emotion\":{\"anger\":40}}' WHERE id=2", []).unwrap();
+            }
+            let npc = read_payload(
+                &connection,
+                "SELECT payload FROM SimulationEntity WHERE id=2",
+            );
+            let relationship = if missing_relation {
+                json!({})
+            } else {
+                read_payload(
+                    &connection,
+                    "SELECT payload FROM SimulationRelation WHERE id=1",
+                )
+            };
+            let rows = |db: &Connection, table: &str| -> Vec<String> {
+                let mut statement = db.prepare(&format!("SELECT json_object('id',id,'payload',payload,'sourceNodeId',sourceNodeId,'updatedAt',updatedAt) FROM {table} ORDER BY id")).unwrap();
+                statement
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            let before = (
+                rows(&connection, "SimulationEntity"),
+                rows(&connection, "SimulationRelation"),
+            );
+            let transition = prepare_unknown_transition(
+                &npc,
+                &relationship,
+                "CHAT",
+                "CLASSIFICATION_UNSUPPORTED",
+            );
+            let transaction = begin_turn(&mut connection);
+            assert!(
+                commit_npc_turn(&transaction, input(&npc, &relationship, &transition)).unwrap()
+            );
+            assert!(
+                !commit_npc_turn(&transaction, input(&npc, &relationship, &transition)).unwrap()
+            );
+            transaction.commit().unwrap();
+            assert_eq!(
+                (
+                    rows(&connection, "SimulationEntity"),
+                    rows(&connection, "SimulationRelation")
+                ),
+                before
+            );
+            assert_eq!(
+                connection
+                    .query_row("SELECT COUNT(*) FROM SimulationEntityState", [], |row| row
+                        .get::<_, i64>(
+                        0
+                    ))
+                    .unwrap(),
+                0
+            );
+            let memory = read_payload(&connection, "SELECT content FROM MemoryEntry");
+            assert_eq!(memory["sourceNodeId"], 10);
+            assert_eq!(memory["ownerEntityKey"], "chen");
+            assert_eq!(memory["npcReply"]["text"], NPC_REPLY);
+            assert_eq!(memory["transition"]["stimulus"]["kind"], "UNKNOWN");
+            assert_eq!(memory["transition"]["stimulus"]["source"], "CHAT");
+            assert_eq!(
+                memory["transition"]["state"],
+                memory["transition"]["previousState"]
+            );
+            assert_eq!(
+                memory["transition"]["relationship"],
+                memory["transition"]["previousRelationship"]
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_stimulus_cannot_smuggle_changes_or_bypass_npc_cas() {
+        let mut connection = fixture();
+        let (npc, relationship, _) = prepare(&connection);
+        let mut transition = crate::services::npc_state::prepare_unknown_transition(
+            &npc,
+            &relationship,
+            "JEV",
+            "CLASSIFIER_UNAVAILABLE",
+        );
+        transition.state.anger = 0.0;
+        let transaction = begin_turn(&mut connection);
+        assert!(
+            commit_npc_turn(&transaction, input(&npc, &relationship, &transition))
+                .unwrap_err()
+                .contains("不能修改")
+        );
+        transition.state = transition.previous_state.clone();
+        transaction
+            .execute("UPDATE SimulationEntity SET payload='{}' WHERE id=2", [])
+            .unwrap();
+        assert!(
+            commit_npc_turn(&transaction, input(&npc, &relationship, &transition))
+                .unwrap_err()
+                .contains("资料")
+        );
+        assert_eq!(
+            transaction
+                .query_row("SELECT COUNT(*) FROM MemoryEntry", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

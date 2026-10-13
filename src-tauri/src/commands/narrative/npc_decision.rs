@@ -44,8 +44,11 @@ fn questions(spans: &[String]) -> Value {
 
 fn stimulus_from_answers(answers: &Value, spans: &[String]) -> Value {
     let neutral = || json!({"kind":"NEUTRAL","confidence":0.0,"evidence":""});
+    // Host-only marker, never a selectable Jev option. Missing support must not
+    // be recast as a genuine neutral verdict that would calm persistent emotion.
+    let unknown = || json!({"kind":"UNKNOWN","status":"UNSUPPORTED"});
     let Some(kind) = answers["stimulus"]["choice"].as_str() else {
-        return neutral();
+        return unknown();
     };
     let unit = |value: &Value| {
         value
@@ -53,30 +56,33 @@ fn stimulus_from_answers(answers: &Value, spans: &[String]) -> Value {
             .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
     };
     let Some(confidence) = unit(&answers["stimulus"]["confidence"]) else {
-        return neutral();
+        return unknown();
     };
     let Some(direct) = unit(&answers["direct"]["noul"]) else {
-        return neutral();
+        return unknown();
     };
     let Some(no_evidence) = unit(&answers["evidence"]["probabilities"]["NONE"]) else {
-        return neutral();
+        return unknown();
     };
     // Several verbatim spans can all support the same act. Choice confidence measures
     // certainty about which span wins, not whether supporting evidence exists.
     // The adapter already validates the option set, normalization, and highest choice.
     let evidence_support = 1.0 - no_evidence;
-    if kind == "NEUTRAL" || confidence < 0.75 || direct < 0.8 || evidence_support < 0.8 {
+    if kind == "NEUTRAL" {
         return neutral();
+    }
+    if confidence < 0.75 || direct < 0.8 || evidence_support < 0.8 {
+        return unknown();
     }
     let Some(index) = answers["evidence"]["choice"]
         .as_str()
         .and_then(|s| s.strip_prefix("span"))
         .and_then(|s| s.parse::<usize>().ok())
     else {
-        return neutral();
+        return unknown();
     };
     let Some(evidence) = spans.get(index) else {
-        return neutral();
+        return unknown();
     };
     json!({"kind":kind,"confidence":confidence.min(evidence_support),"evidence":evidence})
 }
@@ -152,6 +158,26 @@ mod tests {
     }
 
     #[test]
+    fn explicit_neutral_is_distinct_from_absent_or_unsupported_verdict() {
+        let spans = evidence_spans("你好，今天开门吗？");
+        let mut answers = apology_answers();
+        answers["stimulus"]["choice"] = json!("NEUTRAL");
+        answers["direct"]["noul"] = json!(0.02);
+        answers["evidence"]["choice"] = json!("NONE");
+        answers["evidence"]["probabilities"] = json!({"NONE":0.98,"span0":0.02});
+        let neutral = stimulus_from_answers(&answers, &spans);
+        assert_eq!(neutral["kind"], "NEUTRAL");
+        assert!(parse_npc_stimulus(Some(&neutral), &spans[0])
+            .rejection_reason()
+            .is_none());
+        assert_eq!(stimulus_from_answers(&json!({}), &spans)["kind"], "UNKNOWN");
+        assert!(!questions(&spans)["stimulus"]["criteria"]
+            .as_object()
+            .unwrap()
+            .contains_key("UNKNOWN"));
+    }
+
+    #[test]
     fn jev_decisions_keep_original_evidence_and_local_rules() {
         let text = "我刚才很冲动。对不起，是我的错。";
         let spans = evidence_spans(text);
@@ -164,10 +190,10 @@ mod tests {
         );
         let mut answers = answers;
         answers["direct"]["noul"] = json!(0.5);
-        assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "NEUTRAL");
+        assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "UNKNOWN");
         answers["direct"]["noul"] = json!(0.99);
         answers["stimulus"]["confidence"] = json!(0.74);
-        assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "NEUTRAL");
+        assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "UNKNOWN");
     }
 
     #[test]
@@ -198,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_insufficient_evidence_stays_neutral() {
+    fn missing_or_insufficient_evidence_is_unknown_not_a_neutral_verdict() {
         let spans = evidence_spans("对不起。是我的错。");
         for probabilities in [
             json!({"NONE":0.9,"span0":0.05,"span1":0.05}),
@@ -210,12 +236,12 @@ mod tests {
         ] {
             let mut answers = apology_answers();
             answers["evidence"]["probabilities"] = probabilities;
-            assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "NEUTRAL");
+            assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "UNKNOWN");
         }
         for choice in ["NONE", "span99", "span-1", "unknown"] {
             let mut answers = apology_answers();
             answers["evidence"]["choice"] = json!(choice);
-            assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "NEUTRAL");
+            assert_eq!(stimulus_from_answers(&answers, &spans)["kind"], "UNKNOWN");
         }
         let mut answers = apology_answers();
         answers["evidence"]["probabilities"] = json!({"NONE":0.2,"span0":0.1,"span1":0.7});
@@ -232,6 +258,7 @@ mod tests {
             let mut answers = apology_answers();
             answers["direct"]["noul"] = json!(0.79);
             let value = stimulus_from_answers(&answers, &spans);
+            assert_eq!(value["kind"], "UNKNOWN");
             assert_eq!(
                 parse_npc_stimulus(Some(&value), text).kind(),
                 NpcStimulusKind::Neutral

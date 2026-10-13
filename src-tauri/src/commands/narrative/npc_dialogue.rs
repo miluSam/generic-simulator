@@ -10,7 +10,9 @@ use crate::{
     llm::{model_protocol, ModelProtocol, ResolvedModelConfig},
     models::{InteractiveEntitySummaryDto, InteractiveRelationDto},
     services::{
-        npc_state::{parse_npc_stimulus, prepare_transition, NpcTransition},
+        npc_state::{
+            parse_npc_stimulus, prepare_transition, prepare_unknown_transition, NpcTransition,
+        },
         state_machine::RuntimeResolvedAction,
         world_knowledge::{
             select_world_knowledge, strip_authored_knowledge, WORLD_KNOWLEDGE_PROMPT_GUARD,
@@ -25,6 +27,10 @@ use crate::{
 use super::npc_runtime::{
     load_target_npc_memory, select_owned_npc_knowledge, OwnedNpcKnowledgeSelection,
 };
+
+#[cfg(test)]
+#[path = "npc_dialogue_failure_tests.rs"]
+mod failure_tests;
 
 pub(super) struct NpcDialogueBaseline {
     pub branch_id: i64,
@@ -375,10 +381,10 @@ pub(super) async fn prepare_npc_dialogue(
         return Ok((original, None));
     };
     append_npc_classifier_prompt(&mut plan);
-    // Transport/JSON failures abort this uncommitted turn; invalid structured fields become neutral.
-    let mut decision_notice = None;
+    // Classification is optional for speaking, not for granting relationship changes.
+    // Use exactly the chosen classifier; an outage must not trigger another paid classifier.
     let classification = if let Some(model) = &plan.decision_model {
-        match super::npc_decision::classify_with_jev(
+        super::npc_decision::classify_with_jev(
             paths,
             model,
             &plan.knowledge,
@@ -386,21 +392,54 @@ pub(super) async fn prepare_npc_dialogue(
             audit,
         )
         .await
-        {
-            Ok(result) => result,
-            Err(error) => {
-                log::warn!("可选 Jev 判定失败，回退已配置的文字模型：{error}");
-                decision_notice = Some("Jev 暂不可用，本轮改用文字模型判定".into());
-                execute_prepared_world_runtime_skill_audited(paths, plan.classifier.clone(), audit)
-                    .await?
-            }
-        }
     } else {
-        execute_prepared_world_runtime_skill_audited(paths, plan.classifier.clone(), audit).await?
+        execute_prepared_world_runtime_skill_audited(paths, plan.classifier.clone(), audit).await
     };
-    let (dialogue, mut turn) = finish_npc_classification(plan, classification);
-    turn.decision_notice = decision_notice;
+    // The real failed call remains in NarrativeCallAudit. This separate local result
+    // must never claim a provider returned NEUTRAL, a body, or measured usage.
+    let classification = classification.unwrap_or_else(|_| unavailable_classification(&plan));
+    let (dialogue, turn) = finish_npc_classification(plan, classification);
     Ok((dialogue, Some(turn)))
+}
+
+fn classification_source(plan: &NpcDialoguePlan) -> &'static str {
+    if plan.decision_model.is_some() {
+        "JEV"
+    } else {
+        "CHAT"
+    }
+}
+
+fn unavailable_classification(plan: &NpcDialoguePlan) -> RuntimeExecutionResult {
+    let source = classification_source(plan);
+    let model = plan
+        .decision_model
+        .as_ref()
+        .or(plan.classifier.selected_model.as_ref());
+    let data = json!({"kind":"UNKNOWN","status":"UNAVAILABLE","source":source,
+        "attemptedModel":model.map(|model| &model.name),"stateApplied":false});
+    RuntimeExecutionResult {
+        raw_content: data.to_string(),
+        data,
+        rendered_system_prompt:
+            "本地保留 NPC 状态：未取得有效刺激判定，不推断中性、奖励或情绪衰减。".into(),
+        rendered_user_prompt:
+            json!({"classificationSource":source,"npcEntityKey":plan.npc_entity_key}).to_string(),
+        skill_key: "npc.stimulus.unavailable".into(),
+        skill_version: 1,
+        model_name: "local-npc-state-preserve".into(),
+        provider_name: Some("LOCAL".into()),
+        input_tokens: None,
+        output_tokens: None,
+        latency_ms: 0,
+        error_type: None,
+        error_message: None,
+        world_skill_pack_id: None,
+        world_skill_module_key: Some("NPC_STIMULUS_UNAVAILABLE".into()),
+        world_skill_module_version_id: None,
+        generated_from_meta_skill_key: None,
+        generated_from_meta_skill_version: None,
+    }
 }
 
 fn append_npc_classifier_prompt(plan: &mut NpcDialoguePlan) {
@@ -426,12 +465,26 @@ fn finish_npc_classification(
     classification: RuntimeExecutionResult,
 ) -> (PreparedWorldRuntimeSkill, PreparedNpcTurn) {
     let stimulus = parse_npc_stimulus(Some(&classification.data), &plan.action_text);
-    let transition = prepare_transition(
-        plan.actor_payload.get("profile").unwrap_or(&Value::Null),
-        &plan.actor_payload,
-        &plan.relationship_payload,
-        &stimulus,
-    );
+    let unknown = stimulus.rejection_reason().is_some();
+    let transition = if unknown {
+        prepare_unknown_transition(
+            &plan.actor_payload,
+            &plan.relationship_payload,
+            classification_source(&plan),
+            if classification.skill_key == "npc.stimulus.unavailable" {
+                "CLASSIFIER_UNAVAILABLE"
+            } else {
+                "CLASSIFICATION_UNSUPPORTED"
+            },
+        )
+    } else {
+        prepare_transition(
+            plan.actor_payload.get("profile").unwrap_or(&Value::Null),
+            &plan.actor_payload,
+            &plan.relationship_payload,
+            &stimulus,
+        )
+    };
     let mut dialogue = plan.dialogue.clone();
     dialogue
         .rendered_system_prompt
@@ -472,6 +525,12 @@ fn finish_npc_classification(
         "npcToPlayerRelationship": transition.relationship,
         "stimulus": transition.stimulus,
     });
+    if unknown {
+        dialogue.rendered_system_prompt.push_str(
+            "\n本轮刺激未取得可靠判定（UNKNOWN），不等于中性。沿用当前情绪和关系回应实际话语与人格；\
+             不宣称因本轮交谈已消气、恢复信任或改变关系，不替本地规则推测数值。",
+        );
+    }
     if let Some(fact) = plan
         .disclosable_fact
         .as_deref()
@@ -495,7 +554,7 @@ fn finish_npc_classification(
             plan,
             transition,
             classification,
-            decision_notice: None,
+            decision_notice: unknown.then(|| "本轮未取得可靠的言语判定，将按当前情绪与关系继续对白；不更新情绪或关系，任务线索仍独立核验。".into()),
         },
     )
 }
@@ -891,7 +950,7 @@ mod tests {
         }
     }
 
-    fn plan() -> NpcDialoguePlan {
+    pub(super) fn plan() -> NpcDialoguePlan {
         let skill = PreparedWorldRuntimeSkill {
             world_skill_pack_id: 0,
             world_skill_module_key: "NPC_DIALOGUE".into(),

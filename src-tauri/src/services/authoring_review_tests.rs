@@ -76,6 +76,219 @@ fn all_chapters_findings_and_promised_effects_are_included_without_truncation() 
 }
 
 #[test]
+fn future_materials_keep_exact_observations_separate_from_matching_npc_statements() {
+    let observed = "登记册日期栏写着七月十二日，数量是一册书；没有写页片数量，不能确认页片归属。";
+    let plan = json!({"supportingActors":[{"name":"登记员","knownFacts":[
+        "我记得接收簿在七月十二日记了一册书，但我可能记错了。"
+    ]}],"initialQuest":{"chapter":{"resolution":"待查看材料。"},"objectives":[
+        {"id":"ask","kind":"TALK","targetName":"登记员","requiredReplyText":"接收簿","description":"询问登记方法"},
+        {"id":"read","kind":"INSPECT","targetName":"阅览间","description":"查看登记册",
+            "authoredFinding":{"id":"entry","title":"日期栏","content":observed}}
+    ]}});
+    let req = AuthoringReviewRequest::new_material_index(plan.clone(), json!({"kind":"NEW_WORLD"}))
+        .unwrap();
+    assert_eq!(req.input["plan"], plan);
+    let chapter = &req.input["materialContext"]["chapters"][0];
+    let material = &chapter["observableMaterials"][0];
+    assert_eq!(material["sourceKind"], "AUTHORED_FUTURE_OBSERVATION");
+    assert_eq!(material["objectiveIndex"], 1);
+    assert_eq!(material["finding"]["content"], observed);
+    assert_eq!(
+        req.input
+            .pointer(material["path"].as_str().unwrap())
+            .unwrap(),
+        &material["finding"]
+    );
+    let statement = &chapter["npcStatements"][0];
+    assert_eq!(statement["sourceKind"], "NPC_STATEMENT_NOT_WORLD_FACT");
+    assert_eq!(statement["objectiveIndex"], 0);
+    assert_eq!(
+        req.input
+            .pointer(statement["factPath"].as_str().unwrap())
+            .unwrap(),
+        &statement["text"]
+    );
+    assert!(statement["text"].as_str().unwrap().contains("可能记错"));
+
+    // New observable text need not originate in anybody's memories. Conversely,
+    // an NPC mentioning it never creates an INSPECT result of its own.
+    let mut no_npc_fact = plan.clone();
+    no_npc_fact["supportingActors"][0]["knownFacts"] = json!([]);
+    let independent = AuthoringReviewRequest::new_material_index(no_npc_fact, json!({})).unwrap();
+    assert_eq!(
+        independent.input["materialContext"]["chapters"][0]["observableMaterials"],
+        chapter["observableMaterials"]
+    );
+    assert_eq!(
+        independent.input["materialContext"]["chapters"][0]["npcStatements"],
+        json!([])
+    );
+    plan_without_inspection_stays_npc_only(plan);
+}
+
+fn plan_without_inspection_stays_npc_only(mut plan: Value) {
+    plan["initialQuest"]["objectives"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let req = AuthoringReviewRequest::new_material_index(plan, json!({})).unwrap();
+    let chapter = &req.input["materialContext"]["chapters"][0];
+    assert_eq!(chapter["observableMaterials"], json!([]));
+    assert_eq!(chapter["npcStatements"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn material_order_never_promotes_future_or_nested_claims_to_prior_evidence() {
+    let finding = |id: &str, content: &str| {
+        json!({"kind":"INSPECT","description":"查看资料",
+        "authoredFinding":{"id":id,"title":id,"content":content}})
+    };
+    let plan = json!({"initialQuest":{"chapter":{"resolution":"还不清楚。"},
+        "objectives":[finding("first","只能看出疑似字符，不确定相同。")],
+        "nextQuest":{"chapter":{"resolution":"继续核对。"},
+            "objectives":[finding("second","笔迹像是同一人，所以此人就是唯一作者。")],
+            "nextQuest":{"objectives":[finding("future","以后才读到的日期。")]}}},
+        "supportingActors":[{"name":"伪嵌套","profile":{"objectives":[finding("private","私人笔记，不能变调查结果。")],"nextQuest":{"objectives":[finding("hidden","未来秘密。")]}}}]});
+    let sources = json!({"confirmedFindings":[{"content":"旧纸张上写有人名，身份未经核实。"}],
+        "chapterResolutions":[{"content":"旧总结不能自己证明结论。","authoredFinding":{"content":"不能作为新材料"}}]});
+    let req = AuthoringReviewRequest::new_material_index(plan, sources.clone()).unwrap();
+    assert_eq!(req.input["sources"], sources);
+    let chapters = req.input["materialContext"]["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 3);
+    for (index, chapter) in chapters.iter().enumerate() {
+        assert_eq!(chapter["chapterIndex"], index);
+        assert_eq!(
+            chapter["previousChapterIndexes"],
+            json!((0..index).collect::<Vec<_>>())
+        );
+        assert_eq!(chapter["observableMaterials"].as_array().unwrap().len(), 1);
+    }
+    assert!(!req.input["materialContext"]
+        .to_string()
+        .contains("私人笔记"));
+    assert!(!req.input["materialContext"].to_string().contains("旧总结"));
+    // The index does not bless explanations inside a finding or remove them
+    // from the strict verdict's full review coverage.
+    let path = "/plan/initialQuest/nextQuest/objectives/0/authoredFinding/content";
+    let rejected = verdict(
+        &req,
+        json!([{"path":path,"code":"IDENTITY_UNSUPPORTED",
+        "quote":"此人就是唯一作者","reason":"形状相似不足以确认唯一作者。"}]),
+    );
+    assert!(!parse_verdict(&req, &rejected.to_string()).unwrap().approved);
+    assert_eq!(
+        chapters[1]["observableMaterials"][0]["finding"]["content"],
+        req.input.pointer(path).unwrap().clone()
+    );
+}
+
+#[test]
+fn continuation_statements_use_exact_filtered_entity_key_without_name_or_other_scope_fallback() {
+    let plan = json!({"chapter":{"resolution":"人物说法仍待核实。"},"objectives":[
+        {"kind":"TALK","targetKey":"keeper-b","targetName":"同名角色","requiredReplyText":"日期","description":"询问"},
+        {"kind":"TALK","targetKey":"missing","targetName":"同名角色","requiredReplyText":"日期","description":"不应猜同名对象"}
+    ]});
+    let sources = json!({"origin":{"worldbookId":7,"branchId":8},"npcs":[
+        {"key":"keeper-a","name":"同名角色","knownFacts":["日期是明天。"]},
+        {"key":"keeper-b","name":"同名角色","knownFacts":["  日期可能是昨天，尚未核实。  "]}
+    ],"unrelated":{"npcs":[{"key":"missing","knownFacts":["日期是其它分支的秘密。"]}]}});
+    let req = AuthoringReviewRequest::new_material_index(plan, sources.clone()).unwrap();
+    let chapter = &req.input["materialContext"]["chapters"][0];
+    assert_eq!(chapter["taskPath"], "/plan");
+    assert_eq!(chapter["previousChapterIndexes"], json!([]));
+    assert_eq!(chapter["observableMaterials"], json!([]));
+    assert_eq!(chapter["npcStatements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        chapter["npcStatements"][0]["factPath"],
+        "/sources/npcs/1/knownFacts/0"
+    );
+    assert_eq!(
+        chapter["npcStatements"][0]["text"],
+        "  日期可能是昨天，尚未核实。  "
+    );
+    assert_eq!(req.input["sources"], sources);
+}
+
+#[test]
+fn material_index_remains_bound_to_complete_plan_sources_and_exact_receipt() {
+    let baseline = request();
+    let req = AuthoringReviewRequest::new_material_index(
+        baseline.input["plan"].clone(),
+        baseline.input["sources"].clone(),
+    )
+    .unwrap();
+    let db = db();
+    let id = outcome(&req, verdict(&req, json!([])))
+        .save(&db, &model(), None)
+        .unwrap();
+    let reconstructed = AuthoringReviewRequest::new_material_index(
+        req.input["plan"].clone(),
+        req.input["sources"].clone(),
+    )
+    .unwrap();
+    assert_eq!(req.prompt, reconstructed.prompt);
+    verify_receipt(&db, id, &reconstructed, None).unwrap();
+    let mut plan = req.input["plan"].clone();
+    plan["objectives"][0]["authoredFinding"]["content"] = json!("有三页，而不是两页。");
+    let changed =
+        AuthoringReviewRequest::new_material_index(plan, req.input["sources"].clone()).unwrap();
+    assert_ne!(
+        changed.input["materialContext"],
+        req.input["materialContext"]
+    );
+    assert!(verify_receipt(&db, id, &changed, None).is_err());
+    // Even changing data outside the convenience index must invalidate approval.
+    let mut plan = req.input["plan"].clone();
+    plan["worldSecrets"] = json!(["未经审核的新设定"]);
+    let changed =
+        AuthoringReviewRequest::new_material_index(plan, req.input["sources"].clone()).unwrap();
+    assert_eq!(
+        changed.input["materialContext"],
+        req.input["materialContext"]
+    );
+    assert!(verify_receipt(&db, id, &changed, None).is_err());
+}
+
+#[test]
+fn production_request_and_approval_stay_isolated_from_material_experiment() {
+    let production = request();
+    let make = |context| {
+        review_test_request(
+            production.input["plan"].clone(),
+            production.input["sources"].clone(),
+            context,
+        )
+    };
+    assert!(production.input.get("materialContext").is_none());
+    assert_eq!(production.input.as_object().unwrap().len(), 5);
+    assert_eq!(production.messages[0]["content"], PROMPT);
+    for context in [None, Some("DEFAULT")] {
+        assert_eq!(make(context).unwrap().prompt, production.prompt);
+    }
+    let experiment = make(Some("MATERIAL_INDEX")).unwrap();
+    assert_eq!(experiment.messages[0]["content"], MATERIAL_INDEX_PROMPT);
+    assert!(experiment.input.get("materialContext").is_some());
+    let mut without_index = experiment.input.clone();
+    without_index
+        .as_object_mut()
+        .unwrap()
+        .remove("materialContext");
+    assert_eq!(without_index, production.input);
+    assert_ne!(experiment.prompt, production.prompt);
+    for context in ["", "default", "MATERIAL", " MATERIAL_INDEX"] {
+        assert!(make(Some(context)).is_err());
+    }
+
+    // Even a valid experimental response is not a production receipt.
+    let db = db();
+    let id = outcome(&experiment, verdict(&experiment, json!([])))
+        .save(&db, &model(), None)
+        .unwrap();
+    verify_receipt(&db, id, &experiment, None).unwrap();
+    assert!(verify_receipt(&db, id, &production, None).is_err());
+}
+
+#[test]
 fn verdict_requires_complete_unique_coverage_and_consistent_result() {
     let req = request();
     let good = verdict(&req, json!([]));
@@ -205,5 +418,48 @@ fn dedicated_review_disables_thinking_only_on_the_existing_official_model_allowl
         let params = review_params(&other).unwrap().unwrap();
         assert!(params.get("thinking").is_none());
         assert_eq!(params["max_tokens"], 4096);
+    }
+}
+
+#[test]
+fn test_only_reasoning_mode_is_strict_and_cannot_change_production_defaults() {
+    let mut official = model();
+    official.name = "deepseek-flash".into();
+    official.api_url = "https://api.deepseek.com".into();
+    let production = review_params(&official).unwrap();
+    assert_eq!(review_test_params(&official, None).unwrap(), production);
+    assert_eq!(
+        review_test_params(&official, Some("DEFAULT")).unwrap(),
+        production
+    );
+    let low = review_test_params(&official, Some("LOW_16384"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(low["thinking"], json!({"type":"enabled"}));
+    assert_eq!(low["reasoning_effort"], "low");
+    assert_eq!(low["max_tokens"], 16384);
+    assert_eq!(low["response_format"], json!({"type":"json_object"}));
+    assert_eq!(review_params(&official).unwrap(), production);
+    assert_eq!(production.unwrap()["thinking"]["type"], "disabled");
+
+    // An invalid optional mode must fail rather than silently make another
+    // request with the default parameters. No arbitrary JSON/number overrides.
+    for mode in ["", "default", "LOW", "LOW_8192", " LOW_16384", "HIGH_16384"] {
+        assert!(review_test_params(&official, Some(mode)).is_err());
+    }
+    for (url, name, protocol) in [
+        ("https://proxy.invalid", "deepseek-flash", "openai-chat"),
+        ("https://api.deepseek.com", "unknown-model", "openai-chat"),
+        (
+            "https://api.deepseek.com",
+            "deepseek-flash",
+            "anthropic-messages",
+        ),
+    ] {
+        let mut other = official.clone();
+        other.api_url = url.into();
+        other.name = name.into();
+        other.protocol = Some(protocol.into());
+        assert!(review_test_params(&other, Some("LOW_16384")).is_err());
     }
 }

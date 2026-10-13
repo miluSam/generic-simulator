@@ -2,12 +2,13 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeNoExecutionFeedback, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeNoExecutionFeedback, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
 import { ModelSetupPanel as ModelsPanel } from "@app/components/ModelSetupPanel";
 import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
+import { SceneInteractionPanel } from "@app/components/play/SceneInteractionPanel";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { TurnRecoveryPanel } from "@app/components/TurnRecoveryPanel";
@@ -1980,13 +1981,14 @@ function ChatPanel({
                 {actionsRefreshing && !isSubmitting ? <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-5 py-5 text-sm text-[var(--text-muted)]">
                   {readiness === "loading" ? <p role="status">正在加载当前时间线的剧情、目标与可用行动…</p> : <>
                     <p role="alert">{historyLoad?.error || "当前进度加载失败，暂时不能提交行动。"}</p>
-                    <button type="button" className="mt-3 rounded-xl bg-indigo-600 px-4 py-2 text-sm text-white" onClick={() => void refreshPlayContext(narrativeDraft.worldbookId, requestedBranchId)}>重新加载当前进度</button>
+                    <button type="button" className="play-action mt-3" onClick={() => void refreshPlayContext(narrativeDraft.worldbookId, requestedBranchId)}>重新加载当前进度</button>
                   </>}
                 </div> : null}
                 {timelineNodes.length === 0 && !isSubmitting && !actionsRefreshing ? (
-                  <div className="flex flex-col items-center justify-center py-16 text-center">
-                    <div className="text-3xl">🎭</div>
-                    <p className="mt-3 text-sm text-slate-500">故事即将开始。点击下方「开始剧情」或输入你想做的事。</p>
+                  <div className="play-opening">
+                    <span className="play-opening-eyebrow">故事的第一页</span>
+                    <h3>从这里，走进你的世界</h3>
+                    <p>点击下方「开始剧情」，也可以先写下你想做的事。</p>
                   </div>
                 ) : null}
 
@@ -2004,7 +2006,7 @@ function ChatPanel({
                     {node.inputText?.trim() || node.selectedChoice ? (
                       <div className="flex justify-end pb-1">
                         <div className="play-player-action max-w-[92%] rounded-xl bg-[var(--play-soft)] px-4 py-2.5 text-sm leading-6 text-[var(--text-secondary)] sm:max-w-[80%]">
-                          <span className="mb-0.5 block text-[10px] font-medium tracking-wide text-[var(--text-faint)]">你的行动</span>
+                          <span className="mb-0.5 block text-[10px] font-medium tracking-wide text-[var(--text-faint)]">你的输入</span>
                           <span className="whitespace-pre-wrap break-words">{node.inputText?.trim() ? node.inputText : node.selectedChoice}</span>
                         </div>
                       </div>
@@ -2034,15 +2036,15 @@ function ChatPanel({
                 ) : isSubmitting ? (
                   <div className="flex justify-start">
                     <div className="w-full">
-                      <LoadingBanner text={backgroundRunning && !localSubmitting ? "后台生成中，完成后会自动载入这条时间线的最新进度…" : isContinuingStory ? "正在构思下一段剧情…" : "⏳ 正在推进剧情..."} />
+                      <div role="status" className="play-waiting"><span aria-hidden="true" />{backgroundRunning && !localSubmitting ? "后台生成中，完成后会自动载入这条时间线的最新进度…" : isContinuingStory ? "正在构思下一段剧情…" : "正在推进剧情，请稍候…"}</div>
                     </div>
                   </div>
                 ) : null}
 
                 {message && !(latestNoExecution && !actionsRefreshing && !isSubmitting
                   && message === narrativeOutcomeMessage("NOT_EXECUTED", false, latestNode?.progress)) ? (
-                  <div className="w-full">
-                    <Notice text={message} className="whitespace-pre-wrap leading-6" />
+                  <div role="status" className="play-notice w-full whitespace-pre-wrap leading-6">
+                    {message}
                   </div>
                 ) : null}
 
@@ -2053,49 +2055,17 @@ function ChatPanel({
                   onAction={chooseSceneAction} onMatch={() => void handleMatchAction()} onBrowse={() => setScenePanelOpen(true)}
                   onEdit={() => { chatInputRef.current?.scrollIntoView({ block: "nearest" }); chatInputRef.current?.focus(); }} /> : null}
 
-                {!actionsRefreshing && taskDiagnosticsError ? <div className="rounded-xl border border-amber-200 px-4 py-3 text-xs text-[var(--text-muted)]"><p>{taskDiagnosticsError}</p><button type="button" disabled={isSubmitting || isSaveActionSubmitting} onClick={() => void refreshPlayContext(narrativeDraft.worldbookId, requestedBranchId)} className="mt-2 text-indigo-600">重新核对章节状态</button></div> : null}
-                {!actionsRefreshing && repairableTasks.length > 0 ? <section className="rounded-2xl border border-amber-200 bg-[var(--card-bg)] px-5 py-4" aria-label="旧任务玩法待补全">
+                {!actionsRefreshing && taskDiagnosticsError ? <div className="play-notice px-4 py-3 text-xs"><p>{taskDiagnosticsError}</p><button type="button" disabled={isSubmitting || isSaveActionSubmitting} onClick={() => void refreshPlayContext(narrativeDraft.worldbookId, requestedBranchId)} className="play-link mt-2">重新核对章节状态</button></div> : null}
+                {!actionsRefreshing && repairableTasks.length > 0 ? <section className="play-notice px-5 py-4" aria-label="旧任务玩法待补全">
                   <p className="text-sm font-medium text-[var(--text-primary)]">当前时间线有尚未定义完成规则的旧任务</p>
                   <p className="mt-2 text-xs leading-6 text-[var(--text-muted)]">可先预览一份可执行玩法，再决定是否应用。应用属于创作，不会把任务直接标为完成；输入会保留。</p>
                   <div className="mt-3 flex flex-wrap gap-2">{repairableTasks.map((task) => <button key={task.taskKey} type="button" disabled={isSubmitting || isSaveActionSubmitting || Boolean(taskRepairScope) || confirmedTaskDiagnostics?.readOnly}
-                    onClick={() => openTaskRepair(task.taskKey)} className="rounded-xl bg-indigo-600 px-3 py-2 text-xs text-white disabled:opacity-40">补全「{task.name}」的玩法</button>)}</div>
-                </section> : null}
-                {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
-                  <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div><p className="text-sm font-semibold text-[var(--text-primary)]">继续你的故事</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">开启下一段，或留在这里自由探索。</p></div>
-                      <button type="button" className="play-action rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
-                        {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
-                      </button>
-                    </div>
-                      <details className="mt-2 text-xs text-[var(--text-muted)]">
-                        <summary className="cursor-pointer">给下一段一个想法（可选）</summary>
-                        <textarea aria-label="下一段剧情的想法（可选）" rows={2} value={chapterDirection}
-                          onChange={(event) => editChapterDirection(event.target.value)} disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)}
-                          placeholder="留空即可继续，也可以写下想探索的方向。"
-                          className="mt-2 w-full resize-none rounded-xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-indigo-300" />
-                      </details>
-                  </section>
-                ) : null}
-
-                {objectiveActions.length > 0 && !latestNoExecution && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope && !taskRepairScope ? <section className="play-next-step rounded-2xl bg-[var(--play-soft)] px-4 py-4 sm:px-5" aria-label="当前目标行动">
-                  <p className="text-xs font-medium leading-5 text-[var(--text-secondary)]">下一步 · {chapterFeedback.currentObjective}</p>
-                  <div className="mt-3 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
-                    {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
-                    <button type="button" disabled={!interaction.action.available} onClick={() => chooseSceneAction(interaction)}
-                      className="play-action max-w-full rounded-xl px-4 py-2.5 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50">
-                      {interaction.group.targetName} · {interaction.action.label}
-                    </button>
-                    {!interaction.action.available ? <p className="mt-1 text-xs text-amber-600">{interaction.action.reasons.join("；") || "当前工具行动不可用"}</p> : null}
-                  </div>)}</div>
-                  {journal.current?.objectives.some((objective) => objective.status === "next" && objective.toolAction)
-                    ? <p className="mt-2 text-xs text-[var(--text-faint)]">此目标需要在指定地点实际使用工具，并按行动规则结算资源。查看资料或普通观察不会完成它。</p> : null}
-                  {objectiveActions.some((interaction) => interaction.guidance) ? <p className="mt-2 text-xs text-[var(--text-faint)]">抵达后会根据当时的状态更新下一步行动。</p> : null}
+                    onClick={() => openTaskRepair(task.taskKey)} className="play-action disabled:opacity-40">补全「{task.name}」的玩法</button>)}</div>
                 </section> : null}
                 {otherChoices.length > 0 && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing ? (
-                  <div className="pt-2">
-                    <p className="mb-2 text-xs font-medium text-[var(--text-muted)]">{objectiveActions.length ? "其他行动" : "下一步行动"}</p>
-                    <div className="flex flex-wrap gap-2">
+                  <details className="play-explore">
+                    <summary>{objectiveActions.length ? "其他行动" : "自由探索"}<span>{otherChoices.length} 个行动</span></summary>
+                    <div className="play-explore-actions mt-3 flex flex-wrap gap-2">
                       {otherChoices.map((choice) => (
                         <button
                           key={`${choice.id}:${choice.label}`}
@@ -2105,39 +2075,73 @@ function ChatPanel({
                           title={choice.available === false && choice.reasons?.length > 0 ? choice.reasons.join("；") : undefined}
                           className={
                             choice.available === false
-                              ? "cursor-not-allowed rounded-xl px-3 py-2 text-sm text-[var(--text-faint)] opacity-60"
-                              : "play-link rounded-xl px-3 py-2 text-sm transition disabled:opacity-50"
+                              ? "play-explore-action cursor-not-allowed opacity-60"
+                              : "play-explore-action transition disabled:opacity-50"
                           }
                         >
                           {choice.label}
                         </button>
                       ))}
                     </div>
-                  </div>
+                  </details>
                 ) : null}
 
                 <div ref={chatEndRef} />
               </div>
             </div>
 
-            {/* 输入框固定在页面底边，按钮区留在上方消息流里。 */}
+            {/* Current objective stays beside the input; long confirmations scroll within their own region. */}
             <div className="play-composer shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 sm:px-7">
-              <div className="play-composer-context mx-auto mb-2 w-full max-w-[56rem] space-y-1.5 text-xs">
+              <div className="play-composer-context mx-auto mb-2 w-full max-w-[56rem] space-y-1.5 text-xs"
+                data-confirmation={Boolean(recordInputOption || inspectionOptions.length > 0 || currentActionMatchPreview || isMatchingAction)}>
+                {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
+                  <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div><p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">继续故事，或留在这里自由探索。</p></div>
+                      <button type="button" className="play-action play-primary rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
+                        {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
+                      </button>
+                    </div>
+                      <details className="mt-2 text-xs text-[var(--text-muted)]">
+                        <summary className="cursor-pointer">给下一段一个想法（可选）</summary>
+                        <textarea aria-label="下一段剧情的想法（可选）" rows={2} value={chapterDirection}
+                          onChange={(event) => editChapterDirection(event.target.value)} disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)}
+                          placeholder="留空即可继续，也可以写下想探索的方向。"
+                          className="play-direction-input mt-2 w-full resize-none rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--play-accent)]" />
+                      </details>
+                  </section>
+                ) : null}
+
+                {objectiveActions.length > 0 && !latestNoExecution && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope && !taskRepairScope ? <section className="play-next-step" aria-label="当前目标行动">
+                  <p className="play-next-step-title"><span>下一步</span>{chapterFeedback.currentObjective}</p>
+                  <div className="mt-3 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
+                    {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
+                    <button type="button" disabled={!interaction.action.available} onClick={() => chooseSceneAction(interaction)}
+                      className={`play-action ${objectiveActions.length === 1 ? "play-primary" : ""} max-w-full rounded-lg px-4 py-2.5 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50`}>
+                      {interaction.group.targetName} · {interaction.action.label}
+                    </button>
+                    {!interaction.action.available ? <p className="mt-1 text-xs text-[var(--play-warning)]">{interaction.action.reasons.join("；") || "当前工具行动不可用"}</p> : null}
+                  </div>)}</div>
+                  {journal.current?.objectives.some((objective) => objective.status === "next" && objective.toolAction)
+                    ? <p className="mt-2 text-xs text-[var(--text-faint)]">此目标需要在指定地点实际使用工具，并按行动规则结算资源。查看资料或普通观察不会完成它。</p> : null}
+                  {objectiveActions.some((interaction) => interaction.guidance) ? <p className="mt-2 text-xs text-[var(--text-faint)]">抵达后会根据当时的状态更新下一步行动。</p> : null}
+                </section> : null}
+
                 <label className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
-                  <span className="font-medium text-[var(--text-secondary)]">本次行动</span>
+                  <span className="font-medium text-[var(--text-secondary)]">输入方式</span>
                   <select aria-label="本次输入的对话对象" disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || freeInputLocked || Boolean(worldKnowledgeScope || taskRepairScope)}
                     className="min-w-0 max-w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1.5 text-[var(--text-secondary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--play-accent)]"
                     value={dialogueTarget ? interactionKey(dialogueTarget) : ""}
                     onChange={(event) => selectDialogueTarget(dialogueTargets.find((item) => interactionKey(item) === event.target.value) ?? null)}>
-                    <option value="">自由行动 · 从文字识别目标</option>
+                    <option value="">自由输入 · 描述想做的事</option>
                     {dialogueTargets.map((item) => <option key={interactionKey(item)} value={interactionKey(item)}>对 {item.group.targetName} 说话 · {item.action.label}</option>)}
                   </select>
                   {actionsRefreshing ? <span role="status">{readiness === "error" ? "进度加载失败，请重试" : "正在加载当前进度…"}</span> : null}
                 </label>
-                {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由行动。</p>
+                {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由输入。</p>
                   : recordInputOption || primaryInspectionOption || currentActionMatchPreview || isMatchingAction ? null
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
-                  : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <p className="text-amber-600">{inputInference.message}</p>
+                  : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <p className="text-[var(--play-warning)]">{inputInference.message}</p>
                   : null}
                 {recordInputOption ? <ItemRecordInputConfirmation option={recordInputOption} /> : null}
                 {canMatchAction || isMatchingAction || currentActionMatchPreview || actionMatchError ? <ActionMatchPanel
@@ -2158,7 +2162,7 @@ function ChatPanel({
                     用这段输入 · {option.group.targetName} · {option.action.label}
                   </button>)}</div> : null}
                 </div> : !dialogueTarget && journal.current?.objectives.some((objective) => objective.status === "next" && objective.kind === "INSPECT")
-                  && objectiveActions.length === 0 && readiness === "ready" ? <p className="text-amber-600">当前还不能调查这个目标。请先抵达目标地点或查看行动条件；普通观察不会完成它。</p> : null}
+                  && objectiveActions.length === 0 && readiness === "ready" ? <p className="text-[var(--play-warning)]">当前还不能调查这个目标。请先抵达目标地点或查看行动条件；普通观察不会完成它。</p> : null}
               </div>
               {freeInputLocked ? (
                 <div className="mx-auto mb-3 max-w-[56rem] rounded-xl bg-[var(--play-warning-soft)] px-4 py-2 text-xs font-medium text-[var(--play-warning)]">
@@ -2258,303 +2262,6 @@ function ChatPanel({
         </div> : null}
     </div>
   );
-}
-
-function SceneInteractionPanel({
-  model,
-  message,
-  disabled,
-  expanded,
-  onClose,
-  onAction,
-  editorDisabled,
-  onEditNpc,
-}: {
-  model: SceneInteractionModel | null;
-  message: string;
-  disabled: boolean;
-  expanded: boolean;
-  onClose: () => void;
-  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
-  editorDisabled: boolean;
-  onEditNpc: (entity: InteractionEntity) => void;
-}) {
-  const groupsByTarget = useMemo(() => {
-    const map = new Map<string, InteractionActionGroup>();
-    for (const group of model?.actionGroups ?? []) {
-      map.set(`${group.targetType}:${group.targetKey ?? ""}`, group);
-    }
-    return map;
-  }, [model?.actionGroups]);
-
-  function groupFor(entity: InteractionEntity, fallbackType: InteractionActionGroup["targetType"]) {
-    return groupsByTarget.get(`${fallbackType}:${entity.entityKey}`) ?? null;
-  }
-
-  return (
-    <aside id="scene-interactions" aria-label="人物与地点" className={`play-scene-panel ${expanded ? "absolute inset-y-0 right-0 z-30 flex" : "hidden"} h-full w-[min(320px,100%)] shrink-0 flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[-12px_0_40px_rgba(0,0,0,0.035)] backdrop-blur-xl xl:static xl:z-auto xl:flex xl:w-[300px]`}>
-      <div className="shrink-0 border-b border-[var(--glass-border)] px-4 py-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold text-[var(--text-faint)]">人物与地点</div>
-            <div className="mt-1 truncate text-sm font-semibold text-[var(--text-primary)]">
-              {model?.location?.name ?? "地点未同步"}
-            </div>
-          </div>
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] text-[11px] text-[var(--text-muted)]">
-            {model ? model.actionGroups.length : "?"}
-          </span>
-          <button type="button" onClick={onClose} className="rounded-lg px-2 py-1 text-xs text-[var(--text-muted)] xl:hidden" aria-label="关闭人物与地点">收起</button>
-        </div>
-        {model ? (
-          <div className="mt-2 flex items-center gap-2">
-            <span className="rounded-md border border-[var(--glass-border)] bg-[var(--control-bg)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
-              {interactionModeLabel(model.mode)}
-            </span>
-            <span className={`rounded-md px-2 py-0.5 text-[10px] ${
-              model.freeInputAllowed ? "border border-[var(--glass-border)] bg-[var(--control-bg)] text-[var(--text-muted)]" : "bg-amber-50 text-amber-800"
-            }`}>
-              {model.freeInputAllowed ? "可自由行动" : "行动锁定"}
-            </span>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        {!model ? (
-          <EmptyState text={message || "地点交互加载中..."} />
-        ) : (
-          <div className="space-y-3">
-            {model.lockedReason ? <Notice text={model.lockedReason} /> : null}
-            <InteractionEntitySection
-              title="人物"
-              emptyText="当前地点暂无可见人物"
-              entities={distinctSceneEntities(model.visibleActors)}
-              targetType="ACTOR"
-              disabled={disabled}
-              groupFor={groupFor}
-              onAction={onAction}
-              editorDisabled={editorDisabled}
-              onEditNpc={onEditNpc}
-            />
-            <InteractionEntitySection
-              title="事件"
-              emptyText="当前地点暂无事件"
-              entities={distinctSceneEntities(model.activeEvents)}
-              targetType="TASK"
-              disabled={disabled}
-              groupFor={groupFor}
-              onAction={onAction}
-            />
-            <InteractionEntitySection
-              title="前往"
-              emptyText="暂无可前往地点"
-              entities={distinctSceneEntities(model.exits, model.location?.entityKey)}
-              targetType="LOCATION"
-              disabled={disabled}
-              groupFor={groupFor}
-              onAction={onAction}
-            />
-            <InteractionEntitySection
-              title="物品"
-              emptyText="暂无可用物品"
-              entities={distinctSceneEntities(model.usableItems)}
-              targetType="ITEM"
-              disabled={disabled}
-              groupFor={groupFor}
-              onAction={onAction}
-            />
-            {model.location ? (
-              <InteractionSelfSection
-                location={model.location}
-                group={groupsByTarget.get(`SELF:${model.location.entityKey}`) ?? groupsByTarget.get("SELF:") ?? null}
-                locationGroup={groupFor(model.location, "LOCATION")}
-                disabled={disabled}
-                onAction={onAction}
-              />
-            ) : null}
-          </div>
-        )}
-      </div>
-    </aside>
-  );
-}
-
-function InteractionEntitySection({
-  title,
-  emptyText,
-  entities,
-  targetType,
-  disabled,
-  groupFor,
-  onAction,
-  editorDisabled,
-  onEditNpc,
-}: {
-  title: string;
-  emptyText: string;
-  entities: InteractionEntity[];
-  targetType: InteractionActionGroup["targetType"];
-  disabled: boolean;
-  groupFor: (entity: InteractionEntity, fallbackType: InteractionActionGroup["targetType"]) => InteractionActionGroup | null;
-  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
-  editorDisabled?: boolean;
-  onEditNpc?: (entity: InteractionEntity) => void;
-}) {
-  return (
-    <section>
-      <div className="mb-2 flex items-center justify-between">
-        <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-faint)]">{title}</div>
-        <div className="text-[10px] text-[var(--text-faint)]">{entities.length}</div>
-      </div>
-      <div className="space-y-2">
-        {entities.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-4 text-center text-[11px] text-[var(--text-faint)]">
-            {emptyText}
-          </div>
-        ) : entities.map((entity) => (
-          <InteractionTargetCard
-            key={`${targetType}-${entity.entityKey}`}
-            entity={entity}
-            group={groupFor(entity, targetType)}
-            disabled={disabled}
-            onAction={onAction}
-            editorDisabled={editorDisabled}
-            onEditNpc={onEditNpc}
-          />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function InteractionSelfSection({
-  location,
-  group,
-  locationGroup,
-  disabled,
-  onAction,
-}: {
-  location: InteractionEntity;
-  group: InteractionActionGroup | null;
-  locationGroup: InteractionActionGroup | null;
-  disabled: boolean;
-  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
-}) {
-  if (!group?.actions.length && !locationGroup?.actions.length) return null;
-  return (
-    <section>
-      <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--text-faint)]">当前地点行动</div>
-      <InteractionTargetCard entity={location} group={group} additionalGroup={locationGroup} disabled={disabled} onAction={onAction} />
-    </section>
-  );
-}
-
-function InteractionTargetCard({
-  entity,
-  group,
-  additionalGroup,
-  disabled,
-  onAction,
-  editorDisabled,
-  onEditNpc,
-}: {
-  entity: InteractionEntity;
-  group: InteractionActionGroup | null;
-  additionalGroup?: InteractionActionGroup | null;
-  disabled: boolean;
-  onAction: (group: InteractionActionGroup, action: InteractionAction) => void;
-  editorDisabled?: boolean;
-  onEditNpc?: (entity: InteractionEntity) => void;
-}) {
-  const activeStatusLabels: Record<string, string> = {
-    ACTOR: "可交互", LOCATION: "开放中", EVENT: "进行中", TASK: "进行中", ITEM: "可用", FACTION: "活跃",
-  };
-  const taskStatusLabels: Record<string, string> = { OPEN: "待开启", ACTIVE: "进行中", IN_PROGRESS: "进行中", COMPLETED: "已完成", FAILED: "未完成", CANCELLED: "已结束" };
-  const statusLabel = entity.entityType === "TASK" ? taskStatusLabels[entity.status] ?? entity.status : entity.status === "ACTIVE"
-    ? activeStatusLabels[entity.entityType] ?? entity.status
-    : entity.status;
-  const taskProgress = taskObjectiveProgress(entity);
-  const actions = [group, additionalGroup].flatMap((actionGroup) => actionGroup
-    ? actionGroup.actions.map((action) => ({ group: actionGroup, action })) : []);
-  return (
-    <div className="group rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-3 shadow-sm transition duration-150 hover:border-[var(--brand-soft)] hover:bg-[var(--control-bg)]">
-      <div className="flex items-start gap-2">
-        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--glass-border)] bg-[var(--control-bg)] text-[10px] font-semibold text-[var(--text-muted)]">
-          {interactionEntityIcon(entity.entityType)}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{entity.name}</div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--text-faint)]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-faint)]" />
-            <span>{statusLabel}</span>
-          </div>
-          {entity.summary ? (
-            <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-[var(--text-muted)]">{entity.summary}</div>
-          ) : null}
-          {taskProgress ? <div className="mt-2 space-y-1 text-[11px] leading-4 text-[var(--text-muted)]">
-            <p>已完成 {taskProgress.completed} / {taskProgress.total} 个目标</p>
-            {taskProgress.currentObjective ? <p>当前：{taskProgress.currentObjective}</p> : null}
-          </div> : null}
-        </div>
-      </div>
-      <div className="mt-3 grid gap-1.5">
-        {actions.length === 0 ? (
-          <span className="text-[11px] text-[var(--text-faint)]">暂无行动</span>
-        ) : actions.map(({ group: actionGroup, action }) => (
-          <button
-            key={interactionKey({ group: actionGroup, action })}
-            type="button"
-            disabled={disabled || !action.available}
-            title={!action.available && action.reasons.length > 0 ? action.reasons.join("；") : undefined}
-            onClick={() => onAction(actionGroup, action)}
-            className={
-              action.available
-                ? "flex items-center justify-between rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1.5 text-left text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--brand-soft)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                : "flex cursor-not-allowed items-center justify-between rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1.5 text-left text-[11px] text-[var(--text-faint)] opacity-60"
-            }
-          >
-            <span className="truncate">{action.label}</span>
-            <span className="ml-2 text-[10px] text-[var(--text-faint)]">{action.difficulty}</span>
-          </button>
-        ))}
-      </div>
-      {onEditNpc && canEditVisibleNpc(entity) ? <details className="mt-3 border-t border-[var(--glass-border)] pt-2 text-[11px] text-[var(--text-muted)]">
-        <summary className="cursor-pointer">创作设置</summary>
-        <p className="mt-2 leading-5">调整本时间线的角色设定，不是对角色采取行动。</p>
-        <button type="button" disabled={editorDisabled} onClick={() => onEditNpc(entity)} className="mt-2 rounded-lg border border-[var(--glass-border)] px-3 py-2 text-[var(--text-secondary)] disabled:opacity-45">编辑本时间线 NPC</button>
-      </details> : null}
-    </div>
-  );
-}
-
-function interactionEntityIcon(entityType: string) {
-  switch (entityType) {
-    case "ACTOR":
-      return "A";
-    case "LOCATION":
-      return "L";
-    case "TASK":
-      return "E";
-    case "ITEM":
-      return "I";
-    default:
-      return "◌";
-  }
-}
-
-function interactionModeLabel(mode: string) {
-  switch (mode) {
-    case "EVENT_LOCKED":
-      return "事件锁定";
-    case "STORY_LOCKED":
-      return "剧情锁定";
-    case "DIALOGUE":
-      return "对话中";
-    case "FREE_ROAM":
-    default:
-      return "自由活动";
-  }
 }
 
 function ArchiveHeaderButton({ children, onClick, disabled = false }: { children: ReactNode; onClick: () => void; disabled?: boolean }) {
