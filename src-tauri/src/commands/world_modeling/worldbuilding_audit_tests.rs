@@ -139,6 +139,7 @@ fn invoke_mock_server(
     String,
 ) {
     let model = ResolvedModelConfig {
+        network_mode: None,
         name: "co-creation-mock".into(),
         provider: Some("local-test".into()),
         api_url: url,

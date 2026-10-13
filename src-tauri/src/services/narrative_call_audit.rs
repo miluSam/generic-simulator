@@ -501,6 +501,7 @@ mod tests {
     }
     pub(super) fn metadata() -> CallMetadata {
         let model = ResolvedModelConfig {
+            network_mode: None,
             name: "configured-model".into(),
             provider: Some("provider".into()),
             api_url: "https://private.invalid/?key=NEVER_LOG_URL".into(),
@@ -718,6 +719,7 @@ mod tests {
             rendered_user_prompt: "safe user".into(),
             params: None,
             selected_model: Some(ResolvedModelConfig {
+                network_mode: None,
                 name: "mock".into(),
                 provider: Some("local-mock".into()),
                 api_url: url,

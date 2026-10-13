@@ -151,11 +151,12 @@ fn load_chat_model(database: &Path, id: i64) -> Result<ResolvedModelConfig, Stri
         .map_err(|_| "无法启用只读查询")?;
     let model = connection
         .query_row(
-            "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig \
+            "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig \
              WHERE id=?1 AND modelType='CHAT' AND isActive=1",
             [id],
             |row| {
                 Ok(ResolvedModelConfig {
+                    network_mode: row.get(5)?,
                     name: row.get(0)?,
                     provider: row.get(1)?,
                     api_url: row.get(2)?,
@@ -444,6 +445,7 @@ fn run_source_bound_chat_cases(variant: ParameterVariant) -> Result<(), String> 
 #[test]
 fn chat_replay_model_guard_rejects_wrong_id_protocol_endpoint_or_missing_auth() {
     let model = ResolvedModelConfig {
+        network_mode: None,
         name: "deepseek-flash".into(),
         provider: Some("DeepSeek".into()),
         api_url: "https://api.deepseek.com".into(),
@@ -506,6 +508,7 @@ fn chat_replay_error_categories_never_echo_provider_text() {
 #[test]
 fn chat_parameter_variant_preserves_baseline_and_uses_only_supported_interactive_defaults() {
     let model = ResolvedModelConfig {
+        network_mode: None,
         name: "deepseek-flash".into(),
         provider: Some("DeepSeek".into()),
         api_url: "https://api.deepseek.com".into(),
@@ -529,6 +532,7 @@ fn chat_parameter_variant_preserves_baseline_and_uses_only_supported_interactive
         ParameterVariant::LowEffort.report_kind()
     );
     let unknown = ResolvedModelConfig {
+        network_mode: None,
         name: "unknown-model".into(),
         ..model
     };
@@ -568,6 +572,7 @@ fn unattempted_chat_scope_excludes_all_five_previously_attempted_cases() {
         ParameterVariant::LowEffort.report_kind()
     );
     let model = ResolvedModelConfig {
+        network_mode: None,
         name: "deepseek-flash".into(),
         provider: Some("DeepSeek".into()),
         api_url: "https://api.deepseek.com".into(),

@@ -128,6 +128,8 @@ export type WorldbuildingDialogueTurn = {
   worldDraft: unknown;
 };
 
+export type ModelNetworkMode = "DEFAULT" | "DIRECT";
+
 export type ModelSummary = {
   id: number;
   name: string;
@@ -138,6 +140,7 @@ export type ModelSummary = {
   modelVersion: string | null;
   region: string | null;
   modelType: string;
+  networkMode: ModelNetworkMode;
   isActive: boolean;
   isDefaultChat: boolean;
   hasApiKey: boolean;
@@ -168,6 +171,7 @@ export type SaveModelInput = {
   modelVersion: string | null;
   region: string | null;
   modelType: string;
+  networkMode?: ModelNetworkMode;
   isActive: boolean;
 };
 

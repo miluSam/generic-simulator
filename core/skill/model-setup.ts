@@ -1,4 +1,4 @@
-import type { ModelSummary, SaveModelInput, WorldSkillModuleDetail, CreateWorldSkillVersionInput } from "../../app/tauri/types";
+import type { ModelConnectionTestResult, ModelSummary, SaveModelInput, WorldSkillModuleDetail, CreateWorldSkillVersionInput } from "../../app/tauri/types";
 
 export const modelPresets = [
   { id: "deepseek", label: "DeepSeek", provider: "deepseek", apiUrl: "https://api.deepseek.com", name: "deepseek-flash", callMethod: "openai-chat" },
@@ -32,14 +32,79 @@ export function createModelDraft(preset: ModelPresetId = "custom"): SaveModelInp
   return {
     id: null, name: configuration.name, apiUrl: configuration.apiUrl, provider: configuration.provider,
     apiKey: null, accessKeyId: null, secretAccessKey: null, authType: null,
-    callMethod: configuration.callMethod, modelVersion: null, region: null, modelType: preset === "jev" ? "DECISION" : "CHAT", isActive: true,
+    callMethod: configuration.callMethod, modelVersion: null, region: null, modelType: preset === "jev" ? "DECISION" : "CHAT", networkMode: "DEFAULT", isActive: true,
   };
 }
 
 export function modelInputFromSummary(model: ModelSummary): SaveModelInput {
   const { id, name, provider, apiUrl, authType, callMethod, modelVersion, region, modelType, isActive } = model;
   return { id, name, provider, apiUrl, authType, callMethod, modelVersion, region, modelType, isActive,
-    apiKey: null, accessKeyId: null, secretAccessKey: null };
+    networkMode: model.networkMode ?? "DEFAULT", apiKey: null, accessKeyId: null, secretAccessKey: null };
+}
+
+export function modelDraftWithProtocol(draft: SaveModelInput, callMethod: string): SaveModelInput {
+  return { ...draft, callMethod, modelType: callMethod === "jev-systemone" ? "DECISION" : draft.modelType === "DECISION" ? "CHAT" : draft.modelType };
+}
+
+export function modelDraftWithType(draft: SaveModelInput, modelType: string): SaveModelInput {
+  return { ...draft, modelType, callMethod: modelType === "DECISION" ? "jev-systemone" : draft.callMethod === "jev-systemone" ? "auto" : draft.callMethod };
+}
+
+export function modelDraftHasUnsavedChanges(draft: SaveModelInput, model: ModelSummary): boolean {
+  if (draft.id !== model.id) return false;
+  if ([draft.apiKey, draft.accessKeyId, draft.secretAccessKey].some((secret) => Boolean(secret?.trim()))) return true;
+  const fields = ["name", "provider", "apiUrl", "authType", "callMethod", "modelVersion", "region", "modelType"] as const;
+  return fields.some((field) => (draft[field] ?? "") !== (model[field] ?? ""))
+    || draft.isActive !== model.isActive
+    // Omitted update fields preserve the saved setting; old summaries predate this field.
+    || (draft.networkMode ?? model.networkMode ?? "DEFAULT") !== (model.networkMode ?? "DEFAULT");
+}
+
+export function modelConnectionTestBlockReason(model: ModelSummary, draft: SaveModelInput): string | null {
+  if (modelDraftHasUnsavedChanges(draft, model)) return "此接入有未保存的修改，请先保存再测试连接。";
+  if (!["CHAT", "DECISION"].includes(model.modelType)) return "此用途暂不支持连接测试。";
+  if (!model.apiUrl?.trim()) return "请先保存 API 地址，再测试连接。";
+  return null;
+}
+
+const connectionFailureMessages = new Set([
+  "认证失败，请检查 API Key 及模型访问权限。",
+  "服务地址或模型 ID 不存在，请检查 API 地址与模型名称。",
+  "服务限流或额度不足，请稍后重试并检查账户额度。",
+  "模型连接测试超时，请检查网络或稍后重试。",
+  "连接失败，请检查 API 地址、代理服务或高级设置中的网络连接方式。",
+  "服务已响应，但模型没有返回正文，请检查模型的推理模式及接入配置。",
+  "无法解密已保存的密钥，请重新填写 API Key。",
+  "Jev 服务响应未通过判定协议校验，请检查模型 ID、服务版本及 API 地址。",
+  "服务响应不是兼容的聊天 JSON，请检查 API 地址。",
+]);
+
+export function modelConnectionFailureMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return connectionFailureMessages.has(message)
+    || /^模型服务返回 HTTP [1-5]\d{2}，请检查服务状态和接入配置。$/.test(message)
+    ? message : "无法完成模型连接测试，请检查 API 地址、模型名称、API Key 和网络。";
+}
+
+export type ModelConnectionFeedback = { text: string; error?: boolean };
+
+/** The probe accepts only a saved ID; never test stale configuration behind a dirty editor. */
+export async function testSavedModelConnection(
+  model: ModelSummary,
+  draft: SaveModelInput,
+  probe: (modelId: number) => Promise<ModelConnectionTestResult>,
+): Promise<ModelConnectionFeedback> {
+  const blocked = modelConnectionTestBlockReason(model, draft);
+  if (blocked) return { text: blocked, error: true };
+  try {
+    const result = await probe(model.id);
+    if (result.modelId !== model.id || !Number.isFinite(result.latencyMs) || result.latencyMs < 0) {
+      return { text: "连接测试结果无法对应当前接入，请稍后重新测试。", error: true };
+    }
+    return { text: `连接成功 · ${result.latencyMs} ms` };
+  } catch (error) {
+    return { text: modelConnectionFailureMessage(error), error: true };
+  }
 }
 
 export function isAvailableChatModel(model: ModelSummary): boolean {
@@ -51,6 +116,9 @@ export function defaultChatModel(models: readonly ModelSummary[]): ModelSummary 
 }
 
 export function validateModelDraft(draft: SaveModelInput): string | null {
+  if (draft.networkMode !== undefined && !["DEFAULT", "DIRECT"].includes(draft.networkMode)) {
+    return "请选择有效的网络连接方式。";
+  }
   if ((draft.callMethod === "jev-systemone") !== (draft.modelType === "DECISION")) {
     return "Jev 判定协议须与「剧情判定」用途配合；它不能用作文本生成模型。";
   }

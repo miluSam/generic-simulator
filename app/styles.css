@@ -2,16 +2,17 @@
 
 :root {
   color-scheme: light;
-  --app-bg: #faf9f5;
-  --sidebar-bg: #f0f1eb;
-  --topbar-bg: #faf9f5;
-  --card-bg: rgba(255, 255, 253, 0.94);
-  --control-bg: rgba(244, 244, 241, 0.96);
+  --app-bg: #f6f7f4;
+  --sidebar-bg: #eef1ec;
+  --topbar-bg: #f6f7f4;
+  --card-bg: #ffffff;
+  --reading-bg: #fdfdfb;
+  --control-bg: #f3f5f1;
   --control-active-bg: #171717;
   --control-active-text: #ffffff;
   --glass-border: rgba(23, 23, 23, 0.1);
   --brand: #171717;
-  --brand-soft: rgba(37, 99, 235, 0.22);
+  --brand-soft: rgba(54, 95, 80, 0.22);
   --nav-active-bg: #dfe7dd;
   --nav-active-text: #294d40;
   --nav-hover-bg: rgba(23, 23, 23, 0.045);
@@ -35,6 +36,7 @@
   --sidebar-bg: #111713;
   --topbar-bg: #171c1a;
   --card-bg: rgba(25, 25, 25, 0.94);
+  --reading-bg: #1b211e;
   --control-bg: rgba(32, 32, 32, 0.96);
   --control-active-bg: #f8fafc;
   --control-active-text: #020617;
@@ -74,7 +76,8 @@ body {
 
 button,
 input,
-textarea {
+textarea,
+select {
   font-family: inherit;
 }
 
@@ -155,8 +158,85 @@ select {
 .play-item-card .play-attribute-grid { gap: 10px 16px; }
 .play-item-card .play-attribute dd { font-size: 13px; font-weight: 500; }
 
+/* A quiet reading surface, with navigation and actions on separate layers. */
+.app-sidebar { width: 216px; }
+.app-brand { border-bottom: 1px solid var(--glass-border); margin-bottom: 12px; }
+.app-new-world {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  margin-bottom: 24px;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  background: var(--card-bg);
+  color: var(--play-accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.app-new-world:hover { background: var(--play-soft); }
+.app-sidebar nav > details { margin-bottom: 24px; }
+.play-page { background: var(--reading-bg); }
+.play-header { background: var(--card-bg); padding-top: 18px; padding-bottom: 16px; }
+.play-header h2 { font-size: 19px; letter-spacing: -.025em; }
+.play-header .play-link[aria-expanded="true"] { background: var(--play-soft); }
+.play-branch { border: 1px solid var(--glass-border); border-radius: 6px; padding: 2px 7px; }
+.play-context { border-top: 1px solid var(--glass-border); padding-top: 12px; }
+.play-reading-scroll { scrollbar-width: thin; scrollbar-color: var(--glass-border) transparent; scroll-padding: 24px; }
+.play-reading-column,
+.play-composer > div,
+.play-input-help { max-width: 48rem; }
+.play-reading-column { padding-bottom: 4px; }
+.play-turn { padding-bottom: 28px; border-bottom: 1px solid var(--glass-border); }
+.play-turn:last-of-type { padding-bottom: 8px; border-bottom: 0; }
+.play-player-action { border-radius: 12px 12px 3px 12px; }
+.play-turn-meta > span:first-child { color: var(--play-accent); }
+.play-turn-time { font-size: 10px; font-variant-numeric: tabular-nums; }
+.play-prose { font-size: 16px; line-height: 2; letter-spacing: .015em; }
+.play-result { margin-top: 20px; font-size: 12px; }
+.play-chapter-end { padding: 20px; border: 1px solid var(--glass-border); border-radius: 12px; background: var(--card-bg); }
+.play-next-step { border: 1px solid var(--glass-border); border-radius: 12px; }
+.play-next-step .play-action { background: var(--card-bg); border: 1px solid var(--glass-border); }
+.play-next-step .play-action:hover:not(:disabled) { background: var(--nav-active-bg); }
+.play-composer { background: var(--reading-bg); border-top-color: transparent; padding-top: 12px; padding-bottom: 16px; }
+.play-composer-context { max-height: min(26vh, 220px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--glass-border) transparent; }
+.play-input-shell { padding: 6px; border: 1px solid var(--glass-border); border-radius: 14px; background: var(--card-bg); box-shadow: 0 3px 14px #122c1d06; }
+.play-input-shell:focus-within { border-color: var(--play-accent); box-shadow: 0 0 0 2px var(--brand-soft); }
+.play-input-shell textarea { border: 0; border-radius: 8px; background: transparent; box-shadow: none; padding: 8px 10px; min-height: 68px; }
+.play-input-shell .play-primary { padding: 10px 16px; min-height: 40px; border-radius: 9px; font-size: 13px; }
+.play-input-help { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 0 3px; }
+.play-scene-panel { background: var(--app-bg); box-shadow: none; }
+.play-journal { background: var(--reading-bg); }
+.world-creation { background: var(--reading-bg); }
+.world-welcome { max-width: 620px; margin: 6vh auto 0; padding: 24px 12px; text-align: center; }
+.world-welcome-mark { display: grid; place-items: center; width: 54px; height: 54px; margin: 0 auto 24px; border: 1px solid var(--glass-border); border-radius: 18px; background: var(--play-soft); color: var(--play-accent); }
+.world-welcome-mark svg { width: 28px; height: 28px; }
+.world-welcome-eyebrow { color: var(--play-accent); font-size: 12px; letter-spacing: .15em; }
+.world-welcome h1 { margin-top: 12px; color: var(--text-primary); font-size: clamp(24px, 2.6vw, 32px); font-weight: 600; letter-spacing: -.025em; }
+.world-welcome-description { max-width: 430px; margin: 18px auto 0; color: var(--text-muted); font-size: 14px; line-height: 1.9; }
+.world-welcome-guide { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 36px; text-align: left; }
+.world-welcome-guide > div { border-top: 1px solid var(--glass-border); padding-top: 14px; }
+.world-welcome-guide span { font-size: 12px; color: var(--play-accent); font-weight: 600; }
+.world-welcome-guide p { margin-top: 8px; color: var(--text-muted); font-size: 12px; line-height: 1.8; }
+.world-welcome-note { margin-top: 30px; color: var(--text-faint); font-size: 12px; }
+.world-creation-composer { background: var(--reading-bg); }
+
+@media (max-width: 1100px) {
+  .app-sidebar { width: 192px; }
+  .play-header { padding-top: 12px; padding-bottom: 12px; }
+  .play-header h2 { font-size: 17px; }
+  .play-context { padding-top: 8px; }
+  .play-composer { padding-bottom: 10px; }
+  .play-input-help span { display: none; }
+  .world-welcome { margin-top: 1vh; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .play-action, .play-link { transition: none; }
+  .play-page *, .app-sidebar * { animation: none !important; transition: none !important; }
 }
 
 .world-tree-map {

@@ -67,7 +67,7 @@ fn read_local(
         .build()
         .unwrap();
     let result = runtime.block_on(async {
-        let response = Client::builder()
+        let response = reqwest::Client::builder()
             .no_proxy()
             .timeout(timeout)
             .build()
@@ -147,6 +147,7 @@ fn observed_sync_failure_preserves_returned_text_and_usage_without_accepting_it(
     ] {
         let (url, worker) = local_body(body, body.len(), Duration::ZERO);
         let model = ResolvedModelConfig {
+            network_mode: None,
             name: "test".into(),
             provider: None,
             api_url: url,
@@ -182,6 +183,7 @@ fn observed_sync_invalid_wire_has_no_invented_content_or_usage() {
     let body = "{INVALID_WIRE_PRIVATE";
     let (url, worker) = local_body(body, body.len(), Duration::ZERO);
     let model = ResolvedModelConfig {
+        network_mode: None,
         name: "test".into(),
         provider: None,
         api_url: url,

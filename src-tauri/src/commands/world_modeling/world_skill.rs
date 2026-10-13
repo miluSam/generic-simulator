@@ -646,7 +646,8 @@ fn load_meta_skill_binding(
         sv.systemPrompt,
         sv.userPrompt,
         sv.params,
-        mc.callMethod
+        mc.callMethod,
+        mc.networkMode
       FROM SkillTemplate st
       LEFT JOIN SkillVersion sv ON sv.templateId = st.id AND sv.isPublished = 1
       LEFT JOIN ModelConfig mc ON mc.id = st.selectedModelId
@@ -659,6 +660,7 @@ fn load_meta_skill_binding(
             |row| {
                 let params_text: Option<String> = row.get(8)?;
                 let model_name: Option<String> = row.get(2)?;
+                let network_mode: Option<String> = row.get(10)?;
                 Ok(MetaSkillBinding {
                     meta_skill_key: meta_skill_key.to_string(),
                     meta_skill_version: row.get::<_, Option<i64>>(0)?,
@@ -681,6 +683,7 @@ fn load_meta_skill_binding(
                             .unwrap_or_default(),
                         api_key: row.get::<_, Option<String>>(5).ok().flatten(),
                         protocol: row.get::<_, Option<String>>(9).ok().flatten(),
+                        network_mode,
                     }),
                 })
             },
@@ -1052,7 +1055,7 @@ fn resolve_alternative_model(
     let model = connection
         .query_row(
             r#"
-            SELECT mc.id, mc.name, mc.provider, mc.apiUrl, mc.apiKey, mc.callMethod
+            SELECT mc.id, mc.name, mc.provider, mc.apiUrl, mc.apiKey, mc.callMethod, mc.networkMode
             FROM SkillTemplate st
             JOIN ModelConfig mc ON mc.id = st.selectedModelId
             WHERE st.key = 'world_generation_dialogue'
@@ -1071,6 +1074,7 @@ fn resolve_alternative_model(
                         api_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                         api_key: row.get(4)?,
                         protocol: row.get(5)?,
+                        network_mode: row.get(6)?,
                     },
                 })
             },
@@ -1086,7 +1090,7 @@ fn resolve_alternative_model(
     connection
         .query_row(
             r#"
-            SELECT id, name, provider, apiUrl, apiKey, callMethod
+            SELECT id, name, provider, apiUrl, apiKey, callMethod, networkMode
             FROM ModelConfig
             WHERE isDefaultChat = 1
               AND isActive = 1
@@ -1104,6 +1108,7 @@ fn resolve_alternative_model(
                         api_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                         api_key: row.get(4)?,
                         protocol: row.get(5)?,
+                        network_mode: row.get(6)?,
                     },
                 })
             },
@@ -1742,6 +1747,22 @@ mod tests {
         ).unwrap();
         let meta = load_meta_skill_binding(&connection, "NARRATIVE_WRITER").unwrap();
         assert_eq!(
+            meta.model.as_ref().unwrap().network_mode.as_deref(),
+            Some("DEFAULT")
+        );
+        connection
+            .execute("UPDATE ModelConfig SET networkMode='DIRECT' WHERE id=1", [])
+            .unwrap();
+        assert_eq!(
+            load_meta_skill_binding(&connection, "NARRATIVE_WRITER")
+                .unwrap()
+                .model
+                .unwrap()
+                .network_mode
+                .as_deref(),
+            Some("DIRECT")
+        );
+        assert_eq!(
             meta.model.as_ref().unwrap().protocol.as_deref(),
             Some("anthropic-messages")
         );
@@ -1782,6 +1803,18 @@ mod tests {
              (2,'latest','https://latest.invalid',0,'2099-01-01','anthropic-messages');",
             )
             .unwrap();
+        connection
+            .execute("UPDATE ModelConfig SET networkMode='DIRECT' WHERE id=2", [])
+            .unwrap();
+        assert_eq!(
+            resolve_alternative_model(&connection)
+                .unwrap()
+                .unwrap()
+                .model
+                .network_mode
+                .as_deref(),
+            Some("DEFAULT")
+        );
         assert_eq!(
             resolve_alternative_model(&connection)
                 .unwrap()
@@ -1804,6 +1837,15 @@ mod tests {
              ('world_generation_dialogue','world','GLOBAL',2);",
             )
             .unwrap();
+        assert_eq!(
+            resolve_alternative_model(&connection)
+                .unwrap()
+                .unwrap()
+                .model
+                .network_mode
+                .as_deref(),
+            Some("DIRECT")
+        );
         assert_eq!(
             resolve_alternative_model(&connection)
                 .unwrap()
@@ -1967,7 +2009,7 @@ mod tests {
         connection.execute_batch(
             "CREATE TABLE SkillTemplate (id INTEGER, key TEXT, activeVersion INTEGER, selectedModelId INTEGER);
              CREATE TABLE SkillVersion (templateId INTEGER, isPublished INTEGER, version INTEGER, systemPrompt TEXT, userPrompt TEXT, params TEXT);
-             CREATE TABLE ModelConfig (id INTEGER, name TEXT, provider TEXT, apiUrl TEXT, apiKey TEXT, callMethod TEXT, isActive INTEGER, modelType TEXT);",
+             CREATE TABLE ModelConfig (id INTEGER, name TEXT, provider TEXT, apiUrl TEXT, apiKey TEXT, callMethod TEXT, isActive INTEGER, modelType TEXT, networkMode TEXT DEFAULT 'DEFAULT');",
         ).unwrap();
         connection
     }

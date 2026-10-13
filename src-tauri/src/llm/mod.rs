@@ -3,7 +3,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use reqwest::Client;
 use serde_json::{json, Value};
 
 const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -15,11 +14,15 @@ pub mod jev;
 mod json_output;
 #[cfg(test)]
 mod json_response_tests;
+mod network;
+#[cfg(test)]
+mod network_tests;
 mod ollama;
 mod response;
 mod security;
 
 pub use self::json_output::{interactive_json_params, json_object_params};
+pub(crate) use self::network::{model_client_builder, normalize_network_mode};
 use self::response::{message_content, SseTextDecoder};
 
 pub(crate) use self::security::{
@@ -34,6 +37,8 @@ pub struct ResolvedModelConfig {
     pub api_key: Option<String>,
     /// Stored in ModelConfig.callMethod; old values retain automatic detection.
     pub protocol: Option<String>,
+    /// Per-model transport policy; absent legacy values retain environment routing.
+    pub network_mode: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,7 +373,7 @@ async fn call_chat_completions(
         params,
         false,
     );
-    let client = Client::builder()
+    let client = model_client_builder(model)?
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         .timeout(LLM_REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -468,7 +473,7 @@ where
         params,
         true,
     );
-    let client = Client::builder()
+    let client = model_client_builder(model)?
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         .timeout(LLM_REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -726,6 +731,7 @@ mod protocol_tests {
 
     fn model(url: &str, protocol: Option<&str>) -> ResolvedModelConfig {
         ResolvedModelConfig {
+            network_mode: None,
             name: "claude-via-proxy".into(),
             provider: Some("Anthropic".into()),
             api_url: url.into(),

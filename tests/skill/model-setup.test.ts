@@ -1,10 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { createModelDraft, defaultChatModel, isAvailableChatModel, modelInputFromSummary, modelProtocolOptions, validateModelDraft, worldSkillDraftFromPublished, type ModelPresetId } from "@core/skill/model-setup";
+import { createModelDraft, defaultChatModel, isAvailableChatModel, modelConnectionFailureMessage, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithProtocol, modelDraftWithType, modelInputFromSummary, modelProtocolOptions, testSavedModelConnection, validateModelDraft, worldSkillDraftFromPublished, type ModelPresetId } from "@core/skill/model-setup";
 import { ModelSetupPanel, SecretInput } from "@app/components/ModelSetupPanel";
 import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
-import type { ModelSummary, WorldSkillModuleDetail } from "../../app/tauri/types";
+import type { ModelSummary, SaveModelInput, WorldSkillModuleDetail } from "../../app/tauri/types";
 
 const calls = vi.hoisted(() => ({ saveModel: vi.fn(), testModelConnection: vi.fn(), setDefaultChatModel: vi.fn() }));
 vi.mock("../../app/tauri/api", () => ({ desktopApi: calls }));
@@ -12,7 +12,7 @@ vi.mock("../../app/tauri/api", () => ({ desktopApi: calls }));
 function model(overrides: Partial<ModelSummary> = {}): ModelSummary {
   return {
     id: 1, name: "deepseek-flash", provider: "deepseek", apiUrl: "https://api.deepseek.com",
-    authType: null, callMethod: null, modelVersion: null, region: null, modelType: "CHAT",
+    authType: null, callMethod: null, modelVersion: null, region: null, modelType: "CHAT", networkMode: "DEFAULT",
     isActive: true, isDefaultChat: true, hasApiKey: true, hasAccessKeyId: false, hasSecretAccessKey: false,
     updatedAt: "2026-10-11 01:00:00", skillRefCount: 0, worldSkillRefCount: 0, ...overrides,
   };
@@ -24,6 +24,7 @@ describe("model setup", () => {
     expect(draft.name).toBe("deepseek-flash");
     expect(draft.apiUrl).toBe("https://api.deepseek.com");
     expect(draft.callMethod).toBe("openai-chat");
+    expect(draft.networkMode).toBe("DEFAULT");
     expect(draft.apiKey).toBeNull();
     expect(draft.accessKeyId).toBeNull();
     expect(draft.secretAccessKey).toBeNull();
@@ -31,9 +32,9 @@ describe("model setup", () => {
   });
 
   it("preserves advanced configuration while leaving saved secrets unchanged on edit", () => {
-    const source = model({ authType: "custom", callMethod: "chat", modelVersion: "v2", region: "region-a", provider: "private" });
+    const source = model({ authType: "custom", callMethod: "chat", modelVersion: "v2", region: "region-a", provider: "private", networkMode: "DIRECT" });
     const draft = modelInputFromSummary(source);
-    expect(draft).toMatchObject({ id: 1, authType: "custom", callMethod: "chat", modelVersion: "v2", region: "region-a", provider: "private" });
+    expect(draft).toMatchObject({ id: 1, authType: "custom", callMethod: "chat", modelVersion: "v2", region: "region-a", provider: "private", networkMode: "DIRECT" });
     expect(draft.apiKey).toBeNull();
     expect(draft.accessKeyId).toBeNull();
     expect(draft.secretAccessKey).toBeNull();
@@ -68,7 +69,8 @@ describe("model setup", () => {
     const html = renderToStaticMarkup(createElement(ModelSetupPanel, {
       models: [model()], isLoading: false, startupNotice: null, reloadDashboard: async () => {},
     }));
-    for (const text of ["选择服务商", "模型 ID", "高级设置", "Access Key ID", "Secret Key", "认证方式", "调用协议", "区域", "测试连接"]) expect(html).toContain(text);
+    for (const text of ["选择服务商", "模型 ID", "高级设置", "Access Key ID", "Secret Key", "认证方式", "调用协议", "区域", "测试连接", "网络连接", "跟随环境（默认）", "仅影响此模型", "保存后再测试连接，不会自动切换"]) expect(html).toContain(text);
+    expect(html).not.toContain("跟随系统");
     expect(html).not.toMatch(/<details[^>]*\bopen(?:=|[ >])/);
     expect(html).not.toContain("textarea");
     expect(calls.saveModel).not.toHaveBeenCalled();
@@ -76,14 +78,110 @@ describe("model setup", () => {
     expect(calls.setDefaultChatModel).not.toHaveBeenCalled();
   });
 
+  it("keeps explicit network choice across protocol and purpose changes, defaulting only old missing fields", () => {
+    const direct = modelInputFromSummary(model({ networkMode: "DIRECT" }));
+    const decision = modelDraftWithProtocol(direct, "jev-systemone");
+    expect(decision).toMatchObject({ networkMode: "DIRECT", callMethod: "jev-systemone", modelType: "DECISION" });
+    expect(modelDraftWithType(decision, "CHAT")).toMatchObject({ networkMode: "DIRECT", callMethod: "auto", modelType: "CHAT" });
+    expect(modelDraftWithType(direct, "DECISION")).toMatchObject({ networkMode: "DIRECT", callMethod: "jev-systemone" });
+    const oldModel = model();
+    delete (oldModel as Partial<ModelSummary>).networkMode;
+    expect(modelInputFromSummary(oldModel).networkMode).toBe("DEFAULT");
+    expect(validateModelDraft({ ...direct, networkMode: undefined })).toBeNull();
+    expect(validateModelDraft({ ...direct, networkMode: "direct" } as unknown as SaveModelInput)).toContain("网络连接");
+    const html = renderToStaticMarkup(createElement(ModelSetupPanel, {
+      models: [model({ networkMode: "DIRECT" })], isLoading: false, startupNotice: null, reloadDashboard: async () => {},
+    }));
+    expect(html).toMatch(/<span[^>]*>直连<\/span>/);
+  });
+
+  it("blocks testing the saved configuration behind dirty edits but leaves other cards testable", async () => {
+    const saved = model();
+    const clean = modelInputFromSummary(saved);
+    const probe = vi.fn();
+    expect(modelConnectionTestBlockReason(saved, clean)).toBeNull();
+    for (const patch of [
+      { networkMode: "DIRECT" }, { apiUrl: "http://localhost:11434" }, { name: "new-model" },
+      { callMethod: "anthropic-messages" }, { modelType: "EMBEDDING" }, { provider: "custom" },
+      { authType: "custom" }, { region: "local" }, { modelVersion: "new" }, { isActive: false },
+      { apiKey: "new-synthetic-key" }, { accessKeyId: "new-synthetic-id" }, { secretAccessKey: "new-synthetic-secret" },
+    ] satisfies Partial<SaveModelInput>[]) {
+      const draft = { ...clean, ...patch };
+      expect(modelDraftHasUnsavedChanges(draft, saved)).toBe(true);
+      expect(await testSavedModelConnection(saved, draft, probe)).toEqual({ text: "此接入有未保存的修改，请先保存再测试连接。", error: true });
+      expect(modelConnectionTestBlockReason(model({ id: 2 }), draft)).toBeNull();
+    }
+    expect(probe).not.toHaveBeenCalled();
+    expect(modelDraftHasUnsavedChanges({ ...clean, apiKey: "  ", region: "" }, saved)).toBe(false);
+    expect(modelDraftHasUnsavedChanges(modelInputFromSummary(saved), saved)).toBe(false);
+    const direct = model({ networkMode: "DIRECT" });
+    expect(modelDraftHasUnsavedChanges({ ...modelInputFromSummary(direct), networkMode: undefined }, direct)).toBe(false);
+  });
+
+  it("probes once by saved ID, supports inactive models, and ignores arbitrary provider success text", async () => {
+    const saved = model({ isActive: false, networkMode: "DIRECT" });
+    const probe = vi.fn().mockResolvedValue({ modelId: saved.id, modelName: saved.name, latencyMs: 25, message: "raw synthetic provider content" });
+    expect(await testSavedModelConnection(saved, modelInputFromSummary(saved), probe)).toEqual({ text: "连接成功 · 25 ms" });
+    expect(probe).toHaveBeenCalledExactlyOnceWith(saved.id);
+    expect(saved.networkMode).toBe("DIRECT");
+    const wrongScope = vi.fn().mockResolvedValue({ modelId: 99, latencyMs: 25 });
+    expect(await testSavedModelConnection(saved, modelInputFromSummary(saved), wrongScope)).toEqual({ text: "连接测试结果无法对应当前接入，请稍后重新测试。", error: true });
+  });
+
+  it("returns safe per-card failures with no retry or automatic network fallback", async () => {
+    const saved = model({ networkMode: "DIRECT" });
+    const safe = "连接失败，请检查 API 地址、代理服务或高级设置中的网络连接方式。";
+    expect(modelConnectionFailureMessage(new Error(safe))).toBe(safe);
+    expect(modelConnectionFailureMessage("模型服务返回 HTTP 503，请检查服务状态和接入配置。")).toContain("HTTP 503");
+    const raw = "https://private.invalid?key=synthetic-secret: raw body";
+    for (const error of [new Error(raw), raw, { message: raw }, `${safe} ${raw}`]) {
+      const probe = vi.fn().mockRejectedValue(error);
+      const result = await testSavedModelConnection(saved, modelInputFromSummary(saved), probe);
+      expect(result).toEqual({ text: "无法完成模型连接测试，请检查 API 地址、模型名称、API Key 和网络。", error: true });
+      expect(probe).toHaveBeenCalledExactlyOnceWith(saved.id);
+      expect(saved.networkMode).toBe("DIRECT");
+    }
+  });
+
   it("shows inheritance and preserves an existing independent binding", () => {
     const models = [model(), model({ id: 2, name: "custom-writer", isDefaultChat: false })];
     const independent = renderToStaticMarkup(createElement(ModelBindingSelect, { models, value: 2, onChange: () => {} }));
     expect(independent).toContain('value="2" selected=""');
     expect(independent).toContain("不随默认模型切换");
+    expect(independent).toContain("单独指定");
     const inherited = renderToStaticMarkup(createElement(ModelBindingSelect, { models, value: null, onChange: () => {} }));
     expect(inherited).toContain("跟随默认 · deepseek-flash");
     expect(inherited).toContain('value="" selected=""');
+    expect(inherited).toContain("自动跟随");
+  });
+
+  it("keeps unavailable bindings selected and explains them through the accessible control", () => {
+    const html = renderToStaticMarkup(createElement(ModelBindingSelect, {
+      models: [model(), model({ id: 2, name: "unavailable-writer", isActive: false, isDefaultChat: false })], value: 2, onChange: vi.fn(),
+    }));
+    expect(html).toContain('value="2" selected=""');
+    expect(html).toContain('aria-invalid="true"');
+    const helpId = html.match(/aria-describedby="([^"]+)"/)?.[1];
+    expect(helpId).toBeTruthy();
+    expect(html).toContain(`id="${helpId}"`);
+    expect(html).toContain("当前指定模型不可用");
+    expect(html).toContain("需要重新选择");
+  });
+
+  it("puts connection work before optional NPC settings while keeping advanced controls accessible", () => {
+    const html = renderToStaticMarkup(createElement(ModelSetupPanel, {
+      models: [model({ networkMode: "DIRECT" })], isLoading: false, startupNotice: null, reloadDashboard: async () => {},
+    }));
+    expect(html.indexOf('aria-label="模型接入表单"')).toBeLessThan(html.indexOf("可选 NPC 判定"));
+    expect(html.indexOf('aria-label="已接入模型"')).toBeLessThan(html.indexOf("可选 NPC 判定"));
+    expect(html.indexOf("独立绑定 0 个平台技能")).toBeGreaterThan(html.indexOf("管理此接入"));
+    for (const label of ["保存接入", "测试连接", "编辑", "管理此接入", "配置 NPC 判定", "高级设置", "显示API 密钥"]) {
+      expect(html).toContain(label);
+    }
+    expect(html).not.toMatch(/<details[^>]*\bopen(?:=|[ >])/);
+    expect(html).toContain('type="password"');
+    expect(calls.saveModel).not.toHaveBeenCalled();
+    expect(calls.testModelConnection).not.toHaveBeenCalled();
   });
 
   it("explains the world-builder override inherited by unbound meta modules", () => {

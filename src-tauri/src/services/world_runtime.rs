@@ -185,7 +185,8 @@ pub fn prepare_world_runtime_skill(
         mc.apiUrl,
         mc.apiKey,
         mc.isActive,
-        mc.callMethod
+        mc.callMethod,
+        mc.networkMode
       FROM WorldSkillModule wsm
       JOIN WorldSkillPack wsp ON wsp.id = wsm.packId
       JOIN WorldSkillModuleVersion wsmv
@@ -221,6 +222,7 @@ pub fn prepare_world_runtime_skill(
                         api_url,
                         api_key: model_api_key,
                         protocol: row.get(14)?,
+                        network_mode: row.get(15)?,
                     }),
                     _ => None,
                 };
@@ -273,7 +275,7 @@ pub fn load_default_chat_model(
     connection
         .query_row(
             r#"
-      SELECT name, provider, apiUrl, apiKey, callMethod
+      SELECT name, provider, apiUrl, apiKey, callMethod, networkMode
       FROM ModelConfig
       WHERE isDefaultChat = 1
         AND isActive = 1
@@ -289,6 +291,7 @@ pub fn load_default_chat_model(
                     api_url: row.get(2)?,
                     api_key: row.get(3)?,
                     protocol: row.get(4)?,
+                    network_mode: row.get(5)?,
                 })
             },
         )

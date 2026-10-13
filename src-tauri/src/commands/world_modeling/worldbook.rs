@@ -1636,7 +1636,8 @@ fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedS
         mc.provider,
         mc.apiUrl,
         mc.apiKey,
-        mc.callMethod
+        mc.callMethod,
+        mc.networkMode
       FROM SkillTemplate st
       JOIN SkillVersion sv
         ON sv.templateId = st.id AND sv.isPublished = 1
@@ -1650,6 +1651,7 @@ fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedS
             |row| {
                 let params_text: Option<String> = row.get(2)?;
                 let model_name: Option<String> = row.get(3)?;
+                let network_mode: Option<String> = row.get(8)?;
                 Ok(LoadedSkill {
                     system_prompt: row.get(0)?,
                     user_prompt: row.get(1)?,
@@ -1666,6 +1668,7 @@ fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedS
                             .unwrap_or_default(),
                         api_key: row.get::<_, Option<String>>(6).ok().flatten(),
                         protocol: row.get::<_, Option<String>>(7).ok().flatten(),
+                        network_mode,
                     }),
                 })
             },
@@ -2784,6 +2787,29 @@ mod worldbuilding_dialogue_tests {
              INSERT INTO SkillTemplate (id,key,name,scope,selectedModelId) VALUES (1,'world_generation_dialogue','World','GLOBAL',1);
              INSERT INTO SkillVersion (templateId,version,userPrompt,isPublished) VALUES (1,1,'hello',1);"
         ).unwrap();
+        assert_eq!(
+            load_world_generation_skill(&connection)
+                .unwrap()
+                .unwrap()
+                .model
+                .unwrap()
+                .network_mode
+                .as_deref(),
+            Some("DEFAULT")
+        );
+        connection
+            .execute("UPDATE ModelConfig SET networkMode='DIRECT' WHERE id=1", [])
+            .unwrap();
+        assert_eq!(
+            load_world_generation_skill(&connection)
+                .unwrap()
+                .unwrap()
+                .model
+                .unwrap()
+                .network_mode
+                .as_deref(),
+            Some("DIRECT")
+        );
         assert_eq!(
             load_world_generation_skill(&connection)
                 .unwrap()

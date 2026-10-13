@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use futures_util::StreamExt;
-use reqwest::{Client, Url};
+use reqwest::Url;
 use serde_json::{json, Map, Value};
 
 use super::{
@@ -183,7 +183,7 @@ async fn send(
     let url = endpoint(model, streaming)?;
     let body = request_body(messages, params)?;
     let key = decrypt_if_present(&model.api_key, key_path)?;
-    let client = Client::builder()
+    let client = super::model_client_builder(model)?
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         .timeout(LLM_REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -394,6 +394,7 @@ mod tests {
 
     fn model(url: String) -> ResolvedModelConfig {
         ResolvedModelConfig {
+            network_mode: None,
             name: "gemini-test".into(),
             provider: Some("gemini".into()),
             api_url: url,

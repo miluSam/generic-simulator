@@ -192,8 +192,8 @@ pub(super) fn prepare_npc_dialogue_plan(
     }
     validate_baseline(connection, worldbook_id, baseline)?;
     let decision_model = connection.query_row(
-        "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",
-        [], |row| Ok(ResolvedModelConfig {name:row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?}),
+        "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",
+        [], |row| Ok(ResolvedModelConfig {name:row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?,network_mode:row.get(5)?}),
     ).optional().map_err(|error|format!("读取可选判定模型失败：{error}"))?;
     Ok(Some(NpcDialoguePlan {
         worldbook_id,
@@ -766,10 +766,10 @@ mod tests {
                systemPrompt TEXT,userPrompt TEXT,params TEXT,generatedFromMetaSkillKey TEXT,
                generatedFromMetaSkillVersion INTEGER,selectedModelId INTEGER,isPublished INTEGER);
              CREATE TABLE ModelConfig(id INTEGER,name TEXT,provider TEXT,apiUrl TEXT,apiKey TEXT,
-               isActive INTEGER,callMethod TEXT,modelType TEXT);
+               isActive INTEGER,callMethod TEXT,modelType TEXT,networkMode TEXT DEFAULT 'DEFAULT');
              INSERT INTO WorldSkillPack VALUES(1,1,'PUBLISHED');
              INSERT INTO ModelConfig VALUES(1,'deepseek-chat','DeepSeek',
-               'https://api.deepseek.com/v1',NULL,1,'openai-chat','CHAT');
+               'https://api.deepseek.com/v1',NULL,1,'openai-chat','CHAT','DIRECT');
              INSERT INTO WorldSkillModule VALUES(1,1,'NPC_STIMULUS','2026-10-11');
              INSERT INTO WorldSkillModule VALUES(2,1,'NPC_DIALOGUE','2026-10-11');
              INSERT INTO WorldSkillModuleVersion VALUES(1,1,1,'NPC JSON','{{actionText}}',
@@ -785,12 +785,26 @@ mod tests {
             api_url: "https://api.deepseek.com".into(),
             api_key: None,
             protocol: None,
+            network_mode: None,
         });
         for module in ["NPC_STIMULUS", "NPC_DIALOGUE"] {
             for version_id in [None, Some(1)] {
                 let prepared =
                     prepare_npc_skill(&connection, version_id, module, &narrative, &HashMap::new())
                         .unwrap();
+                assert_eq!(
+                    prepared
+                        .selected_model
+                        .as_ref()
+                        .unwrap()
+                        .network_mode
+                        .as_deref(),
+                    if version_id.is_some() {
+                        Some("DIRECT")
+                    } else {
+                        None
+                    }
+                );
                 let params = prepared.params.unwrap();
                 assert_eq!(params["response_format"], json!({"type":"json_object"}));
                 if version_id.is_some() {
@@ -817,6 +831,7 @@ mod tests {
             api_url: "https://api.deepseek.com/chat/completions".into(),
             api_key: None,
             protocol: Some("openai-chat".into()),
+            network_mode: None,
         });
         for format in [
             Value::Null,

@@ -328,6 +328,7 @@ fn mock(body: String, status: &str) -> (ResolvedModelConfig, thread::JoinHandle<
     });
     (
         ResolvedModelConfig {
+            network_mode: None,
             name: "local-match-mock".into(),
             provider: Some("local".into()),
             api_url: format!("http://{addr}/v1?key=URL_SECRET_SENTINEL"),

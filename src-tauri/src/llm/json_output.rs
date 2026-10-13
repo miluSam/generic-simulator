@@ -127,6 +127,7 @@ mod tests {
 
     fn model(url: &str, protocol: Option<&str>) -> ResolvedModelConfig {
         ResolvedModelConfig {
+            network_mode: None,
             name: "deepseek-flash".into(),
             provider: Some("OpenAI DeepSeek Gemini Ollama".into()),
             api_url: url.into(),

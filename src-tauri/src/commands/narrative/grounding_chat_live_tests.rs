@@ -119,8 +119,8 @@ fn model(connection: &Connection, id: i64) -> Result<ResolvedModelConfig, String
         return Err("本次仅允许已明确的文本模型1".into());
     }
     let model = connection.query_row(
-        "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig WHERE id=?1 AND modelType='CHAT' AND isActive=1",
-        [id], |row| Ok(ResolvedModelConfig {name:row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?}),
+        "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=?1 AND modelType='CHAT' AND isActive=1",
+        [id], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?,name: row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?}),
     ).map_err(|_| "指定模型不是已启用的文本模型")?;
     let url = reqwest::Url::parse(model.api_url.trim()).map_err(|_| "指定模型地址无效")?;
     if model_protocol(&model) != ModelProtocol::OpenAiChat
@@ -573,6 +573,7 @@ mod offline {
     #[test]
     fn restored_grounding_state_keeps_every_source_and_rejects_unrecognized_fields() {
         let m = ResolvedModelConfig {
+            network_mode: None,
             name: "mock".into(),
             provider: None,
             api_url: "http://127.0.0.1".into(),
@@ -745,6 +746,7 @@ mod offline {
                 request
             });
             let m = ResolvedModelConfig {
+                network_mode: None,
                 name: "mock".into(),
                 provider: None,
                 api_url: url,

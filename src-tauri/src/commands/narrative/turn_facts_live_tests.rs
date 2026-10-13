@@ -160,6 +160,7 @@ fn replay_plan(current_source: bool) -> Result<MechanicalReviewPlan, String> {
         // This placeholder is never dispatched. The opt-in runner separately
         // loads the explicitly selected active Jev configuration read-only.
         model: ResolvedModelConfig {
+            network_mode: None,
             name: "synthetic-not-dispatched".into(),
             provider: None,
             api_url: "unused".into(),
@@ -289,9 +290,10 @@ fn load_model(database: &Path, id: i64) -> Result<ResolvedModelConfig, String> {
         .pragma_update(None, "query_only", true)
         .map_err(|_| "无法启用只读查询")?;
     let model = connection.query_row(
-        "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig WHERE id=?1 AND modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone'",
+        "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=?1 AND modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone'",
         [id], |row| Ok(ResolvedModelConfig {
-            name:row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?
+            network_mode: row.get(5)?,
+            name: row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?
         }),
     ).map_err(|_| "指定模型不存在或不是已启用的 Jev DECISION 模型")?;
     validate_official_endpoint(&model.api_url)?;

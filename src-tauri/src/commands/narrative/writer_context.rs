@@ -555,6 +555,7 @@ mod tests {
                 "voice":"克制但不冷漠", "perspective":"第三人称近景", "cadence":"随事件自然长短",
                 "sensoryFocus":"声音与光影", "secretInstruction":"STYLE_UNKNOWN_FIELD"}})),
             selected_model: Some(ResolvedModelConfig {
+                network_mode: None,
                 name: "test-model".into(),
                 provider: Some("test-provider".into()),
                 api_url: "https://example.invalid".into(),

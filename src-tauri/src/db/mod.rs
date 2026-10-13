@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS ModelConfig (
   secretAccessKey TEXT,
   authType TEXT,
   callMethod TEXT,
+  networkMode TEXT NOT NULL DEFAULT 'DEFAULT',
   modelVersion TEXT,
   region TEXT,
   modelType TEXT NOT NULL DEFAULT 'CHAT',
@@ -414,6 +415,7 @@ fn initialize_database_schema(connection: &Connection) -> Result<(), String> {
 
     // 2. 列迁移（必须在索引创建之前，因为索引引用 worldbookId 列）
     migrate_default_chat_model(&connection)?;
+    migrate_model_network_mode(&connection)?;
     ensure_column(&connection, "NarrativeNode", "branchId", "INTEGER")?;
     ensure_column(&connection, "SimulationState", "branchId", "INTEGER")?;
     ensure_column(&connection, "MemoryEntry", "branchId", "INTEGER")?;
@@ -485,6 +487,7 @@ mod ephemeral_database_tests {
             ("MemoryEntry", vec!["branchId", "compressionGeneration"]),
             ("LlmCallLog", vec!["branchId", "worldbookId"]),
             ("Worldbook", vec!["genre", "status", "activeBranchId"]),
+            ("ModelConfig", vec!["networkMode"]),
             (
                 "WorldbookSnapshot",
                 vec![
@@ -539,6 +542,15 @@ pub fn reset_database(database_path: &Path) -> Result<(), String> {
     bootstrap_database(database_path)
 }
 
+fn migrate_model_network_mode(connection: &Connection) -> Result<(), String> {
+    ensure_column(
+        connection,
+        "ModelConfig",
+        "networkMode",
+        "TEXT NOT NULL DEFAULT 'DEFAULT'",
+    )
+}
+
 fn migrate_default_chat_model(connection: &Connection) -> Result<(), String> {
     let legacy = !column_exists(connection, "ModelConfig", "isDefaultChat")?;
     let transaction = connection
@@ -583,6 +595,54 @@ pub(crate) fn model_test_database() -> Connection {
 #[cfg(test)]
 mod default_model_migration_tests {
     use super::*;
+
+    #[test]
+    fn network_migration_defaults_legacy_rows_and_preserves_explicit_selection() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                &CORE_SCHEMA_SQL.replace("  networkMode TEXT NOT NULL DEFAULT 'DEFAULT',", ""),
+            )
+            .unwrap();
+        connection.execute_batch("INSERT INTO ModelConfig(id,name,apiKey,isDefaultChat) VALUES(1,'existing','opaque-ciphertext',1);
+            INSERT INTO SkillTemplate(key,name,scope,selectedModelId) VALUES('bound','Bound','GLOBAL',1);").unwrap();
+        migrate_model_network_mode(&connection).unwrap();
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT networkMode FROM ModelConfig WHERE id=1",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "DEFAULT"
+        );
+        connection
+            .execute("UPDATE ModelConfig SET networkMode='DIRECT' WHERE id=1", [])
+            .unwrap();
+        migrate_model_network_mode(&connection).unwrap();
+        let preserved: (String, String, i64, i64) = connection.query_row(
+            "SELECT networkMode,apiKey,isDefaultChat,(SELECT selectedModelId FROM SkillTemplate WHERE key='bound') FROM ModelConfig WHERE id=1", [],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        ).unwrap();
+        assert_eq!(
+            preserved,
+            ("DIRECT".into(), "opaque-ciphertext".into(), 1, 1)
+        );
+        connection
+            .execute("INSERT INTO ModelConfig(name) VALUES('new')", [])
+            .unwrap();
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT networkMode FROM ModelConfig WHERE name='new'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "DEFAULT"
+        );
+    }
 
     #[test]
     fn migration_pins_the_legacy_default_once_and_enforces_uniqueness() {

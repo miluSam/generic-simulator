@@ -680,6 +680,7 @@ mod tests {
         });
         (
             ResolvedModelConfig {
+                network_mode: None,
                 name: "mock".into(),
                 provider: Some("loopback".into()),
                 api_url: url,
@@ -692,6 +693,7 @@ mod tests {
     fn writer() -> RuntimeExecutionResult {
         review_audit(
             &ResolvedModelConfig {
+                network_mode: None,
                 name: "writer".into(),
                 provider: Some("loopback".into()),
                 api_url: "unused".into(),
@@ -722,6 +724,7 @@ mod tests {
     #[test]
     fn published_writer_receives_the_same_authority_as_its_review() {
         let model = ResolvedModelConfig {
+            network_mode: None,
             name: "writer".into(),
             provider: Some("test".into()),
             api_url: "unused".into(),
@@ -808,6 +811,7 @@ mod tests {
     #[test]
     fn host_shares_bounded_history_and_identity_once_and_counts_complete_review_size() {
         let model = ResolvedModelConfig {
+            network_mode: None,
             name: "writer".into(),
             provider: None,
             api_url: "unused".into(),
@@ -1158,6 +1162,7 @@ mod tests {
     fn chat_review_budget_only_expands_for_verified_interactive_deepseek_models() {
         for name in ["deepseek-flash", "deepseek-v4-pro"] {
             let model = ResolvedModelConfig {
+                network_mode: None,
                 name: name.into(),
                 provider: Some("custom display name".into()),
                 api_url: "https://api.deepseek.com/v1".into(),
@@ -1230,6 +1235,7 @@ mod tests {
             ),
         ] {
             let model = ResolvedModelConfig {
+                network_mode: None,
                 name: name.into(),
                 provider: Some("DeepSeek".into()),
                 api_url: url.into(),
@@ -1476,6 +1482,7 @@ mod tests {
     fn record_source_writer(audit: &mut NarrativeCallAudit, writer: &RuntimeExecutionResult) {
         let id = audit.begin(CallMetadata::decision(
             &source_plan(ResolvedModelConfig {
+                network_mode: None,
                 name: "writer".into(),
                 provider: None,
                 api_url: "unused".into(),
@@ -1618,6 +1625,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let model = ResolvedModelConfig {
+            network_mode: None,
             name: "must-not-call".into(),
             provider: None,
             api_url: format!("http://{}", listener.local_addr().unwrap()),

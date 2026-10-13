@@ -198,7 +198,7 @@ async fn evaluate(
         return Err("Jev 判定上下文为空或超过本地预算".into());
     }
     let started = Instant::now();
-    let client = reqwest::Client::builder()
+    let client = super::model_client_builder(model)?
         .connect_timeout(Duration::from_secs(10))
         .timeout(JEV_REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -338,6 +338,7 @@ mod tests {
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).unwrap();
         });
         let model = ResolvedModelConfig {
+            network_mode: None,
             name: "jev-1.13.0".into(),
             provider: Some("typesafe".into()),
             api_url: format!("http://{address}"),

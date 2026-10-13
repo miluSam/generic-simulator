@@ -8,7 +8,7 @@ use crate::{
     app_state::{AppPaths, AppState},
     llm::{
         call_openai_compatible_model, encrypt_if_present, has_secret, model_protocol,
-        normalize_optional_string, ModelProtocol, ResolvedModelConfig,
+        normalize_network_mode, normalize_optional_string, ModelProtocol, ResolvedModelConfig,
     },
     models::{ModelConnectionTestResultDto, ModelSummaryDto, SaveModelInput},
 };
@@ -43,7 +43,8 @@ pub fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelSummaryDto>, S
           FROM WorldSkillModuleVersion wsmv
           WHERE wsmv.selectedModelId = m.id
         ) AS worldSkillRefCount,
-        m.isDefaultChat
+        m.isDefaultChat,
+        m.networkMode
       FROM ModelConfig m
       ORDER BY m.updatedAt DESC, m.id DESC
       "#,
@@ -59,6 +60,7 @@ pub fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelSummaryDto>, S
                 api_url: row.get(3)?,
                 auth_type: row.get(4)?,
                 call_method: row.get(5)?,
+                network_mode: row.get(17)?,
                 model_version: row.get(6)?,
                 region: row.get(7)?,
                 model_type: row.get(8)?,
@@ -104,6 +106,7 @@ fn save_model_record(
         return Err("模型类型无效".to_string());
     }
     let mut call_method = normalize_optional_string(input.call_method.clone());
+    normalize_network_mode(input.network_mode.as_deref())?;
     validate_model_protocol(&model_type, call_method.as_deref())?;
     if model_type == "DECISION" {
         call_method = Some("jev-systemone".into());
@@ -153,7 +156,7 @@ fn save_model_record(
         connection
             .query_row(
                 r#"
-        SELECT apiKey, accessKeyId, secretAccessKey
+        SELECT apiKey, accessKeyId, secretAccessKey, networkMode
         FROM ModelConfig
         WHERE id = ?1
         "#,
@@ -163,6 +166,7 @@ fn save_model_record(
                         row.get::<_, Option<String>>(0)?,
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
                     ))
                 },
             )
@@ -174,6 +178,11 @@ fn save_model_record(
 
     let api_key = encrypt_if_present(input.api_key, encryption_key_path)?
         .or_else(|| existing.as_ref().and_then(|value| value.0.clone()));
+    let network_mode = input
+        .network_mode
+        .or_else(|| existing.as_ref().map(|value| value.3.clone()))
+        .unwrap_or_else(|| "DEFAULT".into());
+    normalize_network_mode(Some(&network_mode))?;
     let access_key_id = encrypt_if_present(input.access_key_id, encryption_key_path)?
         .or_else(|| existing.as_ref().and_then(|value| value.1.clone()));
     let secret_access_key = encrypt_if_present(input.secret_access_key, encryption_key_path)?
@@ -202,6 +211,7 @@ fn save_model_record(
           region = ?11,
           modelType = ?12,
           isActive = ?13,
+          networkMode = ?14,
           updatedAt = CURRENT_TIMESTAMP
         WHERE id = ?1
         "#,
@@ -218,7 +228,8 @@ fn save_model_record(
                     model_version,
                     region,
                     model_type,
-                    if input.is_active { 1 } else { 0 }
+                    if input.is_active { 1 } else { 0 },
+                    network_mode
                 ],
             )
             .map_err(|error| format!("更新模型失败：{error}"))?;
@@ -234,9 +245,9 @@ fn save_model_record(
         r#"
         INSERT INTO ModelConfig (
           name, provider, apiUrl, apiKey, accessKeyId, secretAccessKey, authType,
-          callMethod, modelVersion, region, modelType, isActive, createdAt, updatedAt
+          callMethod, modelVersion, region, modelType, isActive, networkMode, createdAt, updatedAt
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         "#,
         params![
           name,
@@ -250,7 +261,8 @@ fn save_model_record(
           model_version,
           region,
           model_type,
-          if input.is_active { 1 } else { 0 }
+          if input.is_active { 1 } else { 0 },
+          network_mode
         ],
       )
       .map_err(|error| format!("创建模型失败：{error}"))?;
@@ -403,7 +415,8 @@ fn get_model_summary(connection: &Connection, model_id: i64) -> Result<ModelSumm
           FROM WorldSkillModuleVersion wsmv
           WHERE wsmv.selectedModelId = m.id
         ) AS worldSkillRefCount,
-        m.isDefaultChat
+        m.isDefaultChat,
+        m.networkMode
       FROM ModelConfig m
       WHERE m.id = ?1
       "#,
@@ -416,6 +429,7 @@ fn get_model_summary(connection: &Connection, model_id: i64) -> Result<ModelSumm
                     api_url: row.get(3)?,
                     auth_type: row.get(4)?,
                     call_method: row.get(5)?,
+                    network_mode: row.get(17)?,
                     model_version: row.get(6)?,
                     region: row.get(7)?,
                     model_type: row.get(8)?,
@@ -556,7 +570,7 @@ pub async fn test_model_connection(
 fn load_probe_model(connection: &Connection, model_id: i64) -> Result<ResolvedModelConfig, String> {
     let model = connection
         .query_row(
-            "SELECT name, provider, apiUrl, apiKey, modelType, callMethod FROM ModelConfig WHERE id = ?1",
+            "SELECT name, provider, apiUrl, apiKey, modelType, callMethod, networkMode FROM ModelConfig WHERE id = ?1",
             [model_id],
             |row| {
                 Ok((
@@ -566,6 +580,7 @@ fn load_probe_model(connection: &Connection, model_id: i64) -> Result<ResolvedMo
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, String>(4)?,
                     row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             },
         )
@@ -587,6 +602,7 @@ fn load_probe_model(connection: &Connection, model_id: i64) -> Result<ResolvedMo
         api_url,
         api_key: model.3,
         protocol: model.5,
+        network_mode: model.6,
     })
 }
 
@@ -667,6 +683,9 @@ fn connection_probe_params(model: &ResolvedModelConfig) -> serde_json::Value {
 fn connection_test_error(error: &str) -> String {
     // Provider bodies may echo API keys. Return categories, never the body,
     // credential, generated reply, or a URL containing query credentials.
+    if error == "无法连接到模型服务，请检查 API 地址与网络" {
+        return "连接失败，请检查 API 地址、代理服务或高级设置中的网络连接方式。".into();
+    }
     if let Some(status) = error
         .strip_prefix("模型调用失败：")
         .or_else(|| error.strip_prefix("Jev 判定服务返回 HTTP "))
@@ -718,6 +737,7 @@ mod tests {
             secret_access_key: None,
             auth_type: None,
             call_method: None,
+            network_mode: None,
             model_version: None,
             region: None,
             model_type: "CHAT".to_string(),
@@ -734,6 +754,114 @@ mod tests {
         model.model_type = "DECISION".into();
         model.call_method = Some("jev-systemone".into());
         model
+    }
+
+    #[test]
+    fn network_mode_round_trips_and_legacy_edit_preserves_mode_and_secrets() {
+        let mut connection = crate::db::model_test_database();
+        let created = save(&mut connection, input("network"));
+        assert_eq!(created.network_mode, "DEFAULT");
+        // Opaque existing ciphertext must not be decrypted or replaced by a network edit.
+        connection.execute("UPDATE ModelConfig SET apiKey='existing-api-ciphertext', accessKeyId='existing-access-ciphertext', secretAccessKey='existing-secret-ciphertext' WHERE id=?1", [created.id]).unwrap();
+        let mut direct = input("network");
+        direct.id = Some(created.id);
+        direct.network_mode = Some("DIRECT".into());
+        assert_eq!(save(&mut connection, direct).network_mode, "DIRECT");
+
+        let mut legacy = input("network-edited");
+        legacy.id = Some(created.id);
+        legacy.api_key = Some("  ".into());
+        legacy.access_key_id = Some("".into());
+        legacy.secret_access_key = Some("\n".into());
+        assert_eq!(save(&mut connection, legacy).network_mode, "DIRECT");
+        let secrets: (String, String, String) = connection
+            .query_row(
+                "SELECT apiKey,accessKeyId,secretAccessKey FROM ModelConfig WHERE id=?1",
+                [created.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            secrets,
+            (
+                "existing-api-ciphertext".into(),
+                "existing-access-ciphertext".into(),
+                "existing-secret-ciphertext".into()
+            )
+        );
+        assert_eq!(
+            load_probe_model(&connection, created.id)
+                .unwrap()
+                .network_mode
+                .as_deref(),
+            Some("DIRECT")
+        );
+        assert_eq!(
+            load_default_chat_model(&connection)
+                .unwrap()
+                .unwrap()
+                .network_mode
+                .as_deref(),
+            Some("DIRECT")
+        );
+
+        let mut reset = input("network-edited");
+        reset.id = Some(created.id);
+        reset.network_mode = Some("DEFAULT".into());
+        assert_eq!(save(&mut connection, reset).network_mode, "DEFAULT");
+        let mut jev = decision("decision-direct");
+        jev.network_mode = Some("DIRECT".into());
+        let jev = save(&mut connection, jev);
+        assert_eq!(
+            load_probe_model(&connection, jev.id)
+                .unwrap()
+                .network_mode
+                .as_deref(),
+            Some("DIRECT")
+        );
+        assert_eq!(
+            get_model_summary(&connection, created.id)
+                .unwrap()
+                .network_mode,
+            "DEFAULT"
+        );
+    }
+
+    #[test]
+    fn invalid_network_mode_cannot_create_or_mutate_models() {
+        let mut connection = crate::db::model_test_database();
+        let mut valid = input("existing");
+        valid.network_mode = Some("DIRECT".into());
+        let saved = save(&mut connection, valid);
+        let before = serde_json::to_value(&saved).unwrap();
+        for invalid in [
+            "",
+            "direct",
+            "SYSTEM",
+            "DIRECT ",
+            "DEFAULT;https://private.invalid",
+        ] {
+            for id in [None, Some(saved.id)] {
+                let mut value = input(if id.is_some() { "changed" } else { "new" });
+                value.id = id;
+                value.network_mode = Some(invalid.into());
+                let error = save_model_record(&mut connection, value, Path::new("unused-test-key"))
+                    .unwrap_err();
+                assert!(!error.contains(invalid) || invalid.is_empty());
+                assert_eq!(
+                    serde_json::to_value(get_model_summary(&connection, saved.id).unwrap())
+                        .unwrap(),
+                    before
+                );
+                assert_eq!(
+                    connection
+                        .query_row("SELECT COUNT(*) FROM ModelConfig", [], |row| row
+                            .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+            }
+        }
     }
 
     #[test]
@@ -941,6 +1069,7 @@ mod tests {
         let mut connection = crate::db::model_test_database();
         let mut first_input = input("first");
         first_input.call_method = Some("anthropic-messages".into());
+        first_input.network_mode = Some("DIRECT".into());
         let first = save(&mut connection, first_input);
         let mut second_input = input("second");
         second_input.call_method = Some("gemini-native".into());
@@ -967,9 +1096,18 @@ mod tests {
         let bound = bound.selected_model.unwrap();
         assert_eq!(bound.name, "first");
         assert_eq!(bound.protocol.as_deref(), Some("anthropic-messages"));
+        assert_eq!(bound.network_mode.as_deref(), Some("DIRECT"));
         let inherited = inherited.selected_model.unwrap();
         assert_eq!(inherited.name, "second");
         assert_eq!(inherited.protocol.as_deref(), Some("gemini-native"));
+        assert_eq!(inherited.network_mode.as_deref(), Some("DEFAULT"));
+        assert_eq!(
+            load_probe_model(&connection, first.id)
+                .unwrap()
+                .network_mode
+                .as_deref(),
+            Some("DIRECT")
+        );
         assert_eq!(
             load_probe_model(&connection, first.id)
                 .unwrap()
@@ -1021,6 +1159,7 @@ mod tests {
     fn deepseek_probe_disables_thinking_only_for_official_endpoint() {
         let mut model = ResolvedModelConfig {
             protocol: None,
+            network_mode: None,
             name: "deepseek-flash".to_string(),
             provider: None,
             api_url: "https://api.deepseek.com/v1".to_string(),
@@ -1188,6 +1327,7 @@ mod tests {
                     api_url,
                     api_key: None,
                     protocol: Some("jev-systemone".into()),
+                    network_mode: None,
                 },
                 &paths,
             ));
@@ -1211,6 +1351,18 @@ mod tests {
 
     #[test]
     fn connection_probe_uses_short_request_and_hides_provider_body() {
+        assert_eq!(
+            connection_test_error("无法连接到模型服务，请检查 API 地址与网络"),
+            "连接失败，请检查 API 地址、代理服务或高级设置中的网络连接方式。"
+        );
+        let untrusted = connection_test_error(
+            "无法连接到模型服务，请检查 API 地址与网络 https://private.invalid/?key=fake-secret",
+        );
+        assert!(!untrusted.contains("private.invalid") && !untrusted.contains("fake-secret"));
+        assert!(
+            !untrusted.contains("高级设置"),
+            "only the exact host connection error gets this diagnosis"
+        );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1237,6 +1389,7 @@ mod tests {
                 12,
                 ResolvedModelConfig {
                     protocol: None,
+                    network_mode: None,
                     name: "mock-chat".to_string(),
                     provider: None,
                     api_url,
