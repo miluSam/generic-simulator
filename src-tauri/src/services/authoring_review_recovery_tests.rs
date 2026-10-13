@@ -241,3 +241,108 @@ fn recovery_rejects_duplicate_contract_message_and_verdict_fields() {
     );
     assert!(recover_rejected_review(&request.prompt, &duplicate_verdict).is_err());
 }
+
+#[test]
+fn recovery_keeps_old_and_continuation_rejections_separate_without_rewriting_sources() {
+    let (old, response) = fixture();
+    let new = AuthoringReviewRequest::new_continuation(
+        old.input["plan"].clone(),
+        old.input["sources"].clone(),
+    )
+    .unwrap();
+    assert!(recover_rejected_review(&new.prompt, &response.to_string()).is_err());
+    assert!(recover_rejected_review(&old.prompt, &response.to_string()).is_ok());
+    for request in [&old, &new] {
+        let input = &request.input;
+        let mut messages = request.messages.clone();
+        // Embedded formatting and key order are not part of the contract.
+        let reordered = input
+            .as_object()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|(key, value)| format!("{}:{}", json!(key), value))
+            .collect::<Vec<_>>()
+            .join(",\n");
+        messages[1]["content"] = json!(format!("{{\n{reordered}\n}}"));
+        let recovered =
+            recover_test_rejected_review(&json!(messages).to_string(), &response.to_string())
+                .unwrap();
+        assert_eq!(recovered.plan, old.input["plan"]);
+        assert_eq!(recovered.sources, old.input["sources"]);
+        assert_eq!(recovered.issues, response["issues"]);
+        assert_eq!(recovered.issue_codes, vec!["IDENTITY_UNSUPPORTED"]);
+    }
+    for (request, wrong_system) in [(&old, continuity::PROMPT), (&new, PROMPT)] {
+        let mut messages = request.messages.clone();
+        messages[0]["content"] = json!(wrong_system);
+        assert!(
+            recover_test_rejected_review(&json!(messages).to_string(), &response.to_string())
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn recovery_rebuilds_continuation_phases_roles_and_purpose_exactly() {
+    let (old, response) = fixture();
+    let request = AuthoringReviewRequest::new_continuation(
+        old.input["plan"].clone(),
+        old.input["sources"].clone(),
+    )
+    .unwrap();
+    let mut variants = Vec::new();
+    for field in [
+        "reviewPurpose",
+        "continuityContext",
+        "materialContext",
+        "claims",
+    ] {
+        let mut input = request.input.clone();
+        input.as_object_mut().unwrap().remove(field);
+        variants.push(input);
+    }
+    for (path, value) in [
+        ("/contract", json!(CONTRACT)),
+        ("/reviewPurpose", json!("WORLD_CREATION")),
+        ("/claims/0/phase", json!("AFTER_CHAPTER")),
+        (
+            "/continuityContext/futureMaterialsSupportBeforeAction",
+            json!(true),
+        ),
+        (
+            "/continuityContext/sourceRoles/0/role",
+            json!("WORLD_TRUTH"),
+        ),
+    ] {
+        let mut input = request.input.clone();
+        *input.pointer_mut(path).unwrap() = value;
+        assert_ne!(input, request.input, "{path}");
+        variants.push(input);
+    }
+    let mut extra = request.input.clone();
+    extra["otherPublicText"] = json!("未经审核的额外内容");
+    variants.push(extra);
+    for input in variants {
+        assert!(recover_test_rejected_review(
+            &prompt_with_input(&request, &input),
+            &response.to_string()
+        )
+        .is_err());
+    }
+    let mut messages = request.messages.clone();
+    let input = request.input.to_string();
+    messages[1]["content"] = json!(format!(
+        "{{\"reviewPurpose\":\"CONTINUE_STORY\",{}",
+        &input[1..]
+    ));
+    assert!(
+        recover_test_rejected_review(&json!(messages).to_string(), &response.to_string()).is_err()
+    );
+    let approved =
+        json!({"approved":true,"reviewedPaths":request.input["requiredPaths"],"issues":[]});
+    assert!(recover_test_rejected_review(&request.prompt, &approved.to_string()).is_err());
+    let mut invalid_quote = response.clone();
+    invalid_quote["issues"][0]["quote"] = json!("未在原稿出现的指控");
+    assert!(recover_test_rejected_review(&request.prompt, &invalid_quote.to_string()).is_err());
+}

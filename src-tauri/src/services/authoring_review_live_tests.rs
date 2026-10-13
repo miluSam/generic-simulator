@@ -53,10 +53,19 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
         Err(_) => return Err("作者核验测试模式不是有效文本".into()),
     };
     let context = match env::var("YIDIAN_AUTHOR_REVIEW_CONTEXT") {
-        Ok(context) if matches!(context.as_str(), "DEFAULT" | "LEGACY" | "GOAL_SCOPE") => {
+        Ok(context)
+            if matches!(
+                context.as_str(),
+                "DEFAULT" | "LEGACY" | "GOAL_SCOPE" | "CONTINUATION"
+            ) =>
+        {
             Some(context)
         }
-        Ok(_) => return Err("未知作者核验测试上下文；仅允许 DEFAULT、LEGACY 或 GOAL_SCOPE".into()),
+        Ok(_) => {
+            return Err(
+                "未知作者核验测试上下文；仅允许 DEFAULT、LEGACY、GOAL_SCOPE 或 CONTINUATION".into(),
+            )
+        }
         Err(env::VarError::NotPresent) => None,
         Err(_) => return Err("作者核验测试上下文不是有效文本".into()),
     };
@@ -128,7 +137,7 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
         .create_new(true)
         .open(&report_path)
         .map_err(|_| "报告已存在或无法创建，不覆盖或续跑")?;
-    let mut report = json!({"contract":CONTRACT,"kind":"AUTHORING_FIXED_CASES","readOnlyDatabase":true,"networkMode":"DIRECT","modelName":model.name,"productionParams":review_params(&model)?,"mode":mode.as_deref().unwrap_or("DEFAULT"),"actualParams":actual_params,"testOnlyOverride":mode.as_deref()==Some("NON_THINKING_8192"),"context":context.as_deref().unwrap_or("DEFAULT"),"testOnlyContext":matches!(context.as_deref(),Some("LEGACY"|"GOAL_SCOPE")),"maximumCalls":cases.len(),"retries":0,"fixture":fixture,"cases":[],"passed":false});
+    let mut report = json!({"contract":requests[0].input["contract"],"kind":"AUTHORING_FIXED_CASES","readOnlyDatabase":true,"networkMode":"DIRECT","modelName":model.name,"productionParams":review_params(&model)?,"mode":mode.as_deref().unwrap_or("DEFAULT"),"actualParams":actual_params,"testOnlyOverride":mode.as_deref()==Some("NON_THINKING_8192"),"context":context.as_deref().unwrap_or("DEFAULT"),"testOnlyContext":matches!(context.as_deref(),Some("LEGACY"|"GOAL_SCOPE"|"CONTINUATION")),"maximumCalls":cases.len(),"retries":0,"fixture":fixture,"cases":[],"passed":false});
     report["activation"] = json!(activation);
     persist_report(&mut file, &report)?;
     for (case, request) in cases.iter().zip(&requests) {

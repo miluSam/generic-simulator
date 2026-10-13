@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SceneInteractionModel } from "@app/tauri/types";
-import { ActionMatchPanel } from "@app/components/ActionMatchPanel";
+import { ActionInputFeedback, ActionMatchPanel } from "@app/components/ActionMatchPanel";
 import { actionMatchPreviewCurrent, prepareMatchedActionSubmission, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { createPlayRequestGuard, createPlaySessionStore } from "@core/state-machine/play-session";
 import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
@@ -92,11 +92,30 @@ describe("explicit AI action confirmation", () => {
     const html = renderToStaticMarkup(createElement(ActionMatchPanel, { busy: false, disabled: false, preview: f.preview,
       error: null, onMatch, onConfirm, onDismiss: vi.fn() }));
     expect(html).toContain("确认执行此行动"); expect(html).toContain("电量从 5 消耗至 3"); expect(html).toContain("不要取走物品");
-    expect(html).toContain("确认后才按当前行动规则执行"); expect(html).not.toContain("重新匹配一次");
+    expect(html).toContain("确认后才按当前行动规则执行"); expect(html).not.toContain("重新匹配这段输入");
     expect(onMatch).not.toHaveBeenCalled(); expect(onConfirm).not.toHaveBeenCalled();
     const idle = renderToStaticMarkup(createElement(ActionMatchPanel, { busy: false, disabled: false, preview: null,
       error: "网络连接未完成", onMatch, onConfirm, onDismiss: vi.fn() }));
     expect(idle).toContain("调用一次 AI"); expect(idle).toContain("不会自动重试"); expect(idle).not.toContain("确认执行此行动");
+    expect(idle).toContain("重新匹配这段输入（AI）"); expect(idle).toContain("完整输入及其中的限制");
+    expect(idle).toContain("需另行确认才会执行");
+    const initial = renderToStaticMarkup(createElement(ActionMatchPanel, { busy: false, disabled: false, preview: null,
+      error: null, onMatch, onConfirm, onDismiss: vi.fn() }));
+    expect(initial).toContain("匹配这段输入（AI）"); expect(initial).toContain("可能产生模型费用");
+    expect(onMatch).not.toHaveBeenCalled(); expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("describes ambiguity as unresolved inference while preserving target details and hard restrictions", () => {
+    const compound = renderToStaticMarkup(createElement(ActionInputFeedback, { status: "ambiguous",
+      message: "请一次明确执行一个行动，多个步骤不会部分结算。" }));
+    expect(compound).toContain("系统尚不能确定"); expect(compound).toContain("尚未执行");
+    expect(compound).toContain("是否属于同一个行动"); expect(compound).toContain("不会拆开执行");
+    expect(compound).not.toContain("请一次明确执行");
+    const targetReason = "这句话可能指向多个目标：接收簿、登记册。请明确本次行动的目标。";
+    expect(renderToStaticMarkup(createElement(ActionInputFeedback, { status: "ambiguous", message: targetReason })))
+      .toContain(targetReason);
+    const locked = renderToStaticMarkup(createElement(ActionInputFeedback, { status: "blocked", message: "当前事件锁定，不能移动。" }));
+    expect(locked).toContain("当前事件锁定，不能移动。"); expect(locked).not.toContain("尚不能确定");
   });
 
   it("never offers confirmation for ambiguous or missing matches even if a malformed response includes a candidate", () => {

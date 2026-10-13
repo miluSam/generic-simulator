@@ -1,4 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { ActionInputFeedback } from "@app/components/ActionMatchPanel";
 import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
 import { currentObjectiveActions, inspectionInputOptions, prepareInspectionSubmission, singleInspectionInputOption, type StoryJournal } from "@core/state-machine/play-feedback";
 import type { InteractionAction, SceneInteractionModel } from "../../app/tauri/types";
@@ -21,6 +24,25 @@ function fixture() {
 }
 
 describe("explicit investigation input confirmation", () => {
+  it("keeps an unrecognized ledger request separate from manually choosing the standard investigation", () => {
+    const { model, journal } = fixture();
+    const input = "翻到接收簿七月十二日那一行，看看日期、收件编号、书名、件数和送件人分别写了什么。";
+    const prepared = prepareSceneSubmission({ input, model });
+    // The final 么 is currently parsed as a question marker. Preserve that
+    // conservative outcome while explaining uncertainty, not a user mistake.
+    expect(prepared).toEqual({ status: "blocked", message: "这句话是否现在执行尚不明确；否定、询问或假设不会直接触发行动。" });
+    if (prepared.status === "ready") throw new Error("Unrecognized input must not be submitted");
+    const feedback = renderToStaticMarkup(createElement(ActionInputFeedback, prepared));
+    expect(feedback).toContain("系统尚不能确定这段输入的执行意图"); expect(feedback).toContain("尚未执行");
+    expect(feedback).toContain("否定、询问或假设不会直接触发行动");
+    expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+    const actions = currentObjectiveActions(journal, model);
+    expect(actions).toHaveLength(1);
+    expect(prepareSceneSubmission({ input, model, interaction: actions[0] })).toMatchObject({ status: "ready", submission: {
+      actionId: "inspect", targetEntityType: "LOCATION", targetEntityKey: "warehouse", customInput: null,
+    } });
+  });
+
   it("offers the real reading-room investigation with the complete location-first request and limits", () => {
     const { model, journal } = fixture();
     model.location!.name = "阅览间"; model.actionGroups[1].targetName = "阅览间";

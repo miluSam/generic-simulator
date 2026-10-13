@@ -23,7 +23,7 @@ import { NpcProfileEditor } from "@app/components/NpcProfileEditor";
 import { WorldKnowledgeEditor } from "@app/components/WorldKnowledgeEditor";
 import { ActorStatusView, type ItemRecordControls } from "@app/components/play/ActorStatusView";
 import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConfirmation";
-import { ActionMatchPanel } from "@app/components/ActionMatchPanel";
+import { ActionInputFeedback, ActionMatchPanel } from "@app/components/ActionMatchPanel";
 import { actionMatchPreviewCurrent, prepareMatchedActionSubmission, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
 import { updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
@@ -2217,6 +2217,9 @@ function ChatPanel({
                     </button>
                     {!interaction.action.available ? <p className="mt-1 text-xs text-[var(--play-warning)]">{interaction.action.reasons.join("；") || "当前工具行动不可用"}</p> : null}
                   </div>)}</div>
+                  {chatInput.trim() && !dialogueTarget && !recordInputOption && inspectionOptions.length === 0 && inputInference?.status !== "matched"
+                    && objectiveActions.some((interaction) => interaction.action.available && !isNpcDialogueInteraction(interaction))
+                    ? <p className="mt-2 text-xs text-[var(--text-muted)]">直接执行上方标准行动时，不会发送输入框草稿或其中的限制；草稿会保留。</p> : null}
                   {journal.current?.objectives.some((objective) => objective.status === "next" && objective.toolAction)
                     ? <p className="mt-2 text-xs text-[var(--text-faint)]">此目标需要在指定地点实际使用工具，并按行动规则结算资源。查看资料或普通观察不会完成它。</p> : null}
                   {objectiveActions.some((interaction) => interaction.guidance) ? <p className="mt-2 text-xs text-[var(--text-faint)]">抵达后会根据当时的状态更新下一步行动。</p> : null}
@@ -2236,7 +2239,7 @@ function ChatPanel({
                 {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由输入。</p>
                   : recordInputOption || primaryInspectionOption || currentActionMatchPreview || isMatchingAction ? null
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
-                  : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <p className="text-[var(--play-warning)]">{inputInference.message}</p>
+                  : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <ActionInputFeedback status={inputInference.status} message={inputInference.message} />
                   : null}
                 {recordInputOption ? <ItemRecordInputConfirmation option={recordInputOption} /> : null}
                 {canMatchAction || isMatchingAction || currentActionMatchPreview || actionMatchError ? <ActionMatchPanel

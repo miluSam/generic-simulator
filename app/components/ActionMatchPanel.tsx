@@ -1,12 +1,22 @@
 import type { ActionMatchPreview } from "@core/state-machine/action-match";
 
+export function ActionInputFeedback({ status, message }: { status: "blocked" | "ambiguous"; message: string }) {
+  // This only explains the existing inference result; it grants no action.
+  const reason = message === "请一次明确执行一个行动，多个步骤不会部分结算。"
+    ? "暂时无法确定这些表述是否属于同一个行动，不会拆开执行。" : message;
+  const uncertain = message === "这句话是否现在执行尚不明确；否定、询问或假设不会直接触发行动。";
+  return <p className="text-[var(--play-warning)]">{status === "ambiguous"
+    ? <>系统尚不能确定这段输入对应的行动，尚未执行。{reason}</>
+    : uncertain ? "系统尚不能确定这段输入的执行意图，尚未执行。为避免误操作，否定、询问或假设不会直接触发行动。" : message}</p>;
+}
+
 export function ActionMatchPanel({ busy, disabled, preview, error, onMatch, onConfirm, onDismiss }: {
   busy: boolean; disabled: boolean; preview: ActionMatchPreview | null; error: string | null;
   onMatch: () => void; onConfirm: () => void; onDismiss: () => void;
 }) {
   const candidate = preview?.result.status === "MATCHED" ? preview.result.candidate : null;
   return <section aria-label="匹配当前行动" className="min-w-0 rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-3 py-3 text-xs leading-5 text-[var(--text-secondary)]">
-    {busy ? <p role="status">正在匹配已有行动…尚未执行。修改输入会使这次结果失效，不会自动重试。</p> : <>
+    {busy ? <p role="status">正在为这段输入匹配已有行动…尚未执行。修改输入会使这次结果失效，不会自动重试。</p> : <>
       {error ? <p role="alert" className="mb-3 rounded-md bg-[var(--play-warning-soft)] px-3 py-2 text-[var(--play-warning)]">{error} 输入已保留；不会自动重试。</p> : null}
       {preview ? <div className="space-y-3" aria-live="polite">
         <p>{preview.result.message}</p>
@@ -20,12 +30,12 @@ export function ActionMatchPanel({ busy, disabled, preview, error, onMatch, onCo
           <p className="text-[var(--text-muted)]">匹配仅是建议。请点击下方确认，Enter 不会执行此建议。确认后才按当前行动规则执行；不代表已完成，执行可能另需模型调用。</p>
           <button type="button" disabled={disabled} onClick={onConfirm}
             className="min-h-9 rounded-lg bg-[var(--play-accent)] px-3 py-2 font-medium text-[var(--app-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--play-accent)] disabled:cursor-not-allowed disabled:opacity-50">确认执行此行动</button>
-        </> : <p className="text-[var(--text-muted)]">没有执行行动。请修改输入，明确本次要做的一件事，或直接选择已有行动。</p>}
+        </> : <p className="text-[var(--text-muted)]">尚未找到能完整承接这段输入的确定行动，没有执行行动。可以调整表述，或直接选择已有行动。</p>}
         <button type="button" disabled={disabled} onClick={onDismiss} className="ml-2 min-h-9 rounded-lg px-3 py-2 text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--play-accent)] disabled:cursor-not-allowed disabled:opacity-50">收起建议，保留输入</button>
       </div> : <>
         <button type="button" disabled={disabled} onClick={onMatch}
-          className="min-h-9 rounded-lg border border-[var(--glass-border)] bg-[var(--play-soft)] px-3 py-2 font-medium text-[var(--play-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--play-accent)] disabled:cursor-not-allowed disabled:opacity-50">{error ? "重新匹配一次" : "匹配当前行动"}</button>
-        <p className="mt-2 text-[var(--text-muted)]">点击会调用一次 AI，只从当前真实行动中提出建议；可能产生模型费用，确认前不会执行。</p>
+          className="min-h-9 rounded-lg border border-[var(--glass-border)] bg-[var(--play-soft)] px-3 py-2 font-medium text-[var(--play-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--play-accent)] disabled:cursor-not-allowed disabled:opacity-50">{error ? "重新匹配这段输入（AI）" : "匹配这段输入（AI）"}</button>
+        <p className="mt-2 text-[var(--text-muted)]">点击会调用一次 AI，结合完整输入及其中的限制，从当前已有行动中提出建议；可能产生模型费用，需另行确认才会执行。</p>
       </>}
     </>}
   </section>;

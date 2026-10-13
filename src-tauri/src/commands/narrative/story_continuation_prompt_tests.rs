@@ -1,0 +1,107 @@
+//! Wiring tests, not evidence that a model obeys the historical/future boundary.
+use super::*;
+
+fn history_and_rejected_plan() -> Value {
+    // Relevant complete records from the 459 failure shape. The old candidate
+    // conflicts with retained history; building a prompt must not repair either.
+    let finding = "登记册中有一栏收件编号以‘七月’开头，日期是七月十二日，书名列着一册旧书，数量栏填了‘一册’——这是书的数量，不是页片的数量。这一栏没有写页片数量，也没有交接者姓名。登记册里的‘七月’是明确写下的文字，而页片上那两个笔画只是疑似，目前无法确认页片字样是否与登记编号一致，还不足以证明这页就是那一次接收的。";
+    let resolution = "登记册中七月十二日有一栏收件记录，编号以‘七月’开头，书名是一册旧书，数量栏填的是‘一册’，那是书的数量，不是页片的数量。这一栏没有页片数量，也没有交接者姓名。登记册里的‘七月’是明确写下的文字，页片上的疑似‘七’‘月’只是灯下模糊的笔画，目前无法确认两者是否一致，当前只能记录这些文字，不能据此断定页片归属。";
+    let heard = "（手指在收件柜边缘敲了两下）哎，光看页片没用，那归修复台，我这边只管登记。你要查编号，得先看收件柜上压着的那本接收簿，按日期翻；翻到对应那天，再拿接收簿上的收件编号去对登记册里对应的栏目，两边对上才算你的。\n\n对了，登记册里七月十二日那一栏是有的，写着收了“一册”旧书——那是书的数量，不是页片的数量，一册书里夹几页谁也说不准，你别拿这个当编号用。你紫外灯那两个“七”“月”的残笔，我这边也没法拿着去认领哪一栏，编号得从簿子和登记册上对出来，不是从页片上猜出来。要是你说个具体日期或收件编号，我能帮你翻那一栏。";
+    json!({
+        "currentScene":{"key":"reading","name":"阅览间"},
+        "world":{"name":"半坡巷旧书修复室","genre":"现实日常","tone":"安静、日常"},
+        "locations":[{"key":"reading","name":"阅览间"},{"key":"receiving","name":"收件柜"}],
+        "routes":[{"fromKey":"reading","toKey":"receiving"}],
+        "locationVisitContext":{"worldbookId":22,"branchId":67,"playerEntityKey":"actor-53",
+            "currentLocations":[{"entityKey":"reading","name":"阅览间"}],
+            "visitedLocations":[{"entityKey":"receiving","name":"收件柜","evidenceSources":["PREVIOUS_POSITION"]}],
+            "unlistedLocations":"UNKNOWN_VISIT_HISTORY"},
+        "confirmedFindings":[{"id":"register-column","taskKey":"register","objectiveId":"inspect-register",
+            "locationKey":"reading","sourceNodeId":362,"claimScope":"OBSERVED_ARTIFACT","content":finding}],
+        "chapterResolutions":[{"taskKey":"register","sourceNodeId":362,
+            "claimScope":"AUTHORED_RESOLUTION","summary":resolution}],
+        "heardNpcStatements":{"records":[{"worldbookId":22,"branchId":67,"taskKey":"register",
+            "objectiveId":"ask-tan","targetKey":"actor-55","npcName":"小谭","sourceNodeId":360,
+            "source":"TASK_OBJECTIVE_EVIDENCE","sourceKind":"SAVED_EXCERPT","claimScope":"NPC_SAID",
+            "mechanicalAuthority":false,"text":heard}],"retrieval":{"omittedRecords":0,"wholeStoredExcerptsOnly":true}},
+        "latestNarrativeExcerpt":public_narrative_excerpt(Some(&format!("调查发现：{finding}\n阶段结局：{resolution}"))),
+        "revision":{"reviewCallId":456,"originalPlan":{"title":"翻接收簿",
+            "prose":"页片上的疑似笔画跟这一行对不上。收件柜就在隔壁一间，这条路你还没走。",
+            "summary":"页片依旧对不上。","objectives":[{"kind":"INSPECT",
+                "authoredFinding":{"id":"receive-book-line","title":"接收簿里的一行","content":"笔迹与上下相邻几行出自同一手。"}}]},
+            "issues":[{"code":"IDENTITY_UNSUPPORTED","path":"/plan/objectives/0/authoredFinding/content","quote":"出自同一手"}],
+            "scope":"未发布的作者预案和审核反馈，不是已发生事实或已执行行动"}
+    })
+}
+
+fn connection(published: bool) -> Connection {
+    let db = crate::db::open_ephemeral_database().unwrap();
+    db.execute_batch("INSERT INTO ModelConfig(name,provider,apiUrl,callMethod,isDefaultChat) VALUES('author','custom','https://model.example','openai-chat',1);").unwrap();
+    if published {
+        db.execute_batch("INSERT INTO WorldSkillPack(id,worldbookVersionId,status) VALUES(1,1,'PUBLISHED');
+            INSERT INTO WorldSkillModule(id,packId,moduleKey) VALUES(1,1,'STORY_CONTINUATION');
+            INSERT INTO WorldSkillModuleVersion(moduleId,version,systemPrompt,userPrompt,params,isPublished)
+            VALUES(1,1,'作者自定义表达保留','{{continuationContext}}','{\"temperature\":0.31,\"max_tokens\":2048}',1);").unwrap();
+    }
+    db
+}
+
+fn assert_history_survives(published: bool) {
+    let db = connection(published);
+    let context = history_and_rejected_plan();
+    let original = context.clone();
+    let prepared = prepare_continuation_skill(&db, published.then_some(1), &context, None).unwrap();
+    let messages = serde_json::Deserializer::from_str(&prepared.rendered_user_prompt)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(messages.len(), if published { 2 } else { 1 });
+    if published {
+        assert_eq!(messages[0], original);
+        assert!(prepared
+            .rendered_system_prompt
+            .starts_with("作者自定义表达保留"));
+        assert_eq!(prepared.world_skill_pack_id, 1);
+        assert_eq!(
+            prepared.params,
+            Some(json!({"temperature":0.31,"max_tokens":2048}))
+        );
+    } else {
+        assert_eq!(prepared.world_skill_pack_id, 0);
+        assert_eq!(prepared.params, Some(json!({"temperature":0.7})));
+    }
+    assert_eq!(prepared.selected_model.as_ref().unwrap().name, "author");
+    assert_eq!(
+        messages.last().unwrap(),
+        &json!({"continuationContext":original,"direction":null})
+    );
+    assert_eq!(context, original);
+    // One unchanged context per pre-existing rendering location, not another
+    // invented history bundle, inferred route chronology, or corrected old plan.
+    let system = &prepared.rendered_system_prompt;
+    let sections = [
+        "## 当前已知历史",
+        "## 未来调查",
+        "## 执行格式",
+        "## 未发布修订稿",
+    ]
+    .map(|name| system.find(name).unwrap());
+    assert!(sections.windows(2).all(|pair| pair[0] < pair[1]));
+    let historical = &system[sections[0]..sections[1]];
+    assert!(historical.contains("无法确认是否一致不等于已知一致或不一致"));
+    assert!(historical.contains("没有具体路线记录时，只引导前往"));
+    let revision = &system[sections[3]..];
+    assert!(revision.contains("未被 issues 点名的句子也不能默认正确"));
+    assert!(revision.contains("不能为自身的历史断言提供证据"));
+    assert!(!system.contains("这条路你还没走"));
+}
+
+#[test]
+fn builtin_author_keeps_uncertain_history_and_rejected_candidate_separate_without_rewriting() {
+    assert_history_survives(false);
+}
+
+#[test]
+fn published_author_receives_same_whole_history_in_template_and_final_json_with_params_unchanged() {
+    assert_history_survives(true);
+}

@@ -150,6 +150,15 @@ fn continuation_review_is_independently_audited_without_publishing_or_mutating_t
         }
         assert_eq!(sent["plan"], review_plan_value(&plan));
         assert_eq!(sent["sources"]["origin"], origin);
+        // The failed phase-review experiment must not change production calls.
+        assert_eq!(sent["contract"], "AUTHORING_EVIDENCE_V1");
+        assert!(sent.get("reviewPurpose").is_none());
+        assert!(sent.get("continuityContext").is_none());
+        assert!(sent["claims"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|claim| claim.get("phase").is_none()));
         assert_eq!(plan.state_proposal, before);
         for secret in [
             "NPC_SECRET",
