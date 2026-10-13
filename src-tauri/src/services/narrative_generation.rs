@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::models::{
     NarrativeGenerationFailureKind, NarrativeGenerationStage, NarrativeGenerationStatusDto,
+    NarrativeTurnOutcome,
 };
 
 const RECEIPT_TTL: Duration = Duration::from_secs(30 * 60);
@@ -45,6 +46,7 @@ impl GenerationScope {
             started_at_ms: None,
             stage: NarrativeGenerationStage::Idle,
             result_node_id: None,
+            outcome: None,
             failure_kind: None,
         }
     }
@@ -151,8 +153,12 @@ impl NarrativeGenerationLease {
         }
     }
 
-    pub(crate) fn succeed(&self, node_id: i64) {
-        self.finish(Some(node_id), None);
+    pub(crate) fn succeed(&self, node_id: i64, outcome: NarrativeTurnOutcome) {
+        if node_id > 0 {
+            self.finish(Some((node_id, outcome)), None);
+        } else {
+            self.fail();
+        }
     }
 
     pub(crate) fn fail(&self) {
@@ -163,7 +169,11 @@ impl NarrativeGenerationLease {
         self.finish(None, Some(failure_kind(error)));
     }
 
-    fn finish(&self, node_id: Option<i64>, failure_kind: Option<NarrativeGenerationFailureKind>) {
+    fn finish(
+        &self,
+        result: Option<(i64, NarrativeTurnOutcome)>,
+        failure_kind: Option<NarrativeGenerationFailureKind>,
+    ) {
         let mut registry = self
             .registry
             .lock()
@@ -171,12 +181,13 @@ impl NarrativeGenerationLease {
         if let Some(entry) = registry.entries.get_mut(&self.scope) {
             if entry.token == self.token && entry.status.running {
                 entry.status.running = false;
-                entry.status.stage = if node_id.is_some() {
+                entry.status.stage = if result.is_some() {
                     NarrativeGenerationStage::Succeeded
                 } else {
                     NarrativeGenerationStage::Failed
                 };
-                entry.status.result_node_id = node_id;
+                entry.status.result_node_id = result.map(|(node_id, _)| node_id);
+                entry.status.outcome = result.map(|(_, outcome)| outcome);
                 entry.status.failure_kind = failure_kind;
                 entry.finished_at = Some(Instant::now());
             }
@@ -294,7 +305,7 @@ mod tests {
                 worker_calls.fetch_add(1, Ordering::SeqCst);
                 entered_tx.send(()).unwrap();
                 release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-                lease.succeed(42);
+                lease.succeed(42, NarrativeTurnOutcome::Completed);
             });
             entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             assert!(acquire_in(registry.clone(), key.clone(), Some(second.into())).is_err());
@@ -334,6 +345,52 @@ mod tests {
     }
 
     #[test]
+    fn saved_turn_outcome_is_distinct_from_success_and_cleared_on_new_or_failed_requests() {
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let key = scope("outcomes.sqlite", 1, 2);
+        assert_eq!(status_in(&registry, &key).outcome, None);
+        for (outcome, serialized) in [
+            (NarrativeTurnOutcome::Completed, "COMPLETED"),
+            (NarrativeTurnOutcome::NotExecuted, "NOT_EXECUTED"),
+        ] {
+            let lease = acquire_in(registry.clone(), key.clone(), Some("saved".into())).unwrap();
+            assert_eq!(status_in(&registry, &key).outcome, None);
+            lease.mark_streaming();
+            assert_eq!(status_in(&registry, &key).outcome, None);
+            lease.succeed(42, outcome);
+            drop(lease);
+            let receipt = status_in(&registry, &key);
+            assert_eq!(receipt.stage, NarrativeGenerationStage::Succeeded);
+            assert_eq!(receipt.result_node_id, Some(42));
+            assert_eq!(receipt.outcome, Some(outcome));
+            assert_eq!(receipt.failure_kind, None);
+            assert_eq!(
+                serde_json::to_value(receipt).unwrap()["outcome"],
+                serialized
+            );
+
+            let failed = acquire_in(registry.clone(), key.clone(), Some("failed".into())).unwrap();
+            assert_eq!(status_in(&registry, &key).outcome, None);
+            failed.fail_with_error("an unrelated provider failure");
+            drop(failed);
+            let receipt = status_in(&registry, &key);
+            assert_eq!(receipt.stage, NarrativeGenerationStage::Failed);
+            assert_eq!(receipt.result_node_id, None);
+            assert_eq!(receipt.outcome, None);
+            assert!(serde_json::to_value(receipt).unwrap()["outcome"].is_null());
+        }
+        let abandoned = acquire_in(registry.clone(), key.clone(), None).unwrap();
+        drop(abandoned);
+        assert_eq!(status_in(&registry, &key).outcome, None);
+        let invalid = acquire_in(registry.clone(), key.clone(), None).unwrap();
+        invalid.succeed(0, NarrativeTurnOutcome::Completed);
+        let receipt = status_in(&registry, &key);
+        assert_eq!(receipt.stage, NarrativeGenerationStage::Failed);
+        assert_eq!(receipt.result_node_id, None);
+        assert_eq!(receipt.outcome, None);
+    }
+
+    #[test]
     fn narrative_failure_and_panic_release_without_false_success_or_stale_drop() {
         let registry = Arc::new(Mutex::new(Registry::default()));
         let key = scope("a.sqlite", 1, 2);
@@ -352,7 +409,7 @@ mod tests {
         let next = acquire_in(registry.clone(), key.clone(), Some("new".into())).unwrap();
         drop(lease);
         assert!(status_in(&registry, &key).running);
-        next.succeed(43);
+        next.succeed(43, NarrativeTurnOutcome::Completed);
         drop(next);
         assert_eq!(
             status_in(&registry, &key).stage,
@@ -411,7 +468,7 @@ mod tests {
 
             let next = acquire_in(registry.clone(), key.clone(), Some("retry".into())).unwrap();
             assert_eq!(status_in(&registry, &key).failure_kind, None);
-            next.succeed(44);
+            next.succeed(44, NarrativeTurnOutcome::Completed);
             assert_eq!(status_in(&registry, &key).failure_kind, None);
         }
     }
@@ -439,7 +496,7 @@ mod tests {
         for branch in 0..(MAX_FINISHED_RECEIPTS as i64 + 3) {
             acquire_in(registry.clone(), scope("a.sqlite", 1, branch), None)
                 .unwrap()
-                .succeed(branch + 1);
+                .succeed(branch + 1, NarrativeTurnOutcome::Completed);
         }
         assert_eq!(
             registry.lock().unwrap().entries.len(),

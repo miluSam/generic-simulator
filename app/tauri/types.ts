@@ -536,6 +536,8 @@ export type SceneInteractionModel = {
   actionGroups: InteractionActionGroup[];
 };
 
+export type NarrativeTurnOutcome = "COMPLETED" | "NOT_EXECUTED";
+
 export type NarrativeNodeSummary = {
   id: number;
   worldbookId: number;
@@ -550,6 +552,8 @@ export type NarrativeNodeSummary = {
   choiceSet: NarrativeChoice[];
   createdAt: string | null;
   progress?: NarrativeProgress | null;
+  /** Older backends may omit this; missing does not prove execution. */
+  outcome?: NarrativeTurnOutcome | null;
 };
 
 export type NarrativeNodePage = {
@@ -606,6 +610,7 @@ export type NarrativeTurnResult = {
   errorType: string | null;
   errorMessage: string | null;
   progress?: NarrativeProgress | null;
+  outcome?: NarrativeTurnOutcome | null;
 };
 
 export type NarrativeGenerationFailureKind = "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN";
@@ -619,6 +624,8 @@ export type NarrativeGenerationStatus = {
   stage: "IDLE" | "GENERATING" | "STREAMING" | "SUCCEEDED" | "FAILED";
   resultNodeId: number | null;
   failureKind: NarrativeGenerationFailureKind | null;
+  /** Present only for a committed SUCCEEDED receipt. */
+  outcome?: NarrativeTurnOutcome | null;
 };
 
 export type MemoryCompressionInput = {

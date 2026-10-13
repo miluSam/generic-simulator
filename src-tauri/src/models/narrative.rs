@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+/// The saved turn's action result, separate from transport completion and task
+/// progress. A normal observation with no state changes is still COMPLETED.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NarrativeTurnOutcome {
+    Completed,
+    NotExecuted,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum NarrativeGenerationStage {
@@ -29,6 +38,8 @@ pub struct NarrativeGenerationStatusDto {
     pub started_at_ms: Option<u64>,
     pub stage: NarrativeGenerationStage,
     pub result_node_id: Option<i64>,
+    /// Present only for a successfully saved turn, including a local no-op.
+    pub outcome: Option<NarrativeTurnOutcome>,
     pub failure_kind: Option<NarrativeGenerationFailureKind>,
 }
 
@@ -68,6 +79,7 @@ pub struct NarrativeProgressDto {
 #[serde(rename_all = "camelCase")]
 pub struct NarrativeNodeSummaryDto {
     pub id: i64,
+    pub outcome: NarrativeTurnOutcome,
     pub worldbook_id: i64,
     pub branch_id: Option<i64>,
     pub node_type: String,
@@ -95,6 +107,7 @@ pub struct NarrativeNodePageDto {
 #[serde(rename_all = "camelCase")]
 pub struct NarrativeTurnResultDto {
     pub node_id: i64,
+    pub outcome: NarrativeTurnOutcome,
     pub branch_id: i64,
     pub prose: String,
     pub summary: String,

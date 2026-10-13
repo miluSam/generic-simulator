@@ -135,6 +135,10 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 普通 writer 与机械事实验收共享同一份 `mechanicalAuthority`。其中作者规则从当前世界版本的 `WorldbookVersion.rules` 按版本与世界归属精确读取，不用地区数据、模板转述或较新版本替代；历史旁白、摘要和 `NPC_SAID` 不因此成为机械规则。`params.narrativeStyle` 的 `voice`、`perspective`、`cadence`、`sensoryFocus` 仅由宿主提取为本地表达偏好并加入写作上下文，不作为提供方 API 参数透传，也不能授权状态变化。
 
+普通 writer 与验收器还共享同一份 `publicObservationContext`，与机械权限分开：只包含本世界/分支的当前或获准目标公共地点、已确认公开在场，以及经既有来源校验的任务发现和人物原话。`OBSERVED_ARTIFACT` 表示实际观察到的材料，不保证材料内容为真；`NPC_SAID` 表示人物说过，不升级为世界事实或机械规则。未来 `authoredFinding` / `requiredReplyText`、隐藏地点、NPC 私密档案和私有记忆不进入这一投影。两端使用同样的阅读边界，手工提示词仍保留；验收输入将观察资料计入完整长度检查，超限明确失败，不截断条件。
+
+叙事结果的 `outcome` 是行动结果，独立于节点保存和后台 `SUCCEEDED` 状态。`NOT_EXECUTED` 可对应已保存的安全回退，前端须保留原输入和目标，不自动重发；缺少结果字段也不能当作行动完成。只有同作用域、同请求的 `COMPLETED` 且草稿仍等于提交原文才清稿，不能凭数值未变、NPC 降级提示或任意错误文本推断结果。
+
 后台记忆压缩复用调用审计缓冲：提供方调用失败，或已返回结果后发生 JSON、输出合同、来源 CAS、提交失败时，在业务事务结束后独立保存 `MEMORY_COMPRESSOR` 失败调用日志。只记录实际可得的响应、用量和安全错误元数据，不推测 token 或费用，不记录密钥、认证头或原始配置；业务回滚不丢失调用审计，成功压缩不重复记日志，任务失败语义不变且不自动重试模型。
 
 ## 交互状态机

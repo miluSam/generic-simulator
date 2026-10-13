@@ -6,7 +6,7 @@ const main = { worldbookId: 1, branchId: 2 };
 const otherBranch = { worldbookId: 1, branchId: 3 };
 const otherWorld = { worldbookId: 2, branchId: 2 };
 function receipt(extra: Partial<NarrativeGenerationStatus> = {}): NarrativeGenerationStatus {
-  return { ...main, running: false, requestId: "turn-1", startedAtMs: 10, stage: "SUCCEEDED", resultNodeId: 15, failureKind: null, ...extra };
+  return { ...main, running: false, requestId: "turn-1", startedAtMs: 10, stage: "SUCCEEDED", resultNodeId: 15, failureKind: null, outcome: "COMPLETED", ...extra };
 }
 
 describe("play session drafts and background receipts", () => {
@@ -32,6 +32,44 @@ describe("play session drafts and background receipts", () => {
     session.update(main, "chatInput", "刚写的新话");
     expect(reconcilePlayReceipt(session, main, receipt())).toBe(false);
     expect(session.read(main).chatInput).toBe("刚写的新话");
+  });
+
+  it.each(["live", "recovered"] as const)("retains exact input and target for a committed no-op (%s), without a pending retry", (source) => {
+    const session = createPlaySessionStore();
+    const input = "  我留在原地，听听风机。\n先不操作任何物品。  ";
+    session.update(main, "chatInput", input);
+    session.update(main, "chapterDirection", "尚未提交的方向");
+    session.setDialogueTarget(main, { targetKey: "actor-4", actionId: "talk" });
+    session.begin(main, "turn-1", "chatInput");
+    const completed = source === "live" ? session.finish(main, "turn-1", "NOT_EXECUTED")
+      : reconcilePlayReceipt(session, main, receipt({ outcome: "NOT_EXECUTED" }));
+    expect(completed).toBe(true);
+    expect(session.read(main)).toEqual({ chatInput: input, chapterDirection: "尚未提交的方向" });
+    expect(session.dialogueTarget(main)).toEqual({ targetKey: "actor-4", actionId: "talk" });
+    expect(session.pending(main)).toBeNull();
+    expect(session.hasAttempted(main)).toBe(true);
+    // A saved no-op cannot clear the text when the same receipt is read again.
+    expect(reconcilePlayReceipt(session, main, receipt({ outcome: "NOT_EXECUTED" }))).toBe(false);
+    // Only a new explicit request can consume the preserved/edited draft.
+    session.update(main, "chatInput", "我想换个问题");
+    session.begin(main, "turn-2", "chatInput");
+    expect(reconcilePlayReceipt(session, main, receipt())).toBe(false);
+    expect(session.read(main).chatInput).toBe("我想换个问题");
+    expect(reconcilePlayReceipt(session, main, receipt({ requestId: "turn-2" }))).toBe(true);
+    expect(session.read(main).chatInput).toBe("");
+  });
+
+  it.each([null, undefined])("preserves drafts when an older committed result has no explicit outcome (%s)", (outcome) => {
+    const session = createPlaySessionStore();
+    session.update(main, "chapterDirection", "先留着这段想法");
+    session.begin(main, "turn-1", "chapterDirection");
+    expect(reconcilePlayReceipt(session, main, receipt({ outcome }))).toBe(true);
+    expect(session.read(main).chapterDirection).toBe("先留着这段想法");
+    expect(session.pending(main)).toBeNull();
+    session.update(main, "chatInput", "也不能因收到 done 就清掉");
+    session.begin(main, "turn-2", "chatInput");
+    expect(session.finish(main, "turn-2", outcome)).toBe(true);
+    expect(session.read(main).chatInput).toBe("也不能因收到 done 就清掉");
   });
 
   it("remembers only scoped dialogue identifiers, without leaking a target into another branch", () => {
@@ -98,7 +136,7 @@ describe("play session drafts and background receipts", () => {
     reconcilePlayReceipt(session, main, receipt({ requestId: "turn-2" }));
     expect(session.read(main).chatInput).toBe("新输入");
     session.begin(main, "turn-3", "chatInput");
-    expect(session.finish(main, "turn-2", true)).toBe(false);
+    expect(session.finish(main, "turn-2", "COMPLETED")).toBe(false);
     expect(session.pending(main)).toBe("turn-3");
   });
 
@@ -109,6 +147,17 @@ describe("play session drafts and background receipts", () => {
     session.begin(main, "turn-1", "chapterDirection");
     reconcilePlayReceipt(session, main, receipt());
     expect(session.read(main)).toEqual({ chatInput: "以后再问", chapterDirection: "" });
+  });
+
+  it("does not accept outcome alone without a successful matching receipt", () => {
+    const session = createPlaySessionStore();
+    session.update(main, "chatInput", "仍需确认的输入");
+    session.begin(main, "turn-1", "chatInput");
+    expect(reconcilePlayReceipt(session, main, receipt({ stage: "FAILED", resultNodeId: null, outcome: "COMPLETED" }))).toBe(true);
+    expect(session.read(main).chatInput).toBe("仍需确认的输入");
+    session.begin(main, "turn-2", "chatInput");
+    expect(reconcilePlayReceipt(session, main, receipt({ ...otherBranch, requestId: "turn-2", outcome: "NOT_EXECUTED" }))).toBe(false);
+    expect(session.pending(main)).toBe("turn-2");
   });
 
   it("invalidates callbacks across request replacement, switching branches and leaving then returning", () => {
@@ -154,6 +203,20 @@ describe("branch generation status polling", () => {
       expect(readStatus).toHaveBeenCalledTimes(1);
       expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ stage, resultNodeId: null }));
     }
+  });
+  it("stops polling a committed no-op and preserves the input during background reconciliation", async () => {
+    vi.useFakeTimers();
+    const session = createPlaySessionStore();
+    session.update(main, "chatInput", "我还想把这件事说清楚");
+    session.begin(main, "turn-1", "chatInput");
+    const readStatus = vi.fn().mockResolvedValue(receipt({ outcome: "NOT_EXECUTED" }));
+    const onComplete = vi.fn((status: NarrativeGenerationStatus) => { reconcilePlayReceipt(session, main, status); });
+    watchNarrativeGeneration({ scope: main, readStatus, isCurrent: () => true, onComplete, onError: vi.fn() });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(readStatus).toHaveBeenCalledTimes(1);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(session.pending(main)).toBeNull();
+    expect(session.read(main).chatInput).toBe("我还想把这件事说清楚");
   });
   it("cleans scheduled work and ignores a response arriving after departure", async () => {
     vi.useFakeTimers();

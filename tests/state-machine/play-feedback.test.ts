@@ -1,8 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
+import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
 import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
 import type { InteractionAction, InteractionEntity, InteractiveEntitySummary, NarrativeChoice, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
@@ -50,6 +51,33 @@ function travelFixture() {
 }
 
 describe("play feedback", () => {
+  it("uses the same no-execution explanation for live results and recovered committed records", () => {
+    const live = narrativeOutcomeMessage("NOT_EXECUTED");
+    expect(narrativeOutcomeMessage("NOT_EXECUTED", true)).toBe(live);
+    expect(live).toContain("本轮未执行");
+    expect(live).toContain("输入已保留");
+    expect(live).toContain("修改后重新发送");
+    expect(live).toContain("不会自动重试");
+    expect(live).not.toMatch(/生成已完成|未保存|余额|概率|NPC.*失败/);
+    expect(narrativeOutcomeMessage("COMPLETED")).toBeNull();
+    expect(narrativeOutcomeMessage("COMPLETED", true)).toContain("后台生成已完成");
+    for (const outcome of [undefined, null]) {
+      expect(narrativeOutcomeMessage(outcome)).toContain("暂时无法确认");
+      expect(narrativeOutcomeMessage(outcome)).toContain("输入已保留");
+      expect(narrativeOutcomeMessage(outcome, true)).not.toContain("生成已完成");
+    }
+  });
+
+  it("renders only explicit no-execution history labels without presenting a saved record as an error", () => {
+    const html = renderToStaticMarkup(createElement(TurnOutcomeBadge, { outcome: "NOT_EXECUTED" }));
+    expect(html).toContain("本轮未执行");
+    expect(html).toContain('data-turn-outcome="NOT_EXECUTED"');
+    expect(html).not.toMatch(/role="alert"|错误|未保存/);
+    for (const outcome of ["COMPLETED", undefined, null] as const) {
+      expect(renderToStaticMarkup(createElement(TurnOutcomeBadge, { outcome }))).toBe("");
+    }
+  });
+
   it("uses the same safe factual-review explanation for immediate errors and recovered receipts", () => {
     const rejected = "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";
     const unavailable = "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";

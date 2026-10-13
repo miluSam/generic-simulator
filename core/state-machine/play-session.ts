@@ -1,4 +1,4 @@
-import type { NarrativeGenerationStatus } from "../../app/tauri/types";
+import type { NarrativeGenerationStatus, NarrativeTurnOutcome } from "../../app/tauri/types";
 
 export type PlayScope = { worldbookId: number; branchId: number };
 export type PlayDraft = { chatInput: string; chapterDirection: string };
@@ -33,11 +33,13 @@ export function createPlaySessionStore() {
     },
     hasAttempted(scope: PlayScope): boolean { return attempted.has(scopeKey(scope)); },
     pending(scope: PlayScope): string | null { return pending.get(scopeKey(scope))?.requestId ?? null; },
-    finish(scope: PlayScope, requestId: string, succeeded: boolean): boolean {
+    finish(scope: PlayScope, requestId: string, outcome: NarrativeTurnOutcome | null | undefined): boolean {
       const key = scopeKey(scope);
       const turn = pending.get(key);
       if (!turn || turn.requestId !== requestId) return false;
-      if (succeeded && turn.field) {
+      // A saved no-op is still a committed node, but did not execute the input.
+      // An older response without an outcome must not silently erase it either.
+      if (outcome === "COMPLETED" && turn.field) {
         const draft = this.read(scope);
         // An older response must never erase something the player wrote later.
         if (draft[turn.field] === turn.value) drafts.set(key, { ...draft, [turn.field]: "" });
@@ -56,9 +58,9 @@ export function samePlayScope(left: PlayScope | null, right: PlayScope | null): 
 export function reconcilePlayReceipt(store: PlaySessionStore, scope: PlayScope, status: NarrativeGenerationStatus): boolean {
   if (!samePlayScope(scope, status) || status.running || !status.requestId) return false;
   if (status.stage === "SUCCEEDED" && Number.isSafeInteger(status.resultNodeId) && status.resultNodeId! > 0) {
-    return store.finish(scope, status.requestId, true);
+    return store.finish(scope, status.requestId, status.outcome);
   }
-  if (status.stage === "FAILED") return store.finish(scope, status.requestId, false);
+  if (status.stage === "FAILED") return store.finish(scope, status.requestId, null);
   return false;
 }
 

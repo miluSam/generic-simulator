@@ -1,4 +1,4 @@
-import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
+import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, NarrativeTurnOutcome, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
 import { isCurrentSceneObservation, isNpcDialogueInteraction, type SceneInteraction } from "./interaction-inference";
 import { asRecord, readStringArray } from "./types";
 
@@ -20,6 +20,16 @@ export function narrativeFailureMessage(kind: NarrativeGenerationFailureKind | n
     default:
       return "上次生成未完成，输入已保留；可重新发送或选择其他可用行动。";
   }
+}
+
+/** A committed record is not necessarily an executed action. Warnings about
+ * NPC classification or unchanged numbers do not determine this outcome. */
+export function narrativeOutcomeMessage(outcome: NarrativeTurnOutcome | null | undefined, background = false): string | null {
+  if (outcome === "NOT_EXECUTED") {
+    return "本轮未执行，未确认新的行动结果。输入已保留，可以修改后重新发送或选择其他可用行动；不会自动重试。";
+  }
+  if (outcome === "COMPLETED") return background ? "后台生成已完成，已载入最新进度。" : null;
+  return "已载入本轮记录，但暂时无法确认行动是否完成。输入已保留，请先查看记录，再决定是否重新发送；不会自动重试。";
 }
 
 /** Compact only text already visible in this node's prose; keep the persisted

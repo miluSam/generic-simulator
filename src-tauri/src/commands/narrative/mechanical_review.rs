@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use super::generation_context::{
     build_turn_action_contract, has_local_turn_event_gate, player_owned_item_to_prompt_value,
 };
+use super::public_observation::READER_BOUNDARY;
 use crate::{
     app_state::AppPaths,
     llm::{
@@ -29,6 +30,7 @@ use crate::{
 
 pub(super) struct MechanicalReviewPlan {
     authority: Value,
+    public_observation_context: Value,
     model: ResolvedModelConfig,
     uses_jev: bool,
     fallback: Option<Value>,
@@ -53,10 +55,35 @@ impl MechanicalReviewPlan {
             不为凑篇幅引入新危机、隐藏损伤、数值变化或额外行动，也无需把正常正文写成系统报错或空洞的暂无变化。\
             对有明确结果的行动，准确表达授权结果并保留人物、环境与剧情的连续性。摘要只能概括这次正文中的获准内容。",
         );
+        prepared.rendered_system_prompt.push_str(READER_BOUNDARY);
+        // Shared observation data precedes authority so existing audit readers
+        // can still parse the final mechanicalAuthority JSON to end-of-string.
+        super::narrator_context::append_value_once(
+            &prepared.rendered_system_prompt,
+            &mut prepared.rendered_user_prompt,
+            "publicObservationContext",
+            &self.public_observation_context,
+        );
         prepared.rendered_user_prompt.push_str(&format!(
             "\n\n本轮共同事实依据 mechanicalAuthority = {}",
             self.authority
         ));
+    }
+
+    fn review_state(
+        &self,
+        prose: &str,
+        summary: &str,
+        time: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut state = review_state(self.authority.clone(), prose, summary, time)?;
+        state["publicObservationContext"] = self.public_observation_context.clone();
+        // Count the complete shared package. Never truncate a condition or
+        // silently omit the observation evidence after the writer used it.
+        if state.to_string().chars().count() > 48_000 {
+            return Err("正文机械验收完整上下文（含公开观察资料）超出上限".into());
+        }
+        Ok(state)
     }
 }
 
@@ -79,6 +106,7 @@ pub(super) fn prepare_review_plan(
     topic: &str,
     current_time: &str,
     time_contract: Value,
+    public_observation_context: Value,
 ) -> Result<MechanicalReviewPlan, String> {
     let decision = connection.query_row(
         "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",
@@ -110,6 +138,7 @@ pub(super) fn prepare_review_plan(
     );
     Ok(MechanicalReviewPlan {
         authority,
+        public_observation_context,
         uses_jev: decision.is_some(),
         model: decision.unwrap_or_else(|| chat_model.clone()),
         fallback,
@@ -241,11 +270,13 @@ async fn call_review(
     audit: &mut NarrativeCallAudit,
 ) -> Result<(bool, f64, RuntimeExecutionResult), String> {
     let started = Instant::now();
-    let questions = review_question();
+    let mut questions = review_question();
+    questions["consistent"]["instructions"] =
+        json!(format!("{REVIEW_INSTRUCTIONS}{READER_BOUNDARY}"));
     let system = if plan.uses_jev {
         questions.to_string()
     } else {
-        format!("{REVIEW_INSTRUCTIONS}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT|TIME|AGENCY\",\"evidence\":\"逐字引用prose或summary中有问题的片段；TIME也可引用proposedCurrentTime\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
+        format!("{REVIEW_INSTRUCTIONS}{READER_BOUNDARY}\n只返回 JSON：{{\"consistent\":true或false,\"confidence\":0到1,\"violations\":[{{\"kind\":\"MOVEMENT|INVENTORY|RESOURCE|HARD_REQUIREMENT|TIME|AGENCY\",\"evidence\":\"逐字引用prose或summary中有问题的片段；TIME也可引用proposedCurrentTime\"}}]}}。consistent=true 时 violations 必须为空；false 时至少一条。evidence 不得编造，最多8条、每条600字。")
     };
     let user = state.to_string();
     let attempt = audit.begin(CallMetadata::decision(
@@ -354,8 +385,7 @@ pub(super) async fn verify_prose(
     writer: &RuntimeExecutionResult,
     audit: &mut NarrativeCallAudit,
 ) -> Result<MechanicalReviewResult, String> {
-    let state = review_state(
-        plan.authority.clone(),
+    let state = plan.review_state(
         writer.data["prose"].as_str().unwrap_or(""),
         writer.data["summary"].as_str().unwrap_or(""),
         writer.data["currentTime"].as_str(),
@@ -565,6 +595,8 @@ mod tests {
             "authorizedEffects":[],"explicitActionRules":[]});
         let plan = MechanicalReviewPlan {
             authority: authority.clone(),
+            public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[
+                {"entityKey":"warehouse","payload":{"description":"铁皮柜第二层放着交接单，字迹发淡。"}}]}}),
             model: model.clone(),
             uses_jev: false,
             fallback: None,
@@ -591,20 +623,43 @@ mod tests {
             .1;
         assert_eq!(
             serde_json::from_str::<Value>(shared).unwrap(),
-            review_state(authority, "廊下风轻。", "", None).unwrap()["mechanicalAuthority"]
+            plan.review_state("廊下风轻。", "", None).unwrap()["mechanicalAuthority"]
+        );
+        let observation_text = prepared
+            .rendered_user_prompt
+            .split_once("publicObservationContext = ")
+            .unwrap()
+            .1
+            .split_once("\n\n本轮共同事实依据 mechanicalAuthority = ")
+            .unwrap()
+            .0;
+        let shared_observation = serde_json::from_str::<Value>(observation_text).unwrap();
+        let review = plan.review_state("廊下风轻。", "", None).unwrap();
+        assert_eq!(shared_observation, review["publicObservationContext"]);
+        assert!(review["mechanicalAuthority"].get("sceneGraph").is_none());
+        assert_eq!(
+            prepared
+                .rendered_user_prompt
+                .matches("铁皮柜第二层")
+                .count(),
+            1
         );
         assert!(prepared
             .rendered_system_prompt
             .starts_with(&original.rendered_system_prompt));
-        assert!(prepared
-            .rendered_system_prompt
-            .ends_with("摘要只能概括这次正文中的获准内容。"));
+        assert!(prepared.rendered_system_prompt.ends_with(READER_BOUNDARY));
         assert!(prepared
             .rendered_system_prompt
             .contains("覆盖模板中冲突的节奏要求"));
         assert_eq!(prepared.params, original.params);
         assert_eq!(prepared.world_skill_module_version_id, 9);
         assert_eq!(prepared.selected_model.unwrap().name, "writer");
+        let mut oversized = plan;
+        oversized.public_observation_context = json!({"description":"字".repeat(48_000)});
+        assert!(oversized
+            .review_state("廊下风轻。", "", None)
+            .unwrap_err()
+            .contains("含公开观察资料"));
     }
     #[test]
     fn jev_rejection_preserves_actual_receipt_and_produces_honest_local_noop_once() {
@@ -614,6 +669,7 @@ mod tests {
         );
         let plan = MechanicalReviewPlan {
             authority: json!({"explicitActionRules":[]}),
+            public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[]}}),
             model,
             uses_jev: true,
             fallback: Some(fallback()),
@@ -628,7 +684,19 @@ mod tests {
         ))
         .unwrap();
         let request = server.join().unwrap();
-        assert_eq!(request["questions"], review_question());
+        assert_eq!(request["questions"]["consistent"]["type"], "noul");
+        assert_eq!(
+            request["questions"]["consistent"]["criteria"],
+            review_question()["consistent"]["criteria"]
+        );
+        assert!(request["questions"]["consistent"]["instructions"]
+            .as_str()
+            .unwrap()
+            .ends_with(READER_BOUNDARY));
+        assert_eq!(
+            request["state"]["publicObservationContext"]["mechanicalAuthority"],
+            false
+        );
         assert!(request["state"].get("prose").is_some());
         assert_eq!(request["state"]["proposedCurrentTime"], "次日清晨");
         assert_eq!(result.receipt["accepted"], false);
@@ -655,6 +723,7 @@ mod tests {
             );
             let plan = MechanicalReviewPlan {
                 authority: json!({}),
+                public_observation_context: json!({}),
                 model,
                 uses_jev: true,
                 fallback: allow_fallback.then(fallback),
@@ -688,6 +757,7 @@ mod tests {
         model.protocol = Some("openai-chat".into());
         let plan = MechanicalReviewPlan {
             authority: json!({}),
+            public_observation_context: json!({"mechanicalAuthority":false,"currentTaskState":{"summary":"人物说有记录，尚未证实。"}}),
             model,
             uses_jev: false,
             fallback: Some(fallback()),
@@ -701,6 +771,16 @@ mod tests {
         .unwrap();
         let request = server.join().unwrap();
         assert!(request.get("messages").is_some());
+        assert!(request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(READER_BOUNDARY));
+        let review_input: Value =
+            serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            review_input["publicObservationContext"]["currentTaskState"]["summary"],
+            "人物说有记录，尚未证实。"
+        );
         assert!(request.get("questions").is_none());
         assert_eq!(result.receipt["provider"], "CHAT");
         assert!(result.fallback.is_some());
@@ -715,6 +795,7 @@ mod tests {
         );
         let plan = MechanicalReviewPlan {
             authority: json!({}),
+            public_observation_context: json!({}),
             model,
             uses_jev: true,
             fallback: Some(fallback()),

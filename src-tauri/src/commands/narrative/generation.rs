@@ -23,6 +23,8 @@ mod authored_rules;
 mod writer_context;
 #[path = "narrative_provenance.rs"]
 mod narrative_provenance;
+#[path = "public_observation.rs"]
+mod public_observation;
 
 #[path = "history.rs"]
 pub mod history;
@@ -69,7 +71,7 @@ use crate::{
     models::{
         GenerateNarrativeTurnInput, NarrativeChoiceDto, NarrativeGenerationStatusDto,
         NarrativeNodeSummaryDto, NarrativeProgressChangeDto, NarrativeProgressDto,
-        NarrativeTurnResultDto, StreamNarrativeTurnInput, StreamProgressDto, TransitionRules,
+        NarrativeTurnOutcome, NarrativeTurnResultDto, StreamNarrativeTurnInput, StreamProgressDto, TransitionRules,
     },
     services::{
         desktop_logging::record_command_error,
@@ -156,7 +158,7 @@ pub fn generate_narrative_turn(
     let branch_id = input.branch_id;
     let result = generate_narrative_turn_inner(&request_state, input);
     match &result {
-        Ok(dto) => lease.succeed(dto.node_id),
+        Ok(dto) => lease.succeed(dto.node_id, dto.outcome),
         Err(error) => lease.fail_with_error(error),
     }
     if let Err(error) = &result {
@@ -237,7 +239,7 @@ pub async fn stream_narrative_turn(
 
         match result {
             Ok(dto) => {
-                lease.succeed(dto.node_id);
+                lease.succeed(dto.node_id, dto.outcome);
                 let content = serde_json::to_string(&dto).unwrap_or_default();
                 emit(StreamProgressDto {
                     request_id: request_id.clone(),
@@ -536,6 +538,7 @@ where
         )?
     } else { json!([]) };
     let mut writer_context_receipt = None;
+    let mut public_observation_context = Value::Null;
     // The admitted result is already known locally. Do not invoke style/loop
     // guards, a narrator, or an NPC model to invent a second version.
     let mut prepared_turn = if local_result.is_some() {
@@ -611,6 +614,12 @@ where
             let current_task_state = current_task_entity
                 .map(task_entity_to_prompt_value)
                 .unwrap_or_else(|| json!({"status": "OPEN", "name": context.current_task}));
+            if !is_targeted_npc_dialogue(selected_action.as_ref()) {
+                public_observation_context = public_observation::build_public_observation_context(
+                    input.worldbook_id, branch.id, &action_context,
+                    selected_action.as_ref(), current_task_entity,
+                );
+            }
 
             let narrative_provenance = narrative_provenance::ScopedNarrativeProvenance::load(
                 &connection, input.worldbook_id, branch.id,
@@ -786,6 +795,7 @@ where
                     "playerBiography":context.playable_actor_biography}),
                 &format!("{action_text}\n{}",context.current_scene), brief_effect_time,
                 time_policy.contract(),
+                public_observation_context.clone(),
             )?;
             plan.bind_writer(prepared);
             narrative_time_policy = Some(time_policy);
@@ -1506,6 +1516,11 @@ where
             &[],
         );
         planning["progress"] = serde_json::to_value(&progress).map_err(|_| "序列化本轮进展失败")?;
+        planning["outcome"] = json!(if mechanical_fallback {
+            NarrativeTurnOutcome::NotExecuted
+        } else {
+            NarrativeTurnOutcome::Completed
+        });
         planning["actionEffects"] =
             serde_json::to_value(&effect_plan.changes).map_err(|_| "序列化行动结算失败")?;
         planning["ignoredModelEffectFields"] = protected_proposal
@@ -1639,6 +1654,11 @@ where
     Ok(NarrativeTurnResultDto {
         node_id,
         branch_id: branch.id,
+        outcome: if mechanical_fallback {
+            NarrativeTurnOutcome::NotExecuted
+        } else {
+            NarrativeTurnOutcome::Completed
+        },
         prose: draft.prose,
         summary: draft.summary,
         current_scene: draft.current_scene,

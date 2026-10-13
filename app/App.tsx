@@ -2,13 +2,14 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
 import { ModelSetupPanel as ModelsPanel } from "@app/components/ModelSetupPanel";
 import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
+import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
 import { NpcProfileEditor } from "@app/components/NpcProfileEditor";
 import { WorldKnowledgeEditor } from "@app/components/WorldKnowledgeEditor";
@@ -1156,7 +1157,7 @@ function ChatPanel({
         const recovered = reconcilePlayReceipt(playSession, scope, generation.value);
         if ((recovered || generation.value.stage === "FAILED") && !localSubmitting) setMessage(generation.value.stage === "FAILED"
           ? narrativeFailureMessage(generation.value.failureKind)
-          : "后台生成已完成，已载入这条时间线的最新进度。");
+          : narrativeOutcomeMessage(generation.value.outcome, true));
         setGenerationStatus(generation.value);
         setBackgroundRunning(generation.value.running);
         const page = await desktopApi.listNarrativeNodePage(worldbookId, graph.value.branchId);
@@ -1216,7 +1217,7 @@ function ChatPanel({
       isCurrent: () => mountedRef.current && samePlayScope(playScopeRef.current, scope),
       onComplete: async (status) => {
         if (status.stage === "FAILED") setMessage(narrativeFailureMessage(status.failureKind));
-        else if (status.stage === "SUCCEEDED") setMessage("后台生成已完成，已载入最新进度。");
+        else if (status.stage === "SUCCEEDED") setMessage(narrativeOutcomeMessage(status.outcome, true));
         // Promote the initially implicit active branch before an explicit refresh;
         // otherwise history.branchId would differ from the requested null scope.
         setNarrativeDraft((current) => ({ ...current, branchId: scope.branchId }));
@@ -1520,7 +1521,7 @@ function ChatPanel({
           try {
             const result: NarrativeTurnResult = JSON.parse(payload.content);
             if (result.branchId !== scope.branchId || !Number.isSafeInteger(result.nodeId) || result.nodeId <= 0) throw new Error("剧情结果与提交时间线不一致");
-            playSession.finish(scope, requestId, true);
+            playSession.finish(scope, requestId, result.outcome);
             setNarrativeResult(result);
             setNarrativeDraft((current) => ({
               ...current,
@@ -1529,9 +1530,7 @@ function ChatPanel({
               customInput: null,
             }));
             showDraft(scope);
-            if (result.errorMessage) {
-              setMessage(result.errorMessage);
-            }
+            setMessage(narrativeOutcomeMessage(result.outcome) ?? result.errorMessage);
             void reloadDashboard();
             setIsSceneRefreshing(true);
             await refreshPlayContext(scope.worldbookId, scope.branchId);
@@ -1547,7 +1546,7 @@ function ChatPanel({
           setIsContinuingStory(false);
           unlisten?.();
         } else if (payload.stage === "error") {
-          playSession.finish(scope, requestId, false);
+          playSession.finish(scope, requestId, null);
           const failure = narrativeFailureKind(payload.error);
           setMessage(failure === "UNKNOWN" ? payload.error ?? narrativeFailureMessage(failure) : narrativeFailureMessage(failure));
           clearStreamingTimer(narrativeStreamFlushTimerRef);
@@ -1573,7 +1572,7 @@ function ChatPanel({
     } catch (error) {
       unlisten?.();
       if (!isCurrent()) return;
-      playSession.finish(scope, requestId, false);
+      playSession.finish(scope, requestId, null);
       const failure = narrativeFailureKind(error);
       setMessage(failure === "UNKNOWN" ? formatError("剧情推进失败", error) : narrativeFailureMessage(failure));
       clearStreamingTimer(narrativeStreamFlushTimerRef);
@@ -1824,8 +1823,9 @@ function ChatPanel({
                     {/* Narrative prose */}
                     <div className="flex justify-start">
                       <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-[var(--glass-border)] bg-[var(--card-bg)] px-5 py-4 text-sm leading-7 text-[var(--text-secondary)] shadow-sm backdrop-blur-xl">
-                        <div className="mb-1.5 flex items-center gap-2 text-xs text-[var(--text-faint)]">
+                        <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-faint)]">
                           {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
+                          <TurnOutcomeBadge outcome={node.outcome ?? (node.id === narrativeResult?.nodeId ? narrativeResult.outcome : undefined)} />
                           <span className="ml-auto">{toLocalTime(node.createdAt)}</span>
                         </div>
                         <div className="whitespace-pre-wrap">{node.prosePreview}</div>

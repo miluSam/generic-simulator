@@ -3,8 +3,30 @@ use tauri::State;
 
 use crate::{
     app_state::AppState,
-    models::{NarrativeChoiceDto, NarrativeNodePageDto, NarrativeNodeSummaryDto},
+    models::{
+        NarrativeChoiceDto, NarrativeNodePageDto, NarrativeNodeSummaryDto, NarrativeTurnOutcome,
+    },
 };
+
+/// Only the host's committed planning receipt marks a no-op. Model output,
+/// error hints and a bare outcome string never establish action execution.
+fn saved_turn_outcome(planning: Option<&str>) -> NarrativeTurnOutcome {
+    let planning = planning
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .unwrap_or_default();
+    let fallback = &planning["mechanicalFallback"];
+    let review = &planning["mechanicalReview"];
+    if fallback["source"] == "LOCAL_MECHANICAL_REVIEW_FALLBACK"
+        && fallback["actionCompleted"] == false
+        && fallback["objectiveEvidence"] == false
+        && review["accepted"] == false
+        && review["fallback"] == true
+    {
+        NarrativeTurnOutcome::NotExecuted
+    } else {
+        NarrativeTurnOutcome::Completed
+    }
+}
 
 #[tauri::command]
 pub fn list_narrative_node_page(
@@ -55,7 +77,7 @@ pub(super) fn load_narrative_node_page(
         SELECT nn.id, nn.worldbookId, nn.branchId, nn.nodeType, nn.mode,
             json_extract(ns.structured, '$.currentScene'), json_extract(ns.structured, '$.currentTask'),
             COALESCE(ns.prose, nn.inputText, ''), nn.selectedChoice, nn.inputText, nn.choiceSet,
-            nn.createdAt, json_extract(nn.planningData, '$.progress')
+            nn.createdAt, json_extract(nn.planningData, '$.progress'), nn.planningData
         FROM NarrativeNode nn LEFT JOIN NarrativeSegment ns ON ns.nodeId = nn.id
         WHERE nn.worldbookId = ?1 AND nn.branchId = ?2
             AND (?3 IS NULL OR nn.createdAt < ?4 OR (nn.createdAt = ?4 AND nn.id < ?3))
@@ -73,6 +95,7 @@ pub(super) fn load_narrative_node_page(
             |row| {
                 Ok(NarrativeNodeSummaryDto {
                     id: row.get(0)?,
+                    outcome: saved_turn_outcome(row.get::<_, Option<String>>(13)?.as_deref()),
                     worldbook_id: row.get(1)?,
                     branch_id: row.get(2)?,
                     node_type: row.get(3)?,
@@ -203,5 +226,107 @@ mod tests {
             assert!(page.nodes.is_empty());
             assert!(page.next_before_node_id.is_none());
         }
+    }
+
+    #[test]
+    fn history_outcome_uses_only_the_committed_host_fallback_receipt() {
+        use serde_json::json;
+
+        let connection = database();
+        let fallback = json!({"source":"LOCAL_MECHANICAL_REVIEW_FALLBACK",
+            "actionCompleted":false,"objectiveEvidence":false});
+        let review = json!({"accepted":false,"fallback":true});
+        let cases = [
+            // Old ordinary nodes, unchanged observations, and completed NPC
+            // interaction with a classification fallback remain completed.
+            (None, NarrativeTurnOutcome::Completed),
+            (
+                Some(json!({"outcome":"COMPLETED","progress":{"changes":[]}})),
+                NarrativeTurnOutcome::Completed,
+            ),
+            (
+                Some(
+                    json!({"errorType":"NPC_STIMULUS_FALLBACK","errorMessage":"classification unavailable"}),
+                ),
+                NarrativeTurnOutcome::Completed,
+            ),
+            // Both old and new host records derive the same persisted result.
+            (
+                Some(json!({"mechanicalFallback":fallback,"mechanicalReview":review})),
+                NarrativeTurnOutcome::NotExecuted,
+            ),
+            (
+                Some(
+                    json!({"outcome":"NOT_EXECUTED","mechanicalFallback":fallback,"mechanicalReview":review}),
+                ),
+                NarrativeTurnOutcome::NotExecuted,
+            ),
+            // A conflicting redundant string cannot override local evidence.
+            (
+                Some(
+                    json!({"outcome":"COMPLETED","mechanicalFallback":fallback,"mechanicalReview":review}),
+                ),
+                NarrativeTurnOutcome::NotExecuted,
+            ),
+            // Arbitrary writer fields or a partial/lookalike receipt are not
+            // evidence that the host selected its mechanical no-op path.
+            (
+                Some(json!({"outcome":"NOT_EXECUTED","modelName":"local-mechanical-fallback"})),
+                NarrativeTurnOutcome::Completed,
+            ),
+            (
+                Some(
+                    json!({"modelOutput":{"mechanicalFallback":fallback,"mechanicalReview":review}}),
+                ),
+                NarrativeTurnOutcome::Completed,
+            ),
+            (
+                Some(json!({"mechanicalFallback":fallback})),
+                NarrativeTurnOutcome::Completed,
+            ),
+            (
+                Some(
+                    json!({"mechanicalFallback":fallback,"mechanicalReview":{"accepted":true,"fallback":false}}),
+                ),
+                NarrativeTurnOutcome::Completed,
+            ),
+            (
+                Some(
+                    json!({"mechanicalFallback":{"source":"LOCAL_MECHANICAL_REVIEW_FALLBACK","actionCompleted":"false","objectiveEvidence":false},"mechanicalReview":review}),
+                ),
+                NarrativeTurnOutcome::Completed,
+            ),
+        ];
+        for (index, (planning, _)) in cases.iter().enumerate() {
+            let id = index as i64 + 1;
+            insert(&connection, id, 1, 10, "2026-10-13 12:00:00");
+            connection
+                .execute(
+                    "UPDATE NarrativeNode SET planningData=?1 WHERE id=?2",
+                    params![planning.as_ref().map(|value| value.to_string()), id],
+                )
+                .unwrap();
+            // Even a full model-authored marker in the segment is ignored.
+            connection.execute("UPDATE NarrativeSegment SET structured=?1 WHERE nodeId=?2",
+                params![json!({"outcome":"NOT_EXECUTED","mechanicalFallback":fallback,"mechanicalReview":review}).to_string(),id]).unwrap();
+        }
+        let page = load_narrative_node_page(&connection, 1, 10, None, 50).unwrap();
+        for node in page.nodes {
+            assert_eq!(
+                node.outcome,
+                cases[node.id as usize - 1].1,
+                "node {}",
+                node.id
+            );
+            let value = serde_json::to_value(&node).unwrap();
+            assert_eq!(
+                value["outcome"],
+                serde_json::to_value(node.outcome).unwrap()
+            );
+        }
+        assert_eq!(
+            saved_turn_outcome(Some("not-json")),
+            NarrativeTurnOutcome::Completed
+        );
     }
 }
