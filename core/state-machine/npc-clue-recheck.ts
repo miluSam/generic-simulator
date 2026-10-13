@@ -41,7 +41,7 @@ export function npcClueRecheckResultMatches(result: NpcClueRecheckResult, input:
 }
 
 export function npcClueRecheckMessage(status: NpcClueRecheckResult["status"]): string {
-  if (status === "CONFIRMED") return "已用这段原话确认当前交谈目标，进度已更新。输入已保留，没有重新生成对白。";
+  if (status === "CONFIRMED") return "这段原话已满足交谈步骤，进度已更新。输入已保留，没有重新生成对白。";
   if (status === "NOT_CONFIRMED") return "这次判定仍未确认这段原话已满足当前目标，进度未改变。建议继续向人物询问，不必反复复核同一段原话；不会自动重试。";
   return "这次复核未能完成，进度和输入保持不变。没有重新生成对白，也不会自动重试。";
 }

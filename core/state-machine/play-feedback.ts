@@ -73,12 +73,26 @@ export function turnProgressPresentation(progress: NarrativeProgress, prose = ""
   const alreadyVisible = (text: string) => Boolean(normalize(text)) && visibleProse.includes(normalize(text));
   const summary = alreadyVisible(progress.summary) ? "" : progress.summary.split(/\r?\n/u)
     .map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph && !alreadyVisible(paragraph)).join("\n");
+  const chapterCompleted = progress.changes.some((change) => ["TASK_COMPLETED", "CHAPTER_RESOLVED"].includes(change.kind));
+  const title = progress.changes.some((change) => change.kind === "CHAPTER_STARTED") ? "新一段剧情已开启"
+    : chapterCompleted ? "本章步骤已完成" : "本轮结果";
+  let stepShown = false;
   return {
-    title: progress.changes.some((change) => change.kind === "CHAPTER_STARTED") ? "新一段剧情已开启"
-      : progress.changes.some((change) => change.kind === "CHAPTER_RESOLVED") ? "本章已完成" : "本轮结果",
+    title,
     summary,
-    changes: progress.changes.map((change) => change.kind === "CHAPTER_RESOLVED" && alreadyVisible(change.label)
-      ? { ...change, label: "本章结果已记入剧情与任务。" } : change),
+    hasStepResults: progress.changes.some((change) => ["OBJECTIVE_COMPLETED", "TASK_COMPLETED", "CHAPTER_RESOLVED"].includes(change.kind)),
+    // Completing an authored goal is not proof of every claim in its wording.
+    // Its full description remains in the journal; preserve the stored receipt.
+    changes: progress.changes.flatMap((change) => {
+      if (change.kind === "OBJECTIVE_COMPLETED") {
+        if (chapterCompleted || stepShown) return [];
+        stepShown = true;
+        return [{ ...change, label: "目标步骤已完成" }];
+      }
+      if (change.kind === "TASK_COMPLETED") return title === "本章步骤已完成" ? [] : [{ ...change, label: "本章步骤已完成" }];
+      return [change.kind === "CHAPTER_RESOLVED" && alreadyVisible(change.label)
+        ? { ...change, label: "阶段归纳已记入剧情与任务。" } : change];
+    }),
   };
 }
 
@@ -232,6 +246,21 @@ export type PublicTaskRecord = {
   resolution: { question: string; summary: string; nextHook: string } | null;
 };
 export type StoryJournal = { current: PublicTaskRecord | null; completed: PublicTaskRecord[] };
+
+/** Presentation of the public, validated journal projection only. This neither
+ * changes completion nor upgrades an utterance or narrative record to truth. */
+export function objectiveStepPresentation(objective: PublicTaskObjective): { statusLabel: string } {
+  if (objective.status !== "completed") return { statusLabel: objective.status === "next" ? "下一步" : "待进行" };
+  const source = objective.source;
+  const hasSource = source?.kind === objective.kind && Boolean(objective.targetKey) && source.targetKey === objective.targetKey
+    && Number.isSafeInteger(source.sourceNodeId) && source.sourceNodeId > 0;
+  if (objective.kind === "TALK") return { statusLabel: hasSource && objective.heardClue?.trim()
+    ? "已取得人物说法" : "步骤已完成 · 来源记录不完整" };
+  if (objective.kind === "INSPECT") return { statusLabel: !hasSource ? "步骤已完成 · 来源记录不完整"
+    : objective.observedFinding ? "已记录现场材料"
+    : objective.actionExcerpt?.trim() ? "已保存调查记录" : "步骤已完成 · 来源记录不完整" };
+  return { statusLabel: "步骤已完成" };
+}
 
 function readToolAction(value: unknown): NonNullable<PublicTaskObjective["toolAction"]> | null {
   const record = asRecord(value);

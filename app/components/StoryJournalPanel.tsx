@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { PublicTaskObjective, PublicTaskRecord, StoryJournal } from "@core/state-machine/play-feedback";
+import { objectiveStepPresentation } from "@core/state-machine/play-feedback";
 import { createTaskSourceReader, type TaskSourceState } from "@core/state-machine/task-source";
 import type { PlayScope } from "@core/state-machine/play-session";
 import { desktopApi } from "@app/tauri/api";
@@ -14,17 +15,17 @@ function TaskObjectives({ task, canRead, onRead }: { task: PublicTaskRecord; can
         {objective.status === "completed" ? "✓" : index + 1}
       </span>
       <div className="min-w-0 flex-1">
-        <p className="leading-6 text-[var(--text-secondary)]">{objective.description}</p>
+        <p className="leading-6 text-[var(--text-secondary)]">{objective.status === "completed" ? <span className="mr-2 text-xs text-[var(--text-muted)]">原定步骤</span> : null}{objective.description}</p>
         <p className={`text-[11px] ${objective.status === "next" ? "play-step-label font-medium" : "text-[var(--text-faint)]"}`}>
-          {objective.status === "completed" ? "已完成" : objective.status === "next" ? "下一步" : "待进行"}
+          {objectiveStepPresentation(objective).statusLabel}
         </p>
         {objective.heardClue ? <blockquote className="play-evidence mt-3">
-          <p className="text-[11px] font-medium text-[var(--text-muted)]">已获得的线索 · 人物说法</p>
+          <p className="text-[11px] font-medium text-[var(--text-muted)]">人物原话摘录</p>
           <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-6 text-[var(--text-secondary)]">{objective.heardClue}</p>
           <p className="mt-1 text-[10px] leading-4 text-[var(--text-faint)]">记录对方说过的话，不代表已查证为真。</p>
         </blockquote> : null}
         {objective.observedFinding ? <div className="play-evidence mt-3">
-          <p className="text-[11px] font-medium text-[var(--text-muted)]">调查发现 · {objective.observedFinding.title}</p>
+          <p className="text-[11px] font-medium text-[var(--text-muted)]">现场材料 · {objective.observedFinding.title}</p>
           <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-6 text-[var(--text-secondary)]">{objective.observedFinding.content}</p>
           <p className="mt-1 text-[10px] leading-4 text-[var(--text-faint)]">这是现场观察到的材料，其中的说法仍需结合其他证据判断。</p>
         </div> : null}
@@ -100,7 +101,7 @@ export function StoryJournalPanel({ journal, ready, scope = null, onClose, diagn
   return <section ref={panelRef} id="story-journal" role="dialog" aria-modal="true" aria-label="剧情与任务记录" className="play-journal flex h-full min-h-0 flex-col bg-[var(--app-bg)]">
     {sourceVisible ? <TaskSourcePanel state={sourceState} description={description} onBack={returnToTasks} onClose={onClose} /> : null}
     <header hidden={Boolean(sourceVisible)} className={`${sourceVisible ? "hidden" : "flex"} shrink-0 items-center justify-between gap-3 border-b border-[var(--glass-border)] px-5 py-4`}>
-      <div><h3 className="font-semibold text-[var(--text-primary)]">剧情与任务</h3><p className="mt-1 text-xs text-[var(--text-muted)]">当前时间线的目标与已知线索</p></div>
+      <div><h3 className="font-semibold text-[var(--text-primary)]">剧情与任务</h3><p className="mt-1 text-xs text-[var(--text-muted)]">当前时间线的步骤与材料记录</p></div>
       <button ref={closeRef} type="button" onClick={onClose} aria-label="关闭剧情与任务" className="play-link shrink-0">关闭</button>
     </header>
     <div hidden={Boolean(sourceVisible)} className={`${sourceVisible ? "hidden" : ""} min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5`}>

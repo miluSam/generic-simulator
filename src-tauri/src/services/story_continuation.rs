@@ -13,6 +13,7 @@ use super::{
     story_progression::{
         authored_chapter, authored_finding, authored_tool_action, completed_story_resolution,
         confirmed_story_findings, matches_authored_tool_action, owned_npc_facts,
+        public_objective_evidence,
     },
     world_properties::read_property_value,
 };
@@ -540,6 +541,93 @@ fn tool_settlement_preview(
 }
 
 /// Shared author inputs without claiming unfinished tasks have been completed.
+const HEARD_NPC_MAX_RECORDS: usize = 12;
+const HEARD_NPC_MAX_CHARS: usize = 8_000;
+
+fn publicly_recorded(entity: &InteractiveEntitySummaryDto) -> bool {
+    let private_marker = |value: &str| {
+        matches!(
+            value.trim().to_ascii_uppercase().as_str(),
+            "HIDDEN" | "SECRET"
+        )
+    };
+    !private_marker(&entity.status)
+        && entity.payload["isVisible"].as_bool() != Some(false)
+        && !private_marker(&text(&entity.payload, "visibility"))
+}
+
+/// Read only the current branch's saved, completed objective excerpts. Restored
+/// excerpts may retain ancestor source ids; no live ancestor or private memory
+/// lookup is performed and the current branch never becomes their source node.
+fn heard_npc_statements(
+    context: &RuntimeActionResolverContext,
+    player: &InteractiveEntitySummaryDto,
+) -> Value {
+    let in_scope = |entity: &&InteractiveEntitySummaryDto| {
+        entity.worldbook_id == player.worldbook_id && entity.branch_id == player.branch_id
+    };
+    let mut candidates = Vec::new();
+    for task in context
+        .entities
+        .iter()
+        .filter(in_scope)
+        .filter(|entity| entity.entity_type == "TASK" && publicly_recorded(entity))
+    {
+        for (_, record) in public_objective_evidence(&task.payload) {
+            if record["kind"] != "TALK" {
+                continue;
+            }
+            let matches = context
+                .entities
+                .iter()
+                .filter(in_scope)
+                .filter(|npc| {
+                    npc.entity_type == "ACTOR"
+                        && npc.id != player.id
+                        && record["targetKey"] == npc.entity_key
+                        && publicly_recorded(npc)
+                })
+                .collect::<Vec<_>>();
+            if matches.len() != 1 {
+                continue;
+            }
+            let npc = matches[0];
+            let mut excerpt = json!({"worldbookId":player.worldbook_id,"branchId":player.branch_id,
+                "taskKey":task.entity_key,"objectiveId":record["objectiveId"],
+                "targetKey":npc.entity_key,"npcName":npc.name,"sourceNodeId":record["sourceNodeId"],
+                "source":"TASK_OBJECTIVE_EVIDENCE","sourceKind":"SAVED_EXCERPT",
+                "claimScope":"NPC_SAID","mechanicalAuthority":false,"text":record["evidence"]["text"]});
+            if let Some(recheck) = record.get("recheck") {
+                excerpt["recheck"] = recheck.clone();
+            }
+            candidates.push(excerpt);
+        }
+    }
+    candidates.sort_by(|left, right| {
+        right["sourceNodeId"]
+            .as_i64()
+            .cmp(&left["sourceNodeId"].as_i64())
+            .then_with(|| text(left, "taskKey").cmp(&text(right, "taskKey")))
+            .then_with(|| text(left, "objectiveId").cmp(&text(right, "objectiveId")))
+    });
+    let eligible_count = candidates.len();
+    let mut selected_chars = 0;
+    let mut records = Vec::new();
+    for record in candidates {
+        let chars = record.to_string().chars().count();
+        if records.len() < HEARD_NPC_MAX_RECORDS && selected_chars + chars <= HEARD_NPC_MAX_CHARS {
+            selected_chars += chars;
+            records.push(record);
+        }
+    }
+    json!({"records":records,"retrieval":{"maxRecords":HEARD_NPC_MAX_RECORDS,
+        "maxChars":HEARD_NPC_MAX_CHARS,"selectedChars":selected_chars,
+        "eligibleRecords":eligible_count,"omittedRecords":eligible_count-records.len(),
+        "wholeStoredExcerptsOnly":true,"order":"source_node_id_desc_then_task_and_objective",
+        "scope":"CURRENT_BRANCH_COMPLETED_OBJECTIVE_EXCERPTS",
+        "omittedRecordsAreNotAbsenceEvidence":true}})
+}
+
 pub(crate) fn prepare_task_authoring_context(
     context: &RuntimeActionResolverContext,
 ) -> Result<Value, String> {
@@ -621,6 +709,7 @@ pub(crate) fn prepare_task_authoring_context(
         "locations":locations,"routes":routes,"npcs":npcs,"toolActions":tool_actions,"completedTasks":completed_tasks,
         "toolActionBoundary":"toolActions 只列在该地点某条可达路径模拟后仍可用的真实工具行动，不表示玩家已经到达或执行。settlementPreview 直接取本地结算计划；currentValue 是当前分支原值，simulatedBefore/After 是该路径后单次执行的预估，不是当前事实或整章预算保证。declaredAmount 是规则金额，实际变动以 before/after 为准（恢复可能受上限限制）。PLAYER 只扣除或恢复该玩家 payload.attributes 指定字段，ITEM 只消耗该工具 payload.quantity；同名工具属性不是玩家资源副本，不跟随改变。changes 为空表示无已声明数值变动，不授予额外效果。按目标顺序累计移动与工具费用仍由本地预检；不能据消耗或行动标签宣称维修成功、测得特定读数、取得物品或产生新事实，调查材料须另由合法的作者发现合同约定。",
         "confirmedFindings":confirmed_findings,"chapterResolutions":chapter_resolutions,
+        "heardNpcStatements":heard_npc_statements(context,player),
         "interpretationBoundary":"confirmedFindings 只证明曾观察到所记载的材料；其解释不自动为真。chapterResolutions 是带来源的作者归纳（AUTHORED_RESOLUTION），不是独立证据，不优先于原材料，也不能证明人物身份、唯一因果、数量相符或后来无人行动。旧结论和重复摘录不能互相证明；新章节应保留未核实事项。"}),
     )
 }
@@ -1604,6 +1693,221 @@ pub(crate) mod tests {
         assert_eq!(
             prepare_story_continuation_context(&context).unwrap()["npcs"][0]["knownFacts"],
             json!([])
+        );
+    }
+
+    fn heard_context(reply: &str) -> RuntimeActionResolverContext {
+        let mut context = context();
+        context.entities[5].payload["progression"] = json!({"version":1,
+            "objectives":[{"id":"ask","kind":"TALK","targetKey":"keeper",
+                "requiredReplyText":"PRIVATE_COMPLETION_RULE"}],
+            "completedObjectiveIds":["ask"],"objectiveEvidence":{"ask":{
+                "objectiveId":"ask","kind":"TALK","targetKey":"keeper","sourceNodeId":360,
+                "evidence":{"source":"NPC_REPLY","claimScope":"NPC_SAID","text":reply,
+                    "anchorMatch":{"request":{"requiredInformation":"PRIVATE_RECEIPT"}}}}}});
+        context
+    }
+
+    #[test]
+    fn heard_statements_preserve_actual_reply_and_dual_sources_without_private_context() {
+        let reply = "你刚说灯下像七和月；我没有亲眼看。先看接收簿，再核对登记册，仍不能断定页片归属。\n不要把一册当页片数。";
+        let mut context = heard_context(reply);
+        let recheck = json!({"version":1,"originalDialogueNodeId":360,
+            "verificationNodeId":370,"reviewCallId":440});
+        context.entities[5].payload["progression"]["objectiveEvidence"]["ask"]["recheck"] =
+            recheck.clone();
+        let original = context.entities[5].payload.clone();
+        let safe = prepare_task_authoring_context(&context).unwrap();
+        let heard = &safe["heardNpcStatements"];
+        assert_eq!(heard["records"].as_array().unwrap().len(), 1);
+        let record = &heard["records"][0];
+        assert_eq!(record["text"], reply);
+        assert_eq!(record["sourceNodeId"], 360);
+        assert_eq!(record["recheck"], recheck);
+        assert_eq!(record["worldbookId"], 1);
+        assert_eq!(record["branchId"], 3);
+        assert_eq!(record["targetKey"], "keeper");
+        assert_eq!(record["claimScope"], "NPC_SAID");
+        assert_eq!(record["sourceKind"], "SAVED_EXCERPT");
+        assert_eq!(record["mechanicalAuthority"], false);
+        for secret in [
+            "PRIVATE_COMPLETION_RULE",
+            "PRIVATE_RECEIPT",
+            "NPC_SECRET",
+            "PRIVATE_MEMORY",
+            "knownFacts",
+        ] {
+            assert!(!heard.to_string().contains(secret), "leaked {secret}");
+        }
+        assert_eq!(context.entities[5].payload, original);
+
+        // A restored branch holds the frozen excerpt and retains the original
+        // source ids. No other branch's live node is read or relabeled.
+        for entity in &mut context.entities {
+            entity.branch_id = 4;
+        }
+        let restored = prepare_task_authoring_context(&context).unwrap();
+        assert_eq!(restored["heardNpcStatements"]["records"][0]["branchId"], 4);
+        assert_eq!(
+            restored["heardNpcStatements"]["records"][0]["sourceNodeId"],
+            360
+        );
+        assert_eq!(
+            restored["heardNpcStatements"]["records"][0]["recheck"],
+            recheck
+        );
+        assert_eq!(restored["heardNpcStatements"]["records"][0]["text"], reply);
+    }
+
+    #[test]
+    fn heard_statements_reject_incomplete_mismatched_hidden_or_unsourced_records() {
+        let baseline = heard_context("我说过，但没有确认。");
+        for (pointer, value) in [
+            ("/progression/completedObjectiveIds", json!([])),
+            (
+                "/progression/objectiveEvidence/ask/objectiveId",
+                json!("other"),
+            ),
+            (
+                "/progression/objectiveEvidence/ask/targetKey",
+                json!("player"),
+            ),
+            ("/progression/objectiveEvidence/ask/kind", json!("INSPECT")),
+            (
+                "/progression/objectiveEvidence/ask/sourceNodeId",
+                json!(null),
+            ),
+            ("/progression/objectiveEvidence/ask/sourceNodeId", json!(0)),
+            (
+                "/progression/objectiveEvidence/ask/evidence/claimScope",
+                json!("WORLD_FACT"),
+            ),
+            (
+                "/progression/objectiveEvidence/ask/evidence/source",
+                json!("NPC_EPISODE"),
+            ),
+            (
+                "/progression/objectiveEvidence/ask/evidence/text",
+                json!(" "),
+            ),
+        ] {
+            let mut context = baseline.clone();
+            *context.entities[5].payload.pointer_mut(pointer).unwrap() = value;
+            let result = prepare_task_authoring_context(&context).unwrap();
+            assert!(
+                result["heardNpcStatements"]["records"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "{pointer}"
+            );
+        }
+        for index in [1, 5] {
+            for marker in ["HIDDEN", "SECRET", " hidden ", " sEcReT "] {
+                for in_status in [false, true] {
+                    let mut context = baseline.clone();
+                    if in_status {
+                        context.entities[index].status = marker.to_string();
+                    } else {
+                        context.entities[index].payload["visibility"] = json!(marker);
+                    }
+                    assert!(
+                        heard_npc_statements(&context, &context.entities[0])["records"]
+                            .as_array()
+                            .unwrap()
+                            .is_empty(),
+                        "entity {index}, status={in_status}, marker={marker}"
+                    );
+                }
+            }
+            let mut context = baseline.clone();
+            context.entities[index].payload["isVisible"] = json!(false);
+            assert!(
+                heard_npc_statements(&context, &context.entities[0])["records"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            let mut context = baseline.clone();
+            context.entities[index].branch_id = 999;
+            assert!(prepare_task_authoring_context(&context).is_err());
+            context.entities[index].worldbook_id = 999;
+            assert!(
+                heard_npc_statements(&context, &context.entities[0])["records"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let mut context = baseline.clone();
+        context.entities[5].payload["progression"]["objectives"][0]["targetKey"] = json!("square");
+        context.entities[5].payload["progression"]["objectiveEvidence"]["ask"]["targetKey"] =
+            json!("square");
+        assert!(
+            prepare_task_authoring_context(&context).unwrap()["heardNpcStatements"]["records"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        for recheck in [
+            Value::Null,
+            json!({"version":1,"originalDialogueNodeId":359,"verificationNodeId":370,"reviewCallId":440}),
+            json!({"version":1,"originalDialogueNodeId":360,"verificationNodeId":360,"reviewCallId":440}),
+            json!({"version":1,"originalDialogueNodeId":360,"verificationNodeId":370,"reviewCallId":0}),
+        ] {
+            let mut context = baseline.clone();
+            context.entities[5].payload["progression"]["objectiveEvidence"]["ask"]["recheck"] =
+                recheck;
+            assert!(
+                prepare_task_authoring_context(&context).unwrap()["heardNpcStatements"]["records"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn heard_statement_budget_omits_whole_records_and_keeps_saved_order_and_negation() {
+        let mut context = heard_context("旧说法尚未核实，不是事实。");
+        for index in 1..=14 {
+            let mut task = context.entities[5].clone();
+            task.id = 100 + index;
+            task.entity_key = format!("old-{index}");
+            let evidence = &mut task.payload["progression"]["objectiveEvidence"]["ask"];
+            evidence["sourceNodeId"] = json!(360 + index);
+            evidence["evidence"]["text"] = json!(format!("第{index}条只是我的猜测，尚未确认。"));
+            context.entities.push(task);
+        }
+        // Oversized recent records do not get cut before their final negation,
+        // and do not prevent older, complete excerpts from filling the budget.
+        let record = &mut context.entities.last_mut().unwrap().payload["progression"]
+            ["objectiveEvidence"]["ask"];
+        record["evidence"]["text"] = json!(format!("{}但这不是事实。", "旧记载，".repeat(2100)));
+        let original = context.entities.clone();
+        let safe = prepare_task_authoring_context(&context).unwrap();
+        let heard = &safe["heardNpcStatements"];
+        let records = heard["records"].as_array().unwrap();
+        assert_eq!(records.len(), HEARD_NPC_MAX_RECORDS);
+        assert_eq!(heard["retrieval"]["eligibleRecords"], 15);
+        assert_eq!(heard["retrieval"]["omittedRecords"], 3);
+        assert_eq!(heard["retrieval"]["wholeStoredExcerptsOnly"], true);
+        assert_eq!(
+            heard["retrieval"]["omittedRecordsAreNotAbsenceEvidence"],
+            true
+        );
+        assert!(
+            heard["retrieval"]["selectedChars"].as_u64().unwrap() <= HEARD_NPC_MAX_CHARS as u64
+        );
+        assert_eq!(records[0]["sourceNodeId"], 373);
+        assert_eq!(records[0]["text"], "第13条只是我的猜测，尚未确认。");
+        assert!(records
+            .windows(2)
+            .all(|pair| pair[0]["sourceNodeId"].as_i64() > pair[1]["sourceNodeId"].as_i64()));
+        assert!(!heard.to_string().contains("但这不是事实。"));
+        assert_eq!(
+            serde_json::to_value(&context.entities).unwrap(),
+            serde_json::to_value(original).unwrap()
         );
     }
 

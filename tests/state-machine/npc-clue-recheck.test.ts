@@ -140,4 +140,12 @@ describe("NPC recheck presentation", () => {
     expect(npcClueRecheckMessage("NOT_CONFIRMED")).toContain("不必反复复核");
     expect(npcClueRecheckMessage("NOT_CONFIRMED")).not.toContain("错误");
   });
+  it("describes successful rechecking as satisfying a dialogue step, without certifying the authored goal as truth", () => {
+    const html = renderToStaticMarkup(createElement(NpcClueRecheckCard, { preview: preview({ objectiveText: "确认页片数量这类信息记在哪里。", npcReply: "按日期登记，每册书都有编号。" }),
+      disabled: false, busy: false, attempted: true, feedback: npcClueRecheckMessage("CONFIRMED"), onConfirm: vi.fn() }));
+    expect(html).toContain("确认页片数量这类信息记在哪里。");
+    expect(html).toContain("按日期登记，每册书都有编号。");
+    expect(html).toContain("原话已满足交谈步骤"); expect(html).toContain("没有重新生成对白");
+    expect(html).not.toMatch(/确认当前交谈目标|已证实|事实已确认/);
+  });
 });

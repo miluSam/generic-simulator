@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::state_machine::{
     is_item_record_action_id, local_event_payload_blocks_turn, owned_record_items,
@@ -361,6 +361,81 @@ pub(crate) fn completed_story_resolution(payload: &Value) -> Option<Value> {
 
 /// Safe for generic narrator contexts, including old payloads. NPC context
 /// builders must still keep their independent knowledge/ownership boundary.
+/// Public excerpts of completed objectives, shared by ordinary narration and
+/// authoring. Never expose completion anchors, semantic requests or private
+/// memories. A positive source id is retained as a stored reference, not a
+/// promise that a live/ancestor narrative node has been read.
+pub(crate) fn public_objective_evidence(payload: &Value) -> Map<String, Value> {
+    let progression = &payload["progression"];
+    let mut public_records = Map::new();
+    let (Some(objectives), Some(completed), Some(records)) = (
+        progression["objectives"].as_array(),
+        progression["completedObjectiveIds"].as_array(),
+        progression["objectiveEvidence"].as_object(),
+    ) else {
+        return public_records;
+    };
+    for (id, record) in records {
+        let matching = objectives
+            .iter()
+            .filter(|objective| objective["id"].as_str() == Some(id.as_str()))
+            .collect::<Vec<_>>();
+        if matching.len() != 1 {
+            continue;
+        }
+        let objective = matching[0];
+        if !completed.iter().any(|value| value.as_str() == Some(id))
+            || record["objectiveId"] != *id
+            || record["kind"] != objective["kind"]
+            || record["targetKey"] != objective["targetKey"]
+            || text(record, "targetKey").is_empty()
+            || !record["sourceNodeId"].as_i64().is_some_and(|id| id > 0)
+        {
+            continue;
+        }
+        let source = &record["evidence"];
+        let public = match (record["kind"].as_str(), source["source"].as_str()) {
+            (Some("TALK"), Some("NPC_REPLY"))
+                if source["claimScope"] == "NPC_SAID"
+                    && source["text"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                json!({"source":"NPC_REPLY","claimScope":"NPC_SAID","text":source["text"]})
+            }
+            (Some("INSPECT"), Some("ACTION"))
+                if source["actionId"].as_str().is_some_and(|s| !s.is_empty()) =>
+            {
+                json!({"source":"ACTION","claimScope":"ACTION_COMPLETED","actionId":source["actionId"]})
+            }
+            (Some("TRAVEL"), Some("ARRIVAL")) if source["locationKey"] == record["targetKey"] => {
+                json!({"source":"ARRIVAL","locationKey":source["locationKey"]})
+            }
+            _ => continue,
+        };
+        let mut projected = json!({"objectiveId":id,"kind":record["kind"],
+            "targetKey":record["targetKey"],"sourceNodeId":record["sourceNodeId"],"evidence":public});
+        if let Some(recheck) = record.get("recheck") {
+            if record["kind"] != "TALK"
+                || recheck["version"] != 1
+                || recheck["originalDialogueNodeId"] != record["sourceNodeId"]
+                || !recheck["verificationNodeId"]
+                    .as_i64()
+                    .zip(record["sourceNodeId"].as_i64())
+                    .is_some_and(|(verification, original)| verification > original)
+                || !recheck["reviewCallId"].as_i64().is_some_and(|id| id > 0)
+            {
+                continue;
+            }
+            projected["recheck"] = json!({"version":1,
+                "originalDialogueNodeId":recheck["originalDialogueNodeId"],
+                "verificationNodeId":recheck["verificationNodeId"],"reviewCallId":recheck["reviewCallId"]});
+        }
+        public_records.insert(id.clone(), projected);
+    }
+    public_records
+}
+
 pub fn sanitize_story_payload(payload: &Value) -> Value {
     let mut safe = payload.clone();
     let Some(progression) = safe.get_mut("progression").and_then(Value::as_object_mut) else {

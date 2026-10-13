@@ -2075,7 +2075,11 @@ function ChatPanel({
                         <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{node.prosePreview}</div>
                       </div>
                     </div>
-                    {node.progress ? node.id === latestNode?.id ? <TurnProgressCard progress={node.progress} prose={node.prosePreview} /> : <details className="text-xs text-[var(--text-muted)]"><summary className="w-fit cursor-pointer py-1">查看本轮进展</summary><div className="mt-2"><TurnProgressCard progress={node.progress} prose={node.prosePreview} /></div></details> : node.id === narrativeResult?.nodeId && narrativeResult.progress ? <TurnProgressCard progress={narrativeResult.progress} prose={node.prosePreview} /> : null}
+                    {node.progress ? node.id === latestNode?.id
+                      ? <TurnProgressCard progress={node.progress} prose={node.prosePreview} onOpenJournal={() => { setJournalOpen(true); setSavePanelMode(null); }} />
+                      : <details className="text-xs text-[var(--text-muted)]"><summary className="w-fit cursor-pointer py-1">查看本轮进展</summary><div className="mt-2"><TurnProgressCard progress={node.progress} prose={node.prosePreview} /></div></details>
+                      : node.id === narrativeResult?.nodeId && narrativeResult.progress
+                        ? <TurnProgressCard progress={narrativeResult.progress} prose={node.prosePreview} onOpenJournal={() => { setJournalOpen(true); setSavePanelMode(null); }} /> : null}
                   </article>
                 ))}
 

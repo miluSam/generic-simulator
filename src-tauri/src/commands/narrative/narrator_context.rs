@@ -5,7 +5,8 @@ use serde_json::{json, Map, Value};
 use crate::{
     models::InteractiveEntitySummaryDto,
     services::{
-        story_progression::sanitize_story_payload, world_knowledge::strip_authored_knowledge,
+        story_progression::{public_objective_evidence, sanitize_story_payload},
+        world_knowledge::strip_authored_knowledge,
     },
 };
 
@@ -74,62 +75,7 @@ pub(super) fn task_context(entity: &InteractiveEntitySummaryDto) -> Value {
         .get_mut("progression")
         .and_then(Value::as_object_mut)
     {
-        let objectives = progression
-            .get("objectives")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let completed = progression
-            .get("completedObjectiveIds")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut evidence = Map::new();
-        if let Some(records) = progression
-            .get("objectiveEvidence")
-            .and_then(Value::as_object)
-        {
-            for (id, record) in records {
-                let Some(objective) = objectives
-                    .iter()
-                    .find(|o| o["id"].as_str() == Some(id.as_str()))
-                else {
-                    continue;
-                };
-                if !completed.iter().any(|v| v.as_str() == Some(id.as_str()))
-                    || record["objectiveId"] != *id
-                    || record["kind"] != objective["kind"]
-                    || record["targetKey"] != objective["targetKey"]
-                    || !record["sourceNodeId"].as_i64().is_some_and(|v| v > 0)
-                {
-                    continue;
-                }
-                let source = &record["evidence"];
-                let public = match (record["kind"].as_str(), source["source"].as_str()) {
-                    (Some("TALK"), Some("NPC_REPLY"))
-                        if source["claimScope"] == "NPC_SAID"
-                            && source["text"]
-                                .as_str()
-                                .is_some_and(|s| !s.trim().is_empty()) =>
-                    {
-                        json!({"source":"NPC_REPLY","claimScope":"NPC_SAID","text":source["text"]})
-                    }
-                    (Some("INSPECT"), Some("ACTION"))
-                        if source["actionId"].as_str().is_some_and(|s| !s.is_empty()) =>
-                    {
-                        json!({"source":"ACTION","claimScope":"ACTION_COMPLETED","actionId":source["actionId"]})
-                    }
-                    (Some("TRAVEL"), Some("ARRIVAL"))
-                        if source["locationKey"] == record["targetKey"] =>
-                    {
-                        json!({"source":"ARRIVAL","locationKey":source["locationKey"]})
-                    }
-                    _ => continue,
-                };
-                evidence.insert(id.clone(), json!({"objectiveId":id,"kind":record["kind"],
-                    "targetKey":record["targetKey"],"sourceNodeId":record["sourceNodeId"],"evidence":public}));
-            }
-        }
+        let evidence = public_objective_evidence(&entity.payload);
         // The semantic receipt remains in the DB for audit. Its prompt and
         // matching anchors are private completion rules, not new narrator facts.
         progression.insert("objectiveEvidence".into(), Value::Object(evidence));
@@ -242,6 +188,26 @@ mod tests {
         }
         let mut task = task();
         task.payload["progression"]["completedObjectiveIds"] = json!([]);
+        assert_eq!(
+            task_context(&task)["payload"]["progression"]["objectiveEvidence"],
+            json!({})
+        );
+    }
+
+    #[test]
+    fn public_task_projection_retains_distinct_dialogue_and_recheck_sources() {
+        let mut task = task();
+        let recheck = json!({"version":1,"originalDialogueNodeId":108,
+            "verificationNodeId":120,"reviewCallId":44});
+        task.payload["progression"]["objectiveEvidence"]["ask"]["recheck"] = recheck.clone();
+        let projected = task_context(&task);
+        let record = &projected["payload"]["progression"]["objectiveEvidence"]["ask"];
+        assert_eq!(record["sourceNodeId"], 108);
+        assert_eq!(record["recheck"], recheck);
+        assert_eq!(record["evidence"]["text"], "工具可能不合尺寸");
+        assert!(!projected.to_string().contains("PRIVATE_FACT"));
+        task.payload["progression"]["objectiveEvidence"]["ask"]["recheck"]
+            ["originalDialogueNodeId"] = json!(107);
         assert_eq!(
             task_context(&task)["payload"]["progression"]["objectiveEvidence"],
             json!({})

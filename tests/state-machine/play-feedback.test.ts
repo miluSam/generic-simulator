@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, narrativeErrorMessage, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, narrativeErrorMessage, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, objectiveStepPresentation, prepareInspectionSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
 import { createPlaySessionStore, reconcilePlayReceipt } from "@core/state-machine/play-session";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
@@ -197,6 +197,56 @@ describe("play feedback", () => {
     current.payload = { progression: { ...data, completedObjectiveIds: {} } };
     expect(() => journalFor(graph(current))).not.toThrow();
   });
+  it("keeps an overpromising authored goal separate from the actual NPC statement and completion receipt", () => {
+    const completed = task("核对登记", "COMPLETED");
+    const description = "确认页片数量这类信息记在哪里。", reply = "接收记录按日期登记，每册书都有编号。";
+    completed.payload = { progression: { version: 1, completedObjectiveIds: ["talk"],
+      objectives: [{ id: "talk", kind: "TALK", targetKey: "甲", description }],
+      objectiveEvidence: { talk: { objectiveId: "talk", kind: "TALK", targetKey: "甲", sourceNodeId: 35,
+        evidence: { source: "NPC_REPLY", claimScope: "NPC_SAID", text: reply } } } } };
+    const original = JSON.stringify(completed), journal = journalFor(graph(completed));
+    const objective = journal.completed[0].objectives[0];
+    expect(objectiveStepPresentation(objective).statusLabel).toBe("已取得人物说法");
+    const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal, ready: true,
+      scope: { worldbookId: 1, branchId: 2 }, onClose: () => {} }));
+    expect(html).toContain("原定步骤"); expect(html).toContain(description); expect(html).toContain(reply);
+    expect(html).toContain("已取得人物说法"); expect(html).toContain("查看原话记录");
+    expect(html).not.toContain(`完成目标：${description}`);
+    const progress = { summary: "对方说明了登记方法。", changes: [{ kind: "OBJECTIVE_COMPLETED", label: `完成目标：${description}` }] };
+    const card = renderToStaticMarkup(createElement(TurnProgressCard, { progress, onOpenJournal: () => {} }));
+    expect(card).toContain("目标步骤已完成"); expect(card).toContain("查看步骤与材料"); expect(card).toContain("叙述摘要");
+    expect(card).not.toContain(description);
+    expect(progress.changes[0].label).toBe(`完成目标：${description}`);
+    expect(JSON.stringify(completed)).toBe(original); expect(objective.status).toBe("completed");
+  });
+  it("distinguishes committed observed material, ordinary narration and missing source without changing progress", () => {
+    const current = task("检查材料", "IN_PROGRESS"), finding = { id: "paper", title: "纸面字迹", content: "字迹可能是三，尚不清晰。" };
+    current.payload = { progression: { version: 1, completedObjectiveIds: ["material", "ordinary", "missing"], objectives: [
+      { id: "material", kind: "INSPECT", targetKey: "hall", description: "检查纸面", authoredFinding: finding },
+      { id: "ordinary", kind: "INSPECT", targetKey: "hall", description: "看看桌面" },
+      { id: "missing", kind: "TALK", targetKey: "甲", description: "询问甲" },
+      { id: "next", kind: "TRAVEL", targetKey: "harbor", description: "前往码头" },
+    ], objectiveEvidence: {
+      material: { objectiveId: "material", kind: "INSPECT", targetKey: "hall", sourceNodeId: 10, evidence: { source: "ACTION", actionId: "inspect-hall", text: "调查正文。" } },
+      ordinary: { objectiveId: "ordinary", kind: "INSPECT", targetKey: "hall", sourceNodeId: 11, evidence: { source: "ACTION", actionId: "inspect-hall", text: "你看了看桌面。" } },
+      missing: { kind: "TALK", targetKey: "甲", evidence: { source: "NPC_REPLY", claimScope: "NPC_SAID", text: "旧存档只留了这段原话。" } },
+    }, confirmedFindings: [{ ...finding, taskKey: current.entityKey, objectiveId: "material", locationKey: "hall", sourceNodeId: 10, claimScope: "OBSERVED_ARTIFACT" }] } };
+    const before = JSON.stringify(current), journal = journalFor(graph(current));
+    expect(journal.current?.objectives.map(objective => objectiveStepPresentation(objective).statusLabel)).toEqual([
+      "已记录现场材料", "已保存调查记录", "步骤已完成 · 来源记录不完整", "下一步",
+    ]);
+    const html = renderToStaticMarkup(createElement(StoryJournalPanel, { journal, ready: true, onClose: () => {} }));
+    expect(html).toContain("字迹可能是三，尚不清晰。"); expect(html).toContain("现场材料 · 纸面字迹");
+    expect(html).toContain("调查记录 · 旁白摘录"); expect(html).toContain("旧存档只留了这段原话。");
+    expect(html).not.toContain("已取得人物说法");
+    expect(journal.current?.completed).toBe(3); expect(JSON.stringify(current)).toBe(before);
+    const missing = journal.current!.objectives[2];
+    for (const source of [null, { kind: "TALK" as const, targetKey: "乙", sourceNodeId: 12 },
+      { kind: "TALK" as const, targetKey: "甲", sourceNodeId: 0 }, { kind: "INSPECT" as const, targetKey: "甲", sourceNodeId: 12 }]) {
+      expect(objectiveStepPresentation({ ...missing, source }).statusLabel).toBe("步骤已完成 · 来源记录不完整");
+    }
+    expect(objectiveStepPresentation({ ...missing, status: "next", source: { kind: "TALK", targetKey: "甲", sourceNodeId: 12 } }).statusLabel).toBe("下一步");
+  });
   it.each(["EVIDENCE_SUMMARY", "AUTHORED_RESOLUTION"])("opens %s chapter summaries only after matching committed evidence", (claimScope) => {
     const makeTask = () => {
       const completed = task("章节", "COMPLETED");
@@ -385,7 +435,11 @@ describe("play feedback", () => {
     expect(html).toContain("前往码头");
     expect(html).toContain("下一步");
     const feedback = renderToStaticMarkup(createElement(TurnProgressCard, { progress: result.progress!, prose: result.prose }));
-    expect(feedback).toContain("完成目标：检查交接记录");
+    expect(feedback).toContain("本章步骤已完成");
+    expect(feedback).toContain("开始任务：前往码头");
+    expect(feedback).not.toContain("完成目标：检查交接记录");
+    expect(feedback).not.toContain("本轮未记录状态变化");
+    expect(result.progress!.changes[0].label).toBe("完成目标：检查交接记录");
     expect(feedback).not.toContain("本轮未执行");
   });
   it("opens full NPC speech by a verified completion reference without returning private receipt fields", () => {
@@ -709,8 +763,9 @@ describe("play feedback", () => {
     expect(html).toContain("线索：盖章收据");
     expect(html).not.toContain("100%");
     expect(html).not.toContain("任务已完成");
-    const unchanged = renderToStaticMarkup(createElement(TurnProgressCard, { progress: { summary: "普通交谈", changes: [] } }));
+    const unchanged = renderToStaticMarkup(createElement(TurnProgressCard, { progress: { summary: "普通交谈", changes: [] }, onOpenJournal: () => {} }));
     expect(unchanged).toContain("本轮未记录状态变化");
+    expect(unchanged).not.toMatch(/步骤已完成|查看步骤与材料|已取得/);
   });
   it("names a committed chapter start without exposing its protocol kind", () => {
     const html = renderToStaticMarkup(createElement(TurnProgressCard, { progress: {
@@ -728,7 +783,8 @@ describe("play feedback", () => {
     const html = renderToStaticMarkup(createElement(TurnProgressCard, { progress, prose }));
     expect(html).not.toContain("收据写着周二送货。");
     expect(html).toContain("取得线索：盖章收据");
-    expect(html).toContain("完成目标：检查大厅");
+    expect(html).toContain("目标步骤已完成");
+    expect(html).not.toContain("完成目标：检查大厅");
     expect(progress.summary).toBe(summary);
   });
   it("keeps additional summary information but compacts a chapter result already in prose", () => {
@@ -740,14 +796,32 @@ describe("play feedback", () => {
     const prose = `“我还有事，明天再来。”\n\n${resolution}\n${hook}`;
     const shown = turnProgressPresentation(progress, prose);
     expect(shown.summary).toBe("对方同意下次再谈。");
-    expect(shown.title).toBe("本章已完成");
-    expect(shown.changes[0].label).toBe("本章结果已记入剧情与任务。");
-    expect(shown.changes.slice(1)).toEqual(progress.changes.slice(1));
+    expect(shown.title).toBe("本章步骤已完成");
+    expect(shown.changes[0].label).toBe("阶段归纳已记入剧情与任务。");
+    expect(shown.changes).toHaveLength(2);
+    expect(shown.changes[1]).toEqual(progress.changes[2]);
     expect(progress.changes[0].label).toBe(resolution);
     const html = renderToStaticMarkup(createElement(TurnProgressCard, { progress, prose }));
     expect(html).toContain("对方同意下次再谈。");
     expect(html).not.toContain("收据记载周二到货");
     expect(html).not.toContain("下一段剧情");
+  });
+  it("combines step and chapter completion while retaining material, resource and journal access", () => {
+    const progress = { summary: "", changes: [
+      { kind: "OBJECTIVE_COMPLETED", label: "完成目标：确认所有数量正确" },
+      { kind: "TASK_COMPLETED", label: "完成任务：确认真相" },
+      { kind: "CHAPTER_RESOLVED", label: "材料尚未解释页片归属。" },
+      { kind: "DISCOVERY_CONFIRMED", label: "取得线索：纸面字迹" },
+      { kind: "LOCAL_ACTION_EFFECT", label: "电量：5 → 3" },
+    ] };
+    const original = JSON.stringify(progress);
+    const html = renderToStaticMarkup(createElement(TurnProgressCard, { progress, prose: "材料尚未解释页片归属。", onOpenJournal: () => {} }));
+    expect(html.match(/本章步骤已完成/g)).toHaveLength(1);
+    expect(html).toContain("阶段归纳已记入"); expect(html).toContain("纸面字迹"); expect(html).toContain("电量：5 → 3");
+    expect(html).toContain("查看步骤与材料"); expect(html).not.toMatch(/确认所有数量正确|确认真相|本轮未记录状态变化/);
+    expect(JSON.stringify(progress)).toBe(original);
+    const chapterOnly = renderToStaticMarkup(createElement(TurnProgressCard, { progress: { summary: "", changes: [progress.changes[1]] } }));
+    expect(chapterOnly).toContain("本章步骤已完成"); expect(chapterOnly).not.toContain("本轮未记录状态变化");
   });
   it("preserves unseen results and does not infer chapter completion from an ordinary goal", () => {
     const progress = { summary: "这不能证明货物已经到达。", changes: [{ kind: "CHAPTER_RESOLVED", label: "阶段结局：只有一份未核实的收据。" }] };
