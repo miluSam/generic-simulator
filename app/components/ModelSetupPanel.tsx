@@ -110,9 +110,10 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
     </section>
 
     <details className={`${panelClass} text-xs text-[var(--text-muted)]`}>
-      <summary className="cursor-pointer font-medium">可选剧情判定 · {currentDecision?.name ?? "未启用"}</summary>
-      <p className="my-3 leading-6">Jev 当前用于 NPC 话语与意图判定，不生成台词，也不会替换默认文本模型。启用一个 Jev 接入后，会替换当前判定接入；现有文本技能绑定保持不变。</p>
-      <Action disabled={busy} onClick={() => newDraft("jev")}>配置 Jev 判定</Action>
+      <summary className="cursor-pointer font-medium">可选 NPC 判定 · {currentDecision?.name ?? "未启用"}</summary>
+      <p className="my-3 leading-6">Jev 用于 NPC 言语刺激分类、核对是否说出了任务指定线索。人物状态和任务推进由本地规则决定，正文的生成与来源核验使用文本模型。线索判定不通过时会保留对白，并提示目标尚未推进。</p>
+      <p className="mb-3 leading-6">启用新的 Jev 接入会替换当前判定接入；文本技能的模型绑定保持原样。</p>
+      <Action disabled={busy} onClick={() => newDraft("jev")}>配置 NPC 判定</Action>
     </details>
 
     {notice ? <div role={notice.error ? "alert" : "status"} aria-live="polite"
@@ -159,7 +160,7 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
                   const modelType = event.target.value;
                   setDraft((current) => ({ ...current, modelType, callMethod: modelType === "DECISION" ? "jev-systemone" : current.callMethod === "jev-systemone" ? "auto" : current.callMethod }));
                 }} disabled={editing?.isDefaultChat}>
-                  <option value="CHAT">文本生成 / 剧情对话</option><option value="DECISION">剧情判定 / Jev</option><option value="EMBEDDING">远程嵌入 / 高级替代</option>
+                  <option value="CHAT">文本生成 / 剧情对话</option><option value="DECISION">NPC 判定 / Jev</option><option value="EMBEDDING">远程嵌入 / 高级替代</option>
                 </select></label>
               <Field label="提供商标识（Provider）" value={draft.provider ?? ""} onChange={(value) => setText("provider", value)} />
               <SecretInput key={`ak-${draft.id ?? "new"}`} label="Access Key ID" value={draft.accessKeyId ?? ""} onChange={(value) => setText("accessKeyId", value)} helper={editing?.hasAccessKeyId ? "已保存；留空保留。" : "仅服务商要求时填写。"} />

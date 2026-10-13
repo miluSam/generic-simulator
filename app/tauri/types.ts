@@ -1,6 +1,25 @@
 import type { ActorStatusDisplay } from "../../core/state-machine/actor-status-view";
 
-export type PlayableActorStatus = { display?: ActorStatusDisplay | null };
+export type CurrentPlayerResources = {
+  version: 1;
+  worldbookId: number;
+  branchId: number;
+  playerEntityKey: string;
+  /** CURRENT is the branch ACTOR attributes; LEGACY is an explicitly marked instance fallback. */
+  source: "CURRENT" | "LEGACY" | "UNAVAILABLE";
+  attributes: Record<string, string | number | boolean | null>;
+};
+
+export type PlayableActorStatus = {
+  display?: ActorStatusDisplay | null;
+  currentPlayerResources?: CurrentPlayerResources | null;
+  /** Historical world-resource data, not current player attributes or usable inventory. */
+  legacyResourceState?: unknown;
+  /** Compatibility alias of legacyResourceState; never use as current player resources. */
+  resourceState?: unknown;
+  resourceStateSource?: "LEGACY_WORLD_RESOURCES";
+  resourceStateUsage?: string;
+};
 
 export type SectionKey =
   | "worldPlay"

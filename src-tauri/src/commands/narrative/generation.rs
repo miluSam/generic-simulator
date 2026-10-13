@@ -27,6 +27,15 @@ mod narrative_provenance;
 mod public_observation;
 #[path = "turn_facts.rs"]
 mod turn_facts;
+#[cfg(test)]
+#[path = "source_bound.rs"]
+mod source_bound;
+#[cfg(test)]
+#[path = "source_bound_live_tests.rs"]
+mod source_bound_live_tests;
+#[cfg(test)]
+#[path = "source_bound_chat_live_tests.rs"]
+mod source_bound_chat_live_tests;
 
 #[path = "history.rs"]
 pub mod history;
@@ -1461,22 +1470,18 @@ where
                 return Err("续章写入范围不符合单个新任务合同，已回滚".into());
             }
         }
-        // Reading existing inventory records must not rewrite scene/task
-        // summaries or move the provenance of existing graph relations.
-        if !local_item_record_turn {
-            sync_narrative_state_entities(
-                &transaction,
-                input.worldbook_id,
-                branch.id,
-                node_id,
-                actor.id,
-                actor.name.as_str(),
-                draft.current_scene.as_str(),
-                draft.current_task.as_str(),
-                action_text.as_str(),
-                draft.summary.as_str(),
-            )?;
-        }
+        sync_turn_graph(
+            &transaction,
+            input.worldbook_id,
+            branch.id,
+            node_id,
+            actor.id,
+            actor.name.as_str(),
+            &draft,
+            action_text.as_str(),
+            local_item_record_turn,
+            mechanical_fallback,
+        )?;
 
         // Local costs are applied once, inside the same transaction as prose and
         // snapshots. The model patch below has overlapping fields removed.
@@ -3413,6 +3418,39 @@ fn enforce_draft_action_guardrails(
     draft
 }
 
+fn sync_turn_graph(
+    connection: &Connection,
+    worldbook_id: i64,
+    branch_id: i64,
+    node_id: i64,
+    actor_id: i64,
+    actor_name: &str,
+    draft: &NarrativeDraft,
+    action_text: &str,
+    local_item_record_turn: bool,
+    mechanical_fallback: bool,
+) -> Result<(), String> {
+    // These are host-derived execution flags, never model output fields.
+    // A saved NOT_EXECUTED record, like an inventory lookup, is not a new
+    // observation or action source for the existing scene/task graph. Keep
+    // its summaries, relation provenance and entity snapshots untouched.
+    if local_item_record_turn || mechanical_fallback {
+        return Ok(());
+    }
+    sync_narrative_state_entities(
+        connection,
+        worldbook_id,
+        branch_id,
+        node_id,
+        actor_id,
+        actor_name,
+        &draft.current_scene,
+        &draft.current_task,
+        action_text,
+        &draft.summary,
+    )
+}
+
 #[cfg(test)]
 #[path = "narrative_action_authority_tests.rs"]
 mod narrative_action_authority_tests;
@@ -3576,12 +3614,27 @@ pub fn get_playable_actor_status(
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
+    // Keep the display and current-resource projections on one read snapshot.
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("读取人物状态快照失败：{error}"))?;
+    let status = read_playable_actor_status(&transaction, worldbook_id, branch_id)?;
+    transaction
+        .commit()
+        .map_err(|error| format!("结束人物状态读取失败：{error}"))?;
+    Ok(status)
+}
 
+fn read_playable_actor_status(
+    connection: &Connection,
+    worldbook_id: i64,
+    branch_id: Option<i64>,
+) -> Result<Value, String> {
     let actor = connection
         .query_row(
             r#"
       SELECT a.name, a.role, a.biography, a.resources, a.profile,
-             wb.rawDefinition
+             wb.rawDefinition, a.id
       FROM Actor a
       JOIN Worldbook wb ON wb.id = a.worldbookId
       WHERE a.worldbookId = ?1 AND a.isPlayable = 1
@@ -3600,6 +3653,7 @@ pub fn get_playable_actor_status(
                     resources_text,
                     profile_text,
                     raw_def_text,
+                    row.get::<_, i64>(6)?,
                 ))
             },
         )
@@ -3607,7 +3661,8 @@ pub fn get_playable_actor_status(
         .map_err(|error| format!("读取主控角色失败：{error}"))?
         .ok_or_else(|| "世界缺少主控角色".to_string())?;
 
-    let (name, role, biography, resources_text, profile_text, raw_def_text) = actor;
+    let (name, role, biography, resources_text, profile_text, raw_def_text, actor_id) = actor;
+    let player_entity_key = format!("actor-{actor_id}");
     let resources: Value = resources_text
         .as_deref()
         .and_then(|t| serde_json::from_str(t).ok())
@@ -3669,10 +3724,10 @@ pub fn get_playable_actor_status(
         connection
             .query_row(
                 r#"SELECT payload FROM SimulationEntity
-                  WHERE worldbookId = ?1 AND branchId = ?2 AND entityType = 'ACTOR' AND entityKey LIKE 'actor-%'
-                  AND entityKey = (SELECT 'actor-' || id FROM Actor WHERE worldbookId = ?1 AND isPlayable = 1 LIMIT 1)
+                  WHERE worldbookId = ?1 AND branchId = ?2 AND entityType = 'ACTOR'
+                  AND entityKey = ?3
                   LIMIT 1"#,
-                params![worldbook_id, bid],
+                params![worldbook_id, bid, player_entity_key],
                 |row| row.get::<_, Option<String>>(0),
             )
             .optional()
@@ -3708,14 +3763,14 @@ pub fn get_playable_actor_status(
                       WHERE se.worldbookId = ?1
                         AND se.branchId = ?2
                         AND se.entityType = 'ACTOR'
-                        AND se.entityKey = (SELECT 'actor-' || id FROM Actor WHERE worldbookId = ?1 AND isPlayable = 1 LIMIT 1)
+                        AND se.entityKey = ?3
                       LIMIT 1
                     )
                     AND e.status != 'CONSUMED'"#,
             )
             .map_err(|error| format!("准备物品查询失败：{error}"))?;
         let rows = stmt
-            .query_map(params![worldbook_id, bid], |row| {
+            .query_map(params![worldbook_id, bid, player_entity_key], |row| {
                 let key: String = row.get(0)?;
                 let item_name: Option<String> = row.get(1)?;
                 let status: Option<String> = row.get(2)?;
@@ -3737,9 +3792,20 @@ pub fn get_playable_actor_status(
         vec![]
     };
 
-    let display = branch_id
-        .map(|branch_id| actor_status::build_status_display(&connection, worldbook_id, branch_id))
+    let projections = branch_id
+        .map(|branch_id| {
+            actor_status::build_status_projections(
+                connection,
+                worldbook_id,
+                branch_id,
+                &player_entity_key,
+            )
+        })
         .transpose()?;
+    let (display, current_player_resources) = match projections {
+        Some((display, resources)) => (Some(display), Some(resources)),
+        None => (None, None),
+    };
     Ok(json!({
         "display": display,
         "name": name,
@@ -3748,7 +3814,13 @@ pub fn get_playable_actor_status(
         "profile": profile,
         "resources": if resources != json!([]) { resources } else { initial_resources },
         "stats": actor_stats,
+        "currentPlayerResources": current_player_resources,
+        // Compatibility only: this column historically stores world resources
+        // or author item lists. Never label it as the player's current values.
         "resourceState": latest_resource_state,
+        "legacyResourceState": latest_resource_state,
+        "resourceStateSource": "LEGACY_WORLD_RESOURCES",
+        "resourceStateUsage": "历史世界资源资料，不代表当前人物属性或可用背包",
         "entityPayload": display_entity_payload,
         "ownedItems": owned_items,
     }))
@@ -3771,6 +3843,195 @@ fn load_branch_resource_state(
 #[cfg(test)]
 mod branch_resource_tests {
     use super::*;
+
+    fn resource_api_database() -> Connection {
+        // Use the production schema and migrations, rather than a reduced API
+        // fixture which could hide version or branch lookup mistakes.
+        let db = crate::db::open_ephemeral_database().unwrap();
+        db.execute_batch(r#"
+            INSERT INTO Worldbook(id,name,sourceType,rawDefinition,activeBranchId,publishedVersionId)
+            VALUES(1,'修复室','TEMPLATE_JSON','{}',11,10),(2,'另一世界','TEMPLATE_JSON','{}',21,30);
+            INSERT INTO WorldbookVersion(id,worldbookId,version,name,sourceType,rawDefinition)
+            VALUES(10,1,1,'原版','TEMPLATE_JSON','{}'),(20,1,2,'分支版本','TEMPLATE_JSON','{}'),
+                  (30,2,1,'别的世界','TEMPLATE_JSON','{}');
+            INSERT INTO Actor(id,worldbookId,name,isPlayable,resources,profile)
+            VALUES(7,1,'旅人',1,'[{"name":"初始清单"}]','{"stats":{"battery":99}}');
+            INSERT INTO NarrativeBranch(id,worldbookId,key,name)
+            VALUES(11,1,'main','主线'),(12,1,'restored','恢复线'),(13,1,'legacy','旧线'),(21,2,'main','他界');
+            INSERT INTO SimulationState(worldbookId,worldbookVersionId,branchId,resourceState)
+            VALUES(1,10,11,'{"battery":20}'),(1,20,12,'[{"name":"世界矿石","quantity":99}]'),
+                  (1,NULL,13,'{"battery":88}');
+            INSERT INTO SimulationEntity(worldbookId,branchId,entityType,entityKey,name,payload)
+            VALUES(1,11,'ACTOR','actor-7','旅人','{"isPlayable":true,"inventoryInitialized":true,"attributes":{"battery":18,"ready":false,"note":"未测量"},"profile":{"stats":{"battery":99}}}'),
+                  (1,12,'ACTOR','actor-7','旅人','{"isPlayable":true,"inventoryInitialized":true,"attributes":{"battery":77,"oxygen":7}}'),
+                  (1,13,'ACTOR','actor-7','旅人','{"isPlayable":true,"inventoryInitialized":true,"attributes":{"battery":88}}'),
+                  (2,21,'ACTOR','actor-7','他人','{"isPlayable":true,"attributes":{"battery":100}}');
+        "#).unwrap();
+        for (version, attributes) in [
+            (
+                10,
+                json!([
+                    {"key":"battery","name":"电量","type":"number","default":100},
+                    {"key":"ready","name":"准备就绪","type":"boolean"},
+                    {"key":"note","name":"标记","type":"text"}
+                ]),
+            ),
+            (
+                20,
+                json!([{"key":"oxygen","name":"氧量","type":"number","default":100}]),
+            ),
+        ] {
+            let types = crate::commands::state_machine::schema::default_entity_types_with_payload(
+                &json!({"payloadSchema":{"ACTOR":{"attributes":attributes}}}),
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO WorldStateSchema(worldbookVersionId,entityTypes) VALUES(?1,?2)",
+                params![version, serde_json::to_string(&types).unwrap()],
+            )
+            .unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn actor_status_api_labels_old_resources_separately_from_current_player_values() {
+        let db = resource_api_database();
+        db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let response = read_playable_actor_status(&db, 1, None).unwrap();
+        assert_eq!(
+            response["currentPlayerResources"],
+            json!({
+                "version":1,"worldbookId":1,"branchId":11,"playerEntityKey":"actor-7",
+                "source":"CURRENT","attributes":{"battery":18,"ready":false,"note":"未测量"}
+            })
+        );
+        assert_eq!(response["resourceState"], json!({"battery":20}));
+        assert_eq!(response["legacyResourceState"], response["resourceState"]);
+        assert_eq!(response["resourceStateSource"], "LEGACY_WORLD_RESOURCES");
+        assert!(response["resourceStateUsage"]
+            .as_str()
+            .unwrap()
+            .contains("不代表当前人物属性"));
+        let display_battery = response["display"]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|attribute| attribute["key"] == "battery")
+            .unwrap();
+        assert_eq!(display_battery["value"], 18);
+        let stored: String = db
+            .query_row(
+                "SELECT resourceState FROM SimulationState WHERE branchId=11",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored).unwrap(),
+            json!({"battery":20})
+        );
+    }
+
+    #[test]
+    fn actor_status_api_uses_requested_branch_schema_not_published_or_active_version() {
+        let db = resource_api_database();
+        db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let response = read_playable_actor_status(&db, 1, Some(12)).unwrap();
+        assert_eq!(response["currentPlayerResources"]["branchId"], 12);
+        assert_eq!(
+            response["currentPlayerResources"]["attributes"],
+            json!({"oxygen":7})
+        );
+        assert_eq!(response["display"]["worldbookVersionId"], 20);
+        assert_eq!(
+            response["legacyResourceState"],
+            json!([{"name":"世界矿石","quantity":99}])
+        );
+        assert!(read_playable_actor_status(&db, 1, Some(21)).is_err());
+        let old = read_playable_actor_status(&db, 1, Some(13)).unwrap();
+        assert_eq!(old["currentPlayerResources"]["source"], "UNAVAILABLE");
+        assert_eq!(old["currentPlayerResources"]["attributes"], json!({}));
+        assert_eq!(old["legacyResourceState"], json!({"battery":88}));
+    }
+
+    #[test]
+    fn actor_status_api_does_not_resurrect_removed_attributes_from_old_resource_fields() {
+        let db = resource_api_database();
+        db.execute("UPDATE SimulationEntity SET payload=json_set(payload,'$.attributes',json('{}')) WHERE worldbookId=1 AND branchId=11",[]).unwrap();
+        db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let response = read_playable_actor_status(&db, 1, Some(11)).unwrap();
+        assert_eq!(response["currentPlayerResources"]["source"], "CURRENT");
+        assert_eq!(response["currentPlayerResources"]["attributes"], json!({}));
+        assert_eq!(response["resourceState"], json!({"battery":20}));
+        assert!(response["display"]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|attribute| attribute["value"].is_null()));
+    }
+
+    #[test]
+    fn actor_status_api_requires_the_selected_actor_key_and_preserves_legacy_marker_compatibility()
+    {
+        let db = resource_api_database();
+        db.execute(
+            "UPDATE SimulationEntity SET entityKey='actor-8' WHERE worldbookId=1 AND branchId=11",
+            [],
+        )
+        .unwrap();
+        // A different entity cannot become the selected Actor 7 merely by
+        // claiming to be playable, even if it is the only marked entity.
+        assert!(read_playable_actor_status(&db, 1, Some(11)).is_err());
+        db.execute("UPDATE SimulationEntity SET entityKey='actor-7',payload=json_remove(payload,'$.isPlayable') WHERE worldbookId=1 AND branchId=11",[]).unwrap();
+        let legacy = read_playable_actor_status(&db, 1, Some(11)).unwrap();
+        assert_eq!(
+            legacy["currentPlayerResources"]["playerEntityKey"],
+            "actor-7"
+        );
+        assert_eq!(
+            legacy["currentPlayerResources"]["attributes"]["battery"],
+            18
+        );
+        db.execute("UPDATE SimulationEntity SET payload=json_set(payload,'$.isPlayable',json('false')) WHERE worldbookId=1 AND branchId=11",[]).unwrap();
+        assert!(read_playable_actor_status(&db, 1, Some(11)).is_err());
+    }
+
+    #[test]
+    fn actor_status_api_uses_one_actor_identity_for_display_resources_payload_and_inventory() {
+        let db = resource_api_database();
+        db.execute_batch(r#"
+            INSERT INTO Actor(id,worldbookId,name,isPlayable,profile,updatedAt)
+            VALUES(8,1,'当前人物',1,'{"stats":{"battery":70}}','2099-01-01');
+            INSERT INTO SimulationEntity(worldbookId,branchId,entityType,entityKey,name,payload)
+            VALUES(1,11,'ACTOR','actor-8','当前人物','{"inventoryInitialized":true,"attributes":{"battery":6}}'),
+                  (1,11,'ITEM','old-tool','旧人物工具','{"quantity":1}'),
+                  (1,11,'ITEM','current-tool','当前人物工具','{"quantity":2}');
+            INSERT INTO SimulationRelation(worldbookId,branchId,fromEntityId,toEntityId,relationType,status)
+            SELECT 1,11,actor.id,item.id,'ACTOR_OWNS_ITEM','ACTIVE'
+            FROM SimulationEntity actor JOIN SimulationEntity item
+            WHERE actor.worldbookId=1 AND actor.branchId=11 AND item.worldbookId=1 AND item.branchId=11
+              AND ((actor.entityKey='actor-7' AND item.entityKey='old-tool')
+                OR (actor.entityKey='actor-8' AND item.entityKey='current-tool'));
+        "#).unwrap();
+        db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let response = read_playable_actor_status(&db, 1, Some(11)).unwrap();
+        assert_eq!(response["name"], "当前人物");
+        assert_eq!(response["display"]["name"], "当前人物");
+        assert_eq!(
+            response["currentPlayerResources"]["playerEntityKey"],
+            "actor-8"
+        );
+        assert_eq!(
+            response["currentPlayerResources"]["attributes"]["battery"],
+            6
+        );
+        assert_eq!(response["entityPayload"]["attributes"]["battery"], 6);
+        assert_eq!(response["ownedItems"].as_array().unwrap().len(), 1);
+        assert_eq!(response["ownedItems"][0]["key"], "current-tool");
+        assert_eq!(response["display"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(response["display"]["items"][0]["key"], "current-tool");
+    }
 
     #[test]
     fn resource_panel_never_reads_a_later_state_from_a_different_branch() {

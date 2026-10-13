@@ -5,7 +5,10 @@ use crate::{
         schema::get_world_state_schema,
     },
     models::PayloadSchema,
-    services::world_properties::{parse_property_schema, project_current_attributes},
+    services::{
+        player_resources::{project_current_player_resources, CurrentPlayerResources},
+        world_properties::{parse_property_schema, project_current_attributes},
+    },
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -46,16 +49,34 @@ fn display_attributes(schema: Option<&PayloadSchema>, payload: &Value, item: boo
     }).collect()
 }
 
-pub(super) fn build_status_display(
+#[cfg(test)]
+fn build_status_display(
     connection: &Connection,
     world_id: i64,
     branch_id: i64,
+    player_entity_key: &str,
 ) -> Result<Value, String> {
+    build_status_projections(connection, world_id, branch_id, player_entity_key)
+        .map(|(display, _)| display)
+}
+
+/// Both API projections use the same branch entity and pinned property schema.
+pub(super) fn build_status_projections(
+    connection: &Connection,
+    world_id: i64,
+    branch_id: i64,
+    player_entity_key: &str,
+) -> Result<(Value, CurrentPlayerResources), String> {
     let entities = load_entities(connection, world_id, branch_id)?;
     let relations = load_relations(connection, world_id, branch_id)?;
     let players = entities
         .iter()
-        .filter(|entity| entity.entity_type == "ACTOR" && entity.payload["isPlayable"] == true)
+        .filter(|entity| {
+            entity.worldbook_id == world_id
+                && entity.branch_id == branch_id
+                && entity.entity_type == "ACTOR"
+                && entity.entity_key == player_entity_key
+        })
         .collect::<Vec<_>>();
     if players.len() != 1 {
         return Err("本时间线缺少唯一主控人物，无法读取当前状态".into());
@@ -86,6 +107,13 @@ pub(super) fn build_status_display(
     };
     let actor_schema = get_schema("ACTOR");
     let item_schema = get_schema("ITEM");
+    let current_resources = project_current_player_resources(
+        world_id,
+        branch_id,
+        &player.entity_key,
+        &entities,
+        actor_schema.as_ref(),
+    )?;
     if actor_schema
         .as_ref()
         .is_none_or(|schema| schema.attributes.is_empty())
@@ -163,12 +191,13 @@ pub(super) fn build_status_display(
     } else {
         "UNAVAILABLE"
     };
-    Ok(
+    Ok((
         json!({"worldbookId":world_id,"branchId":branch_id,"worldbookVersionId":version_id,
         "name":player.name,"role":player.payload.get("role").and_then(Value::as_str).unwrap_or(""),
         "attributes":display_attributes(actor_schema.as_ref(),&player.payload,false),
         "inventorySource":inventory_source,"items":items,"warnings":warnings}),
-    )
+        current_resources,
+    ))
 }
 
 #[cfg(test)]
@@ -230,14 +259,14 @@ mod tests {
             "ACTIVE",
             json!({"isPlayable":true,"inventoryInitialized":true,"attributes":{"stamina":0},"profile":{"initialResources":[{"name":"旧模板茶叶","quantity":5}]}}),
         );
-        let current = build_status_display(&db, 1, 10).unwrap();
+        let current = build_status_display(&db, 1, 10, "player").unwrap();
         assert_eq!(current["inventorySource"], "CURRENT");
         assert_eq!(current["items"], json!([]));
         assert_eq!(current["attributes"][0]["value"], 0);
         db.execute("UPDATE SimulationEntity SET payload=json_remove(payload,'$.inventoryInitialized') WHERE id=?1",[player]).unwrap();
         let item = entity(&db, 1, 10, "ITEM", "tea", "CONSUMED", json!({"quantity":0}));
         owns(&db, 1, 10, player, item, "INACTIVE");
-        let current = build_status_display(&db, 1, 10).unwrap();
+        let current = build_status_display(&db, 1, 10, "player").unwrap();
         assert_eq!(current["inventorySource"], "CURRENT");
         assert_eq!(current["items"], json!([]));
     }
@@ -257,7 +286,7 @@ mod tests {
                 {"name":"旧笔","stats":{"耐久":20}}, {"name":"耗尽茶叶","quantity":0}, {"name":"错误物品","quantity":-1}
             ]}}),
         );
-        let display = build_status_display(&db, 1, 10).unwrap();
+        let display = build_status_display(&db, 1, 10, "player").unwrap();
         assert_eq!(display["inventorySource"], "LEGACY");
         assert_eq!(display["attributes"][0]["source"], "LEGACY");
         let items = display["items"].as_array().unwrap();
@@ -295,7 +324,7 @@ mod tests {
             let id = entity(&db, 1, 10, "ITEM", key, status, payload);
             owns(&db, 1, 10, player, id, "ACTIVE");
         }
-        let display = build_status_display(&db, 1, 10).unwrap();
+        let display = build_status_display(&db, 1, 10, "player").unwrap();
         let items = display["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         let unknown = items.iter().find(|item| item["key"] == "unknown").unwrap();
@@ -345,7 +374,7 @@ mod tests {
             (1, 11, 9, "qi", 20),
             (2, 10, 99, "money", 30),
         ] {
-            let display = build_status_display(&db, world, branch).unwrap();
+            let display = build_status_display(&db, world, branch, "player").unwrap();
             assert_eq!(display["worldbookVersionId"], version);
             assert_eq!(display["attributes"][0]["key"], key);
             assert_eq!(display["attributes"][0]["value"], value);

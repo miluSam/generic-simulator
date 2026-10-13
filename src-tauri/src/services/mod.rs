@@ -8,6 +8,7 @@ pub(crate) mod narrative_generation;
 pub(crate) mod narrative_mechanics;
 pub(crate) mod narrative_patch_contract;
 pub mod npc_state;
+pub(crate) mod player_resources;
 pub mod state_machine;
 pub mod story_continuation;
 pub mod story_progression;

@@ -156,6 +156,7 @@ fn replay_plan(current_source: bool) -> Result<MechanicalReviewPlan, String> {
         public_observation_context,
         grounding_context: None,
         fact_packet: None,
+        source_bound: false,
         // This placeholder is never dispatched. The opt-in runner separately
         // loads the explicitly selected active Jev configuration read-only.
         model: ResolvedModelConfig {

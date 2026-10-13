@@ -7,7 +7,8 @@ export function TurnOutcomeBadge({ outcome, progress }: { outcome?: NarrativeTur
   const feedback = narrativeNoExecutionFeedback(outcome, progress)!;
   return <span data-turn-outcome="NOT_EXECUTED"
     title={feedback.explanation}
-    className="inline-flex rounded-md border border-amber-300/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+    className="play-outcome inline-flex items-center gap-1.5 py-1 text-xs font-medium">
+    <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
     本轮未执行{feedback.reason !== "UNKNOWN" ? ` · ${feedback.label}` : ""}
   </span>;
 }

@@ -2,7 +2,7 @@
 //! no evaluator-authored state and no cascade from a failing Jev to another model.
 use std::time::Instant;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use super::generation_context::{
@@ -12,7 +12,8 @@ use super::public_observation::READER_BOUNDARY;
 use crate::{
     app_state::AppPaths,
     llm::{
-        call_openai_compatible_model, extract_json_payload, jev::evaluate_jev, ResolvedModelConfig,
+        call_openai_compatible_model, extract_json_payload, interactive_json_params,
+        jev::evaluate_jev, ResolvedModelConfig,
     },
     services::{
         action_effects::ActionEffectPlan,
@@ -28,17 +29,29 @@ use crate::{
     },
 };
 
+#[cfg(test)]
+#[path = "source_bound_review.rs"]
+mod source_bound_review;
+
 pub(super) struct MechanicalReviewPlan {
     authority: Value,
     public_observation_context: Value,
     grounding_context: Option<Value>,
     fact_packet: Option<Value>,
+    #[cfg(test)]
+    source_bound: bool,
     model: ResolvedModelConfig,
     uses_jev: bool,
     fallback: Option<Value>,
 }
 
 impl MechanicalReviewPlan {
+    /// Experimental source pairing is opt-in only inside tests. Production
+    /// continues to use the established shared-source grounding contract.
+    #[cfg(test)]
+    pub(super) fn enable_source_bound_review(&mut self) {
+        self.source_bound = self.fact_packet.is_some();
+    }
     /// Only the host projection opts into this additional, versioned boundary.
     /// Custom templates continue to use the existing mechanical review scope.
     pub(super) fn attach_grounding_context(&mut self, context: Option<Value>) {
@@ -53,12 +66,23 @@ impl MechanicalReviewPlan {
     }
 
     pub(super) fn fact_packet_receipt(&self) -> Value {
-        self.fact_packet.as_ref().map(|packet| json!({
+        let receipt = self.fact_packet.as_ref().map(|packet| json!({
             "version":packet["version"], "source":"HOST_TURN_FACT_PACKET",
             "serializedChars":packet.to_string().chars().count(),
             "wholeRecordsOnly":true,"reviewShape":"ORIGINAL_SHARED_SOURCES","writerContract":"TURN_FACT_PACKET_V1","reviewerContract":"GROUNDING_V1","identicalWireFormat":false,
             "omittedWriterFields":["payloadSchema","allowedActions","selectedAction","turnActionContract","history","playerIdentity","currentScene","currentTime","actionText"],
-        })).unwrap_or(Value::Null)
+        })).unwrap_or(Value::Null);
+        #[cfg(test)]
+        let receipt = if self.source_bound && receipt.is_object() {
+            let mut receipt = receipt;
+            receipt["reviewShape"] = json!("SOURCE_BOUND_PAIRS");
+            receipt["sourceContract"] = json!("SOURCE_BOUND_V1");
+            receipt["reviewerContract"] = json!("SOURCE_BOUND_CHAT_V1");
+            receipt
+        } else {
+            receipt
+        };
+        receipt
     }
 
     /// The writer must see exactly the authority used by its acceptance check.
@@ -69,6 +93,10 @@ impl MechanicalReviewPlan {
         prepared: &mut PreparedWorldRuntimeSkill,
     ) -> Result<(), String> {
         if let Some(packet) = &self.fact_packet {
+            #[cfg(test)]
+            if self.source_bound {
+                return super::writer_context::bind_source_contract(prepared, packet);
+            }
             return super::writer_context::bind_turn_facts(prepared, packet);
         }
         prepared.rendered_system_prompt.push_str(
@@ -142,10 +170,12 @@ pub(super) fn prepare_review_plan(
     time_contract: Value,
     public_observation_context: Value,
 ) -> Result<MechanicalReviewPlan, String> {
-    let decision = connection.query_row(
-        "SELECT name,provider,apiUrl,apiKey,callMethod FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",
-        [], |row| Ok(ResolvedModelConfig {name:row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?}),
-    ).optional().map_err(|_| "读取正文验收模型失败")?;
+    if chat_model.protocol.as_deref() == Some("jev-systemone") {
+        return Err("普通旁白与来源核验需要文本模型；Jev 用于 NPC 指定判定".into());
+    }
+    // Multi-claim prose needs explanations tied to its sources. Use one text
+    // reviewer chosen before writing; never cascade to it after a Jev failure.
+    // NPC stimulus and exact-clue decisions keep their separate Jev adapters.
     let mut authority = build_authority(
         worldbook_id,
         branch_id,
@@ -175,8 +205,10 @@ pub(super) fn prepare_review_plan(
         public_observation_context,
         grounding_context: None,
         fact_packet: None,
-        uses_jev: decision.is_some(),
-        model: decision.unwrap_or_else(|| chat_model.clone()),
+        #[cfg(test)]
+        source_bound: false,
+        uses_jev: false,
+        model: chat_model.clone(),
         fallback,
     })
 }
@@ -368,13 +400,14 @@ async fn call_review(
             ),
         ))
     } else {
+        let params = interactive_json_params(&plan.model, Some(json!({"max_tokens":2048})), 2048)?;
         let result = call_openai_compatible_model(
             &plan.model,
             vec![
                 json!({"role":"system","content":system}),
                 json!({"role":"user","content":user}),
             ],
-            Some(json!({"max_tokens":2048,"response_format":{"type":"json_object"}})),
+            params,
             &paths.encryption_key_path,
         )
         .await
@@ -428,23 +461,51 @@ pub(super) async fn verify_prose(
     writer: &RuntimeExecutionResult,
     audit: &mut NarrativeCallAudit,
 ) -> Result<MechanicalReviewResult, String> {
-    let state = plan.review_state(
-        writer.data["prose"].as_str().unwrap_or(""),
-        writer.data["summary"].as_str().unwrap_or(""),
-        writer.data["currentTime"].as_str(),
-    );
     // One call at most. A transport failure is not a verdict, and never triggers
     // a second provider or a rewrite. A no-op fallback is explicitly identified.
-    let checked = match state {
-        Ok(state) => call_review(paths, &plan, state, audit).await,
-        Err(error) => Err(error),
-    };
+    let checked = async {
+        #[cfg(test)]
+        if plan.source_bound {
+            return match plan
+                .fact_packet
+                .as_ref()
+                .ok_or_else(|| "缺少本轮来源包".to_string())
+                .and_then(|packet| super::source_bound::prepare_review(packet, &writer.data))
+            {
+                Ok((state, questions)) => {
+                    source_bound_review::call_review(paths, &plan, state, questions, audit).await
+                }
+                Err(error) => Err(error),
+            };
+        }
+        match plan.review_state(
+            writer.data["prose"].as_str().unwrap_or(""),
+            writer.data["summary"].as_str().unwrap_or(""),
+            writer.data["currentTime"].as_str(),
+        ) {
+            Ok(state) => call_review(paths, &plan, state, audit).await,
+            Err(error) => Err(error),
+        }
+    }
+    .await;
     let (accepted, probability, review, reason) = match checked {
         Ok((accepted, p, result)) => (accepted, Some(p), Some(result), "AI 旁白未通过事实验收"),
         Err(_) => (false, None, None, "AI 旁白的事实验收未能完成"),
     };
-    let receipt = json!({"accepted":accepted,"probability":probability,"provider":if plan.uses_jev {"JEV"} else {"CHAT"},
+    let receipt = json!({"accepted":accepted,"probability":probability,
+        "contract":"MECHANICAL_REVIEW",
+        "provider":if plan.uses_jev {"JEV"} else {"CHAT"},
         "model":review.as_ref().map(|r|r.model_name.as_str()),"fallback":!accepted && plan.fallback.is_some()});
+    #[cfg(test)]
+    let receipt = if plan.source_bound {
+        let mut receipt = receipt;
+        receipt["probability"] = Value::Null;
+        receipt["minimumConfidenceGate"] = json!(probability);
+        receipt["contract"] = json!("SOURCE_BOUND_CHAT_V1");
+        receipt
+    } else {
+        receipt
+    };
     if accepted {
         return Ok(MechanicalReviewResult {
             audit: review,
@@ -644,6 +705,7 @@ mod tests {
             authority: authority.clone(),
             grounding_context: None,
             fact_packet: None,
+            source_bound: false,
             public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[
                 {"entityKey":"warehouse","payload":{"description":"铁皮柜第二层放着交接单，字迹发淡。"}}]}}),
             model: model.clone(),
@@ -779,6 +841,7 @@ mod tests {
             public_observation_context: json!({"mechanicalAuthority":false}),
             grounding_context: None,
             fact_packet: None,
+            source_bound: false,
             model,
             uses_jev: false,
             fallback: None,
@@ -913,6 +976,7 @@ mod tests {
                 public_observation_context: json!({}),
                 grounding_context: None,
                 fact_packet: None,
+                source_bound: false,
                 model,
                 uses_jev,
                 fallback: Some(fallback()),
@@ -978,6 +1042,7 @@ mod tests {
             authority: json!({"explicitActionRules":[]}),
             grounding_context: None,
             fact_packet: None,
+            source_bound: false,
             public_observation_context: json!({"mechanicalAuthority":false,"sceneGraph":{"entities":[]}}),
             model,
             uses_jev: true,
@@ -1034,6 +1099,7 @@ mod tests {
                 authority: json!({}),
                 grounding_context: None,
                 fact_packet: None,
+                source_bound: false,
                 public_observation_context: json!({}),
                 model,
                 uses_jev: true,
@@ -1070,6 +1136,7 @@ mod tests {
             authority: json!({}),
             grounding_context: None,
             fact_packet: None,
+            source_bound: false,
             public_observation_context: json!({"mechanicalAuthority":false,"currentTaskState":{"summary":"人物说有记录，尚未证实。"}}),
             model,
             uses_jev: false,
@@ -1084,6 +1151,8 @@ mod tests {
         .unwrap();
         let request = server.join().unwrap();
         assert!(request.get("messages").is_some());
+        assert_eq!(request["max_tokens"], 2048);
+        assert!(request.get("response_format").is_none());
         assert!(request["messages"][0]["content"]
             .as_str()
             .unwrap()
@@ -1110,6 +1179,7 @@ mod tests {
             authority: json!({}),
             grounding_context: None,
             fact_packet: None,
+            source_bound: false,
             public_observation_context: json!({}),
             model,
             uses_jev: true,
@@ -1191,5 +1261,276 @@ mod tests {
             json!({})
         )
         .is_err());
+    }
+
+    fn source_packet() -> Value {
+        json!({"version":1,"scope":{"worldbookId":3,"branchId":4},
+            "request":{"playerInput":"只核对自己的记录，不操作设备。",
+                "actionContract":{"kind":"FREE_INPUT"},"timeContract":{"mode":"PRESERVE","currentTime":"夜"}},
+            "currentState":{"location":"山门","player":{"entityKey":"player","attributes":{"battery":56}},"inventory":[]},
+            "authorizedChanges":{"effects":[],"selectedActionRules":[]},
+            "authoredStatements":{},"publicObservations":{},"attributedHistory":{"records":[]},"playerIdentity":{}})
+    }
+
+    fn source_writer(prose: &str) -> RuntimeExecutionResult {
+        let mut result = writer();
+        result.skill_key = "story.narrative_writer".into();
+        result.data = json!({"prose":prose,"summary":"核对记录，没有操作。","currentTime":"夜",
+            "sourceSegments":{"prose":[{"text":prose,"sourceIds":["/currentState/player"]}],
+                "summary":[{"text":"核对记录，没有操作。","sourceIds":[]}]}});
+        result.raw_content = result.data.to_string();
+        result
+    }
+
+    fn source_plan(mut model: ResolvedModelConfig) -> MechanicalReviewPlan {
+        model.protocol = Some("openai-chat".into());
+        let mut plan = MechanicalReviewPlan {
+            authority: json!({}),
+            public_observation_context: json!({}),
+            grounding_context: None,
+            fact_packet: Some(source_packet()),
+            source_bound: false,
+            model,
+            uses_jev: false,
+            fallback: Some(fallback()),
+        };
+        plan.enable_source_bound_review();
+        plan
+    }
+
+    fn source_answers(rejection: Option<&str>) -> Value {
+        json!({"answers":{
+            "global":{"consistent":true,"confidence":0.97,"violations":[]},
+            "prose_0":{"consistent":rejection.is_none(),"confidence":0.96,
+                "violations":rejection.map(|text| vec![json!({"evidence":text,"reason":"当前玩家记录未授权该设备操作。"})]).unwrap_or_default()},
+            "summary_0":{"consistent":true,"confidence":0.95,"violations":[]}}})
+    }
+
+    fn record_source_writer(audit: &mut NarrativeCallAudit, writer: &RuntimeExecutionResult) {
+        let id = audit.begin(CallMetadata::decision(
+            &source_plan(ResolvedModelConfig {
+                name: "writer".into(),
+                provider: None,
+                api_url: "unused".into(),
+                api_key: None,
+                protocol: None,
+            })
+            .model,
+            &writer.skill_key,
+            "NARRATIVE_WRITER",
+            "original writer prompt".into(),
+        ));
+        audit.response(
+            id,
+            &writer.raw_content,
+            writer.input_tokens,
+            writer.output_tokens,
+            None,
+        );
+    }
+
+    fn source_audit_rows(audit: &mut NarrativeCallAudit) -> Vec<Value> {
+        let mut paths = paths();
+        paths.database_path = std::env::temp_dir().join(format!(
+            "yidian-source-review-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let empty = crate::db::open_ephemeral_database().unwrap();
+        empty
+            .execute("VACUUM INTO ?1", [paths.database_path.to_str().unwrap()])
+            .unwrap();
+        drop(empty);
+        audit.flush(&paths, 3, 4, false).unwrap();
+        let connection = Connection::open(&paths.database_path).unwrap();
+        let rows = connection.prepare("SELECT skillKey,response,inputTokens,outputTokens,errorType,errorMessage FROM LlmCallLog ORDER BY id")
+            .unwrap().query_map([], |row| Ok(json!({"skill":row.get::<_,String>(0)?,
+                "raw":row.get::<_,Option<String>>(1)?,"input":row.get::<_,Option<i64>>(2)?,
+                "output":row.get::<_,Option<i64>>(3)?,"error":row.get::<_,Option<String>>(4)?,
+                "message":row.get::<_,Option<String>>(5)?}))).unwrap()
+            .collect::<Result<Vec<_>,_>>().unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM NarrativeNode", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(connection);
+        std::fs::remove_file(paths.database_path).unwrap();
+        rows
+    }
+
+    #[test]
+    fn source_bound_acceptance_uses_one_chat_request_and_preserves_writer() {
+        let answers = source_answers(None);
+        let (model, server) = mock(
+            "200 OK",
+            json!({"choices":[{"message":{"content":answers.to_string()},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":41,"completion_tokens":19}}),
+        );
+        let original = source_writer("你的电量记录为56。");
+        let result = tauri::async_runtime::block_on(verify_prose(
+            &paths(),
+            source_plan(model),
+            &original,
+            &mut NarrativeCallAudit::default(),
+        ))
+        .unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request["max_tokens"], 8192);
+        assert!(request.get("response_format").is_none());
+        assert!(request.get("questions").is_none());
+        let state: Value =
+            serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(state["candidate"]["prose"], original.data["prose"]);
+        assert_eq!(
+            state["segments"][0]["sources"][0]["original"],
+            source_packet()["currentState"]["player"]
+        );
+        assert!(result.fallback.is_none() && result.notice.is_none());
+        assert_eq!(result.receipt["accepted"], true);
+        assert_eq!(result.receipt["provider"], "CHAT");
+        assert!(result.receipt["probability"].is_null());
+        assert_eq!(result.receipt["minimumConfidenceGate"], 0.95);
+        let review = result.audit.unwrap();
+        assert_eq!(review.data["contract"], "SOURCE_BOUND_V1");
+        assert_eq!(review.data["answers"], answers["answers"]);
+        assert_eq!(review.raw_content, answers.to_string());
+        assert_eq!(
+            (review.input_tokens, review.output_tokens),
+            (Some(41), Some(19))
+        );
+        assert_eq!(
+            original.data,
+            serde_json::from_str::<Value>(&original.raw_content).unwrap()
+        );
+    }
+
+    #[test]
+    fn source_bound_rejection_keeps_paid_raw_and_does_not_turn_it_into_task_evidence() {
+        let original = source_writer("你启动了阀门。");
+        let answers = source_answers(Some("你启动了阀门。"));
+        let (model, server) = mock(
+            "200 OK",
+            json!({"choices":[{"message":{"content":answers.to_string()},"finish_reason":"stop"}]}),
+        );
+        let mut audit = NarrativeCallAudit::default();
+        record_source_writer(&mut audit, &original);
+        let result = tauri::async_runtime::block_on(verify_prose(
+            &paths(),
+            source_plan(model),
+            &original,
+            &mut audit,
+        ))
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(result.receipt["accepted"], false);
+        assert_eq!(result.receipt["minimumConfidenceGate"], 0.0);
+        let local = result.fallback.unwrap();
+        assert_eq!(local.data["mechanicalFallback"]["objectiveEvidence"], false);
+        assert_eq!(
+            local.data["stateProposal"],
+            json!({"entities":[],"relations":[]})
+        );
+        assert!(!local.raw_content.contains("启动了阀门"));
+        assert_eq!(result.audit.unwrap().raw_content, answers.to_string());
+        let rows = source_audit_rows(&mut audit);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["raw"], original.raw_content);
+        assert_eq!(rows[0]["error"], "NARRATIVE_MECHANICAL_REJECTED");
+        assert_eq!(rows[1]["raw"], answers.to_string());
+        assert!(rows[1]["input"].is_null() && rows[1]["output"].is_null());
+    }
+
+    #[test]
+    fn source_bound_incomplete_coverage_fails_locally_without_a_review_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let model = ResolvedModelConfig {
+            name: "must-not-call".into(),
+            provider: None,
+            api_url: format!("http://{}", listener.local_addr().unwrap()),
+            api_key: None,
+            protocol: None,
+        };
+        let mut original = source_writer("你的电量记录为56。");
+        original.data["sourceSegments"]["prose"][0]["text"] = json!("你的电量记录");
+        original.raw_content = original.data.to_string();
+        let mut audit = NarrativeCallAudit::default();
+        record_source_writer(&mut audit, &original);
+        let result = tauri::async_runtime::block_on(verify_prose(
+            &paths(),
+            source_plan(model),
+            &original,
+            &mut audit,
+        ))
+        .unwrap();
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert!(result.audit.is_none());
+        assert!(result.receipt["minimumConfidenceGate"].is_null());
+        assert!(result.notice.unwrap().contains("未能完成"));
+        let rows = source_audit_rows(&mut audit);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["skill"], "story.narrative_writer");
+        assert_eq!(rows[0]["raw"], original.raw_content);
+    }
+
+    #[test]
+    fn source_bound_http_and_invalid_json_are_audited_once_without_retry() {
+        for bad_json in [false, true] {
+            let invalid = "{not valid review json";
+            let (model, server) = mock(
+                if bad_json {
+                    "200 OK"
+                } else {
+                    "400 Bad Request"
+                },
+                if bad_json {
+                    json!({"choices":[{"message":{"content":invalid},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":13,"completion_tokens":7}})
+                } else {
+                    json!({"error":{"message":"PROVIDER_PRIVATE_TEXT https://private.invalid/?key=DO_NOT_LOG"}})
+                },
+            );
+            let mut audit = NarrativeCallAudit::default();
+            let result = tauri::async_runtime::block_on(verify_prose(
+                &paths(),
+                source_plan(model),
+                &source_writer("你的电量记录为56。"),
+                &mut audit,
+            ))
+            .unwrap();
+            let request = server.join().unwrap();
+            assert_eq!(request["max_tokens"], 8192);
+            assert!(result.audit.is_none() && result.fallback.is_some());
+            assert!(result.receipt["minimumConfidenceGate"].is_null());
+            let rows = source_audit_rows(&mut audit);
+            assert_eq!(rows.len(), 1);
+            if bad_json {
+                assert_eq!(rows[0]["error"], "MODEL_JSON_INVALID");
+                assert_eq!(rows[0]["raw"], invalid);
+                assert_eq!(
+                    (rows[0]["input"].clone(), rows[0]["output"].clone()),
+                    (json!(13), json!(7))
+                );
+            } else {
+                assert_eq!(rows[0]["error"], "PROVIDER_CALL_FAILED");
+                assert!(
+                    rows[0]["raw"].is_null()
+                        && rows[0]["input"].is_null()
+                        && rows[0]["output"].is_null()
+                );
+                assert!(rows[0]["message"].as_str().unwrap().contains("HTTP 400"));
+                let serialized = serde_json::to_string(&rows).unwrap();
+                assert!(!serialized.contains("DO_NOT_LOG"));
+                assert!(!serialized.contains("PROVIDER_PRIVATE_TEXT"));
+            }
+        }
     }
 }

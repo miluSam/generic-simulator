@@ -352,6 +352,35 @@ pub(super) fn bind_turn_facts(
     Ok(())
 }
 
+/// Index the already-present packet rather than duplicating all source prose.
+/// The reviewer reconstructs complete originals from these host-owned pointers.
+#[cfg(test)]
+pub(super) fn bind_source_contract(
+    prepared: &mut PreparedWorldRuntimeSkill,
+    packet: &Value,
+) -> Result<(), String> {
+    let mut catalog = super::source_bound::build_catalog(packet)?;
+    for entry in catalog["sources"]
+        .as_array_mut()
+        .ok_or("来源目录格式错误")?
+    {
+        entry
+            .as_object_mut()
+            .ok_or("来源条目格式错误")?
+            .remove("original");
+    }
+    bind_turn_facts(prepared, packet)?;
+    prepared.rendered_system_prompt.push_str("\n\n");
+    prepared
+        .rendered_system_prompt
+        .push_str(super::source_bound::WRITER_CONTRACT);
+    prepared.rendered_system_prompt.push_str("\nsourceCatalog 给出可用 ID 与范围。每个 ID 是 turnFactPacket 中完整原文条目的 JSON pointer；读取对应整条内容，不裁掉限定。正文与摘要通常各按完整句子分段，保留主语、指代和条件；不要拆碎主谓来分配来源。sourceSegments 是核验资料，不写入故事正文。");
+    prepared
+        .rendered_user_prompt
+        .push_str(&format!("\n\nsourceCatalog = {catalog}"));
+    Ok(())
+}
+
 pub(super) fn project_writer(
     prepared: &mut PreparedWorldRuntimeSkill,
     variables: &HashMap<String, Value>,
@@ -954,6 +983,129 @@ mod tests {
         assert_eq!(
             context["expressionAdvice"]["narrativeStyle"]["perspective"],
             "第三人称近景"
+        );
+    }
+
+    #[test]
+    fn source_contract_indexes_packet_without_repeating_originals_or_changing_binding() {
+        let mut prepared = prepared();
+        let original = prepared.clone();
+        let mut variables = variables();
+        variables.insert("worldbookId".into(), json!(13));
+        variables.insert("branchId".into(), json!(33));
+        let projection = project_writer(&mut prepared, &variables);
+        let packet = super::super::turn_facts::build_turn_fact_packet(
+            &json!({"currentLocation":"控制室","playerEntityKey":"actor-4",
+                "playerAttributes":{"battery":56},"playerInventory":[{"entityKey":"meter","name":"量尺","payload":{"attributes":{"mark":"TOOL_RECORD_ONLY_ONCE"}}}],
+                "authorizedEffects":[],"explicitActionRules":[],
+                "publicAuthoredContext":{"worldBackground":"AUTHOR_CONDITION_ONLY_ONCE，但不表示已经修好。"}}),
+            &json!({"worldbookId":13,"branchId":33,"mechanicalAuthority":false,
+                "sceneGraph":{"entities":[{"entityKey":"control","entityType":"LOCATION","payload":{"description":"PUBLIC_OBSERVATION_ONLY_ONCE，来源未查明。"}}]}}),
+            &projection.grounding_context.unwrap(),
+        );
+        bind_source_contract(&mut prepared, &packet).unwrap();
+        let (without_catalog, catalog_text) = prepared
+            .rendered_user_prompt
+            .split_once("\n\nsourceCatalog = ")
+            .unwrap();
+        let (context_text, packet_text) =
+            without_catalog.split_once("\n\nturnFactPacket = ").unwrap();
+        let transmitted_packet: Value = serde_json::from_str(packet_text).unwrap();
+        let catalog: Value = serde_json::from_str(catalog_text).unwrap();
+        assert_eq!(transmitted_packet, packet);
+        let full_catalog = super::super::source_bound::build_catalog(&packet).unwrap();
+        let sources = catalog["sources"].as_array().unwrap();
+        assert!(!sources.is_empty());
+        assert_eq!(
+            sources.len(),
+            full_catalog["sources"].as_array().unwrap().len()
+        );
+        for (entry, full) in sources
+            .iter()
+            .zip(full_catalog["sources"].as_array().unwrap())
+        {
+            assert!(entry.get("original").is_none());
+            let pointer = entry["id"].as_str().unwrap();
+            assert_eq!(packet.pointer(pointer).unwrap(), &full["original"]);
+            let mut expected = full.clone();
+            expected.as_object_mut().unwrap().remove("original");
+            assert_eq!(entry, &expected);
+        }
+        let reduced: Value =
+            serde_json::from_str(context_text.strip_prefix("narrativeContext = ").unwrap())
+                .unwrap();
+        for key in [
+            "history",
+            "playerIdentity",
+            "payloadSchema",
+            "allowedActions",
+            "selectedAction",
+        ] {
+            assert!(reduced.get(key).is_none());
+        }
+        for text in [
+            "TOOL_RECORD_ONLY_ONCE",
+            "AUTHOR_CONDITION_ONLY_ONCE",
+            "PUBLIC_OBSERVATION_ONLY_ONCE",
+        ] {
+            assert_eq!(prepared.rendered_user_prompt.matches(text).count(), 1);
+        }
+        for secret in [
+            "NPC_PRIVATE_SECRET",
+            "NPC_PRIVATE_FACT",
+            "LEGACY_TEMPLATE_PRIVATE_DATA",
+            "TEST_ONLY_NOT_A_REAL_KEY",
+        ] {
+            assert!(!prepared.rendered_user_prompt.contains(secret));
+        }
+        assert_eq!(
+            prepared
+                .rendered_system_prompt
+                .matches(super::super::source_bound::WRITER_CONTRACT)
+                .count(),
+            1
+        );
+        assert_eq!(prepared.params, original.params);
+        assert_eq!(prepared.world_skill_pack_id, original.world_skill_pack_id);
+        assert_eq!(
+            prepared.world_skill_module_key,
+            original.world_skill_module_key
+        );
+        assert_eq!(
+            prepared.world_skill_module_version_id,
+            original.world_skill_module_version_id
+        );
+        assert_eq!(
+            (prepared.skill_key, prepared.skill_version),
+            (original.skill_key, original.skill_version)
+        );
+        assert_eq!(
+            (
+                prepared.generated_from_meta_skill_key,
+                prepared.generated_from_meta_skill_version
+            ),
+            (
+                original.generated_from_meta_skill_key,
+                original.generated_from_meta_skill_version
+            )
+        );
+        let model = prepared.selected_model.unwrap();
+        let old = original.selected_model.unwrap();
+        assert_eq!(
+            (
+                model.name,
+                model.provider,
+                model.api_url,
+                model.api_key,
+                model.protocol
+            ),
+            (
+                old.name,
+                old.provider,
+                old.api_url,
+                old.api_key,
+                old.protocol
+            )
         );
     }
 }

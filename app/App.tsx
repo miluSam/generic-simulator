@@ -169,6 +169,21 @@ const navSections: Array<{
   { key: "settings", label: "设置", icon: "⚙", group: "system" },
 ];
 
+function NavigationIcon({ kind }: { kind: SectionKey | "world" | "brand" }) {
+  const paths: Record<string, ReactNode> = {
+    worldPlay: <><path d="M4 5h6a3 3 0 0 1 3 3v13a4 4 0 0 0-4-3H4z" /><path d="M13 8a3 3 0 0 1 3-3h5v13h-4a4 4 0 0 0-4 3" /></>,
+    models: <><rect x="6" y="6" width="12" height="12" rx="3" /><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4M10 10h4v4h-4z" /></>,
+    skills: <><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z" /></>,
+    worldSkills: <><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /><path d="M12 1v3m0 16v3M1 12h3m16 0h3" /></>,
+    runtime: <><path d="M4 4v16h16M8 15v-4m4 4V7m4 8v-6" /></>,
+    evals: <><path d="M9 3h6m-5 0v7L5 18a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 15h8" /></>,
+    settings: <><path d="M4 7h16M4 17h16" /><circle cx="9" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></>,
+    world: <><circle cx="12" cy="12" r="8" /><path d="M4 12h16M12 4c4 4 4 12 0 16-4-4-4-12 0-16Z" /></>,
+    brand: <><path d="M19 4C9 3 4 7 5 13c1 5 7 6 11 2 3-3 3-7 3-11Z" /><path d="M5 21c1-6 4-10 10-13" /></>,
+  };
+  return <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[18px] w-[18px] shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{paths[kind]}</svg>;
+}
+
 const scopeOptions = [
   "WORLD_GENERATION",
   "NARRATIVE_PLANNING",
@@ -469,14 +484,14 @@ export function App() {
   return (
     <div className={`theme-${resolvedTheme} flex h-screen overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)] transition-colors duration-300`}>
       {/* ─── Sidebar ─── */}
-      <aside className="flex h-full w-[258px] shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[12px_0_40px_rgba(0,0,0,0.04)] backdrop-blur-xl transition-all duration-300 ease-out">
-        <div className="flex h-14 items-center gap-3 border-b border-[var(--glass-border)] px-5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--glass-border)] bg-[var(--control-active-bg)] text-xs font-semibold text-[var(--control-active-text)] shadow-sm">
-            {" >_".trim()}
+      <aside className="app-sidebar flex h-full w-[220px] shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)]">
+        <div className="flex h-[72px] items-center gap-3 px-5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--play-accent)] text-[var(--app-bg)]">
+            <NavigationIcon kind="brand" />
           </div>
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold text-[var(--text-primary)]">伊甸</div>
-            <div className="text-[11px] text-[var(--text-muted)]">Local narrative agent</div>
+            <div className="mt-0.5 text-[10px] tracking-[0.18em] text-[var(--text-muted)]">故事由此生长</div>
           </div>
         </div>
 
@@ -516,8 +531,8 @@ export function App() {
                               : "text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
                           }`}
                         >
-                          <span className="text-base">◌</span>
-                          <span className="max-w-[9.5rem] truncate">{wb.worldbookName}</span>
+                          <NavigationIcon kind="world" />
+                          <span className="min-w-0 flex-1 truncate pr-3">{wb.worldbookName}</span>
                         </button>
                         <button
                           type="button"
@@ -858,7 +873,7 @@ function NavGroup({
   return (
     <div className="mb-5">
       {!collapsed ? (
-        <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-slate-400">{label}</div>
+        <div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-widest text-[var(--text-faint)]">{label}</div>
       ) : null}
       <div className="space-y-0.5">
         {items.map((item) => (
@@ -873,7 +888,7 @@ function NavGroup({
                 : "text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <span className="text-base">{item.icon}</span>
+            <NavigationIcon kind={item.key} />
             {!collapsed ? <span>{item.label}</span> : null}
           </button>
         ))}
@@ -1842,46 +1857,44 @@ function ChatPanel({
   }
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
+    <div className="play-page relative flex h-full min-h-0 flex-col">
       {/* Header */}
-      <div className="shrink-0 border-b border-[var(--glass-border)] px-6 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-lg font-semibold text-[var(--text-primary)]">
+      <div className="play-header shrink-0 border-b border-[var(--glass-border)] px-4 py-3 sm:px-7">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <h2 className="max-w-full truncate text-lg font-semibold tracking-tight text-[var(--text-primary)]" title={selectedWorldbook?.worldbookName}>
             {selectedWorldbook ? selectedWorldbook.worldbookName : "剧情对话"}
           </h2>
-          {selectedWorldbook?.summary ? (
-            <p className="mt-0.5 max-w-xl truncate text-xs text-[var(--text-faint)]">{selectedWorldbook.summary}</p>
-          ) : null}
           {currentBranch ? (
-            <p className="mt-1 text-[11px] text-[var(--text-faint)]">当前时间线：{currentBranch.name}</p>
+            <span className="max-w-full truncate text-[11px] text-[var(--text-faint)]" title={currentBranch.name}>{currentBranch.name}</span>
           ) : null}
         </div>
-        <div className="flex max-w-full flex-wrap items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-1">
           <button type="button" aria-controls="story-journal" aria-expanded={journalOpen}
-            className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-700"
+            className="play-link rounded-lg px-2.5 py-1.5 text-xs font-medium"
             onClick={() => { setJournalOpen((open) => !open); setSavePanelMode(null); }}>剧情与任务</button>
           <ArchiveHeaderButton onClick={() => setSavePanelMode("status")}>角色与背包</ArchiveHeaderButton>
-          <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope) || actionsRefreshing} onClick={() => setSavePanelMode("save")}>存档</ArchiveHeaderButton>
-          <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => setSavePanelMode("load")}>读档</ArchiveHeaderButton>
+          <button type="button" aria-controls="scene-interactions" aria-expanded={scenePanelOpen}
+            className="play-link rounded-lg px-2.5 py-1.5 text-xs xl:hidden"
+            onClick={() => setScenePanelOpen((open) => !open)}>人物与地点</button>
           <details className="relative text-xs text-[var(--text-secondary)]">
-            <summary className="cursor-pointer rounded-xl border border-[var(--glass-border)] px-3 py-2">更多</summary>
-            <div className="absolute right-0 top-full z-30 mt-2 flex min-w-44 flex-col gap-2 rounded-xl border border-[var(--glass-border)] bg-[var(--sidebar-bg)] p-2 shadow-lg [&>button]:whitespace-nowrap">
+            <summary className="play-link cursor-pointer rounded-lg px-2.5 py-1.5">更多</summary>
+            <div className="absolute right-0 top-full z-30 mt-2 flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-1 rounded-xl border border-[var(--glass-border)] bg-[var(--sidebar-bg)] p-2 shadow-lg [&>button]:whitespace-nowrap">
+              <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope) || actionsRefreshing} onClick={() => setSavePanelMode("save")}>存档</ArchiveHeaderButton>
+              <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => setSavePanelMode("load")}>读档</ArchiveHeaderButton>
               <ArchiveHeaderButton onClick={() => setSavePanelMode("tree")}>世界树</ArchiveHeaderButton>
               <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={openWorldKnowledge}>世界知识（创作）</ArchiveHeaderButton>
+              {selectedWorldbook?.summary ? <div className="mt-1 border-t border-[var(--glass-border)] px-2 py-3 text-xs leading-6 text-[var(--text-muted)]"><p className="mb-1 font-medium text-[var(--text-secondary)]">世界简介</p>{selectedWorldbook.summary}</div> : null}
             </div>
           </details>
-          <button type="button" aria-controls="scene-interactions" aria-expanded={scenePanelOpen}
-            className="rounded-xl border border-[var(--glass-border)] px-3 py-2 text-xs text-[var(--text-secondary)] xl:hidden"
-            onClick={() => setScenePanelOpen((open) => !open)}>人物与地点</button>
         </div>
         </div>
         <div className="mt-2 flex flex-wrap items-start gap-x-5 gap-y-1 text-xs leading-5 text-[var(--text-muted)]">
-          <span>当前位置：{actionsRefreshing ? "加载中…" : sceneInteractions?.location?.name ?? narrativeResult?.currentScene ?? latestNode?.currentScene ?? "等待开场"}</span>
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0"><span className="mr-2 text-[var(--text-faint)]">地点</span><span className="font-medium text-[var(--text-primary)]">{actionsRefreshing ? "加载中…" : sceneInteractions?.location?.name ?? narrativeResult?.currentScene ?? latestNode?.currentScene ?? "等待开场"}</span></span>
+          <span className="min-w-[12rem] flex-1">
             {canContinueStory && !actionsRefreshing ? <span className="font-medium text-[var(--text-secondary)]">这一段已完成</span>
-              : <><span className="font-medium text-[var(--text-secondary)]">当前目标：</span>{currentObjective}
-                {!actionsRefreshing && chapterFeedback.activeProgress ? <span className="ml-2 text-[var(--text-faint)]">（已完成 {chapterFeedback.activeProgress.completed} / {chapterFeedback.activeProgress.total} 个目标）</span> : null}</>}
+              : <><span className="mr-2 text-[var(--text-faint)]">当前目标</span><span className="font-medium text-[var(--text-primary)]">{currentObjective}</span>
+                {!actionsRefreshing && chapterFeedback.activeProgress ? <span className="ml-2 whitespace-nowrap text-[var(--text-faint)]">{chapterFeedback.activeProgress.completed} / {chapterFeedback.activeProgress.total} 已完成</span> : null}</>}
           </span>
         </div>
       </div>
@@ -1927,9 +1940,9 @@ function ChatPanel({
       ) : (
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {/* Chat messages area */}
-            <div ref={chatScrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-6">
-              <div className="mx-auto max-w-2xl space-y-3">
+            {/* Story reading area */}
+            <div ref={chatScrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-7 sm:py-8">
+              <div className="play-reading-column mx-auto w-full max-w-[56rem] space-y-7">
                 {actionsRefreshing && !isSubmitting ? <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-5 py-5 text-sm text-[var(--text-muted)]">
                   {readiness === "loading" ? <p role="status">正在加载当前时间线的剧情、目标与可用行动…</p> : <>
                     <p role="alert">{historyLoad?.error || "当前进度加载失败，暂时不能提交行动。"}</p>
@@ -1952,40 +1965,41 @@ function ChatPanel({
                   {olderError ? <p role="alert" className="text-xs text-[var(--text-muted)]">{olderError}</p> : null}
                 </div> : null}
                 {timelineNodes.map((node) => (
-                  <div key={node.id}>
+                  <div key={node.id} className="play-turn space-y-3">
                     {/* User action */}
                     {node.inputText?.trim() || node.selectedChoice ? (
-                      <div className="mb-2 flex justify-end">
-                        <div className="max-w-[75%] rounded-2xl rounded-br-md bg-indigo-600 px-4 py-3 text-sm text-white shadow-sm">
-                          {node.inputText?.trim() ? node.inputText : `🎯 ${node.selectedChoice}`}
+                      <div className="flex justify-end pb-1">
+                        <div className="max-w-[92%] rounded-xl bg-[var(--play-soft)] px-4 py-2.5 text-sm leading-6 text-[var(--text-secondary)] sm:max-w-[80%]">
+                          <span className="mb-0.5 block text-[10px] font-medium tracking-wide text-[var(--text-faint)]">你的行动</span>
+                          <span className="whitespace-pre-wrap break-words">{node.inputText?.trim() ? node.inputText : node.selectedChoice}</span>
                         </div>
                       </div>
                     ) : null}
                     {/* Narrative prose */}
-                    <div className="flex justify-start">
-                      <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-[var(--glass-border)] bg-[var(--card-bg)] px-5 py-4 text-sm leading-7 text-[var(--text-secondary)] shadow-sm backdrop-blur-xl">
-                        <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-faint)]">
-                          {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
+                    <div className="w-full">
+                      <div className="min-w-0 w-full">
+                        <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-faint)]">
+                          {node.currentScene ? <span className="font-medium">{node.currentScene}</span> : null}
                           <TurnOutcomeBadge outcome={node.outcome ?? (node.id === narrativeResult?.nodeId ? narrativeResult.outcome : undefined)}
                             progress={node.progress ?? (node.id === narrativeResult?.nodeId ? narrativeResult.progress : undefined)} />
                           <span className="ml-auto">{toLocalTime(node.createdAt)}</span>
                         </div>
-                        <div className="whitespace-pre-wrap">{node.prosePreview}</div>
+                        <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{node.prosePreview}</div>
                       </div>
                     </div>
-                    {node.progress ? <TurnProgressCard progress={node.progress} prose={node.prosePreview} /> : node.id === narrativeResult?.nodeId && narrativeResult.progress ? <TurnProgressCard progress={narrativeResult.progress} prose={node.prosePreview} /> : null}
+                    {node.progress ? node.id === latestNode?.id ? <TurnProgressCard progress={node.progress} prose={node.prosePreview} /> : <details className="text-xs text-[var(--text-muted)]"><summary className="w-fit cursor-pointer py-1">查看本轮进展</summary><div className="mt-2"><TurnProgressCard progress={node.progress} prose={node.prosePreview} /></div></details> : node.id === narrativeResult?.nodeId && narrativeResult.progress ? <TurnProgressCard progress={narrativeResult.progress} prose={node.prosePreview} /> : null}
                   </div>
                 ))}
 
                 {narrativeStreamText ? (
-                  <div className="flex justify-start">
-                    <div className="max-w-[85%] rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] p-3 shadow-sm backdrop-blur-xl">
-                      <div className="whitespace-pre-wrap text-sm text-[var(--text-primary)]">{narrativeStreamText}</div>
+                  <div className="w-full">
+                    <div className="min-w-0 w-full">
+                      <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{narrativeStreamText}</div>
                     </div>
                   </div>
                 ) : isSubmitting ? (
                   <div className="flex justify-start">
-                    <div className="max-w-[85%]">
+                    <div className="w-full">
                       <LoadingBanner text={backgroundRunning && !localSubmitting ? "后台生成中，完成后会自动载入这条时间线的最新进度…" : isContinuingStory ? "正在构思下一段剧情…" : "⏳ 正在推进剧情..."} />
                     </div>
                   </div>
@@ -1993,7 +2007,7 @@ function ChatPanel({
 
                 {message && !(latestNoExecution && !actionsRefreshing && !isSubmitting
                   && message === narrativeOutcomeMessage("NOT_EXECUTED", false, latestNode?.progress)) ? (
-                  <div className="mx-auto max-w-md">
+                  <div className="w-full">
                     <Notice text={message} />
                   </div>
                 ) : null}
@@ -2013,30 +2027,29 @@ function ChatPanel({
                     onClick={() => openTaskRepair(task.taskKey)} className="rounded-xl bg-indigo-600 px-3 py-2 text-xs text-white disabled:opacity-40">补全「{task.name}」的玩法</button>)}</div>
                 </section> : null}
                 {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
-                  <section aria-label="本段剧情已完成" className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-5 py-4">
-                    <p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p>
-                    <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">可以开启下一段剧情，也可以继续与人物交谈、探索已有地点。</p>
-                    <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
-                      <details className="min-w-[12rem] flex-1 py-2 text-xs text-[var(--text-muted)]">
+                  <section aria-label="本段剧情已完成" className="border-t border-[var(--glass-border)] pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div><p className="text-sm font-semibold text-[var(--text-primary)]">继续你的故事</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">开启下一段，或留在这里自由探索。</p></div>
+                      <button type="button" className="play-action rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
+                        {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
+                      </button>
+                    </div>
+                      <details className="mt-2 text-xs text-[var(--text-muted)]">
                         <summary className="cursor-pointer">给下一段一个想法（可选）</summary>
                         <textarea aria-label="下一段剧情的想法（可选）" rows={2} value={chapterDirection}
                           onChange={(event) => editChapterDirection(event.target.value)} disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)}
                           placeholder="留空即可继续，也可以写下想探索的方向。"
                           className="mt-2 w-full resize-none rounded-xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-indigo-300" />
                       </details>
-                      <PrimaryButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
-                        {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
-                      </PrimaryButton>
-                    </div>
                   </section>
                 ) : null}
 
-                {objectiveActions.length > 0 && !latestNoExecution && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope && !taskRepairScope ? <section className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-4 py-3" aria-label="当前目标行动">
-                  <p className="text-xs font-medium text-[var(--text-muted)]">当前目标 · {chapterFeedback.currentObjective}</p>
-                  <div className="mt-2 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
+                {objectiveActions.length > 0 && !latestNoExecution && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope && !taskRepairScope ? <section className="rounded-2xl bg-[var(--play-soft)] px-4 py-4 sm:px-5" aria-label="当前目标行动">
+                  <p className="text-xs font-medium leading-5 text-[var(--text-secondary)]">下一步 · {chapterFeedback.currentObjective}</p>
+                  <div className="mt-3 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
                     {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
                     <button type="button" disabled={!interaction.action.available} onClick={() => chooseSceneAction(interaction)}
-                      className="max-w-full rounded-xl bg-indigo-600 px-4 py-2 text-left text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+                      className="play-action max-w-full rounded-xl px-4 py-2.5 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50">
                       {interaction.group.targetName} · {interaction.action.label}
                     </button>
                     {!interaction.action.available ? <p className="mt-1 text-xs text-amber-600">{interaction.action.reasons.join("；") || "当前工具行动不可用"}</p> : null}
@@ -2058,8 +2071,8 @@ function ChatPanel({
                           title={choice.available === false && choice.reasons?.length > 0 ? choice.reasons.join("；") : undefined}
                           className={
                             choice.available === false
-                              ? "cursor-not-allowed rounded-full border border-slate-200 bg-slate-100 px-4 py-2 text-sm text-slate-400"
-                              : "rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.98] disabled:opacity-50"
+                              ? "cursor-not-allowed rounded-xl px-3 py-2 text-sm text-[var(--text-faint)] opacity-60"
+                              : "play-link rounded-xl px-3 py-2 text-sm transition disabled:opacity-50"
                           }
                         >
                           {choice.label}
@@ -2074,12 +2087,12 @@ function ChatPanel({
             </div>
 
             {/* 输入框固定在页面底边，按钮区留在上方消息流里。 */}
-            <div className="shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 shadow-[0_-18px_45px_rgba(15,23,42,0.06)] backdrop-blur-xl">
-              <div className="mx-auto mb-2 max-w-2xl space-y-1.5 text-xs">
+            <div className="play-composer shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 sm:px-7">
+              <div className="mx-auto mb-2 w-full max-w-[56rem] space-y-1.5 text-xs">
                 <label className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
-                  <span>本次输入</span>
+                  <span className="font-medium text-[var(--text-secondary)]">本次行动</span>
                   <select aria-label="本次输入的对话对象" disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || freeInputLocked || Boolean(worldKnowledgeScope || taskRepairScope)}
-                    className="min-w-0 max-w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2 py-1.5 text-[var(--text-secondary)]"
+                    className="min-w-0 max-w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1.5 text-[var(--text-secondary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--play-accent)]"
                     value={dialogueTarget ? interactionKey(dialogueTarget) : ""}
                     onChange={(event) => selectDialogueTarget(dialogueTargets.find((item) => interactionKey(item) === event.target.value) ?? null)}>
                     <option value="">自由行动 · 从文字识别目标</option>
@@ -2099,7 +2112,7 @@ function ChatPanel({
                     || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                   onMatch={() => void handleMatchAction()} onConfirm={() => void handleConfirmMatchedAction()} onDismiss={invalidateActionMatch} /> : null}
                 {inspectionOptions.length > 0 ? <div className="space-y-1.5" aria-label="确认当前目标调查">
-                  {primaryInspectionOption ? <p className="font-medium text-indigo-700">本次调查：{primaryInspectionOption.group.targetName} · {primaryInspectionOption.action.label}。点击「按当前目标调查」或按 Enter 确认。</p> : null}
+                  {primaryInspectionOption ? <p className="font-medium text-[var(--play-accent)]">本次调查：{primaryInspectionOption.group.targetName} · {primaryInspectionOption.action.label}。点击「按当前目标调查」或按 Enter 确认。</p> : null}
                   <p className="text-[var(--text-muted)]">{inspectionOptions.some((option) => option.group.targetType === "ITEM")
                     ? "按这段输入实际使用所选工具进行调查，并按行动规则结算资源；保留你写下的限制。"
                     : primaryInspectionOption ? "保留完整输入及你写下的限制；未知物件仍需实际查证。"
@@ -2107,21 +2120,21 @@ function ChatPanel({
                   {!primaryInspectionOption ? <div className="flex flex-wrap gap-2">{inspectionOptions.map((option) => <button key={interactionKey(option)} type="button"
                     disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                     onClick={() => void handleConfirmInspection(option)}
-                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-left text-xs font-medium text-indigo-700 disabled:opacity-50">
+                    className="play-link rounded-lg px-3 py-1.5 text-left text-xs font-medium disabled:opacity-50">
                     用这段输入 · {option.group.targetName} · {option.action.label}
                   </button>)}</div> : null}
                 </div> : !dialogueTarget && journal.current?.objectives.some((objective) => objective.status === "next" && objective.kind === "INSPECT")
                   && objectiveActions.length === 0 && readiness === "ready" ? <p className="text-amber-600">当前还不能调查这个目标。请先抵达目标地点或查看行动条件；普通观察不会完成它。</p> : null}
               </div>
               {freeInputLocked ? (
-                <div className="mx-auto mb-2 max-w-2xl rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800">
+                <div className="mx-auto mb-3 max-w-[56rem] rounded-xl bg-[var(--play-warning-soft)] px-4 py-2 text-xs font-medium text-[var(--play-warning)]">
                   {sceneFreeInputBlockReason(sceneInteractions)}
                 </div>
               ) : null}
-              <div className="mx-auto flex max-w-2xl gap-2">
+              <div className="mx-auto flex w-full max-w-[56rem] items-end gap-2 sm:gap-3">
                 <textarea
                   ref={chatInputRef}
-                  className="flex-1 resize-none rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] shadow-sm outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100"
+                  className="min-w-0 flex-1 resize-none rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3 text-[15px] leading-6 text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none transition focus:border-[var(--play-accent)] focus:ring-1 focus:ring-[var(--play-accent)]"
                   rows={2}
                   placeholder={actionsRefreshing ? "当前时间线尚未就绪…" : freeInputLocked ? sceneInteractions?.mode === "STORY_LOCKED" ? "剧情锁定中，请选择剧情选项..." : "当前事件锁定中，请使用人物与地点中的行动..." : dialogueTarget ? `你想对${dialogueTarget.group.targetName}说什么？` : timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "描述具体行动，或从人物与地点选择目标…"}
                   value={chatInput}
@@ -2136,7 +2149,7 @@ function ChatPanel({
                 />
                 <button
                   type="button"
-                  className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
+                  className="play-action play-primary shrink-0 self-end rounded-xl px-4 py-3 text-sm font-medium transition disabled:opacity-50 sm:px-5"
                   disabled={isSubmitting || isMatchingAction || currentActionMatchPreview?.result.status === "MATCHED" || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                   onClick={() => void handleSendAction()}
                 >

@@ -414,3 +414,178 @@ fn manual_writer_variables_exclude_legacy_suggestions_but_keep_explicit_selectio
     assert_eq!(mixed_actions.last().unwrap().id, "find_38head");
     assert!(!legacy.allows_location_change());
 }
+
+fn graph_rows(db: &Connection) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+    [
+        "SimulationEntity",
+        "SimulationRelation",
+        "SimulationEntityState",
+    ]
+    .into_iter()
+    .map(|table| {
+        let mut statement = db
+            .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+            .unwrap();
+        let columns = statement.column_count();
+        let rows = statement
+            .query_map([], |row| {
+                (0..columns).map(|column| row.get(column)).collect()
+            })
+            .unwrap()
+            .collect::<Result<Vec<Vec<rusqlite::types::Value>>, _>>()
+            .unwrap();
+        rows
+    })
+    .collect()
+}
+
+#[test]
+fn not_executed_commit_preserves_graph_provenance_summaries_and_earned_evidence() {
+    let (mut db, mut resolver) = fixture();
+    let location = location_key("值班台");
+    let task_payload = json!({"progression":{"version":1,
+        "objectives":[
+            {"id":"prior","kind":"INSPECT","targetKey":location,"description":"已完成的调查"},
+            {"id":"next","kind":"INSPECT","targetKey":location,"description":"核对下一项记录"}],
+        "completedObjectiveIds":["prior"],
+        "objectiveEvidence":{"prior":{"kind":"INSPECT","targetKey":location,
+            "sourceNodeId":1,"evidence":{"source":"ACTION","actionId":"prior-inspect","text":"原调查记录"}}}
+    }});
+    db.execute("UPDATE SimulationEntity SET status='IN_PROGRESS',summary='原调查结局摘要',payload=?1 WHERE entityType='TASK'", [task_payload.to_string()]).unwrap();
+    db.execute("INSERT INTO SimulationEntity(worldbookId,branchId,entityType,entityKey,name,status,payload,sourceNodeId) VALUES(1,1,'ITEM','meter','诊断仪','AVAILABLE','{\"quantity\":1,\"attributes\":{\"spec\":\"MR-3\"}}',1)", []).unwrap();
+    db.execute("INSERT INTO SimulationRelation(worldbookId,branchId,fromEntityId,toEntityId,relationType,status,payload,sourceNodeId) SELECT 1,1,a.id,i.id,'ACTOR_OWNS_ITEM','ACTIVE','{\"sourceNodeId\":1}',1 FROM SimulationEntity a,SimulationEntity i WHERE a.entityKey='actor-7' AND i.entityKey='meter'", []).unwrap();
+    db.execute("UPDATE SimulationRelation SET payload='{\"summary\":\"调查发现与结局必须保留\",\"sourceNodeId\":1}' WHERE relationType='LOCATION_HOSTS_TASK'", []).unwrap();
+    db.execute("INSERT INTO SimulationState(worldbookId,branchId,currentScene,currentTask,currentTime,globalState,resourceState) VALUES(1,1,'值班台','核对记录','晚班','{}','{\"battery\":12}')", []).unwrap();
+    // Include other scopes in the full-row snapshot; a no-op must not touch them either.
+    sync_narrative_state_entities(
+        &db,
+        1,
+        2,
+        3,
+        7,
+        "学徒",
+        "值班台",
+        "其他分支任务",
+        "旧行动",
+        "其他分支摘要",
+    )
+    .unwrap();
+    sync_narrative_state_entities(
+        &db,
+        2,
+        1,
+        4,
+        8,
+        "访客",
+        "入口",
+        "其他世界任务",
+        "旧行动",
+        "其他世界摘要",
+    )
+    .unwrap();
+    resolver.entities = load_entities(&db, 1, 1).unwrap();
+    resolver.relations = load_relations(&db, 1, 1).unwrap();
+    let before = graph_rows(&db);
+    let effects = crate::services::action_effects::prepare_action_effects(&resolver, None).unwrap();
+    assert!(effects.changes.is_empty());
+    let fallback = crate::services::narrative_mechanics::safe_local_fallback(
+        None,
+        &effects,
+        "值班台",
+        "核对记录",
+        "晚班",
+        false,
+    )
+    .unwrap();
+    let draft = parse_narrative_draft(fallback.clone(), &context());
+    let mut story = prepare_story_progression(
+        &resolver,
+        &StoryTurnEvidence {
+            selected_action: None,
+            npc_reply: None,
+            npc_clue_decision: None,
+            narrative_prose: &draft.prose,
+            destination_location_key: None,
+        },
+    )
+    .unwrap();
+    assert!(story.changes.is_empty());
+    assert!(story.next_task_name.is_none());
+    assert_eq!(story.current_objective.as_deref(), Some("核对下一项记录"));
+    assert_eq!(story.state_proposal, json!({"entities":[],"relations":[]}));
+
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let planning = json!({"outcome":"NOT_EXECUTED","mechanicalFallback":fallback["mechanicalFallback"],"objectiveEvidence":[]});
+    tx.execute("INSERT INTO NarrativeNode(id,worldbookId,branchId,nodeType,mode,status,planningData) VALUES(2,1,1,'DIALOGUE','DIALOGUE','COMPLETED',?1)", [planning.to_string()]).unwrap();
+    tx.execute(
+        "INSERT INTO NarrativeSegment(nodeId,prose) VALUES(2,?1)",
+        [&draft.prose],
+    )
+    .unwrap();
+    tx.execute("INSERT INTO SimulationState(worldbookId,branchId,currentScene,currentTask,currentTime,globalState,resourceState) SELECT worldbookId,branchId,currentScene,currentTask,currentTime,globalState,resourceState FROM SimulationState WHERE worldbookId=1 AND branchId=1 ORDER BY id DESC LIMIT 1", []).unwrap();
+    sync_turn_graph(&tx, 1, 1, 2, 7, "学徒", &draft, "安静听一会儿", false, true).unwrap();
+    finalize_story_progression_source(&mut story, 2).unwrap();
+    for proposal in [
+        &effects.state_proposal,
+        &fallback["stateProposal"],
+        &story.state_proposal,
+    ] {
+        let applied = apply_state_change_proposal(&tx, 1, 1, 2, None, proposal).unwrap();
+        assert!(applied.rejected.is_empty());
+        assert_eq!(
+            applied.entities_created
+                + applied.entities_updated
+                + applied.relations_created
+                + applied.relations_removed,
+            0
+        );
+    }
+    tx.execute("INSERT INTO LlmCallLog(worldbookId,branchId,modelName,providerName,skill,response,inputTokens,outputTokens) VALUES(1,1,'local-mechanical-fallback','local','本地未执行回退',?1,0,0)", [fallback.to_string()]).unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(graph_rows(&db), before);
+    assert_eq!(db.query_row("SELECT payload FROM SimulationEntity WHERE worldbookId=1 AND branchId=1 AND entityType='TASK'", [], |r| r.get::<_, String>(0)).unwrap(), task_payload.to_string());
+    assert_eq!(db.query_row("SELECT resourceState FROM SimulationState WHERE worldbookId=1 AND branchId=1 ORDER BY id DESC LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap(), "{\"battery\":12}");
+    assert_eq!(
+        db.query_row(
+            "SELECT json_extract(planningData,'$.outcome') FROM NarrativeNode WHERE id=2",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "NOT_EXECUTED"
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM LlmCallLog", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM SimulationState WHERE worldbookId=1 AND branchId=1",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn completed_turn_syncs_graph_but_item_record_lookup_preserves_it() {
+    let (db, _) = fixture();
+    let draft = parse_narrative_draft(
+        json!({"prose":"你核对了眼前的记录。","summary":"正常获准行动摘要"}),
+        &context(),
+    );
+    let before = graph_rows(&db);
+    sync_turn_graph(&db, 1, 1, 2, 7, "学徒", &draft, "查看物品资料", true, false).unwrap();
+    assert_eq!(graph_rows(&db), before);
+    sync_turn_graph(&db, 1, 1, 2, 7, "学徒", &draft, "核对记录", false, false).unwrap();
+    assert_ne!(graph_rows(&db), before);
+    let relation: (i64, String) = db.query_row("SELECT sourceNodeId,json_extract(payload,'$.summary') FROM SimulationRelation WHERE worldbookId=1 AND branchId=1 AND relationType='LOCATION_HOSTS_TASK'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(relation, (2, "正常获准行动摘要".into()));
+}

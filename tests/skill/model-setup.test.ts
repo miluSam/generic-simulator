@@ -148,7 +148,8 @@ describe("model setup", () => {
     expect(binding).not.toContain("jev-1.13.0");
     const html = renderToStaticMarkup(createElement(ModelSetupPanel, { models: [decision, model()], isLoading: false, startupNotice: null, reloadDashboard: async () => {} }));
     expect(html).toContain("当前判定模型");
-    expect(html).toContain("Jev 当前用于 NPC 话语与意图判定，不生成台词");
+    expect(html).toContain("Jev 用于 NPC 言语刺激分类、核对是否说出了任务指定线索");
+    expect(html).toContain("人物状态和任务推进由本地规则决定");
     expect(calls.testModelConnection).not.toHaveBeenCalled();
   });
 });
