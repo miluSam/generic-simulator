@@ -22,6 +22,7 @@ pub enum NarrativeGenerationStage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum NarrativeGenerationFailureKind {
+    ModelOutputInvalid,
     FactReviewRejected,
     FactReviewUnavailable,
     Unknown,

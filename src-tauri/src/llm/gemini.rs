@@ -459,6 +459,47 @@ mod tests {
             .block_on(future)
     }
     #[test]
+    fn json_output_defaults_and_explicit_native_formats_reach_gemini_body() {
+        let selected = model("https://generativelanguage.googleapis.com".into());
+        // Both generateContent and streamGenerateContent share this body builder.
+        for streaming in [false, true] {
+            assert!(endpoint(&selected, streaming).is_ok());
+            let params = super::super::json_object_params(
+                &selected,
+                Some(json!({"temperature":0.2,"generationConfig":{"maxOutputTokens":512}})),
+            )
+            .unwrap();
+            let body = request_body(messages(), params).unwrap();
+            assert_eq!(
+                body["generationConfig"]["responseMimeType"],
+                "application/json"
+            );
+            assert_eq!(body["generationConfig"]["maxOutputTokens"], 512);
+            assert_eq!(body["generationConfig"]["temperature"], 0.2);
+            assert!(body.get("response_format").is_none());
+            for native in [
+                json!({"responseMimeType":"text/plain"}),
+                json!({"responseMimeType":null}),
+                json!({"responseMimeType":"application/json","responseJsonSchema":{"type":"object"}}),
+                json!({"responseFormat":{"text":{"mimeType":"application/json","schema":{"type":"object"}}}}),
+            ] {
+                let params = super::super::json_object_params(
+                    &selected,
+                    Some(json!({"generationConfig":native})),
+                )
+                .unwrap();
+                let body = request_body(messages(), params).unwrap();
+                for (key, value) in native.as_object().unwrap() {
+                    assert_eq!(&body["generationConfig"][key], value);
+                }
+                if native.get("responseMimeType").is_none() {
+                    assert!(body["generationConfig"].get("responseMimeType").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn native_endpoints_and_request_preserve_history_and_json_contract() {
         for base in [
             "https://example.com",

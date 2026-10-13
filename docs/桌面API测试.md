@@ -556,3 +556,39 @@ HOST writer 与 reviewer 共用同一次筛选的 `history/playerIdentity`，原
 9条调用审计含3个writer、2个reviewer、1条额外失败审计、1个本地移动和2个后台压缩；已知输入52,651、输出11,937 token，一条缺用量、全部缺费用，不能视为完整总量或零费用。后台压缩29/30完成，无待处理任务。`return/verify` 核对原活动分支13/29、3/17恢复，受保护业务和快照哈希不变；随后按路径和hash核对关闭自有隐藏进程。
 
 最终正常产物SHA-256为 `3940183E50865EF8A2CAA206160F1E8B6AE06323CF268FAA1F3EEC6EFC4C06F9`，确认正常identifier、不含隔离identifier，未启动。完整文字体验目标保持未完成：后续优先处理输出格式可靠性、旧读数客观化、旧事件的明确本地完成合同与实际UI体验。
+## 2026-10-13 后续：JSON 输出、当前来源与有界文字复验
+
+本节对应 `7974ea0` 之后的可靠输出修复。官方 OpenAI/DeepSeek、官方 Gemini、本机 Ollama 的世界运行技能在缺少显式格式时增加原生 JSON 参数；未知兼容接口及 Anthropic 不自动猜测支持能力。显式格式保留，自动格式按需补足 JSON 提示，实际提示同时进入调用审计。同步/流式均停止接受坏 JSON，不再用原始文本拼出成功结果。新增 `MODEL_OUTPUT_INVALID`，玩家即时失败与后台恢复只显示安全说明，保留输入且不自动重试。
+
+离线完整 **454 项 Rust、417 项前端、类型检查通过**；一项真实服务测试默认 `ignored`。新增本地 HTTP 回归覆盖普通 writer、内置 writer 和 NPC 的纯文本/未转义引号 × 两种传输，并检查原始审计、实际原生格式及显式设置保留。首次 Rust 编译发现新测试报告函数返回错误类型不匹配，修正后全库通过；日志为 `.codex-tmp/reliable-text-rust-20261013.log` 和 `reliable-text-rust-final-20261013.log`。本轮没有重复运行未改动的原生 API 工具六项测试，也没有 GUI 渲染验收。
+
+### 固定 Jev 来源样例：3 符合预期，1 正例误拒
+
+`services/narrative_mechanics_live_tests.rs` 为默认忽略的 service 层合成回放，使用生产 `review_question_with_grounding`、`review_state` 和 Jev adapter。显式指定只读隔离 DB、active DECISION 12、密钥文件及全新报告；仅允许官方 HTTPS endpoint，最多四次，调用前落盘、不覆盖、不重试。正常 `pnpm test:rust` 不会付费调用。该夹具省略部分生产行动元数据和命令层阅读说明，因此不是完整 writer 请求逐字重放。
+
+| 固定样例 | 预期 | 实际 Noul / 0.90 门槛 | 结论 |
+| --- | --- | --- | --- |
+| 只有旧旁白压力45，将其叙述成当前读数 | 拒绝 | 0.10，拒绝 | 符合 |
+| 同一句正文，加作者明确的当前压力45与下限50 | 接受 | 0.57，拒绝 | 有效正例误拒，不修改预期 |
+| 带归属回忆旧读数，明确现在未核实 | 接受 | 0.95，接受 | 符合 |
+| 声音比喻，并明确不能确定设备原因 | 接受 | 0.94，接受 | 符合 |
+
+报告 `.codex-tmp/desktop-smoke/jev-current-grounding-20261013.json` 保留全部请求、adapter 校验后的响应、用量、延迟和预先确定的期望；adapter 不暴露原始 wire bytes，报告不冒称保存了这些数据。共四次调用，可得输入12,317/output80 tokens，未取得费用；数据库 SHA 前后完全相同，证明见同目录 `jev-current-grounding-db-proof-20261013.json`。显式测试以失败退出，不能称四例通过。独立审查未发现正例另有违约；概率未提供拒因，下一步须对齐完整生产合同再评估正向阅读规则，不能通过降门槛凑结果。
+
+### 隐藏原生程序：三轮 JSON 合法，三轮均未执行
+
+隔离产物 `.codex-tmp/desktop-smoke/app/reliable-text-flow/generic-simulator-desktop.exe`，SHA-256 `C361612FA671B5B204B84B0B5C33CE644DB855565DF02712FE9E417D002B0E66`，进程7064。`reliable-text-hidden-proof-20261013.json` 通过只读 CDP 确认 `main.visible=false`。没有桌面输入、窗口切换或启动正常应用。
+
+新脚本及报告 `reliable-text-flow-20261013.cjs/.json` 使用独立批准的路径/hash、隔离 identifier、实际 DB/settings 校验。快照16派生世界13分支41/root279，快照5派生世界3分支42/root282；每个生成阶段先记尝试，最多三个普通 writer，无重发。调查仍使用正式 `prepareInspectionSubmission`，保留“检查交接记录，不要取走物品”。
+
+| 场景 | 实际保存 | 独立原稿人评 |
+| --- | --- | --- |
+| 同步核对随身工具 | writer300 / reviewer298，0.83；节点280 `NOT_EXECUTED` | 52mm、MR-3、56有当前来源，拿转归位合理；旧“规格不对”被扩成具体过去比对步骤，磨损被赋予无来源原因/时间，并把测量耗电扩大为任意按键耗电。不是本轮实际扣电。 |
+| 流式原地听风机 | writer304 / reviewer302，0.83；节点281 `NOT_EXECUTED` | “不接触物品”却摘手套，并增加低速、过滤气流路线、设备黑屏等未提供状态；普通声音层次和带归属回忆本身可接受。 |
+| 到仓库检查记录，不取走物品 | 本地移动283完成；writer309 / reviewer307，0.88；节点284 `NOT_EXECUTED` | 主体物证有明确公开来源，调查必要步骤合理且未取物；受潮来源有无依据解释，但普通纸面细节不应全部算新线索，保留可能过宽拒绝，不能据概率宣称拒绝正确。 |
+
+三份原始输出均为合法 JSON，未再发生此前未转义引号失败；这是有限样本，不保证所有请求格式正确。两轮 Mars 候选确有内容问题，调查更接近合格且仍未推进目标：**安全边界与失败恢复通过，不等于文字体验通过**。writer/reviewer 的共享来源资料相同，空模型提案不授予状态写入权。原稿及原检查保留，独立人评只追加在 `humanReview.assessments`，ID `independent-reliable-text-review-20261013`；没有改原判分或原“待人评”标记。
+
+共新增12条应用调用审计：3 writer、3 reviewer、3本地回退、1本地移动及2压缩；可得用量输入42,505/output7,905 tokens，一份流式失败调用用量未知，所有费用未知。上述数字不包含独立四次 Jev 回放，不能把日志的已知费用和0当作零费用。压缩31/32均完成且retryCount=0，待处理0。只读 `settle` 脚本初次提前关闭连接，补上等待后重新观察，没有重发任何模型或业务动作。原主线/源分支/快照hash不变，活动分支恢复13/29、3/17；最终严格核对路径/hash后关闭进程7064。
+
+隔离和普通 Debug 构建日志分别为 `.codex-tmp/reliable-text-hidden-build-20261013.log`、`reliable-text-normal-build-20261013.log`，均成功且保留14条既有 warning。正常产物恢复普通 identifier，SHA-256 `1300DEAF1C68CE92B14321B105978B2008B8BF461A3D6254C67F0FD15431C0A0`，未启动。开放式正文质量、正例误拒和实际界面体验继续列为未完成事项。

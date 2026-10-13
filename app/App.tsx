@@ -2,7 +2,7 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, narrativeErrorMessage, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
@@ -1546,7 +1546,7 @@ function ChatPanel({
             await refreshPlayContext(scope.worldbookId, scope.branchId);
             if (!isCurrent()) return;
           } catch {
-            setMessage("剧情结果解析失败");
+            setMessage("暂时无法显示这次回合的结果。请重新进入当前时间线核对进度，再决定是否发送；不会自动重试。");
           }
           clearStreamingTimer(narrativeStreamFlushTimerRef);
           narrativeRawStreamRef.current = "";
@@ -1557,8 +1557,7 @@ function ChatPanel({
           unlisten?.();
         } else if (payload.stage === "error") {
           playSession.finish(scope, requestId, null);
-          const failure = narrativeFailureKind(payload.error);
-          setMessage(failure === "UNKNOWN" ? payload.error ?? narrativeFailureMessage(failure) : narrativeFailureMessage(failure));
+          setMessage(narrativeErrorMessage(payload.error));
           clearStreamingTimer(narrativeStreamFlushTimerRef);
           narrativeRawStreamRef.current = "";
           setNarrativeStreamText("");
@@ -1583,8 +1582,7 @@ function ChatPanel({
       unlisten?.();
       if (!isCurrent()) return;
       playSession.finish(scope, requestId, null);
-      const failure = narrativeFailureKind(error);
-      setMessage(failure === "UNKNOWN" ? formatError("剧情推进失败", error) : narrativeFailureMessage(failure));
+      setMessage(narrativeErrorMessage(error));
       clearStreamingTimer(narrativeStreamFlushTimerRef);
       narrativeRawStreamRef.current = "";
       setNarrativeStreamText("");

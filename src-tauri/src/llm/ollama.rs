@@ -407,6 +407,49 @@ mod tests {
             .block_on(future)
     }
     #[test]
+    fn json_output_defaults_and_explicit_formats_reach_both_ollama_bodies() {
+        let selected = model("http://localhost:11434".into());
+        for streaming in [false, true] {
+            let params = super::super::json_object_params(
+                &selected,
+                Some(json!({"options":{"num_predict":512}})),
+            )
+            .unwrap();
+            let body = request_body(&selected, messages(), params, streaming).unwrap();
+            assert_eq!(body["format"], "json");
+            assert_eq!(body["options"]["num_predict"], 512);
+            assert_eq!(body["stream"], streaming);
+            for format in [
+                json!("json"),
+                json!({"type":"object","properties":{"prose":{"type":"string"}}}),
+            ] {
+                let params =
+                    super::super::json_object_params(&selected, Some(json!({"format":format})))
+                        .unwrap();
+                let body = request_body(&selected, messages(), params, streaming).unwrap();
+                assert_eq!(body["format"], format);
+            }
+            let params = super::super::json_object_params(
+                &selected,
+                Some(json!({"response_format":{"type":"text"}})),
+            )
+            .unwrap();
+            let body = request_body(&selected, messages(), params, streaming).unwrap();
+            assert!(body.get("format").is_none());
+            // Invalid explicit native settings remain an error, not a silent default.
+            let params =
+                super::super::json_object_params(&selected, Some(json!({"format":null}))).unwrap();
+            assert!(request_body(&selected, messages(), params, streaming).is_err());
+        }
+        let cloud = model("https://ollama.com".into());
+        let params = super::super::json_object_params(&cloud, None).unwrap();
+        assert!(request_body(&cloud, messages(), params, false)
+            .unwrap()
+            .get("format")
+            .is_none());
+    }
+
+    #[test]
     fn native_endpoint_and_body_preserve_system_history_and_output_settings() {
         for base in [
             "http://localhost:11434",

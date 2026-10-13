@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, interactionKey, narrativeErrorMessage, narrativeFailureKind, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, turnProgressPresentation, visibleNarrativeChoices } from "@core/state-machine/play-feedback";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
@@ -105,6 +105,45 @@ describe("play feedback", () => {
       expect(narrativeFailureMessage(kind)).not.toContain("检查模型");
       expect(narrativeFailureMessage(kind)).toContain("输入已保留");
     }
+  });
+
+  it.each([
+    "世界技能返回无效 JSON，本轮未保存。",
+    '世界技能返回无效 JSON：模型输出中没有可解析的 JSON（原始输出前 500 字符：{"prose":"未获核验的候选原话 secret-token"}）',
+    '世界技能流式返回无效 JSON：{"prose":"未获核验的候选原话 secret-token"}',
+  ])("presents invalid model output safely for a live event, IPC rejection and recovered receipt: %s", (error) => {
+    const kind = narrativeFailureKind(error);
+    expect(kind).toBe("MODEL_OUTPUT_INVALID");
+    // These are the production presenters used by the event/catch branches and
+    // the initial-load/background-poll receipt branches in App.
+    const displays = [narrativeErrorMessage(error), narrativeErrorMessage(new Error(error)),
+      narrativeFailureMessage(kind)];
+    expect(new Set(displays).size).toBe(1);
+    for (const text of displays) {
+      expect(text).toContain("格式不完整");
+      expect(text).toContain("本轮未保存");
+      expect(text).toContain("剧情与任务没有推进");
+      expect(text).toContain("输入已保留");
+      expect(text).toContain("不会自动重试");
+      expect(text).not.toMatch(/secret-token|候选原话|原始输出|prose|已通过|事实核验/);
+    }
+  });
+
+  it.each([
+    "provider body: 未获核验的候选原话 secret-token",
+    "provider body: 世界技能返回无效 JSON：secret-token",
+    "世界技能返回无效 JSONP：secret-token",
+    new Error('arbitrary transport failure {"prose":"secret-token"}'),
+    { message: "世界技能返回无效 JSON：secret-token" },
+    null,
+    undefined,
+  ])("never exposes an unknown failure through the live presenter: %s", (error) => {
+    expect(narrativeFailureKind(error)).toBe("UNKNOWN");
+    expect(narrativeErrorMessage(error)).toBe(narrativeFailureMessage("UNKNOWN"));
+    expect(narrativeErrorMessage(error)).toContain("核对当前进度");
+    expect(narrativeErrorMessage(error)).toContain("输入已保留");
+    expect(narrativeErrorMessage(error)).toContain("不会自动重试");
+    expect(narrativeErrorMessage(error)).not.toMatch(/secret-token|provider|transport|prose|候选原话|未保存|已保存|事实核验/);
   });
 
   it("waits for this world's and branch's history even when an old world was empty", () => {

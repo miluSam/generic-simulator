@@ -8,10 +8,15 @@ use crate::{
     app_state::AppPaths,
     llm::{
         apply_anthropic_cache_control, call_openai_compatible_model, detect_prefix_cache_protocol,
-        estimate_token_count, extract_json_payload, render_template,
+        estimate_token_count, extract_json_payload, json_object_params, render_template,
         stream_openai_compatible_model, PrefixCacheProtocol, ResolvedModelConfig,
     },
 };
+
+const INVALID_RUNTIME_JSON: &str =
+    "世界技能返回无效 JSON，本轮内容未保存；可在运行观测中查看原始响应";
+const JSON_OBJECT_OUTPUT_CONTRACT: &str =
+    "仅输出一个合法 JSON 对象；正确转义字符串，不输出 Markdown 代码块或额外文字。";
 
 #[derive(Clone, Debug)]
 pub struct PreparedWorldRuntimeSkill {
@@ -51,6 +56,36 @@ pub struct RuntimeExecutionResult {
 }
 
 impl PreparedWorldRuntimeSkill {
+    fn prepare_json_request_params(
+        &mut self,
+        model: &ResolvedModelConfig,
+    ) -> Result<Option<Value>, String> {
+        let request_params = json_object_params(model, self.params.clone())?;
+        // Native JSON mode also needs an explicit prompt instruction. Only a
+        // host-added default may add this contract; explicit formats and stored
+        // params remain unchanged. Mutate the prepared prompt so request, call
+        // audit and returned metadata all describe the exact same messages.
+        if request_params != self.params
+            && !self
+                .rendered_system_prompt
+                .to_ascii_lowercase()
+                .contains("json")
+            && !self
+                .rendered_user_prompt
+                .to_ascii_lowercase()
+                .contains("json")
+        {
+            if !self.rendered_system_prompt.is_empty()
+                && !self.rendered_system_prompt.ends_with('\n')
+            {
+                self.rendered_system_prompt.push('\n');
+            }
+            self.rendered_system_prompt
+                .push_str(JSON_OBJECT_OUTPUT_CONTRACT);
+        }
+        Ok(request_params)
+    }
+
     pub fn build_messages(&self) -> Vec<Value> {
         let mut messages = Vec::new();
         if !self.rendered_system_prompt.trim().is_empty() {
@@ -275,7 +310,7 @@ pub async fn execute_prepared_world_runtime_skill(
 
 pub(crate) async fn execute_prepared_world_runtime_skill_audited(
     paths: &AppPaths,
-    prepared: PreparedWorldRuntimeSkill,
+    mut prepared: PreparedWorldRuntimeSkill,
     audit: &mut NarrativeCallAudit,
 ) -> Result<RuntimeExecutionResult, String> {
     let started_at = Instant::now();
@@ -284,6 +319,7 @@ pub(crate) async fn execute_prepared_world_runtime_skill_audited(
         return Err("世界运行技能未绑定可用模型".to_string());
     };
 
+    let request_params = prepared.prepare_json_request_params(&model)?;
     let mut messages = prepared.build_messages();
 
     // 根据模型提供商应用前缀缓存协议
@@ -293,13 +329,8 @@ pub(crate) async fn execute_prepared_world_runtime_skill_audited(
     }
 
     let attempt = audit.begin(CallMetadata::prepared(&prepared, &model));
-    match call_openai_compatible_model(
-        &model,
-        messages,
-        prepared.params.clone(),
-        &paths.encryption_key_path,
-    )
-    .await
+    match call_openai_compatible_model(&model, messages, request_params, &paths.encryption_key_path)
+        .await
     {
         Ok(result) => {
             audit.response(
@@ -330,9 +361,11 @@ pub(crate) async fn execute_prepared_world_runtime_skill_audited(
                     generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
                     generated_from_meta_skill_version: prepared.generated_from_meta_skill_version,
                 }),
-                Err(error) => {
+                Err(_) => {
                     audit.fail(attempt, CallFailure::Json);
-                    Err(format!("世界技能返回无效 JSON：{error}"))
+                    // Unaccepted prose belongs in the call audit, never in a
+                    // player-facing error or a guessed replacement result.
+                    Err(INVALID_RUNTIME_JSON.into())
                 }
             }
         }
@@ -362,7 +395,7 @@ where
 
 pub(crate) async fn execute_prepared_world_runtime_skill_streaming_audited<F>(
     paths: &AppPaths,
-    prepared: PreparedWorldRuntimeSkill,
+    mut prepared: PreparedWorldRuntimeSkill,
     mut on_chunk: F,
     audit: &mut NarrativeCallAudit,
 ) -> Result<RuntimeExecutionResult, String>
@@ -375,6 +408,7 @@ where
         return Err("世界运行技能未绑定可用模型".to_string());
     };
 
+    let request_params = prepared.prepare_json_request_params(&model)?;
     let mut messages = prepared.build_messages();
 
     let protocol = detect_prefix_cache_protocol(&model);
@@ -388,7 +422,7 @@ where
     match stream_openai_compatible_model(
         &model,
         messages,
-        prepared.params.clone(),
+        request_params,
         &paths.encryption_key_path,
         |chunk| {
             let retained: String = chunk.chars().take(remaining_chars).collect();
@@ -436,55 +470,9 @@ where
                             .generated_from_meta_skill_version,
                     })
                 }
-                Err(error) => {
-                    if is_narrative_writer_skill(&prepared) && !full_text.trim().is_empty() {
-                        let input_tokens = estimate_token_count(
-                            format!(
-                                "{}\n\n{}",
-                                prepared.rendered_system_prompt, prepared.rendered_user_prompt
-                            )
-                            .as_str(),
-                        );
-                        let output_tokens = estimate_token_count(full_text.as_str());
-                        let prose = full_text.trim().to_string();
-                        let summary = prose.chars().take(80).collect::<String>();
-
-                        Ok(RuntimeExecutionResult {
-                            data: json!({
-                              "prose": prose,
-                              "summary": summary,
-                              "currentScene": null,
-                              "currentTask": null,
-                              "currentTime": null,
-                              "choiceSet": [],
-                              "stateProposal": null,
-                              "fallbackReason": format!("模型未返回 JSON，已按纯正文兜底解析：{error}"),
-                            }),
-                            raw_content: full_text,
-                            rendered_system_prompt: prepared.rendered_system_prompt,
-                            rendered_user_prompt: prepared.rendered_user_prompt,
-                            skill_key: prepared.skill_key,
-                            skill_version: prepared.skill_version,
-                            model_name: model.name,
-                            provider_name: model.provider,
-                            input_tokens: Some(input_tokens),
-                            output_tokens: Some(output_tokens),
-                            latency_ms: started_at.elapsed().as_millis() as i64,
-                            error_type: None,
-                            error_message: None,
-                            world_skill_pack_id: Some(prepared.world_skill_pack_id),
-                            world_skill_module_key: Some(prepared.world_skill_module_key),
-                            world_skill_module_version_id: Some(
-                                prepared.world_skill_module_version_id,
-                            ),
-                            generated_from_meta_skill_key: prepared.generated_from_meta_skill_key,
-                            generated_from_meta_skill_version: prepared
-                                .generated_from_meta_skill_version,
-                        })
-                    } else {
-                        audit.fail(attempt, CallFailure::Json);
-                        Err(format!("世界技能流式返回无效 JSON：{error}"))
-                    }
+                Err(_) => {
+                    audit.fail(attempt, CallFailure::Json);
+                    Err(INVALID_RUNTIME_JSON.into())
                 }
             }
         }
@@ -496,15 +484,4 @@ where
             Err(format!("世界技能流式调用失败：{error}"))
         }
     }
-}
-
-fn is_narrative_writer_skill(prepared: &PreparedWorldRuntimeSkill) -> bool {
-    prepared
-        .world_skill_module_key
-        .trim()
-        .eq_ignore_ascii_case("NARRATIVE_WRITER")
-        || prepared
-            .skill_key
-            .trim()
-            .eq_ignore_ascii_case("meta.module.narrative_writer")
 }

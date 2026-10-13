@@ -457,7 +457,7 @@ mod tests {
         status: &str,
         content_type: &str,
         body: String,
-    ) -> (String, thread::JoinHandle<()>) {
+    ) -> (String, thread::JoinHandle<serde_json::Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -519,6 +519,14 @@ mod tests {
                 }
             }
             write!(socket,"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            let end = received
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+                .unwrap();
+            json!({
+                "requestLine": String::from_utf8_lossy(&received[..end]).lines().next().unwrap(),
+                "body": serde_json::from_slice::<serde_json::Value>(&received[end + 4..]).unwrap(),
+            })
         });
         (format!("http://{address}/v1"), worker)
     }
@@ -563,51 +571,75 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        for streaming in [false, true] {
-            let body = if streaming {
-                format!(
-                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                    json!({"choices":[{"delta":{"content":"不是JSON"},"finish_reason":null}]}),
-                    json!({"choices":[{"delta":{},"finish_reason":"stop"}]})
-                )
-            } else {
-                json!({"choices":[{"message":{"content":"不是JSON"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}).to_string()
-            };
-            let (url, worker) = local_response(
-                "200 OK",
-                if streaming {
-                    "text/event-stream"
-                } else {
-                    "application/json"
-                },
-                body,
-            );
-            let mut audit = NarrativeCallAudit::default();
-            let result = runtime.block_on(async {
-                if streaming {
-                    execute_prepared_world_runtime_skill_streaming_audited(
-                        &paths(),
-                        prepared(url),
-                        |_| {},
-                        &mut audit,
-                    )
-                    .await
-                } else {
-                    execute_prepared_world_runtime_skill_audited(
-                        &paths(),
-                        prepared(url),
-                        &mut audit,
-                    )
-                    .await
-                }
-            });
-            worker.join().unwrap();
-            assert!(result.unwrap_err().contains("无效 JSON"));
-            let mut c = database();
-            assert_eq!(audit.flush_to_connection(&mut c, 1, 2, false).unwrap(), 1);
-            let row = c
+        for (module_key, skill_key, version) in [
+            ("NPC_STIMULUS", "npc.stimulus", 2),
+            ("NARRATIVE_WRITER", "meta.module.narrative_writer", 2),
+            ("NARRATIVE_WRITER", "narrative.builtin_default", 0),
+        ] {
+            for invalid_text in [
+                "不是JSON：这段原始输出只能留在审计中",
+                r#"{"prose":"他说"未转义的引号"。","summary":"不能将坏JSON当作正文"}"#,
+            ] {
+                for streaming in [false, true] {
+                    let body = if streaming {
+                        format!(
+                            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                            json!({"choices":[{"delta":{"content":invalid_text},"finish_reason":null}]}),
+                            json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}})
+                        )
+                    } else {
+                        json!({"choices":[{"message":{"content":invalid_text},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}).to_string()
+                    };
+                    let (url, worker) = local_response(
+                        "200 OK",
+                        if streaming {
+                            "text/event-stream"
+                        } else {
+                            "application/json"
+                        },
+                        body,
+                    );
+                    let mut audit = NarrativeCallAudit::default();
+                    let mut skill = prepared(url);
+                    skill.world_skill_module_key = module_key.into();
+                    skill.skill_key = skill_key.into();
+                    skill.world_skill_module_version_id = version;
+                    let result = runtime.block_on(async {
+                        if streaming {
+                            execute_prepared_world_runtime_skill_streaming_audited(
+                                &paths(),
+                                skill,
+                                |_| {},
+                                &mut audit,
+                            )
+                            .await
+                        } else {
+                            execute_prepared_world_runtime_skill_audited(
+                                &paths(),
+                                skill,
+                                &mut audit,
+                            )
+                            .await
+                        }
+                    });
+                    let request = worker.join().unwrap();
+                    assert_eq!(request["body"]["stream"], streaming);
+                    assert_eq!(request["body"]["messages"][0]["content"], "safe system");
+                    assert!(
+                        request["body"].get("response_format").is_none(),
+                        "unknown compatible endpoint is not forced into JSON mode"
+                    );
+                    let error = result.unwrap_err();
+                    assert_eq!(
+                        error,
+                        "世界技能返回无效 JSON，本轮内容未保存；可在运行观测中查看原始响应"
+                    );
+                    assert!(!error.contains(invalid_text));
+                    let mut c = database();
+                    assert_eq!(audit.flush_to_connection(&mut c, 1, 2, false).unwrap(), 1);
+                    let row = c
                 .query_row(
-                    "SELECT response,inputTokens,outputTokens,errorType FROM LlmCallLog",
+                    "SELECT response,inputTokens,outputTokens,errorType,worldSkillModuleKey,skillKey,worldSkillModuleVersionId FROM LlmCallLog",
                     [],
                     |r| {
                         Ok((
@@ -615,20 +647,152 @@ mod tests {
                             r.get::<_, Option<i64>>(1)?,
                             r.get::<_, Option<i64>>(2)?,
                             r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, i64>(6)?,
                         ))
                     },
                 )
                 .unwrap();
-            assert_eq!(row.0, "不是JSON");
-            assert_eq!(row.3, "MODEL_JSON_INVALID");
-            assert_eq!(
-                (row.1, row.2),
-                if streaming {
-                    (None, None)
-                } else {
-                    (Some(12), Some(3))
+                    assert_eq!(row.0, invalid_text);
+                    assert_eq!(row.3, "MODEL_JSON_INVALID");
+                    assert_eq!(
+                        (row.4.as_str(), row.5.as_str(), row.6),
+                        (module_key, skill_key, version)
+                    );
+                    assert_eq!(
+                        (row.1, row.2),
+                        if streaming {
+                            (None, None)
+                        } else {
+                            (Some(12), Some(3))
+                        }
+                    );
+                    assert_eq!(audit.flush_to_connection(&mut c, 1, 2, false).unwrap(), 0);
+                    assert_eq!(
+                        c.query_row("SELECT value FROM BusinessState", [], |row| row
+                            .get::<_, String>(0))
+                            .unwrap(),
+                        "unchanged"
+                    );
                 }
-            );
+            }
+        }
+    }
+
+    #[test]
+    fn real_runtime_ollama_json_default_is_sent_by_both_transports() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        const CONTRACT: &str =
+            "仅输出一个合法 JSON 对象；正确转义字符串，不输出 Markdown 代码块或额外文字。";
+        for streaming in [false, true] {
+            for (params, existing_json, automatic_format) in [
+                (json!({"max_tokens":512}), false, true),
+                (json!({"max_tokens":512}), true, true),
+                (
+                    json!({"response_format":{"type":"text"},"max_tokens":512}),
+                    false,
+                    false,
+                ),
+                (
+                    json!({"response_format":null,"max_tokens":512}),
+                    false,
+                    false,
+                ),
+            ] {
+                let payload = json!({"prose":"在原地核对已有工具。","summary":"核对工具","stateProposal":{"entities":[],"relations":[]}});
+                let wire = json!({"message":{"content":payload.to_string()},"done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":3});
+                let (url, worker) = local_response(
+                    "200 OK",
+                    if streaming {
+                        "application/x-ndjson"
+                    } else {
+                        "application/json"
+                    },
+                    format!("{wire}\n"),
+                );
+                let mut skill = prepared(url.trim_end_matches("/v1").to_string());
+                skill.world_skill_module_key = "NARRATIVE_WRITER".into();
+                skill.skill_key = "narrative.builtin_default".into();
+                skill.selected_model.as_mut().unwrap().protocol = Some("ollama-native".into());
+                skill.params = Some(params.clone());
+                if existing_json {
+                    skill.rendered_user_prompt = "输出 json 对象，保留原本要求".into();
+                }
+                let original = skill.clone();
+                let mut audit = NarrativeCallAudit::default();
+                let result = runtime
+                    .block_on(async {
+                        if streaming {
+                            execute_prepared_world_runtime_skill_streaming_audited(
+                                &paths(),
+                                skill.clone(),
+                                |_| {},
+                                &mut audit,
+                            )
+                            .await
+                        } else {
+                            execute_prepared_world_runtime_skill_audited(
+                                &paths(),
+                                skill.clone(),
+                                &mut audit,
+                            )
+                            .await
+                        }
+                    })
+                    .unwrap();
+                let request = worker.join().unwrap();
+                assert_eq!(request["requestLine"], "POST /api/chat HTTP/1.1");
+                assert_eq!(request["body"]["stream"], streaming);
+                assert_eq!(request["body"]["options"]["num_predict"], 512);
+                if !automatic_format {
+                    assert!(request["body"].get("format").is_none());
+                } else {
+                    assert_eq!(request["body"]["format"], "json");
+                }
+                let expected_system = if automatic_format && !existing_json {
+                    format!("{}\n{CONTRACT}", original.rendered_system_prompt)
+                } else {
+                    original.rendered_system_prompt.clone()
+                };
+                assert_eq!(request["body"]["messages"][0]["content"], expected_system);
+                assert_eq!(
+                    request["body"]["messages"][1]["content"],
+                    original.rendered_user_prompt
+                );
+                assert_eq!(result.rendered_system_prompt, expected_system);
+                assert_eq!(result.rendered_user_prompt, original.rendered_user_prompt);
+                assert_eq!(audit.calls.len(), 1);
+                assert_eq!(
+                    audit.calls[0].metadata.prompt,
+                    format!("{}\n\n{}", expected_system, original.rendered_user_prompt)
+                );
+                // Applying a request-only default never rewrites the prepared
+                // template/parameter copy supplied by the caller.
+                assert_eq!(skill.params, Some(params));
+                assert_eq!(
+                    skill.rendered_system_prompt,
+                    original.rendered_system_prompt
+                );
+                assert_eq!(skill.rendered_user_prompt, original.rendered_user_prompt);
+                assert_eq!(result.data, payload);
+                assert_eq!(result.raw_content, payload.to_string());
+                if !streaming {
+                    assert_eq!(
+                        (result.input_tokens, result.output_tokens),
+                        (Some(12), Some(3))
+                    );
+                }
+                let mut c = database();
+                assert_eq!(
+                    audit.flush_to_connection(&mut c, 1, 2, true).unwrap(),
+                    0,
+                    "successful call is not duplicated as a failed-turn audit"
+                );
+            }
         }
     }
     #[test]

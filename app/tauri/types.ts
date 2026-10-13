@@ -631,7 +631,7 @@ export type NarrativeTurnResult = {
   outcome?: NarrativeTurnOutcome | null;
 };
 
-export type NarrativeGenerationFailureKind = "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN";
+export type NarrativeGenerationFailureKind = "MODEL_OUTPUT_INVALID" | "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN";
 
 export type NarrativeGenerationStatus = {
   worldbookId: number;

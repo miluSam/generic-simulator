@@ -15,9 +15,17 @@ use crate::models::{
 const RECEIPT_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_FINISHED_RECEIPTS: usize = 256;
 
-// Only classify errors authored by our mechanical-review boundary. Provider
-// messages and rejected prose must never enter the process-local receipt.
+// Only classify errors authored by our runtime boundaries. Provider messages
+// and rejected prose must never enter the process-local receipt.
 fn failure_kind(error: &str) -> NarrativeGenerationFailureKind {
+    for prefix in ["世界技能返回无效 JSON", "世界技能流式返回无效 JSON"] {
+        if error
+            .strip_prefix(prefix)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['：', ':', '，', '。']))
+        {
+            return NarrativeGenerationFailureKind::ModelOutputInvalid;
+        }
+    }
     match error {
         "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型" => {
             NarrativeGenerationFailureKind::FactReviewRejected
@@ -437,6 +445,21 @@ mod tests {
         let key = scope("a.sqlite", 1, 2);
         for (message, kind, serialized) in [
             (
+                "世界技能返回无效 JSON，本轮结果未保存。",
+                NarrativeGenerationFailureKind::ModelOutputInvalid,
+                "MODEL_OUTPUT_INVALID",
+            ),
+            (
+                "世界技能返回无效 JSON：模型输出中没有可解析的 JSON（原始输出前 500 字符：secret-token）",
+                NarrativeGenerationFailureKind::ModelOutputInvalid,
+                "MODEL_OUTPUT_INVALID",
+            ),
+            (
+                "世界技能流式返回无效 JSON：secret-token",
+                NarrativeGenerationFailureKind::ModelOutputInvalid,
+                "MODEL_OUTPUT_INVALID",
+            ),
+            (
                 "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型",
                 NarrativeGenerationFailureKind::FactReviewRejected,
                 "FACT_REVIEW_REJECTED",
@@ -451,6 +474,16 @@ mod tests {
                 NarrativeGenerationFailureKind::Unknown,
                 "UNKNOWN",
             ),
+            (
+                "provider body: 世界技能返回无效 JSON：secret-token",
+                NarrativeGenerationFailureKind::Unknown,
+                "UNKNOWN",
+            ),
+            (
+                "世界技能返回无效 JSONP：secret-token",
+                NarrativeGenerationFailureKind::Unknown,
+                "UNKNOWN",
+            ),
         ] {
             let lease = acquire_in(registry.clone(), key.clone(), Some("failed".into())).unwrap();
             assert_eq!(status_in(&registry, &key).failure_kind, None);
@@ -460,10 +493,12 @@ mod tests {
             assert_eq!(status.stage, NarrativeGenerationStage::Failed);
             assert_eq!(status.failure_kind, Some(kind));
             assert_eq!(status.result_node_id, None);
+            assert_eq!(status.outcome, None);
             let value = serde_json::to_value(&status).unwrap();
             assert_eq!(value["failureKind"], serialized);
             assert!(value.get("rawError").is_none());
             assert!(!value.to_string().contains("secret-token"));
+            assert!(!value.to_string().contains("原始输出"));
             assert_eq!(status_in(&registry, &scope("a.sqlite", 1, 3)).failure_kind, None);
 
             let next = acquire_in(registry.clone(), key.clone(), Some("retry".into())).unwrap();

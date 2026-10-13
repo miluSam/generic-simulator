@@ -3,9 +3,10 @@ import { canConfirmInspectionInput, inferSceneInteraction, isCurrentSceneObserva
 import { asRecord, readStringArray } from "./types";
 import type { TaskSourceReference } from "./task-source";
 
-/** Match only our authored abort messages; never infer a verdict from a model's text. */
+/** Match only host-authored error envelopes; never infer a verdict from model text. */
 export function narrativeFailureKind(error: unknown): NarrativeGenerationFailureKind {
   const message = error instanceof Error ? error.message : error;
+  if (typeof message === "string" && /^世界技能(?:流式)?返回无效 JSON(?:[：:，。]|$)/u.test(message)) return "MODEL_OUTPUT_INVALID";
   if (message === "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型") return "FACT_REVIEW_REJECTED";
   if (message === "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型") return "FACT_REVIEW_UNAVAILABLE";
   return "UNKNOWN";
@@ -14,13 +15,21 @@ export function narrativeFailureKind(error: unknown): NarrativeGenerationFailure
 /** A Noul probability does not identify a particular false claim or its cause. */
 export function narrativeFailureMessage(kind: NarrativeGenerationFailureKind | null | undefined): string {
   switch (kind) {
+    case "MODEL_OUTPUT_INVALID":
+      return "模型返回的结果格式不完整，本轮未保存，剧情与任务没有推进。输入已保留，可重新发送或选择其他可用行动；不会自动重试。";
     case "FACT_REVIEW_REJECTED":
       return "本轮正文未通过事实核验，无法确认它符合当前行动规则，因此未保存。输入已保留，可重新发送或选择其他可用行动；不会自动重试。";
     case "FACT_REVIEW_UNAVAILABLE":
       return "本轮事实核验未能完成，结果未保存。输入已保留，可稍后重新发送或选择其他可用行动；不会自动重试。";
     default:
-      return "上次生成未完成，输入已保留；可重新发送或选择其他可用行动。";
+      return "本轮生成未完成，输入已保留。请先核对当前进度，再决定是否重新发送或选择其他可用行动；不会自动重试。";
   }
+}
+
+/** Live events and rejected IPC calls must not display raw candidate prose or
+ * provider errors. Recovery uses the same safe presenter with a stored kind. */
+export function narrativeErrorMessage(error: unknown): string {
+  return narrativeFailureMessage(narrativeFailureKind(error));
 }
 
 /** A committed record is not necessarily an executed action. Warnings about

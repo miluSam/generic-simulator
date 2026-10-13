@@ -10,12 +10,14 @@ const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const LLM_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 mod anthropic;
-pub mod jev;
 mod gemini;
+pub mod jev;
+mod json_output;
 mod ollama;
 mod response;
 mod security;
 
+pub use self::json_output::json_object_params;
 use self::response::{message_content, SseTextDecoder};
 
 pub(crate) use self::security::{
@@ -737,13 +739,52 @@ mod protocol_tests {
     }
 
     #[test]
+    fn json_output_defaults_reach_both_chat_request_bodies_without_overriding_explicit_formats() {
+        for url in ["https://api.deepseek.com", "https://api.openai.com/v1"] {
+            let selected = model(url, Some("openai-chat"));
+            for stream in [false, true] {
+                let params =
+                    json_object_params(&selected, Some(json!({"max_tokens":1024}))).unwrap();
+                let body = build_request_body(
+                    &selected.name,
+                    url,
+                    vec![json!({"role":"user","content":"输出 JSON"})],
+                    params,
+                    stream,
+                );
+                assert_eq!(body["response_format"], json!({"type":"json_object"}));
+                assert_eq!(body["stream"], stream);
+                for format in [
+                    Value::Null,
+                    json!({"type":"text"}),
+                    json!({"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object"}}}),
+                ] {
+                    let params = json_object_params(
+                        &selected,
+                        Some(json!({"response_format":format,"temperature":0.4})),
+                    )
+                    .unwrap();
+                    let body = build_request_body(&selected.name, url, vec![], params, stream);
+                    assert_eq!(body["response_format"], format);
+                }
+            }
+        }
+        let selected = model("https://proxy.invalid", Some("openai-chat"));
+        let params = json_object_params(&selected, None).unwrap();
+        let body = build_request_body(&selected.name, &selected.api_url, vec![], params, false);
+        assert!(body.get("response_format").is_none());
+    }
+
+    #[test]
     fn parameters_cannot_replace_scoped_context_model_or_transport() {
         let messages = vec![json!({"role":"user","content":"scoped NPC context"})];
         let body = build_request_body(
             "selected-model",
             "https://proxy.invalid",
             messages.clone(),
-            Some(json!({"model":"other","messages":[],"stream":true,"temperature":0.4,"topP":0.6,"narrativeStyle":{"voice":"克制"}})),
+            Some(
+                json!({"model":"other","messages":[],"stream":true,"temperature":0.4,"topP":0.6,"narrativeStyle":{"voice":"克制"}}),
+            ),
             false,
         );
         assert_eq!(body["model"], "selected-model");

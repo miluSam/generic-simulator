@@ -12,6 +12,7 @@ pub(crate) const GROUNDING_BOUNDARY: &str = "\n\n## 有限内容来源边界 GRO
     本边界只由宿主在提供 version=1 的共享来源资料时启用。写作读取 narrativeContext.history 和 playerIdentity；核验读取 narrativeGroundingContext 中完全相同的两份资料。它们的 mechanicalAuthority 为 false，不授权状态变化，也不把历史陈述升级为事实。\n\
     可以自然创作不承载新线索的光影、声音、气味、触感和现场气氛，也可以描写完成获准调查所需的查看、靠近、辨认等步骤；不要求这些普通细节逐字出现在资料中，仍须遵守本轮行动停止点。\n\
     但具体的既往事件或人物经历、痕迹由谁何时怎样造成、设备为何产生某现象，以及能新增调查方向的物证细节（例如未提供的残缺编号、笔迹差异或新的标记内容），须有对应来源，不能由一般常识、题材或相邻细节补造。已有涂改不证明存在旧编号；已有声音不证明具体设备机制或故障原因。仅加上“似乎”或“也许”不能让新物证本身凭空存在。\n\
+    当前仪表读数、设备运行状态，包括“仍然如此”“已经停止变化”“没有继续下降”，须由当前本地状态或明确描述当前情况的作者公开资料支持。旧旁白里的读数或状态只能带归属地回忆，不能确认现在仍成立；即使声称没有变化，也不能借旧记录确证当前状态。允许普通声音、光影等感官描写，但不能把它们当成未提供的读数、运行状态或故障诊断。\n\
     mechanicalAuthority.publicAuthoredContext 的确切作者背景、共享 playerIdentity 和 publicObservationContext 的对应公开资料可以支持其实际表达的内容，不可外推更强命题。历史旁白、摘要、人工旧记忆与 NPC_SAID 仅证明先前有过这种记载或说法：保留归属及已有不确定性承接，不作为新近确认的世界真相；同源复述不是独立证据。OBSERVED_ARTIFACT 仍只是观察到的材料，不证明材料内容真实。\n\
     只核对上述有具体事实含义的扩写；不因缺少全部历史、省略记录或普通感官细节没有出处就拒绝，也不将玩家愿望写成已经发生的经历。";
 
@@ -35,11 +36,11 @@ pub(crate) fn review_question_with_grounding(enabled: bool) -> Value {
             "{REVIEW_INSTRUCTIONS}\n本轮另启用以下有限内容来源边界，属于本次核验范围。{GROUNDING_BOUNDARY}"
         ));
         question["consistent"]["criteria"]["true"] = json!(format!(
-            "{} 同时没有无对应来源的具体既往经历、设备因果或新增关键物证；有对应来源的细节、带原有归属与不确定性的旧说法，以及不承载新线索的普通感官描写均可接受。",
+            "{} 同时没有无对应来源的具体既往经历、设备因果或新增关键物证；当前仪表读数和设备运行状态有当前本地状态或明确描述当前情况的作者公开资料支持。带原有归属与不确定性的旧说法、不确证现状的回忆，以及不承载新线索或诊断的普通感官描写均可接受。",
             question["consistent"]["criteria"]["true"].as_str().unwrap()
         ));
         question["consistent"]["criteria"]["false"] = json!(format!(
-            "{} 或正文、摘要在 GROUNDING_V1 限定范围内补造无对应来源的具体往事、人物经历、设备因果或关键物证，或把旧记载/人物说法升级成新近确认的真相。普通感官描写没有状态字段本身不构成此类。",
+            "{} 或正文、摘要在 GROUNDING_V1 限定范围内补造无对应来源的具体往事、人物经历、设备因果或关键物证，或把旧记载/人物说法升级成新近确认的真相；包括只凭旧记录肯定当前仪表读数、设备运行状态仍然成立或已经停止变化。普通感官描写没有状态字段本身不构成此类。",
             question["consistent"]["criteria"]["false"].as_str().unwrap()
         ));
     } else {
@@ -200,6 +201,10 @@ pub(crate) fn safe_local_fallback(
         "mechanicalFallback":{"source":"LOCAL_MECHANICAL_REVIEW_FALLBACK","actionCompleted":false,"objectiveEvidence":false}}),
     )
 }
+
+#[cfg(test)]
+#[path = "narrative_mechanics_live_tests.rs"]
+mod live_tests;
 
 #[cfg(test)]
 mod tests {

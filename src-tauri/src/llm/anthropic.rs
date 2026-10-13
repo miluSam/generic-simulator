@@ -340,6 +340,25 @@ mod tests {
     }
 
     #[test]
+    fn json_output_defaults_do_not_invent_anthropic_schema_or_replace_native_format() {
+        let selected = model("https://api.anthropic.com");
+        let messages = vec![json!({"role":"user","content":"输出 JSON"})];
+        for stream in [false, true] {
+            let params = super::super::json_object_params(&selected, None).unwrap();
+            let body = request_body(&selected, messages.clone(), params, stream).unwrap();
+            assert!(body.get("response_format").is_none());
+            assert!(body.get("output_config").is_none());
+            let output = json!({"format":{"type":"json_schema","schema":{"type":"object","properties":{"prose":{"type":"string"}},"required":["prose"],"additionalProperties":false}}});
+            let params =
+                super::super::json_object_params(&selected, Some(json!({"output_config":output})))
+                    .unwrap();
+            let body = request_body(&selected, messages.clone(), params, stream).unwrap();
+            assert_eq!(body["output_config"], output);
+            assert_eq!(body["stream"], stream);
+        }
+    }
+
+    #[test]
     fn request_converts_system_and_preserves_scoped_messages() {
         for base in [
             "https://api.anthropic.com",

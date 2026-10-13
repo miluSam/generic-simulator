@@ -108,7 +108,7 @@ describe("play session drafts and background receipts", () => {
     expect(session.pending(main)).toBeNull();
   });
 
-  it.each(["FACT_REVIEW_REJECTED", "FACT_REVIEW_UNAVAILABLE"] as const)("preserves input and dialogue target for %s, then allows a new explicit request", (failureKind) => {
+  it.each(["MODEL_OUTPUT_INVALID", "FACT_REVIEW_REJECTED", "FACT_REVIEW_UNAVAILABLE", "UNKNOWN"] as const)("preserves input and dialogue target for %s, then allows a new explicit request", (failureKind) => {
     const session = createPlaySessionStore();
     session.update(main, "chatInput", "  我再仔细看看\n");
     session.update(main, "chapterDirection", "还未提交的续章方向");
@@ -123,6 +123,25 @@ describe("play session drafts and background receipts", () => {
     expect(session.pending(main)).toBe("turn-2");
     expect(reconcilePlayReceipt(session, main, receipt({ requestId: "turn-2" }))).toBe(true);
     expect(session.read(main).chatInput).toBe("");
+  });
+
+  it("keeps original input and target after an immediate invalid-output error, then ignores late failed receipts", () => {
+    const session = createPlaySessionStore();
+    const text = "  检查交接记录，不要取走物品。\n";
+    session.update(main, "chatInput", text);
+    session.setDialogueTarget(main, { targetKey: "actor-4", actionId: "talk" });
+    session.begin(main, "turn-1", "chatInput");
+    expect(session.finish(main, "turn-1", null)).toBe(true);
+    expect(session.read(main).chatInput).toBe(text);
+    expect(session.dialogueTarget(main)).toEqual({ targetKey: "actor-4", actionId: "talk" });
+    expect(session.pending(main)).toBeNull();
+    expect(session.hasAttempted(main)).toBe(true);
+    session.update(main, "chatInput", "这次只看看，不取走");
+    session.begin(main, "turn-2", "chatInput");
+    expect(reconcilePlayReceipt(session, main, receipt({ stage: "FAILED", outcome: null,
+      resultNodeId: null, failureKind: "MODEL_OUTPUT_INVALID" }))).toBe(false);
+    expect(session.pending(main)).toBe("turn-2");
+    expect(session.read(main).chatInput).toBe("这次只看看，不取走");
   });
 
   it("does not erase edited drafts, unsent chat beside a button action, or another pending request", () => {
