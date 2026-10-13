@@ -327,6 +327,7 @@ fn create_worldbook_in_connection(
     sync_world_state_entities(
         &transaction,
         worldbook_id,
+        worldbook_version_id,
         branch_id,
         playable_actor_id,
         payload.world_name.as_str(),
@@ -1585,7 +1586,9 @@ fn build_worldbook_draft_template(world_name: &str, genre: &str, brief: &str) ->
         "nextQuest":{"name":"前往风险地带","description":"按线索到达风险地带",
           "objectives":[{"id":"reach_location","kind":"TRAVEL","targetName":"风险地带","description":"到达风险地带"}],
           "nextQuest":{"name":"调查风险地带","description":"检查该处留下的线索",
-            "objectives":[{"id":"inspect_location","kind":"INSPECT","targetName":"风险地带","description":"观察风险地带"}]}}
+            "chapter":{"question":"这里留下了什么可供核对的材料？","resolution":"找到一张写有交接地点的纸片；纸上内容仍需向有关人物核实。","nextHook":"询问纸片上的交接地点。"},
+            "objectives":[{"id":"inspect_location","kind":"INSPECT","targetName":"风险地带","description":"观察风险地带",
+              "authoredFinding":{"id":"handover-note","title":"交接纸片","content":"墙角的纸片上写着：下次交接在安全角落，只带空信封。"}}]}}
       },
       "initialState": {
         "location": "主场景",
@@ -1658,11 +1661,13 @@ fn world_seed_prompt_contract() -> &'static str {
     r#"初始可玩世界的结构合同（写入 worldDraft；直接生成世界时写入根对象）：
 - locations 是具体可到达的场景数组，至少提供能支撑剧情的几个场景；每项 {name,description,connections:[其他场景名],unlocked:true|false}。名称唯一，connections 表示双向实际路线；全部场景须经路线连接开场地点。world.geography 可保留宏观地理，不能替代 locations。
 - initialState.location 必须精确引用某个已解锁场景。supportingActors 每人必须有 initialLocation 精确引用场景，勿把异地角色都放在主角旁边。
-- initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?}],unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
+- initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?}],chapter?:{question,resolution,nextHook},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
 - 用 nextQuest 串联至少三步可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；每步任务名称与目标 id 唯一。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。
 - 获取线索的 TALK 目标用 requiredReplyText 指定物品或地点的短锚点（最多 32 字），不要整句话；同一线索必须出现在该 NPC 自己的 knownFacts 中，让其能够自然说出；不要把线索复制给其他 NPC。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
+- 整条初始任务链至少安排一处真正有产出的地点 INSPECT：authoredFinding 为 {id,title,content}，写明届时观察到的具体材料/痕迹及完整内容（id≤100字、title≤120字、content≤1200字）。同一任务必须同时有 chapter（question≤300字、resolution≤1200字、nextHook≤500字），最后一个目标须为调查或交谈。只有实际完成该调查才揭示发现，完成整项任务才给出阶段结局；不要提前写进 assistantReply、开场、地点描述或公开目标。
+- 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只总结该任务能够验证的结果，nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
 - actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION，实际绑定该地点。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
 - 以下三个模板是交谈、地点调查、移动的最小可用形状，可按世界语气改 name/labelTemplate，但保留用途及必要条件，再添加本世界自己的资源/物品动作：
 [{"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
@@ -1931,6 +1936,9 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
 
 fn validate_worldbuilding_runtime(world_draft: &Value) -> Result<(), String> {
     let payload = prepare_template_worldbook(Some(world_draft.to_string()))?;
+    if !payload.world_seed.quests.iter().any(|quest| quest.chapter.is_some()) {
+        return Err("至少一处有具体发现和阶段结局的地点调查".into());
+    }
     let mut preview = crate::db::open_ephemeral_database()?;
     let genre = world_draft
         .pointer("/meta/genre")
@@ -2635,7 +2643,9 @@ mod worldbuilding_dialogue_tests {
                 "nextQuest":{"name":"前往药铺","description":"沿街前往药铺",
                     "objectives":[{"id":"travel","kind":"TRAVEL","targetName":"药铺","description":"到达药铺"}],
                     "nextQuest":{"name":"观察药铺","description":"查看故友的痕迹",
-                        "objectives":[{"id":"inspect","kind":"INSPECT","targetName":"药铺","description":"观察药铺"}]}}},
+                        "chapter":{"question":"故友留下了什么可供追查的材料？","resolution":"包裹附着的纸签记有一个收件地点，尚不能证明是谁填写。","nextHook":"询问纸签上的收件地点。"},
+                        "objectives":[{"id":"inspect","kind":"INSPECT","targetName":"药铺","description":"观察药铺",
+                            "authoredFinding":{"id":"parcel-label","title":"包裹纸签","content":"包裹纸签写着：北巷第三户，周三代收。"}}]}}},
             "initialState": {"location": "桂雨茶馆", "task": "与老板交谈", "taskContext": "先询问故友去向。"}
         })
     }
@@ -2748,11 +2758,12 @@ mod worldbuilding_dialogue_tests {
         // Real generated-world failure: an authored two-task greenhouse chain
         // inherited the template's third "调查风险地带" task after validation.
         let mut draft = authored_world();
+        let discovery = draft["initialQuest"]["nextQuest"]["nextQuest"].clone();
         let second = &mut draft["initialQuest"]["nextQuest"];
         second.as_object_mut().unwrap().remove("nextQuest");
-        second["objectives"].as_array_mut().unwrap().push(
-            json!({"id":"inspect","kind":"INSPECT","targetName":"药铺","description":"观察药铺"}),
-        );
+        second["chapter"] = discovery["chapter"].clone();
+        second["objectives"].as_array_mut().unwrap()
+            .push(discovery["objectives"][0].clone());
         let mut defaults = template();
         defaults["playableActor"]["initialResources"] =
             json!([{ "name":"未授权的模板物品","quantity":1}]);
@@ -2767,6 +2778,21 @@ mod worldbuilding_dialogue_tests {
             .get("initialResources")
             .is_none());
         validate_worldbuilding_runtime(&turn.world_draft).unwrap();
+    }
+
+    #[test]
+    fn newly_coauthored_draft_requires_a_result_without_rejecting_legacy_import() {
+        let mut draft = authored_world();
+        let discovery = &mut draft["initialQuest"]["nextQuest"]["nextQuest"];
+        discovery.as_object_mut().unwrap().remove("chapter");
+        discovery["objectives"][0].as_object_mut().unwrap().remove("authoredFinding");
+        let turn = finalize_worldbuilding_dialogue_response(&response(draft.clone()), template(), None);
+        assert!(!turn.ready_to_create);
+        assert!(turn.missing_fields.iter().any(|message| message.contains("具体发现和阶段结局")));
+        assert_eq!(turn.world_draft, draft, "readiness must not invent a result");
+        let imported = prepare_template_worldbook(Some(draft.to_string())).unwrap();
+        let mut database = crate::db::open_ephemeral_database().unwrap();
+        create_worldbook_in_connection(&mut database, imported, "悬疑").unwrap();
     }
 
     #[test]

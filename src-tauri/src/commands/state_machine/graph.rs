@@ -34,6 +34,7 @@ pub fn get_simulation_state_graph(
 pub(crate) fn sync_world_state_entities(
     connection: &Connection,
     worldbook_id: i64,
+    worldbook_version_id: i64,
     branch_id: i64,
     playable_actor_id: i64,
     world_name: &str,
@@ -45,6 +46,9 @@ pub(crate) fn sync_world_state_entities(
     current_task: &str,
     seed: &crate::services::world_seed::WorldSeed,
 ) -> Result<(), String> {
+    if worldbook_version_id <= 0 {
+        return Err("初始世界状态缺少有效的世界模板版本来源".into());
+    }
     // Initial authored data is never replayed over a running/restored branch.
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM SimulationEntity WHERE worldbookId = ?1 AND branchId = ?2)",
@@ -334,16 +338,24 @@ pub(crate) fn sync_world_state_entities(
             if let Some(anchor) = &objective.required_reply_text {
                 value["requiredReplyText"] = json!(anchor);
             }
+            if let Some(finding) = &objective.authored_finding {
+                value["authoredFinding"] = finding.clone();
+            }
             objectives.push(value);
         }
         let next_task_key = seed
             .quests
             .get(index + 1)
             .map(|next| stable_text_key("task", &next.name));
-        let payload = json!({"task":quest.name,"summary":quest.description,"progression":{
-            "version":1,"objectives":objectives,"completedObjectiveIds":[],
+        let mut payload = json!({"task":quest.name,"summary":quest.description,
+            "source":"WORLD_TEMPLATE","worldbookVersionId":worldbook_version_id,"progression":{
+            "version":1,"objectives":objectives,"completedObjectiveIds":[],"objectiveEvidence":{},
             "unlockLocationKeys":quest.unlock_locations.iter().map(|name|stable_text_key("location",name)).collect::<Vec<_>>(),
             "nextTaskKey":next_task_key}});
+        if let Some(chapter) = &quest.chapter {
+            payload["progression"]["chapter"] = chapter.clone();
+            payload["progression"]["confirmedFindings"] = json!([]);
+        }
         let id = upsert_entity(
             connection,
             worldbook_id,
@@ -811,7 +823,9 @@ pub(crate) fn apply_state_change_proposal(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             if payload.get("authoredKnowledge").is_some() {
-                result.rejected.push("世界知识只能通过创作入口编辑，不能由叙事提案写入或删除".into());
+                result
+                    .rejected
+                    .push("世界知识只能通过创作入口编辑，不能由叙事提案写入或删除".into());
                 continue;
             }
             if matches!(entity_type.as_str(), "ACTOR" | "ITEM" | "WORLD") && !payload.is_object() {
@@ -1665,6 +1679,7 @@ mod tests {
             1,
             1,
             1,
+            1,
             "小镇",
             "",
             "旅人",
@@ -1720,6 +1735,7 @@ mod tests {
         connection.execute("UPDATE SimulationEntity SET payload=json_set(payload,'$.quantity',0),status='CONSUMED' WHERE id=?1",[tea.id]).unwrap();
         assert!(sync_world_state_entities(
             &connection,
+            1,
             1,
             1,
             1,
@@ -1853,6 +1869,7 @@ mod tests {
             crate::services::world_seed::prepare_world_seed(&json!({}), "堂屋", false).unwrap();
         sync_world_state_entities(
             &connection,
+            1,
             1,
             1,
             1,
@@ -2028,6 +2045,7 @@ mod tests {
             1,
             1,
             1,
+            1,
             "山间小镇",
             "雨夜",
             "旅人",
@@ -2128,6 +2146,243 @@ mod tests {
             json!([stable_text_key("location", "后院")])
         );
         assert!(inspect.payload["progression"]["nextTaskKey"].is_null());
+    }
+
+    #[test]
+    fn initial_authored_results_roundtrip_reveal_only_after_action_and_preserve_branch_source() {
+        use crate::services::{
+            state_machine::{resolve_dynamic_actions, RuntimeActionResolverContext},
+            story_progression::{
+                completed_story_resolution, confirmed_story_findings,
+                finalize_story_progression_source, pending_story_finding,
+                prepare_story_progression, sanitize_story_payload, StoryTurnEvidence,
+            },
+        };
+
+        let connection = crate::db::open_ephemeral_database().unwrap();
+        let draft = json!({
+            "locations":[{"name":"茶馆","description":"木窗和桌案","connections":["药铺"]},
+                {"name":"药铺","description":"街角药铺","unlocked":false}],
+            "playableActor":{"name":"旅人"},
+            "supportingActors":[{"name":"老板","initialLocation":"茶馆","knownFacts":["药铺留有故友的包裹"]}],
+            "initialState":{"location":"茶馆","task":"核对纸页"},
+            "initialQuest":{"name":"核对纸页","description":"调查纸页并询问去向","unlockLocations":["药铺"],
+                "chapter":{"question":"纸页提供了什么线索？","resolution":"纸页提供了数量记录，记录人的身份仍未确认。","nextHook":"到药铺比对记录。"},
+                "objectives":[
+                    {"id":"look","kind":"INSPECT","targetName":"茶馆","description":"查看窗边纸页",
+                        "authoredFinding":{"id":"page-one","title":"残缺登记页","content":"纸页第七行写着：包裹三件，签收栏空白。"}},
+                    {"id":"ask","kind":"TALK","targetName":"老板","description":"询问故友去向","requiredReplyText":"药铺"}],
+                "nextQuest":{"name":"前往药铺","description":"沿街前往药铺",
+                    "objectives":[{"id":"go","kind":"TRAVEL","targetName":"药铺","description":"到达药铺"}]}}
+        });
+        let seed = crate::services::world_seed::prepare_world_seed(&draft, "茶馆", true).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO Actor(id,worldbookId,isPlayable,name,profile) VALUES
+            (1,1,1,'旅人','{}'),(2,1,0,'老板','{\"knownFacts\":[\"药铺留有故友的包裹\"]}');",
+            )
+            .unwrap();
+        sync_world_state_entities(
+            &connection,
+            1,
+            7,
+            1,
+            1,
+            "小镇",
+            "雨夜",
+            "旅人",
+            "过客",
+            "",
+            "茶馆",
+            "核对纸页",
+            &seed,
+        )
+        .unwrap();
+        let mut context = RuntimeActionResolverContext {
+            entities: load_entities(&connection, 1, 1).unwrap(),
+            relations: load_relations(&connection, 1, 1).unwrap(),
+            player_entity_key: "actor-1".into(),
+            current_scene: "茶馆".into(),
+            current_task: "核对纸页".into(),
+            known_regions: vec!["茶馆".into(), "药铺".into()],
+            transition_rules: crate::commands::state_machine::schema::default_transition_rules(),
+            property_schemas: std::collections::HashMap::new(),
+        };
+        crate::services::world_seed::validate_seed_runtime_actions(&seed, &context).unwrap();
+        let task_key = stable_text_key("task", "核对纸页");
+        let initial_task = context
+            .entities
+            .iter()
+            .find(|entity| entity.entity_key == task_key)
+            .unwrap()
+            .clone();
+        let initial_payload = initial_task.payload.clone();
+        assert_eq!(initial_payload["source"], "WORLD_TEMPLATE");
+        assert_eq!(initial_payload["worldbookVersionId"], 7);
+        assert!(initial_payload.get("sourceNodeId").is_none());
+        assert_eq!(
+            initial_payload["progression"]["chapter"],
+            draft["initialQuest"]["chapter"]
+        );
+        assert_eq!(
+            initial_payload["progression"]["objectives"][0]["authoredFinding"],
+            draft["initialQuest"]["objectives"][0]["authoredFinding"]
+        );
+        assert!(confirmed_story_findings(&initial_payload).is_empty());
+        assert!(completed_story_resolution(&initial_payload).is_none());
+        let safe = sanitize_story_payload(&initial_payload).to_string();
+        assert!(!safe.contains("包裹三件") && !safe.contains("记录人的身份仍未确认"));
+        let snapshot: String = connection.query_row("SELECT payload FROM SimulationEntityState WHERE entityId=?1 AND stateKind='TASK_BASELINE'", [initial_task.id], |row| row.get(0)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&snapshot).unwrap(),
+            initial_payload
+        );
+        clone_state_graph_to_branch(&connection, 1, 1, 2).unwrap();
+
+        let no_action = StoryTurnEvidence {
+            selected_action: None,
+            npc_reply: None,
+            npc_clue_decision: None,
+            narrative_prose: "我想检查纸页。",
+            destination_location_key: None,
+        };
+        assert!(pending_story_finding(&context, None).is_none());
+        assert!(prepare_story_progression(&context, &no_action)
+            .unwrap()
+            .changes
+            .is_empty());
+        let actions = resolve_dynamic_actions(&context);
+        let inspect = actions
+            .iter()
+            .find(|action| {
+                action.availability.available
+                    && action.intent == "inspect_location"
+                    && action.target_location_key.as_deref()
+                        == Some(stable_text_key("location", "茶馆").as_str())
+            })
+            .unwrap();
+        let finding = pending_story_finding(&context, Some(inspect)).unwrap();
+        assert_eq!(finding.content, "纸页第七行写着：包裹三件，签收栏空白。");
+        let npc_payload = context
+            .entities
+            .iter()
+            .find(|entity| entity.entity_key == "actor-2")
+            .unwrap()
+            .payload
+            .clone();
+        let mut inspected = prepare_story_progression(
+            &context,
+            &StoryTurnEvidence {
+                selected_action: Some(inspect),
+                npc_reply: None,
+                npc_clue_decision: None,
+                narrative_prose: "你在茶馆查看了窗边纸页。",
+                destination_location_key: None,
+            },
+        )
+        .unwrap();
+        connection.execute("INSERT INTO NarrativeNode(worldbookId,branchId,nodeType,mode,status) VALUES(1,1,'TURN','CHOICE','COMPLETED')", []).unwrap();
+        let inspection_node = connection.last_insert_rowid();
+        finalize_story_progression_source(&mut inspected, inspection_node).unwrap();
+        let applied = apply_state_change_proposal(
+            &connection,
+            1,
+            1,
+            inspection_node,
+            None,
+            &inspected.state_proposal,
+        )
+        .unwrap();
+        assert!(applied.rejected.is_empty(), "{:?}", applied.rejected);
+        context.entities = load_entities(&connection, 1, 1).unwrap();
+        context.relations = load_relations(&connection, 1, 1).unwrap();
+        let inspected_task = context
+            .entities
+            .iter()
+            .find(|entity| entity.entity_key == task_key)
+            .unwrap();
+        assert_eq!(inspected_task.status, "IN_PROGRESS");
+        assert_eq!(
+            confirmed_story_findings(&inspected_task.payload)[0]["sourceNodeId"],
+            inspection_node
+        );
+        assert!(completed_story_resolution(&inspected_task.payload).is_none());
+        assert!(pending_story_finding(&context, Some(inspect)).is_none());
+        let talk = resolve_dynamic_actions(&context)
+            .into_iter()
+            .find(|action| {
+                action.availability.available
+                    && action.intent == "talk"
+                    && action.target_actor_key.as_deref() == Some("actor-2")
+            })
+            .unwrap();
+        let mut finished = prepare_story_progression(
+            &context,
+            &StoryTurnEvidence {
+                selected_action: Some(&talk),
+                npc_reply: Some("药铺留有故友的包裹。"),
+                npc_clue_decision: None,
+                narrative_prose: "老板说：药铺留有故友的包裹。",
+                destination_location_key: None,
+            },
+        )
+        .unwrap();
+        connection.execute("INSERT INTO NarrativeNode(worldbookId,branchId,nodeType,mode,status) VALUES(1,1,'TURN','CHOICE','COMPLETED')", []).unwrap();
+        let completion_node = connection.last_insert_rowid();
+        finalize_story_progression_source(&mut finished, completion_node).unwrap();
+        assert!(finished
+            .narrative_addendum
+            .as_deref()
+            .unwrap()
+            .contains("阶段结局"));
+        assert_eq!(finished.next_task_name.as_deref(), Some("前往药铺"));
+        let applied = apply_state_change_proposal(
+            &connection,
+            1,
+            1,
+            completion_node,
+            None,
+            &finished.state_proposal,
+        )
+        .unwrap();
+        assert!(applied.rejected.is_empty(), "{:?}", applied.rejected);
+        let entities = load_entities(&connection, 1, 1).unwrap();
+        let completed = entities
+            .iter()
+            .find(|entity| entity.entity_key == task_key)
+            .unwrap();
+        assert_eq!(completed.status, "COMPLETED");
+        let resolution = completed_story_resolution(&completed.payload).unwrap();
+        assert_eq!(resolution["sourceNodeId"], completion_node);
+        assert_eq!(resolution["nextHook"]["status"], "UNVERIFIED_LEAD");
+        assert_eq!(completed.payload["source"], "WORLD_TEMPLATE");
+        assert_eq!(completed.payload["worldbookVersionId"], 7);
+        assert!(completed.payload.get("sourceNodeId").is_none());
+        assert_eq!(
+            entities
+                .iter()
+                .find(|entity| entity.name == "药铺")
+                .unwrap()
+                .status,
+            "ACTIVE"
+        );
+        assert_eq!(
+            entities
+                .iter()
+                .find(|entity| entity.entity_key == "actor-2")
+                .unwrap()
+                .payload,
+            npc_payload
+        );
+        let cloned = load_entities(&connection, 1, 2).unwrap();
+        assert_eq!(
+            cloned
+                .iter()
+                .find(|entity| entity.entity_key == task_key)
+                .unwrap()
+                .payload,
+            initial_payload
+        );
     }
 
     #[test]
@@ -2271,6 +2526,7 @@ mod tests {
         let before = load_entities(&connection, 1, 2).unwrap();
         let error = sync_world_state_entities(
             &connection,
+            1,
             1,
             2,
             1,

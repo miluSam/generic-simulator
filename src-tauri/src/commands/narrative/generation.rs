@@ -33,6 +33,8 @@ pub mod history;
 
 #[path = "authored_turn.rs"]
 mod authored_turn;
+#[path = "initial_story_source.rs"]
+mod initial_story_source;
 #[path = "local_inspection.rs"]
 mod local_inspection;
 #[path = "local_item_record.rs"]
@@ -525,10 +527,14 @@ where
         None
     };
     let brief_effect_turn = action_effect_result.is_some();
+    let initial_story_author = initial_story_source::load_initial_story_author(
+        &connection, &action_context, selected_action.as_ref(), latest_state.worldbook_version_id,
+    )?;
     let authored_result = if local_item_record_turn { None } else { authored_turn::prepare_authored_turn(
         &action_context,
         selected_action.as_ref(),
-        &context.current_time,
+        brief_effect_time,
+        initial_story_author.as_ref(),
     )? };
     let local_authored_turn = authored_result.is_some();
     let inspection_result = if !continuing_story
@@ -549,6 +555,7 @@ where
         local_inspection::prepare_local_inspection_turn(
             &action_context,
             selected_action.as_ref(),
+            &effect_plan,
             brief_effect_time,
             &scene,
         )?
@@ -1004,7 +1011,8 @@ where
             parsed_draft,
             &context,
             selected_action.as_ref(),
-            (brief_effect_turn || local_item_record_turn).then_some(brief_effect_time),
+            (brief_effect_turn || local_item_record_turn || local_inspection_turn || local_authored_turn)
+                .then_some(brief_effect_time),
         );
         writer_context::retain_local_choices(
             writer_context_receipt.as_mut(), &mut guarded_draft.choice_set,
@@ -1223,6 +1231,9 @@ where
             .map_err(|error| format!("开启剧情推进事务失败：{error}"))?;
         audit.stage(TurnAuditStage::Cas);
         validate_baseline(&transaction, input.worldbook_id, &npc_baseline)?;
+        if let Some(author) = &initial_story_author {
+            author.validate_baseline(&transaction)?;
+        }
         if load_turn_schema_baseline(&transaction, latest_state.worldbook_version_id)?
             != schema_baseline
         {

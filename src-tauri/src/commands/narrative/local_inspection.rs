@@ -7,9 +7,9 @@ use super::{
     public_observation::build_public_observation_context,
 };
 use crate::{
-    models::{ActionTemplateKind, SceneInteractionModelDto},
+    models::{ActionEffectType, ActionTemplateKind, PreconditionType, SceneInteractionModelDto},
     services::{
-        action_effects::prepare_action_effects,
+        action_effects::{prepare_action_effects, ActionEffectPlan},
         state_machine::{
             resolve_dynamic_actions, RuntimeActionResolverContext, RuntimeResolvedAction,
         },
@@ -24,6 +24,7 @@ use crate::{
 pub(super) fn prepare_local_inspection_turn(
     context: &RuntimeActionResolverContext,
     selected_action: Option<&RuntimeResolvedAction>,
+    effects: &ActionEffectPlan,
     current_time: &str,
     scene: &SceneInteractionModelDto,
 ) -> Result<Option<RuntimeExecutionResult>, String> {
@@ -71,16 +72,46 @@ pub(super) fn prepare_local_inspection_turn(
                     == action.id
         })
         .collect::<Vec<_>>();
-    if templates.len() != 1 || !templates[0].effects.is_empty() {
+    if templates.len() != 1 {
         return Ok(None);
     }
-    // Even zero-net costs or effects are excluded above. This second check
-    // keeps the shortcut aligned with the actual settlement service.
-    if !prepare_action_effects(context, Some(action))?
-        .changes
-        .is_empty()
+    let template = templates[0];
+    // Only already authored, positive player-resource costs extend the legacy
+    // path. Other effects or semantic gates still need their dedicated flow.
+    if !template.effects.is_empty()
+        && (template.effects.iter().any(|effect| {
+            effect.effect_type != ActionEffectType::ConsumeResource
+                || !effect.amount.is_some_and(|amount| amount > 0)
+                || !effect
+                    .resource
+                    .as_deref()
+                    .is_some_and(|key| !key.trim().is_empty())
+        }) || template.preconditions.iter().any(|condition| {
+            !matches!(
+                condition.condition_type,
+                PreconditionType::SameLocation
+                    | PreconditionType::PlayerFree
+                    | PreconditionType::PlayerResourceGte
+            )
+        }))
     {
         return Ok(None);
+    }
+    let fresh_effects = prepare_action_effects(context, Some(action))?;
+    if serde_json::to_value(&fresh_effects).map_err(|_| "读取本地调查成本失败")?
+        != serde_json::to_value(effects).map_err(|_| "读取本轮调查成本失败")?
+    {
+        return Err("本地调查成本与当前结算计划不一致，本轮未保存".into());
+    }
+    if effects.changes.len() != template.effects.len()
+        || effects.changes.iter().any(|change| {
+            change.kind != "RESOURCE_CONSUMED"
+                || change.entity_key != context.player_entity_key
+                || change.source["entityType"] != "ACTOR"
+                || change.source["effectType"] != "CONSUME_RESOURCE"
+        })
+    {
+        return Err("本地调查包含非玩家资源成本，本轮未保存".into());
     }
     let public = build_public_observation_context(
         pending.worldbook_id,
@@ -115,12 +146,18 @@ pub(super) fn prepare_local_inspection_turn(
     else {
         return Ok(None);
     };
-    let prose = format!("你在{name}完成了本次调查。\n\n{description}");
+    let mut prose = format!("你在{name}完成了本次调查。\n\n{description}");
+    if !effects.changes.is_empty() {
+        prose.push_str("\n\n本次调查的资源消耗：");
+        for change in &effects.changes {
+            prose.push_str(&format!("\n{}", change.label));
+        }
+    }
     let summary = format!("调查{name}，完成当前调查目标。");
     let source = json!({
         "source":"LOCAL_INSPECTION_RESULT","worldbookId":pending.worldbook_id,
         "branchId":pending.branch_id,"taskKey":pending.task_key,"objectiveId":pending.objective_id,
-        "locationKey":pending.location_key,"actionId":action.id,
+        "locationKey":pending.location_key,"actionId":action.id,"resourceCosts":effects.changes,
         "descriptionSource":{"entityKey":pending.location_key,"field":"payload.description","text":description}
     });
     let data = json!({
@@ -369,6 +406,28 @@ mod tests {
             })
             .unwrap()
     }
+    fn costed_fixture() -> (RuntimeActionResolverContext, SceneInteractionModelDto) {
+        let (mut context, scene) = fixture();
+        context.entities[0].payload["attributes"] = json!({"oxygen":66,"battery":56});
+        context.property_schemas.insert(
+            "ACTOR".into(),
+            crate::services::world_properties::parse_property_schema(&json!({"attributes":[
+                {"key":"oxygen","name":"氧气储量","type":"number","min":0,"max":100},
+                {"key":"battery","name":"电池电量","type":"number","min":0,"max":100}
+            ]}))
+            .unwrap(),
+        );
+        context.transition_rules.action_templates[0] = serde_json::from_value(json!({
+            "id":"inspect","name":"检查现场","kind":"INTERACT","targetEntityType":"LOCATION",
+            "intent":"inspect","labelTemplate":"检查{targetName}","difficulty":"中",
+            "preconditions":[{"type":"SAME_LOCATION"},{"type":"PLAYER_FREE"},
+                {"type":"PLAYER_RESOURCE_GTE","resource":"battery","value":6}],
+            "effects":[{"type":"CONSUME_RESOURCE","resource":"battery","amount":6},
+                {"type":"CONSUME_RESOURCE","resource":"oxygen","amount":4}]
+        }))
+        .unwrap();
+        (context, scene)
+    }
     fn outcome(
         context: &RuntimeActionResolverContext,
         action: &RuntimeResolvedAction,
@@ -392,9 +451,15 @@ mod tests {
         let (context, scene) = fixture();
         let before = serde_json::to_value(&context.entities).unwrap();
         let selected = action(&context);
-        let result = prepare_local_inspection_turn(&context, Some(&selected), "", &scene)
-            .unwrap()
-            .unwrap();
+        let result = prepare_local_inspection_turn(
+            &context,
+            Some(&selected),
+            &ActionEffectPlan::default(),
+            "",
+            &scene,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(result.model_name, "local-inspection-result");
         assert_eq!(result.input_tokens, Some(0));
         assert_eq!(result.data["currentTime"], "");
@@ -457,12 +522,168 @@ mod tests {
             .unwrap();
         assert_eq!(selected.kind, "INTERACT");
         assert_eq!(selected.target_location_key.as_deref(), Some("warehouse"));
-        let result = prepare_local_inspection_turn(&context, Some(&selected), "傍晚", &scene)
-            .unwrap()
-            .unwrap();
+        let result = prepare_local_inspection_turn(
+            &context,
+            Some(&selected),
+            &ActionEffectPlan::default(),
+            "傍晚",
+            &scene,
+        )
+        .unwrap()
+        .unwrap();
         validate_local_inspection_completion(&result, &outcome(&context, &selected, &result))
             .unwrap();
         assert_eq!(result.data["currentTime"], "傍晚");
+    }
+
+    #[test]
+    fn costed_local_inspection_uses_exact_player_costs_and_completes_the_existing_goal() {
+        let (context, scene) = costed_fixture();
+        let before = serde_json::to_value(&context.entities).unwrap();
+        let selected = action(&context);
+        assert!(selected.availability.available);
+        let effects = prepare_action_effects(&context, Some(&selected)).unwrap();
+        let result = prepare_local_inspection_turn(&context, Some(&selected), &effects, "", &scene)
+            .unwrap()
+            .unwrap();
+        let costs = &result.data["inspectionResult"]["resourceCosts"];
+        assert_eq!(costs[0]["before"], 56);
+        assert_eq!(costs[0]["after"], 50);
+        assert_eq!(costs[1]["before"], 66);
+        assert_eq!(costs[1]["after"], 62);
+        assert_eq!(costs[0]["entityKey"], "player");
+        assert_eq!(costs[1]["entityKey"], "player");
+        let prose = result.data["prose"].as_str().unwrap();
+        assert!(prose.contains(context.entities[1].payload["description"].as_str().unwrap()));
+        assert!(prose.contains("电池电量：56 → 50"));
+        assert!(prose.contains("氧气储量：66 → 62"));
+        for forbidden in [
+            "PRIVATE_",
+            "FUTURE_",
+            "诊断仪",
+            "测量",
+            "已修复",
+            "confirmedFindings",
+        ] {
+            assert!(!result.data.to_string().contains(forbidden), "{forbidden}");
+        }
+        assert_eq!(result.data["currentTime"], "");
+        assert_eq!(result.input_tokens, Some(0));
+        assert_eq!(result.output_tokens, Some(0));
+        // Only the caller's existing effect plan carries the numeric write.
+        assert_eq!(
+            result.data["stateProposal"],
+            json!({"entities":[],"relations":[]})
+        );
+        assert_eq!(
+            effects.state_proposal["entities"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            effects.state_proposal["entities"][0]["payload"]["attributes"],
+            json!({"battery":50,"oxygen":62})
+        );
+        let mut progression = outcome(&context, &selected, &result);
+        finalize_story_progression_source(&mut progression, 311).unwrap();
+        validate_local_inspection_completion(&result, &progression).unwrap();
+        assert!(progression
+            .changes
+            .iter()
+            .any(|change| change.kind == "TASK_COMPLETED"));
+        assert!(progression
+            .changes
+            .iter()
+            .any(|change| change.kind == "LOCATION_UNLOCKED"));
+        assert_eq!(progression.next_task_name.as_deref(), Some("询问信号"));
+        let evidence = &progression.state_proposal["entities"][0]["payload"]["progression"]
+            ["objectiveEvidence"]["inspect"];
+        assert_eq!(evidence["sourceNodeId"], 311);
+        assert_eq!(evidence["evidence"]["text"], result.data["prose"]);
+        assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+    }
+
+    #[test]
+    fn costed_local_inspection_rejects_insufficient_or_stale_cost_plans() {
+        let (context, scene) = costed_fixture();
+        let selected = action(&context);
+        let effects = prepare_action_effects(&context, Some(&selected)).unwrap();
+        let mut insufficient = context.clone();
+        insufficient.entities[0].payload["attributes"]["oxygen"] = json!(3);
+        let unavailable = action(&insufficient);
+        assert!(!unavailable.availability.available);
+        assert!(prepare_action_effects(&insufficient, Some(&unavailable)).is_err());
+        assert!(prepare_local_inspection_turn(
+            &insufficient,
+            Some(&unavailable),
+            &effects,
+            "",
+            &scene
+        )
+        .unwrap()
+        .is_none());
+        for variant in ["missing", "owner", "amount", "patch", "facts"] {
+            let mut changed = effects.clone();
+            match variant {
+                "missing" => changed = ActionEffectPlan::default(),
+                "owner" => changed.changes[0].entity_key = "keeper".into(),
+                "amount" => changed.changes[0].after = json!(0),
+                "patch" => {
+                    changed.state_proposal["entities"][0]["payload"]["attributes"]["battery"] =
+                        json!(0)
+                }
+                "facts" => changed.prompt_facts["templateId"] = json!("other"),
+                _ => unreachable!(),
+            }
+            assert!(
+                prepare_local_inspection_turn(&context, Some(&selected), &changed, "", &scene)
+                    .unwrap_err()
+                    .contains("结算计划不一致"),
+                "{variant}"
+            );
+        }
+    }
+
+    #[test]
+    fn costed_local_inspection_does_not_admit_other_effects_or_additional_semantic_gates() {
+        for variant in [
+            "restore",
+            "consume_item",
+            "zero",
+            "negative",
+            "extra_precondition",
+            "chapter",
+            "finding",
+        ] {
+            let (mut context, scene) = costed_fixture();
+            let template = &mut context.transition_rules.action_templates[0];
+            match variant {
+                "restore" => template.effects[0].effect_type = ActionEffectType::RestoreResource,
+                "consume_item" => template.effects[0].effect_type = ActionEffectType::ConsumeItem,
+                "zero" => template.effects[0].amount = Some(0),
+                "negative" => template.effects[0].amount = Some(-1),
+                "extra_precondition" => template
+                    .preconditions
+                    .push(serde_json::from_value(json!({"type":"TARGET_VISIBLE"})).unwrap()),
+                "chapter" => {
+                    context.entities[2].payload["progression"]["chapter"] =
+                        json!({"question":"已有问题","resolution":"作者结论","nextHook":"后续"})
+                }
+                "finding" => {
+                    context.entities[2].payload["progression"]["objectives"][1]["authoredFinding"] =
+                        json!({"id":"new","title":"原有发现","content":"AUTHOR_FINDING"})
+                }
+                _ => unreachable!(),
+            }
+            let selected = action(&context);
+            // Unsupported/invalid cases are never converted into a local success.
+            let effects = prepare_action_effects(&context, Some(&selected)).unwrap_or_default();
+            assert!(
+                prepare_local_inspection_turn(&context, Some(&selected), &effects, "", &scene)
+                    .unwrap()
+                    .is_none(),
+                "{variant}"
+            );
+        }
     }
 
     #[test]
@@ -505,9 +726,15 @@ mod tests {
                 _ => unreachable!(),
             }
             assert!(
-                prepare_local_inspection_turn(&context, Some(&selected), "夜", &scene)
-                    .unwrap()
-                    .is_none(),
+                prepare_local_inspection_turn(
+                    &context,
+                    Some(&selected),
+                    &ActionEffectPlan::default(),
+                    "夜",
+                    &scene
+                )
+                .unwrap()
+                .is_none(),
                 "{variant}"
             );
         }
@@ -554,9 +781,15 @@ mod tests {
                 _ => unreachable!(),
             }
             assert!(
-                prepare_local_inspection_turn(&context, Some(&selected), "夜", &scene)
-                    .unwrap()
-                    .is_none(),
+                prepare_local_inspection_turn(
+                    &context,
+                    Some(&selected),
+                    &ActionEffectPlan::default(),
+                    "夜",
+                    &scene
+                )
+                .unwrap()
+                .is_none(),
                 "{variant}"
             );
         }
@@ -595,9 +828,15 @@ mod tests {
                 _ => unreachable!(),
             }
             assert!(
-                prepare_local_inspection_turn(&context, Some(&selected), "夜", &scene)
-                    .unwrap()
-                    .is_none(),
+                prepare_local_inspection_turn(
+                    &context,
+                    Some(&selected),
+                    &ActionEffectPlan::default(),
+                    "夜",
+                    &scene
+                )
+                .unwrap()
+                .is_none(),
                 "{variant}"
             );
         }
@@ -607,9 +846,15 @@ mod tests {
     fn completion_requires_matching_action_record_and_real_patch() {
         let (context, scene) = fixture();
         let selected = action(&context);
-        let result = prepare_local_inspection_turn(&context, Some(&selected), "夜", &scene)
-            .unwrap()
-            .unwrap();
+        let result = prepare_local_inspection_turn(
+            &context,
+            Some(&selected),
+            &ActionEffectPlan::default(),
+            "夜",
+            &scene,
+        )
+        .unwrap()
+        .unwrap();
         let original = outcome(&context, &selected, &result);
         for variant in [
             "missing",

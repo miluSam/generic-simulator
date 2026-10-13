@@ -8,6 +8,7 @@ use super::action_effects::simulate_action_effects;
 use super::state_machine::{
     resolve_dynamic_actions, RuntimeActionResolverContext, RuntimeResolvedAction,
 };
+use super::story_progression::{authored_chapter, authored_finding};
 use super::world_properties::{initialize_attributes, parse_property_schema};
 use crate::models::{InteractiveEntitySummaryDto, InteractiveRelationDto};
 
@@ -27,6 +28,7 @@ pub(crate) struct ObjectiveSeed {
     pub target_name: String,
     pub description: String,
     pub required_reply_text: Option<String>,
+    pub authored_finding: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +37,7 @@ pub(crate) struct QuestSeed {
     pub description: String,
     pub objectives: Vec<ObjectiveSeed>,
     pub unlock_locations: Vec<String>,
+    pub chapter: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -566,6 +569,15 @@ pub(crate) fn prepare_world_seed(
     let mut quests = Vec::new();
     let mut next = draft.get("initialQuest");
     let mut quest_names = HashSet::new();
+    let mut finding_ids = HashSet::new();
+    let mut finding_contents = HashSet::new();
+    let normalize_finding = |value: &str| {
+        value
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
     while let Some(value) = next {
         if quests.len() >= 12 {
             return Err("初始任务链最多包含 12 项任务".into());
@@ -579,6 +591,9 @@ pub(crate) fn prepare_world_seed(
         }
         let description =
             text(value.get("description")).ok_or_else(|| "初始任务缺少描述".to_string())?;
+        // Presence is intentional authoring: null or malformed results must not
+        // silently turn into a legacy task without an earned result.
+        let chapter = value.get("chapter").map(authored_chapter).transpose()?;
         let entries = value
             .get("objectives")
             .and_then(Value::as_array)
@@ -633,13 +648,50 @@ pub(crate) fn prepare_world_seed(
             if kind != "TALK" && required_reply_text.is_some() {
                 return Err("仅交谈目标可使用对白锚点".into());
             }
+            let finding = objective
+                .get("authoredFinding")
+                .map(authored_finding)
+                .transpose()?;
+            if let Some(finding) = &finding {
+                if kind != "INSPECT"
+                    || target_name == name
+                    || !location_names.contains(&target_name)
+                {
+                    return Err(
+                        "初始调查发现只能绑定已定义地点的 INSPECT 目标，不能绑定任务自身".into(),
+                    );
+                }
+                let id = normalize_finding(finding["id"].as_str().unwrap());
+                let content = normalize_finding(finding["content"].as_str().unwrap());
+                if id.is_empty()
+                    || content.is_empty()
+                    || !finding_ids.insert(id)
+                    || !finding_contents.insert(content)
+                {
+                    return Err("初始任务链的调查发现 id 或内容重复、或缺少有效文字".into());
+                }
+            }
             objectives.push(ObjectiveSeed {
                 id,
                 kind,
                 target_name,
                 description,
                 required_reply_text,
+                authored_finding: finding,
             });
+        }
+        let has_finding = objectives
+            .iter()
+            .any(|objective| objective.authored_finding.is_some());
+        if chapter.is_some() != has_finding {
+            return Err("初始章节结果须与至少一个地点调查发现配套定义".into());
+        }
+        if chapter.is_some()
+            && objectives
+                .last()
+                .is_some_and(|objective| objective.kind == "TRAVEL")
+        {
+            return Err("初始章节不能以仅到达地点作为结局，请安排实际调查或交谈".into());
         }
         let unlock_locations = string_list(value.get("unlockLocations"), "任务解锁地点")?;
         if unlock_locations
@@ -653,8 +705,48 @@ pub(crate) fn prepare_world_seed(
             description,
             objectives,
             unlock_locations,
+            chapter,
         });
         next = value.get("nextQuest").filter(|value| !value.is_null());
+    }
+    // Location descriptions are public before an inspection is earned. Do not
+    // allow the same authored result to bypass its gate through scene context.
+    for location in &locations {
+        if let Some(description) = location.description.as_deref() {
+            let visible = normalize_finding(description);
+            if finding_contents
+                .iter()
+                .any(|content| visible.contains(content))
+            {
+                return Err(format!(
+                    "地点 {} 的公开描述提前透露了待调查发现，请只描述可见环境",
+                    location.name,
+                ));
+            }
+        }
+    }
+    // All task descriptions can become visible during play. A future discovery
+    // must not be revealed verbatim in another task's label or objective either.
+    for quest in &quests {
+        for visible in std::iter::once(quest.name.as_str())
+            .chain(std::iter::once(quest.description.as_str()))
+            .chain(
+                quest
+                    .objectives
+                    .iter()
+                    .map(|objective| objective.description.as_str()),
+            )
+        {
+            let visible = normalize_finding(visible);
+            if finding_contents
+                .iter()
+                .any(|content| visible.contains(content))
+            {
+                return Err(
+                    "初始任务名称、描述或目标提前透露了待调查发现，请仅说明调查方向".into(),
+                );
+            }
+        }
     }
     if (strict || structured) && quests.len() < 2 {
         return Err("缺少有明确完成目标和后续步骤的初始任务链".into());
@@ -993,6 +1085,7 @@ mod tests {
             .unwrap();
         sync_world_state_entities(
             connection,
+            1,
             1,
             1,
             1,
@@ -1433,7 +1526,166 @@ mod tests {
         );
         assert_eq!(seed.quests[2].unlock_locations, ["后院"]);
         assert!(!seed.locations[2].unlocked);
+        assert!(seed.quests.iter().all(|quest| quest.chapter.is_none()
+            && quest
+                .objectives
+                .iter()
+                .all(|objective| objective.authored_finding.is_none())));
     }
+
+    fn initial_result_draft() -> Value {
+        let mut value = draft();
+        value["initialQuest"]["chapter"] = json!({
+            "question":"纸页记下了什么？", "resolution":"纸页留下了一项待比对的记录，尚不能确认记录者。",
+            "nextHook":"到药铺寻找可以比对的记录。"
+        });
+        value["initialQuest"]["objectives"] = json!([
+            {"id":"look","kind":"INSPECT","targetName":"茶馆","description":"查看窗边纸页",
+                "authoredFinding":{"id":"page-one","title":"残缺登记页","content":"纸页第七行写着：包裹三件，签收栏空白。"}},
+            {"id":"ask","kind":"TALK","targetName":"老板","description":"询问记录去向","requiredReplyText":"药铺"}
+        ]);
+        value
+    }
+
+    #[test]
+    fn initial_results_preserve_validated_finding_and_chapter_without_inventing_evidence() {
+        let authored = initial_result_draft();
+        let seed = prepare_world_seed(&authored, "茶馆", true).unwrap();
+        assert_eq!(
+            seed.quests[0].chapter.as_ref(),
+            Some(&authored["initialQuest"]["chapter"])
+        );
+        assert_eq!(
+            seed.quests[0].objectives[0].authored_finding.as_ref(),
+            Some(&authored["initialQuest"]["objectives"][0]["authoredFinding"])
+        );
+        assert!(
+            seed.quests[1].chapter.is_none(),
+            "legacy successor stays legacy"
+        );
+    }
+
+    #[test]
+    fn initial_results_reject_null_malformed_unpaired_and_non_location_findings() {
+        for malformed in [
+            Value::Null,
+            json!([]),
+            json!("text"),
+            json!({}),
+            json!({"id":"x","title":"纸页","content":"内容","statePatch":{}}),
+        ] {
+            let mut authored = initial_result_draft();
+            authored["initialQuest"]["objectives"][0]["authoredFinding"] = malformed;
+            assert!(prepare_world_seed(&authored, "茶馆", true).is_err());
+        }
+        for malformed in [
+            Value::Null,
+            json!([]),
+            json!("text"),
+            json!({}),
+            json!({"question":"问题","resolution":"结局","nextHook":"线索","sourceNodeId":1}),
+        ] {
+            let mut authored = initial_result_draft();
+            authored["initialQuest"]["chapter"] = malformed;
+            assert!(prepare_world_seed(&authored, "茶馆", true).is_err());
+        }
+        for field in ["chapter", "authoredFinding"] {
+            let mut authored = initial_result_draft();
+            if field == "chapter" {
+                authored["initialQuest"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+            } else {
+                authored["initialQuest"]["objectives"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+            }
+            assert!(prepare_world_seed(&authored, "茶馆", true)
+                .unwrap_err()
+                .contains("配套"));
+        }
+        for (kind, target) in [
+            ("TALK", "老板"),
+            ("TRAVEL", "药铺"),
+            ("INSPECT", "打听去向"),
+        ] {
+            let mut authored = initial_result_draft();
+            authored["initialQuest"]["objectives"][0]["kind"] = json!(kind);
+            authored["initialQuest"]["objectives"][0]["targetName"] = json!(target);
+            assert!(prepare_world_seed(&authored, "茶馆", true)
+                .unwrap_err()
+                .contains("只能绑定"));
+        }
+        let mut ends_at_arrival = initial_result_draft();
+        ends_at_arrival["initialQuest"]["objectives"][1] =
+            json!({"id":"go","kind":"TRAVEL","targetName":"药铺","description":"前往药铺"});
+        assert!(prepare_world_seed(&ends_at_arrival, "茶馆", true)
+            .unwrap_err()
+            .contains("仅到达地点"));
+    }
+
+    #[test]
+    fn initial_results_reject_duplicate_ids_contents_and_visible_spoilers_across_chain() {
+        for duplicate_id in [true, false] {
+            let mut authored = initial_result_draft();
+            let mut finding = authored["initialQuest"]["objectives"][0]["authoredFinding"].clone();
+            if duplicate_id {
+                finding["id"] = json!("PAGE ONE");
+                finding["content"] = json!("另一张纸页有不同记录。");
+            } else {
+                finding["id"] = json!("page-two");
+                finding["content"] = json!("纸页第七行写着 包裹三件 签收栏空白");
+            }
+            authored["initialQuest"]["nextQuest"]["chapter"] =
+                authored["initialQuest"]["chapter"].clone();
+            authored["initialQuest"]["nextQuest"]["objectives"] = json!([{
+                "id":"other-look","kind":"INSPECT","targetName":"药铺","description":"调查药铺", "authoredFinding":finding
+            }]);
+            assert!(prepare_world_seed(&authored, "茶馆", true)
+                .unwrap_err()
+                .contains("重复"));
+        }
+        for pointer in [
+            "/initialQuest/description",
+            "/initialQuest/objectives/1/description",
+            "/initialQuest/nextQuest/description",
+        ] {
+            let mut authored = initial_result_draft();
+            *authored.pointer_mut(pointer).unwrap() =
+                json!("纸页第七行写着 包裹三件 签收栏空白 请去核对");
+            assert!(prepare_world_seed(&authored, "茶馆", true)
+                .unwrap_err()
+                .contains("提前透露"));
+        }
+    }
+    #[test]
+    fn initial_results_keep_public_scene_description_without_leaking_the_gated_finding() {
+        let mut authored = initial_result_draft();
+        authored["locations"][0]["description"] = json!("茶馆窗边放着一叠尚待核对的纸页。");
+        let seed = prepare_world_seed(&authored, "茶馆", true).unwrap();
+        assert_eq!(
+            seed.locations[0].description.as_deref(),
+            Some("茶馆窗边放着一叠尚待核对的纸页。")
+        );
+        assert_eq!(
+            seed.quests[0].objectives[0]
+                .authored_finding
+                .as_ref()
+                .unwrap()["content"],
+            "纸页第七行写着：包裹三件，签收栏空白。"
+        );
+        for description in [
+            "纸页第七行写着：包裹三件，签收栏空白。",
+            "窗边有纸页；纸页第七行写着 包裹三件 签收栏空白 窗外正下雨。",
+        ] {
+            authored["locations"][0]["description"] = json!(description);
+            let error = prepare_world_seed(&authored, "茶馆", true).unwrap_err();
+            assert!(error.contains("地点 茶馆") && error.contains("提前透露"));
+        }
+    }
+
     #[test]
     fn malformed_references_or_private_clue_without_owner_knowledge_are_rejected() {
         for pointer in [

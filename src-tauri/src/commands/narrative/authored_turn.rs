@@ -304,6 +304,7 @@ pub(super) fn prepare_authored_turn(
     context: &RuntimeActionResolverContext,
     selected_action: Option<&RuntimeResolvedAction>,
     current_time: &str,
+    initial_author: Option<&super::initial_story_source::InitialStoryAuthor>,
 ) -> Result<Option<RuntimeExecutionResult>, String> {
     let Some(finding) = pending_story_finding(context, selected_action) else {
         return Ok(None);
@@ -313,19 +314,27 @@ pub(super) fn prepare_authored_turn(
         .iter()
         .find(|entity| entity.entity_type == "TASK" && entity.entity_key == finding.task_key)
         .ok_or("调查发现缺少所属章节")?;
-    let author_node_id = task
-        .payload
-        .get("sourceNodeId")
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
-        .ok_or("调查发现缺少有效章节作者来源，本轮未保存")?;
+    let mut source = json!({"source":"LOCAL_AUTHORED_RESULT",
+        "taskKey":finding.task_key,"objectiveId":finding.objective_id,
+        "locationKey":finding.location_key,"findingId":finding.id});
+    if task.payload["source"] == "WORLD_TEMPLATE" {
+        source["authorSource"] = initial_author
+            .ok_or("初始调查缺少已核对的世界作者来源，本轮未保存")?
+            .receipt_for(&finding.task_key, &finding.objective_id)?;
+    } else {
+        source["authorNodeId"] = json!(task
+            .payload
+            .get("sourceNodeId")
+            .and_then(Value::as_i64)
+            .filter(|id| *id > 0)
+            .ok_or("调查发现缺少有效章节作者来源，本轮未保存")?);
+    }
     let data = json!({
         "prose":format!("你在{}仔细查看眼前的痕迹。",context.current_scene),
         "summary":format!("调查{}。",context.current_scene),
         "currentScene":context.current_scene,"currentTask":context.current_task,"currentTime":current_time,
         "choiceSet":[],"stateDelta":{"sceneChanged":false,"taskChanged":false,"roundAdvanced":true},
-        "authoredResult":{"source":"LOCAL_AUTHORED_RESULT","authorNodeId":author_node_id,
-            "taskKey":finding.task_key,"objectiveId":finding.objective_id,"locationKey":finding.location_key,"findingId":finding.id},
+        "authoredResult":source,
         "authoredFinding":finding,
     });
     Ok(Some(RuntimeExecutionResult {
@@ -1128,7 +1137,7 @@ mod tests {
             .into_iter()
             .find(|action| action.id == "inspect_location_store")
             .unwrap();
-        let local = prepare_authored_turn(&context, Some(&action), "深夜")
+        let local = prepare_authored_turn(&context, Some(&action), "深夜", None)
             .unwrap()
             .unwrap();
         assert_eq!(local.model_name, "local-authored-result");
@@ -1176,13 +1185,138 @@ mod tests {
     }
 
     #[test]
+    fn initial_discovery_uses_verified_world_author_and_real_observation_node() {
+        use super::super::initial_story_source::load_initial_story_author;
+        use crate::services::story_progression::{
+            finalize_story_progression_source, sanitize_story_payload,
+        };
+        let mut context = context();
+        let task = &mut context.entities[2];
+        task.payload.as_object_mut().unwrap().remove("sourceNodeId");
+        task.payload["source"] = json!("WORLD_TEMPLATE");
+        task.payload["worldbookVersionId"] = json!(9);
+        // A one-objective fixture earns the conclusion in this same real turn.
+        task.payload["progression"]["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        let definition = json!({"initialQuest":{"name":task.name,
+            "chapter":task.payload["progression"]["chapter"],
+            "objectives":[{"id":"look","kind":"INSPECT","targetName":"仓库",
+                "authoredFinding":task.payload["progression"]["objectives"][0]["authoredFinding"]}]}});
+        let database = rusqlite::Connection::open_in_memory().unwrap();
+        database.execute_batch("CREATE TABLE WorldbookVersion(id INTEGER, worldbookId INTEGER, rawDefinition TEXT)").unwrap();
+        database
+            .execute(
+                "INSERT INTO WorldbookVersion VALUES(9,1,?1)",
+                [definition.to_string()],
+            )
+            .unwrap();
+        let action = resolve_dynamic_actions(&context)
+            .into_iter()
+            .find(|action| action.id == "inspect_location_store")
+            .unwrap();
+        let source = load_initial_story_author(&database, &context, Some(&action), Some(9))
+            .unwrap()
+            .unwrap();
+        assert!(!sanitize_story_payload(&context.entities[2].payload)
+            .to_string()
+            .contains("水已经漫过"));
+        let local = prepare_authored_turn(&context, Some(&action), "", Some(&source))
+            .unwrap()
+            .unwrap();
+        assert!(local.data["authoredResult"].get("authorNodeId").is_none());
+        assert_eq!(
+            local.data["authoredResult"]["authorSource"]["worldbookVersionId"],
+            9
+        );
+        assert_eq!(local.data["currentTime"], "");
+        assert_eq!(
+            (local.input_tokens, local.output_tokens),
+            (Some(0), Some(0))
+        );
+        let mut outcome = prepare_story_progression(
+            &context,
+            &StoryTurnEvidence {
+                selected_action: Some(&action),
+                npc_reply: None,
+                npc_clue_decision: None,
+                narrative_prose: local.data["prose"].as_str().unwrap(),
+                destination_location_key: None,
+            },
+        )
+        .unwrap();
+        let (prose, _) = complete_authored_turn(&local, &outcome).unwrap();
+        assert_eq!(prose.matches("水已经漫过第七道划痕。").count(), 1);
+        assert!(prose.contains("材料仍需核对。"));
+        finalize_story_progression_source(&mut outcome, 123).unwrap();
+        let patch = &outcome.state_proposal["entities"][0];
+        assert_eq!(patch["status"], "COMPLETED");
+        assert_eq!(
+            patch["payload"]["progression"]["confirmedFindings"][0]["sourceNodeId"],
+            123
+        );
+        assert_eq!(
+            patch["payload"]["progression"]["chapterResolution"]["sourceNodeId"],
+            123
+        );
+        assert_eq!(patch["payload"]["worldbookVersionId"], 9);
+        source.validate_baseline(&database).unwrap();
+
+        // Neither a bare marker nor a different version/target/result authorizes a reveal.
+        assert!(prepare_authored_turn(&context, Some(&action), "", None).is_err());
+        assert!(source.receipt_for("other-task", "look").is_err());
+        assert!(load_initial_story_author(&database, &context, Some(&action), Some(8)).is_err());
+        for mutation in 0..5 {
+            let mut changed = context.clone();
+            match mutation {
+                0 => {
+                    changed.entities[2].payload["progression"]["objectives"][0]["authoredFinding"]
+                        ["content"] = json!("无来源测量值")
+                }
+                1 => {
+                    changed.entities[2].payload["progression"]["chapter"]["resolution"] =
+                        json!("供水已经修复")
+                }
+                2 => changed.entities[2].payload["sourceNodeId"] = json!(70),
+                3 => {
+                    changed.entities[1].name = "别处".into();
+                    changed.current_scene = "别处".into();
+                }
+                _ => {
+                    for entity in &mut changed.entities {
+                        entity.worldbook_id = 2;
+                    }
+                }
+            }
+            let changed_action = resolve_dynamic_actions(&changed)
+                .into_iter()
+                .find(|candidate| candidate.id == action.id)
+                .unwrap();
+            assert!(
+                load_initial_story_author(&database, &changed, Some(&changed_action), Some(9))
+                    .is_err(),
+                "mutation {mutation}"
+            );
+        }
+        database
+            .execute(
+                "UPDATE WorldbookVersion SET rawDefinition = ?1 WHERE id = 9",
+                [json!({}).to_string()],
+            )
+            .unwrap();
+        assert!(source.validate_baseline(&database).is_err());
+        assert!(load_initial_story_author(&database, &context, Some(&action), Some(9)).is_err());
+    }
+
+    #[test]
     fn only_an_available_current_authored_inspection_uses_local_delivery() {
         let context = context();
         let action = resolve_dynamic_actions(&context)
             .into_iter()
             .find(|action| action.id == "inspect_location_store")
             .unwrap();
-        assert!(prepare_authored_turn(&context, None, "深夜")
+        assert!(prepare_authored_turn(&context, None, "深夜", None)
             .unwrap()
             .is_none());
         let mut legacy = context.clone();
@@ -1190,21 +1324,25 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("authoredFinding");
-        assert!(prepare_authored_turn(&legacy, Some(&action), "深夜")
+        assert!(prepare_authored_turn(&legacy, Some(&action), "深夜", None)
             .unwrap()
             .is_none());
         let mut unavailable = action.clone();
         unavailable.availability.available = false;
-        assert!(prepare_authored_turn(&context, Some(&unavailable), "深夜")
-            .unwrap()
-            .is_none());
+        assert!(
+            prepare_authored_turn(&context, Some(&unavailable), "深夜", None)
+                .unwrap()
+                .is_none()
+        );
         let mut missing_source = context.clone();
         missing_source.entities[2].payload["sourceNodeId"] = Value::Null;
-        assert!(prepare_authored_turn(&missing_source, Some(&action), "深夜").is_err());
+        assert!(prepare_authored_turn(&missing_source, Some(&action), "深夜", None).is_err());
         let mut finished = context.clone();
         finished.entities[2].payload["progression"]["completedObjectiveIds"] = json!(["look"]);
-        assert!(prepare_authored_turn(&finished, Some(&action), "深夜")
-            .unwrap()
-            .is_none());
+        assert!(
+            prepare_authored_turn(&finished, Some(&action), "深夜", None)
+                .unwrap()
+                .is_none()
+        );
     }
 }
