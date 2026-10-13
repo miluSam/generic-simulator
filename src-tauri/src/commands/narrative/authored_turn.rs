@@ -457,6 +457,59 @@ pub(super) fn complete_authored_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_legacy_author_plan_yields_real_tool_discovery_with_separate_execution_source() {
+        use crate::services::story_progression::{
+            finalize_story_progression_source, prepare_story_progression, StoryTurnEvidence,
+        };
+        let context = crate::commands::state_machine::task_repair::tests::applied_context();
+        let task = context
+            .entities
+            .iter()
+            .find(|entity| entity.entity_type == "TASK")
+            .unwrap();
+        let author_id = task.payload["sourceNodeId"].as_i64().unwrap();
+        assert_eq!(task.payload["source"], "AUTHOR_PLAN");
+        assert_eq!(task.payload["progression"]["objectiveEvidence"], json!({}));
+        let action = resolve_dynamic_actions(&context)
+            .into_iter()
+            .find(|action| action.id == "scan:probe")
+            .unwrap();
+        let effects = prepare_action_effects(&context, Some(&action)).unwrap();
+        let result = prepare_authored_turn(&context, Some(&action), "", None, &effects)
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.model_name, "local-authored-result");
+        assert_eq!(result.data["authoredResult"]["authorNodeId"], author_id);
+        let mut outcome = prepare_story_progression(
+            &context,
+            &StoryTurnEvidence {
+                selected_action: Some(&action),
+                npc_reply: None,
+                npc_clue_decision: None,
+                narrative_prose: result.data["prose"].as_str().unwrap(),
+                destination_location_key: None,
+            },
+        )
+        .unwrap();
+        let (prose, _) = complete_authored_turn(&result, &outcome).unwrap();
+        assert!(prose.contains("白色粉痕"));
+        assert!(!prose.contains("平行短线"));
+        finalize_story_progression_source(&mut outcome, author_id + 100).unwrap();
+        let progress = &outcome.state_proposal["entities"][0]["payload"]["progression"];
+        assert_eq!(progress["completedObjectiveIds"], json!(["scan"]));
+        assert_eq!(
+            progress["objectiveEvidence"]["scan"]["sourceNodeId"],
+            author_id + 100
+        );
+        assert_eq!(
+            progress["confirmedFindings"][0]["sourceNodeId"],
+            author_id + 100
+        );
+        assert_eq!(progress["confirmedFindings"].as_array().unwrap().len(), 1);
+        assert!(progress.get("chapterResolution").is_none());
+    }
     use crate::{
         models::{
             ActionEffect, ActionEffectType, InteractionEntityDto, InteractiveEntitySummaryDto,

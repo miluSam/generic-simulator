@@ -11,17 +11,19 @@ import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
+import { TaskRepairPanel } from "@app/components/TaskRepairPanel";
+import { taskDiagnosticsMatch } from "@core/state-machine/task-repair";
 import { NpcProfileEditor } from "@app/components/NpcProfileEditor";
 import { WorldKnowledgeEditor } from "@app/components/WorldKnowledgeEditor";
 import { ActorStatusView, type ItemRecordControls } from "@app/components/play/ActorStatusView";
 import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConfirmation";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
-import { fillMissingWorldRuntime, updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
+import { updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
 import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
 import { actorStatusDisplay, type ActorStatusScope } from "@core/state-machine/actor-status-view";
 import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc-profile-editor";
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
-import { emptyWorldCreationSession, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
+import { emptyWorldCreationSession, enterCreatedWorld, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
 import { isAvailableChatModel, worldSkillDraftFromPublished } from "@core/skill/model-setup";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -29,6 +31,7 @@ import type {
   AppSettings,
   AsyncTaskSummary,
   BranchSummary,
+  BranchTaskDiagnosticsDto,
   CreateBranchFromSnapshotInput,
   CreateSnapshotInput,
   CreateSkillTemplateInput,
@@ -1054,6 +1057,10 @@ function ChatPanel({
   const [sceneInteractionsMessage, setSceneInteractionsMessage] = useState("地点交互加载中...");
   const [scenePanelOpen, setScenePanelOpen] = useState(false);
   const [journalOpen, setJournalOpen] = useState(false);
+  const [taskDiagnostics, setTaskDiagnostics] = useState<BranchTaskDiagnosticsDto | null>(null);
+  const [taskDiagnosticsError, setTaskDiagnosticsError] = useState<string | null>(null);
+  const [taskRepairScope, setTaskRepairScope] = useState<(PlayScope & { taskKey: string }) | null>(null);
+  const taskRepairOpenRef = useRef<(PlayScope & { taskKey: string }) | null>(null);
   const [npcProfileScope, setNpcProfileScope] = useState<NpcProfileScope | null>(null);
   const [worldKnowledgeScope, setWorldKnowledgeScope] = useState<WorldKnowledgeScope | null>(null);
   const worldKnowledgeOpenRef = useRef<WorldKnowledgeScope | null>(null);
@@ -1111,6 +1118,9 @@ function ChatPanel({
       setSceneInteractions(null);
       setScenePanelOpen(false);
       setJournalOpen(false);
+      setTaskDiagnostics(null);
+      taskRepairOpenRef.current = null;
+      setTaskRepairScope(null);
       setNpcProfileScope(null);
       worldKnowledgeOpenRef.current = null;
       setWorldKnowledgeScope(null);
@@ -1134,6 +1144,8 @@ function ChatPanel({
     setHistoryLoad({ worldbookId, branchId, status: "loading" });
     setSceneInteractions(null);
     setStateGraph(null);
+    setTaskDiagnostics(null);
+    setTaskDiagnosticsError(null);
     setActorStatus(null);
     setActorStatusMessage("角色状态加载中...");
     setStateGraphMessage("状态图谱加载中...");
@@ -1169,6 +1181,15 @@ function ChatPanel({
         setHistoryGap(loaded.fillingGap);
         showDraft({ worldbookId, branchId: graph.value.branchId });
         history = { worldbookId, branchId, status: "ready" };
+        try {
+          const diagnosis = await desktopApi.getBranchTaskDiagnostics(worldbookId, graph.value.branchId);
+          if (!mountedRef.current || loadId !== sceneLoadIdRef.current) return;
+          if (!samePlayScope(scope, diagnosis)) throw new Error("章节诊断与当前时间线不一致");
+          setTaskDiagnostics(diagnosis);
+        } catch {
+          if (!mountedRef.current || loadId !== sceneLoadIdRef.current) return;
+          setTaskDiagnosticsError("章节状态未能核对，续章暂不可用。可重新加载当前进度；已有行动仍可使用。");
+        }
       } catch (error) {
         history.error = formatError("剧情记录加载失败", error);
       }
@@ -1391,6 +1412,9 @@ function ChatPanel({
   const inspectionOptions = useMemo(() => !dialogueTarget && !recordInputOption && readiness === "ready"
     ? inspectionInputOptions(chatInput, journal, sceneInteractions) : [], [chatInput, dialogueTarget, recordInputOption, readiness, journal, sceneInteractions]);
   const actionsRefreshing = readiness !== "ready";
+  const confirmedTaskDiagnostics = readiness === "ready" && taskDiagnosticsMatch(taskDiagnostics, playScopeRef.current) ? taskDiagnostics : null;
+  const canContinueStory = Boolean(confirmedTaskDiagnostics?.continuation.allowed);
+  const repairableTasks = confirmedTaskDiagnostics?.tasks.filter((task) => task.repairable) ?? [];
   const currentObjective = actionsRefreshing ? readiness === "error" ? "当前进度加载失败，请重试" : "正在加载当前进度…"
     : chapterFeedback.currentObjective || (timelineNodes.length === 0 ? "等待开场确认目标" : chapterFeedback.ready ? "暂无进行中的目标" : "当前目标暂未加载");
   const currentBranch = useMemo(
@@ -1406,10 +1430,23 @@ function ChatPanel({
     () => snapshots.filter((snapshot) => snapshot.worldbookId === narrativeDraft.worldbookId),
     [narrativeDraft.worldbookId, snapshots],
   );
-  const runtimeStatus = narrativeDraft.worldbookId === activeWorldbookId ? actorStatusDisplay(actorStatus, {
-    worldbookId: narrativeDraft.worldbookId, branchId: requestedBranchId ?? currentBranch?.id ?? null,
-  }) : null;
   const freeInputLocked = Boolean(sceneFreeInputBlockReason(sceneInteractions));
+
+  useEffect(() => {
+    if (taskRepairScope && (taskRepairScope.worldbookId !== activeWorldbookId
+      || (requestedBranchId !== null && taskRepairScope.branchId !== requestedBranchId)
+      || (stateGraph !== null && taskRepairScope.branchId !== stateGraph.branchId))) closeTaskRepair();
+  }, [activeWorldbookId, requestedBranchId, stateGraph, taskRepairScope]);
+
+  function closeTaskRepair() { taskRepairOpenRef.current = null; setTaskRepairScope(null); }
+  function openTaskRepair(taskKey: string) {
+    if (!confirmedTaskDiagnostics || confirmedTaskDiagnostics.readOnly || actionsRefreshing || isSubmitting || narrativeSubmittingRef.current
+      || isSaveActionSubmitting || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current
+      || !confirmedTaskDiagnostics.tasks.some((task) => task.taskKey === taskKey && task.repairable)) return;
+    const scope = { worldbookId: confirmedTaskDiagnostics.worldbookId, branchId: confirmedTaskDiagnostics.branchId, taskKey };
+    taskRepairOpenRef.current = scope; setTaskRepairScope(scope);
+    setJournalOpen(false); setSavePanelMode(null); setScenePanelOpen(false);
+  }
 
   useEffect(() => {
     if (npcProfileScope && (npcProfileScope.worldbookId !== activeWorldbookId
@@ -1430,7 +1467,7 @@ function ChatPanel({
 
   function openWorldKnowledge() {
     if (readiness !== "ready" || !sceneInteractions || sceneInteractions.worldbookId !== activeWorldbookId
-      || isSubmitting || narrativeSubmittingRef.current || saveSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current) return;
+      || isSubmitting || narrativeSubmittingRef.current || saveSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     const scope = { worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId };
     worldKnowledgeOpenRef.current = scope;
     setWorldKnowledgeScope(scope);
@@ -1439,20 +1476,20 @@ function ChatPanel({
 
   function openNpcProfile(entity: InteractionEntity) {
     if (readiness !== "ready" || !sceneInteractions || isSubmitting || narrativeSubmittingRef.current || isSaveActionSubmitting
-      || worldKnowledgeOpenRef.current || !canEditVisibleNpc(entity) || !sceneInteractions.visibleActors.some((actor) => actor.entityKey === entity.entityKey && canEditVisibleNpc(actor))) return;
+      || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || !canEditVisibleNpc(entity) || !sceneInteractions.visibleActors.some((actor) => actor.entityKey === entity.entityKey && canEditVisibleNpc(actor))) return;
     setJournalOpen(false); setSavePanelMode(null);
     setNpcProfileScope({ worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId, entityKey: entity.entityKey });
   }
 
   // Only a confirmed empty history may start the opening automatically.
   useEffect(() => {
-    if (readiness === "ready" && canEnterNarrative && narrativeNodes.length === 0 && !isSubmitting && !isSaveActionSubmitting && !npcProfileScope && !worldKnowledgeScope && !autoStartedRef.current
+    if (readiness === "ready" && canEnterNarrative && narrativeNodes.length === 0 && !isSubmitting && !isSaveActionSubmitting && !npcProfileScope && !worldKnowledgeScope && !taskRepairScope && !autoStartedRef.current
       && generationStatus?.stage === "IDLE" && playScopeRef.current && !playSession.hasAttempted(playScopeRef.current)) {
       autoStartedRef.current = true;
       void handleSendAction();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readiness, canEnterNarrative, narrativeNodes.length, isSubmitting, isSaveActionSubmitting, narrativeDraft.worldbookId, npcProfileScope, worldKnowledgeScope, generationStatus]);
+  }, [readiness, canEnterNarrative, narrativeNodes.length, isSubmitting, isSaveActionSubmitting, narrativeDraft.worldbookId, npcProfileScope, worldKnowledgeScope, taskRepairScope, generationStatus]);
 
   useEffect(() => {
     if (savePanelMode !== "save") return;
@@ -1466,7 +1503,7 @@ function ChatPanel({
     group: InteractionActionGroup;
     action: InteractionAction;
   }) {
-    if (narrativeSubmittingRef.current || isSubmitting || npcProfileScope || worldKnowledgeOpenRef.current) return;
+    if (narrativeSubmittingRef.current || isSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     if (actionsRefreshing) {
       setMessage("当前时间线尚未加载完成，请等待加载或点击重试。");
       return;
@@ -1491,9 +1528,9 @@ function ChatPanel({
   }
 
   async function handleContinueStory() {
-    if (narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting || worldKnowledgeOpenRef.current) return;
-    if (actionsRefreshing || !chapterFeedback.ready || !chapterFeedback.chainCompleted || timelineNodes.length === 0) {
-      setMessage("请先完成这一段的全部任务，并等待当前进度更新后再开启下一段。");
+    if (narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
+    if (actionsRefreshing || !canContinueStory || timelineNodes.length === 0) {
+      setMessage(confirmedTaskDiagnostics?.continuation.blockers.join("；") || "请先核对章节状态，并完成当前任务后再开启下一段。");
       return;
     }
     await submitNarrativeTurn(buildStoryContinuationSubmission(chapterDirection));
@@ -1501,7 +1538,7 @@ function ChatPanel({
 
   async function handleConfirmInspection(option: InspectionInputOption) {
     if (actionsRefreshing || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
-      || npcProfileScope || worldKnowledgeOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
+      || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
     const prepared = prepareInspectionSubmission({ input: chatInput, journal, model: sceneInteractions, option });
     if (prepared.status !== "ready") { setMessage(prepared.message); return; }
     await submitNarrativeTurn(prepared.submission);
@@ -1509,14 +1546,14 @@ function ChatPanel({
 
   async function handleConfirmItemRecords(option: ItemRecordInputOption) {
     if (actionsRefreshing || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
-      || npcProfileScope || worldKnowledgeOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
+      || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
     const prepared = prepareItemRecordSubmission({ input: chatInput, model: sceneInteractions, option });
     if (prepared.status !== "ready") { setMessage(prepared.message); return; }
     await submitNarrativeTurn(prepared.submission);
   }
 
   async function submitNarrativeTurn(submission: Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId">) {
-    if (narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || readiness !== "ready") return;
+    if (narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || readiness !== "ready") return;
     const scope = playScopeRef.current;
     if (!scope || scope.worldbookId !== narrativeDraft.worldbookId) return;
     const continuingStory = submission.mode === "CONTINUE_STORY";
@@ -1612,7 +1649,7 @@ function ChatPanel({
   }
 
   function chooseSceneAction(interaction: SceneInteraction) {
-    if (actionsRefreshing || isSubmitting || narrativeSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current) return;
+    if (actionsRefreshing || isSubmitting || narrativeSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     setScenePanelOpen(false);
     if (recordActions.some((item) => interactionKey(item) === interactionKey(interaction))) setSavePanelMode(null);
     if (isNpcDialogueInteraction(interaction) && interaction.action.available && !freeInputLocked) {
@@ -1636,7 +1673,7 @@ function ChatPanel({
   }
 
   async function handleCreatePlaySnapshot() {
-    if (!narrativeDraft.worldbookId || isSubmitting || narrativeSubmittingRef.current || saveSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || actionsRefreshing) return;
+    if (!narrativeDraft.worldbookId || isSubmitting || narrativeSubmittingRef.current || saveSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || actionsRefreshing) return;
     saveSubmittingRef.current = true;
     setIsSaveActionSubmitting(true);
     setMessage(null);
@@ -1659,7 +1696,7 @@ function ChatPanel({
   }
 
   async function handleLoadSnapshot(snapshot: SnapshotSummary) {
-    if (isSubmitting || narrativeSubmittingRef.current || saveSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current) return;
+    if (isSubmitting || narrativeSubmittingRef.current || saveSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     saveSubmittingRef.current = true;
     setIsSaveActionSubmitting(true);
     setMessage(null);
@@ -1697,7 +1734,7 @@ function ChatPanel({
 
   async function handleContinueBranch(branch: BranchSummary) {
     if (branch.worldbookId !== narrativeDraft.worldbookId || isSubmitting || narrativeSubmittingRef.current
-      || saveSubmittingRef.current || isSaveActionSubmitting || actionsRefreshing || npcProfileScope || worldKnowledgeOpenRef.current) return;
+      || saveSubmittingRef.current || isSaveActionSubmitting || actionsRefreshing || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     saveSubmittingRef.current = true;
     setIsSaveActionSubmitting(true);
     setMessage(null);
@@ -1744,13 +1781,13 @@ function ChatPanel({
             className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-700"
             onClick={() => { setJournalOpen((open) => !open); setSavePanelMode(null); }}>剧情与任务</button>
           <ArchiveHeaderButton onClick={() => setSavePanelMode("status")}>角色与背包</ArchiveHeaderButton>
-          <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope) || actionsRefreshing} onClick={() => setSavePanelMode("save")}>存档</ArchiveHeaderButton>
-          <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope)} onClick={() => setSavePanelMode("load")}>读档</ArchiveHeaderButton>
+          <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope) || actionsRefreshing} onClick={() => setSavePanelMode("save")}>存档</ArchiveHeaderButton>
+          <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => setSavePanelMode("load")}>读档</ArchiveHeaderButton>
           <details className="relative text-xs text-[var(--text-secondary)]">
             <summary className="cursor-pointer rounded-xl border border-[var(--glass-border)] px-3 py-2">更多</summary>
             <div className="absolute right-0 top-full z-30 mt-2 flex min-w-44 flex-col gap-2 rounded-xl border border-[var(--glass-border)] bg-[var(--sidebar-bg)] p-2 shadow-lg [&>button]:whitespace-nowrap">
               <ArchiveHeaderButton onClick={() => setSavePanelMode("tree")}>世界树</ArchiveHeaderButton>
-              <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope)} onClick={openWorldKnowledge}>世界知识（创作）</ArchiveHeaderButton>
+              <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={openWorldKnowledge}>世界知识（创作）</ArchiveHeaderButton>
             </div>
           </details>
           <button type="button" aria-controls="scene-interactions" aria-expanded={scenePanelOpen}
@@ -1761,7 +1798,7 @@ function ChatPanel({
         <div className="mt-2 flex flex-wrap items-start gap-x-5 gap-y-1 text-xs leading-5 text-[var(--text-muted)]">
           <span>当前位置：{actionsRefreshing ? "加载中…" : sceneInteractions?.location?.name ?? narrativeResult?.currentScene ?? latestNode?.currentScene ?? "等待开场"}</span>
           <span className="min-w-0 flex-1">
-            {chapterFeedback.chainCompleted && !actionsRefreshing ? <span className="font-medium text-[var(--text-secondary)]">这一段已完成</span>
+            {canContinueStory && !actionsRefreshing ? <span className="font-medium text-[var(--text-secondary)]">这一段已完成</span>
               : <><span className="font-medium text-[var(--text-secondary)]">当前目标：</span>{currentObjective}
                 {!actionsRefreshing && chapterFeedback.activeProgress ? <span className="ml-2 text-[var(--text-faint)]">（已完成 {chapterFeedback.activeProgress.completed} / {chapterFeedback.activeProgress.total} 个目标）</span> : null}</>}
           </span>
@@ -1780,7 +1817,7 @@ function ChatPanel({
           saveDescription={saveDescription}
           actorStatus={actorStatus}
           actorStatusMessage={actorStatusMessage}
-          itemRecords={{ actions: recordActions, disabled: isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope), onAction: chooseSceneAction }}
+          itemRecords={{ actions: recordActions, disabled: isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope), onAction: chooseSceneAction }}
           statusScope={{ worldbookId: narrativeDraft.worldbookId, branchId: requestedBranchId ?? currentBranch?.id ?? null }}
           stateGraph={stateGraph}
           stateGraphMessage={stateGraphMessage}
@@ -1812,12 +1849,6 @@ function ChatPanel({
             {/* Chat messages area */}
             <div ref={chatScrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-6">
               <div className="mx-auto max-w-2xl space-y-3">
-                {runtimeStatus?.worldbookVersionId ? <WorldRuntimeSetup
-                  worldbookVersionId={runtimeStatus.worldbookVersionId}
-                  scopeKey={`play:${runtimeStatus.worldbookId}:${runtimeStatus.branchId}`}
-                  worldName={selectedWorldbook?.worldbookName ?? "当前世界"}
-                  disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope)}
-                  hideWhenReady onCompleted={reloadDashboard} onOpenSettings={() => onNavigate("worldSkills")} /> : null}
                 {actionsRefreshing && !isSubmitting ? <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-5 py-5 text-sm text-[var(--text-muted)]">
                   {readiness === "loading" ? <p role="status">正在加载当前时间线的剧情、目标与可用行动…</p> : <>
                     <p role="alert">{historyLoad?.error || "当前进度加载失败，暂时不能提交行动。"}</p>
@@ -1884,7 +1915,14 @@ function ChatPanel({
                   </div>
                 ) : null}
 
-                {chapterFeedback.chainCompleted && !actionsRefreshing && timelineNodes.length > 0 ? (
+                {!actionsRefreshing && taskDiagnosticsError ? <div className="rounded-xl border border-amber-200 px-4 py-3 text-xs text-[var(--text-muted)]"><p>{taskDiagnosticsError}</p><button type="button" disabled={isSubmitting || isSaveActionSubmitting} onClick={() => void refreshPlayContext(narrativeDraft.worldbookId, requestedBranchId)} className="mt-2 text-indigo-600">重新核对章节状态</button></div> : null}
+                {!actionsRefreshing && repairableTasks.length > 0 ? <section className="rounded-2xl border border-amber-200 bg-[var(--card-bg)] px-5 py-4" aria-label="旧任务玩法待补全">
+                  <p className="text-sm font-medium text-[var(--text-primary)]">当前时间线有尚未定义完成规则的旧任务</p>
+                  <p className="mt-2 text-xs leading-6 text-[var(--text-muted)]">可先预览一份可执行玩法，再决定是否应用。应用属于创作，不会把任务直接标为完成；输入会保留。</p>
+                  <div className="mt-3 flex flex-wrap gap-2">{repairableTasks.map((task) => <button key={task.taskKey} type="button" disabled={isSubmitting || isSaveActionSubmitting || Boolean(taskRepairScope) || confirmedTaskDiagnostics?.readOnly}
+                    onClick={() => openTaskRepair(task.taskKey)} className="rounded-xl bg-indigo-600 px-3 py-2 text-xs text-white disabled:opacity-40">补全「{task.name}」的玩法</button>)}</div>
+                </section> : null}
+                {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
                   <section aria-label="本段剧情已完成" className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-5 py-4">
                     <p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p>
                     <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">可以开启下一段剧情，也可以继续与人物交谈、探索已有地点。</p>
@@ -1892,18 +1930,18 @@ function ChatPanel({
                       <details className="min-w-[12rem] flex-1 py-2 text-xs text-[var(--text-muted)]">
                         <summary className="cursor-pointer">给下一段一个想法（可选）</summary>
                         <textarea aria-label="下一段剧情的想法（可选）" rows={2} value={chapterDirection}
-                          onChange={(event) => editChapterDirection(event.target.value)} disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope)}
+                          onChange={(event) => editChapterDirection(event.target.value)} disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)}
                           placeholder="留空即可继续，也可以写下想探索的方向。"
                           className="mt-2 w-full resize-none rounded-xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-indigo-300" />
                       </details>
-                      <PrimaryButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope)} onClick={() => void handleContinueStory()}>
+                      <PrimaryButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
                         {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
                       </PrimaryButton>
                     </div>
                   </section>
                 ) : null}
 
-                {objectiveActions.length > 0 && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope ? <section className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-4 py-3" aria-label="当前目标行动">
+                {objectiveActions.length > 0 && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope && !taskRepairScope ? <section className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-4 py-3" aria-label="当前目标行动">
                   <p className="text-xs font-medium text-[var(--text-muted)]">当前目标 · {chapterFeedback.currentObjective}</p>
                   <div className="mt-2 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
                     {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
@@ -1926,7 +1964,7 @@ function ChatPanel({
                           key={`${choice.id}:${choice.label}`}
                           type="button"
                           onClick={() => chooseNarrativeAction(choice)}
-                          disabled={isSubmitting || Boolean(worldKnowledgeScope) || choice.available === false}
+                          disabled={isSubmitting || Boolean(worldKnowledgeScope || taskRepairScope) || choice.available === false}
                           title={choice.available === false && choice.reasons?.length > 0 ? choice.reasons.join("；") : undefined}
                           className={
                             choice.available === false
@@ -1950,7 +1988,7 @@ function ChatPanel({
               <div className="mx-auto mb-2 max-w-2xl space-y-1.5 text-xs">
                 <label className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
                   <span>本次输入</span>
-                  <select aria-label="本次输入的对话对象" disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || freeInputLocked || Boolean(worldKnowledgeScope)}
+                  <select aria-label="本次输入的对话对象" disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || freeInputLocked || Boolean(worldKnowledgeScope || taskRepairScope)}
                     className="min-w-0 max-w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2 py-1.5 text-[var(--text-secondary)]"
                     value={dialogueTarget ? interactionKey(dialogueTarget) : ""}
                     onChange={(event) => selectDialogueTarget(dialogueTargets.find((item) => interactionKey(item) === event.target.value) ?? null)}>
@@ -1970,7 +2008,7 @@ function ChatPanel({
                     ? "按这段输入实际使用下方工具进行调查，并按行动规则结算资源；保留你写下的限制。"
                     : "按当前目标调查，并保留你写下的限制。请选择调查对象；未知物件仍需实际查证。"}</p>
                   <div className="flex flex-wrap gap-2">{inspectionOptions.map((option) => <button key={interactionKey(option)} type="button"
-                    disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope)}
+                    disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                     onClick={() => void handleConfirmInspection(option)}
                     className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-left text-xs font-medium text-indigo-700 disabled:opacity-50">
                     用这段输入 · {option.group.targetName} · {option.action.label}
@@ -1997,12 +2035,12 @@ function ChatPanel({
                       void handleSendAction();
                     }
                   }}
-                  disabled={isSubmitting || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope)}
+                  disabled={isSubmitting || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                 />
                 <button
                   type="button"
                   className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
-                  disabled={isSubmitting || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope)}
+                  disabled={isSubmitting || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                   onClick={() => void handleSendAction()}
                 >
                 {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
@@ -2014,11 +2052,11 @@ function ChatPanel({
           <SceneInteractionPanel
             model={sceneInteractions}
             message={sceneInteractionsMessage}
-            disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope) || sceneInteractions?.mode === "STORY_LOCKED"}
+            disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope) || sceneInteractions?.mode === "STORY_LOCKED"}
             expanded={scenePanelOpen}
             onClose={() => setScenePanelOpen(false)}
             onAction={(group, action) => chooseSceneAction({ group, action })}
-            editorDisabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope)}
+            editorDisabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)}
             onEditNpc={openNpcProfile}
           />
         </div>
@@ -2028,10 +2066,26 @@ function ChatPanel({
         <div className="relative h-full w-[min(440px,100%)] border-l border-[var(--glass-border)] shadow-2xl">
           <StoryJournalPanel key={`${narrativeDraft.worldbookId}:${requestedBranchId ?? stateGraph?.branchId ?? "loading"}`}
             journal={journal} ready={readiness === "ready"}
+            diagnostics={confirmedTaskDiagnostics} diagnosticsError={taskDiagnosticsError}
+            repairDisabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing} onRepair={openTaskRepair}
             scope={readiness === "ready" && stateGraph ? { worldbookId: stateGraph.worldbookId, branchId: stateGraph.branchId } : null}
             onClose={() => setJournalOpen(false)} />
         </div>
       </div> : null}
+      {taskRepairScope && taskRepairScope.worldbookId === activeWorldbookId
+        && (requestedBranchId === null || taskRepairScope.branchId === requestedBranchId)
+        && (!stateGraph || stateGraph.branchId === taskRepairScope.branchId) ? <div className="absolute inset-0 z-50 flex justify-end bg-black/30">
+          <TaskRepairPanel key={`${taskRepairScope.worldbookId}:${taskRepairScope.branchId}:${taskRepairScope.taskKey}`}
+            scope={taskRepairScope} taskKey={taskRepairScope.taskKey} onClose={closeTaskRepair} onApplied={async (saved) => {
+              if (!mountedRef.current || !samePlayScope(saved, taskRepairOpenRef.current)) return;
+              closeTaskRepair();
+              setMessage("章节玩法已应用，目标尚未执行。原输入已保留，可从当前目标行动开始。");
+              setNarrativeResult(null);
+              setNarrativeDraft((current) => ({ ...current, branchId: saved.branchId }));
+              await refreshPlayContext(saved.worldbookId, saved.branchId);
+              await reloadDashboard();
+            }} />
+        </div> : null}
       {npcProfileScope && npcProfileScope.worldbookId === activeWorldbookId
         && (requestedBranchId === null || npcProfileScope.branchId === requestedBranchId)
         && (!stateGraph || stateGraph.branchId === npcProfileScope.branchId) ? <div className="absolute inset-0 z-50 flex justify-end bg-black/30">
@@ -3060,7 +3114,6 @@ function WorldCreationPanel({
   const { messages: worldChatMessages, draft: worldChatDraft, ready: worldChatReady, epoch } = session;
   const [chatInput, setChatInput] = useState("");
   const [streamingText, setStreamingText] = useState("");
-  const [runtimeBootstrapStatus, setRuntimeBootstrapStatus] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -3157,23 +3210,6 @@ function WorldCreationPanel({
     }
   }
 
-  async function bootstrapWorldRuntime(worldbookVersionId: number) {
-    if (requestIsCurrent()) setRuntimeBootstrapStatus("正在检查已有运行准备…");
-    const report = await fillMissingWorldRuntime(desktopApi, worldbookVersionId, {
-      isCurrent: requestIsCurrent,
-      onProgress: (progress) => {
-        const ready = progress.modules.filter((module) => module.state === "READY").length;
-        const running = progress.modules.filter((module) => module.state === "GENERATING").map((module) => module.name);
-        setRuntimeBootstrapStatus(`运行准备 ${ready}/${progress.modules.length} 项就绪${running.length ? ` · 正在准备${running.join("、")}` : ""}`);
-      },
-    });
-    if (requestIsCurrent()) setRuntimeBootstrapStatus(null);
-    return {
-      generatedModules: report.modules.filter((module) => module.state === "READY").map((module) => module.key),
-      failedModules: report.modules.filter((module) => module.state !== "READY").map((module) => module.key),
-    };
-  }
-
   async function handleCreateWorld() {
     if (submittingRef.current || !requestIsCurrent() || session.createdWorldId !== null) return;
     if (!worldChatDraft) {
@@ -3207,18 +3243,9 @@ function WorldCreationPanel({
         rulesText: null,
         actorTagsText: null,
       });
-      // Creation is already durable even if the player navigated away during
-      // the request. Retire this draft so returning cannot create it twice.
-      onSessionChange({ type: "created", epoch, worldbookId: createdWorld.worldbookId });
-      if (!requestIsCurrent()) { void reloadDashboard(); return; }
-      setRuntimeBootstrapStatus("正在初始化世界运行层...");
-      const bootstrapResult = await bootstrapWorldRuntime(createdWorld.id);
-      await reloadDashboard();
-      if (!requestIsCurrent()) return;
-      const notice = bootstrapResult.failedModules.length > 0
-        ? `世界已创建。${bootstrapResult.generatedModules.length} 项运行准备就绪，${bootstrapResult.failedModules.length} 项尚未就绪；可在当前世界的「运行准备」中补齐。`
-        : "世界已创建，运行技能就绪。";
-      onEnterWorld(createdWorld.worldbookId, notice);
+      await enterCreatedWorld({ worldbookId: createdWorld.worldbookId,
+        retire: () => onSessionChange({ type: "created", epoch, worldbookId: createdWorld.worldbookId }),
+        isCurrent: requestIsCurrent, reload: reloadDashboard, enter: onEnterWorld });
     } catch (error) {
       if (!requestIsCurrent()) return;
       const msg = formatError("创建世界失败", error);
@@ -3232,7 +3259,7 @@ function WorldCreationPanel({
   const visibleMessages: WorldbuildingDialogueMessage[] = worldChatMessages.length > 0
     ? worldChatMessages
     : [{ role: "assistant", content: "你好！告诉我你想构建什么样的世界——题材、氛围、主角、冲突，随便聊。我会一步步帮你把世界搭起来，准备好了就可以直接开始游玩。" }];
-  const inputLocked = isSubmitting || Boolean(runtimeBootstrapStatus) || session.createdWorldId !== null;
+  const inputLocked = isSubmitting || session.createdWorldId !== null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -3260,8 +3287,8 @@ function WorldCreationPanel({
               <LoadingDots label="正在生成中，请等待，暂时不能继续输入" />
             </DialogueBubble>
           ) : null}
-          {(isSubmitting || runtimeBootstrapStatus) && !streamingText ? (
-            <LoadingBanner text={runtimeBootstrapStatus ?? "⏳ 正在思考中，请等待..."} />
+          {isSubmitting && !streamingText ? (
+            <LoadingBanner text="⏳ 正在处理，请等待..." />
           ) : null}
           {worldChatReady && worldChatDraft && !isSubmitting ? (
             <div className="flex justify-center py-2">
@@ -3281,9 +3308,9 @@ function WorldCreationPanel({
       {/* 输入区 */}
       <div className="shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 shadow-[0_-18px_45px_rgba(15,23,42,0.06)] backdrop-blur-xl">
         <div className="mx-auto max-w-2xl">
-          {isSubmitting || runtimeBootstrapStatus ? (
+          {isSubmitting ? (
             <div className="mb-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
-              {runtimeBootstrapStatus ?? "世界构建助手正在生成回复，请等待当前回复完成后再继续输入。"}
+              世界构建助手正在处理，请等待当前回复完成后再继续输入。
             </div>
           ) : null}
         </div>

@@ -807,3 +807,33 @@ export type ActionEffect = {
 };
 
 
+export type BranchTaskDiagnostic = {
+  taskKey: string; name: string; status: string; summary: string | null;
+  contractState: "LEGACY_UNMANAGED" | "MANAGED_PENDING" | "MANAGED_COMPLETE" | "INVALID";
+  repairable: boolean; reason: string | null; completed: number; total: number;
+};
+export type BranchTaskDiagnosticsDto = {
+  worldbookId: number; branchId: number; worldName: string; branchName: string;
+  revision: string; expectedHeadNodeId: number | null; currentTaskName: string;
+  readOnly: boolean; readOnlyReason: string | null;
+  continuation: { allowed: boolean; blockers: string[] };
+  tasks: BranchTaskDiagnostic[];
+  targets: { entityKey: string; name: string; entityType: "ACTOR" | "LOCATION"; knownFacts: string[] }[];
+  toolActions: { locationKey: string; actionId: string; itemKey: string; itemName: string; label: string }[];
+};
+export type LegacyTaskPlan = {
+  chapter: { question: string; resolution: string; nextHook: string };
+  objectives: { id: string; kind: "TALK" | "TRAVEL" | "INSPECT"; targetKey: string; description: string;
+    requiredReplyText?: string | null; authoredFinding?: { id: string; title: string; content: string };
+    toolAction?: { actionId: string; itemKey: string } }[];
+};
+export type LegacyTaskPlanBase = {
+  worldbookId: number; branchId: number; taskKey: string; revision: string;
+  expectedHeadNodeId: number | null; activate: boolean;
+};
+export type LegacyTaskPlanInput = LegacyTaskPlanBase & { plan: LegacyTaskPlan };
+export type LegacyTaskPlanPreviewDto = LegacyTaskPlanInput & {
+  taskName: string; previewRevision: string; checks: string[]; warnings: string[];
+  steps: { objectiveId: string; actionId: string; actionLabel: string; costs: string[] }[];
+};
+

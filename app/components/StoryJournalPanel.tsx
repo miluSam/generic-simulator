@@ -4,6 +4,7 @@ import { createTaskSourceReader, type TaskSourceState } from "@core/state-machin
 import type { PlayScope } from "@core/state-machine/play-session";
 import { desktopApi } from "@app/tauri/api";
 import { TaskSourcePanel } from "./TaskSourcePanel";
+import type { BranchTaskDiagnosticsDto } from "@app/tauri/types";
 
 function TaskObjectives({ task, canRead, onRead }: { task: PublicTaskRecord; canRead: boolean;
   onRead: (taskKey: string, objective: PublicTaskObjective, button: HTMLButtonElement) => void }) {
@@ -44,8 +45,10 @@ function TaskObjectives({ task, canRead, onRead }: { task: PublicTaskRecord; can
   </ol>;
 }
 
-export function StoryJournalPanel({ journal, ready, scope = null, onClose }: {
+export function StoryJournalPanel({ journal, ready, scope = null, onClose, diagnostics = null, diagnosticsError = null, repairDisabled = false, onRepair }: {
   journal: StoryJournal; ready: boolean; scope?: PlayScope | null; onClose: () => void;
+  diagnostics?: BranchTaskDiagnosticsDto | null; diagnosticsError?: string | null;
+  repairDisabled?: boolean; onRepair?: (taskKey: string) => void;
 }) {
   const [sourceState, setSourceState] = useState<TaskSourceState>({ status: "closed" });
   const [description, setDescription] = useState("");
@@ -102,13 +105,21 @@ export function StoryJournalPanel({ journal, ready, scope = null, onClose }: {
     </header>
     <div hidden={Boolean(sourceVisible)} className={`${sourceVisible ? "hidden" : ""} min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5`}>
       {!ready ? <p role="status" className="text-sm text-[var(--text-muted)]">当前时间线尚未加载完成，请关闭后查看加载提示。</p> : <>
+        {diagnosticsError ? <p role="alert" className="text-sm text-amber-700">{diagnosticsError}</p> : null}
+        {diagnostics?.tasks.filter((task) => ["LEGACY_UNMANAGED", "INVALID"].includes(task.contractState)).map((task) => <section key={task.taskKey} className="rounded-xl border border-amber-200 px-3 py-3">
+          <h4 className="text-sm font-medium text-[var(--text-primary)]">{task.name}</h4>
+          <p className="mt-2 text-xs leading-6 text-[var(--text-muted)]">{task.reason || (task.contractState === "INVALID" ? "这项任务的目标记录不完整，需要检查原有作者设置。" : "旧任务尚未定义可完成的目标。自由探索不会自动补全它。")}</p>
+          {task.repairable && onRepair ? <button type="button" disabled={repairDisabled || diagnostics.readOnly} onClick={() => onRepair(task.taskKey)}
+            className="mt-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs text-white disabled:opacity-40">补全本章节玩法（创作）</button> : null}
+        </section>)}
         <section aria-label="当前任务">
           <p className="text-xs font-medium text-[var(--text-muted)]">当前任务</p>
           {journal.current ? <>
             <h4 className="mt-2 text-base font-semibold text-[var(--text-primary)]">{journal.current.name}</h4>
             <p className="mt-1 text-xs text-[var(--text-faint)]">已完成 {journal.current.completed} / {journal.current.total} 个目标</p>
             <TaskObjectives task={journal.current} canRead={Boolean(scope)} onRead={openSource} />
-          </> : <p className="mt-2 text-sm text-[var(--text-secondary)]">暂无可显示的当前任务目标，可以继续自由探索。</p>}
+          </> : <p className="mt-2 text-sm text-[var(--text-secondary)]">{diagnostics?.tasks.some((task) => ["LEGACY_UNMANAGED", "INVALID"].includes(task.contractState) && task.status !== "COMPLETED")
+            ? "先查看上方任务的玩法说明。你仍可自由探索，但探索本身不会补全缺失的完成规则。" : "暂无可显示的当前任务目标。已发生的线索保留在下方记录中。"}</p>}
         </section>
         <section aria-label="已完成的剧情">
           <h4 className="text-xs font-medium text-[var(--text-muted)]">已完成的剧情{journal.completed.length ? ` · ${journal.completed.length}` : ""}</h4>

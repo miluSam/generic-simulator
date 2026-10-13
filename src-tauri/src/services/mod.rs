@@ -10,6 +10,7 @@ pub mod npc_state;
 pub mod state_machine;
 pub mod story_continuation;
 pub mod story_progression;
+pub(crate) mod task_repair;
 pub mod support;
 pub mod world_knowledge;
 pub(crate) mod world_properties;

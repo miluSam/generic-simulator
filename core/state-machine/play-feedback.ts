@@ -234,7 +234,9 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
   if (!storyChapterFeedback({ graph, worldbookId, branchId }).ready || !graph) return empty;
   const tasks = graph.entities.filter((entity) => entity.entityType === "TASK" && taskObjectiveProgress(entity));
   const active = tasks.filter((task) => ["ACTIVE", "IN_PROGRESS"].includes(task.status));
-  const current = active.find((task) => task.name === currentTaskName?.trim()) ?? active[0];
+  const namedCurrent = graph.entities.find((task) => task.entityType === "TASK"
+    && ["ACTIVE", "IN_PROGRESS"].includes(task.status) && task.name === currentTaskName?.trim());
+  const current = namedCurrent ? active.find((task) => task === namedCurrent) : active[0];
   function publicTask(task: typeof tasks[number]): PublicTaskRecord {
     const progression = asRecord(asRecord(task.payload).progression);
     const completedIds = new Set(Array.isArray(progression.completedObjectiveIds) ? progression.completedObjectiveIds.filter((id): id is string => typeof id === "string") : []);
@@ -532,7 +534,8 @@ export function storyChapterFeedback({ graph, worldbookId, branchId, currentTask
   const tasks = graph.entities.filter((entity) => entity.entityType === "TASK");
   // A malformed contract must not disappear and make the remaining chain look complete.
   const managed = tasks.filter((task) => Object.prototype.hasOwnProperty.call(asRecord(task.payload), "progression"));
-  const chainCompleted = managed.length > 0 && managed.every((task) => task.status === "COMPLETED");
+  const chainCompleted = managed.length > 0 && tasks.every((task) => task.status === "COMPLETED")
+    && managed.every((task) => { const progress = taskObjectiveProgress(task); return progress !== null && progress.completed === progress.total; });
   const active = tasks.filter((task) => ["ACTIVE", "IN_PROGRESS"].includes(task.status));
   const taskName = currentTaskName?.trim();
   const current = active.find((task) => task.name === taskName) ?? active.find((task) => managed.includes(task)) ?? active[0];

@@ -28,3 +28,15 @@ export function worldCreationSessionReducer(state: WorldCreationSession, action:
   return { ...state, messages: [...state.messages, { role: "assistant", content: action.turn.assistantReply }],
     draft: JSON.stringify(action.turn.worldDraft, null, 2), ready: action.turn.readyToCreate };
 }
+
+/** Creation is durable before navigation. Optional module generation is never
+ * part of entering a world, and a late list refresh cannot revive its draft. */
+export async function enterCreatedWorld({ worldbookId, retire, isCurrent, reload, enter }: {
+  worldbookId: number; retire: () => void; isCurrent: () => boolean;
+  reload: () => Promise<void>; enter: (worldbookId: number, notice: string) => void;
+}): Promise<void> {
+  retire();
+  let notice = "世界已创建，可直接使用默认文字模型游玩。自定义世界技能可在高级设置中按需生成。";
+  try { await reload(); } catch { notice = "世界已创建；列表刷新失败，可稍后重新载入。默认文字运行无需生成自定义模块。"; }
+  if (isCurrent()) enter(worldbookId, notice);
+}

@@ -1,5 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  BranchTaskDiagnosticsDto,
+  LegacyTaskPlanBase,
+  LegacyTaskPlanInput,
+  LegacyTaskPlanPreviewDto,
   AppSettings,
   AsyncTaskSummary,
   BranchSummary,
@@ -57,6 +61,14 @@ async function desktopInvoke<T>(command: string, payload?: Record<string, unknow
 }
 
 export const desktopApi = {
+  getBranchTaskDiagnostics: (worldbookId: number, branchId: number) =>
+    desktopInvoke<BranchTaskDiagnosticsDto>("get_branch_task_diagnostics", { worldbookId, branchId }),
+  previewLegacyTaskPlan: (input: LegacyTaskPlanInput) =>
+    desktopInvoke<LegacyTaskPlanPreviewDto>("preview_legacy_task_plan", { input }),
+  proposeLegacyTaskPlan: (input: LegacyTaskPlanBase & { direction?: string | null }) =>
+    desktopInvoke<LegacyTaskPlanPreviewDto>("propose_legacy_task_plan", { input }),
+  applyLegacyTaskPlan: (input: LegacyTaskPlanInput, previewRevision: string) =>
+    desktopInvoke<BranchTaskDiagnosticsDto>("apply_legacy_task_plan", { input, previewRevision }),
   getSystemState: () => desktopInvoke<SystemState>("get_system_state"),
   getDashboardOverview: () => desktopInvoke<DashboardOverview>("get_dashboard_overview"),
   getAppSettings: () => desktopInvoke<AppSettings>("get_app_settings"),

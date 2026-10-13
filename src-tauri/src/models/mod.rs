@@ -5,6 +5,7 @@ pub mod quality;
 pub mod runtime;
 pub mod skill;
 pub mod state_machine;
+pub mod task_repair;
 pub mod world_knowledge;
 pub mod world_modeling;
 
@@ -15,5 +16,6 @@ pub use quality::*;
 pub use runtime::*;
 pub use skill::*;
 pub use state_machine::*;
+pub use task_repair::*;
 pub use world_knowledge::*;
 pub use world_modeling::*;

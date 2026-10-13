@@ -15,7 +15,7 @@ use super::{
         confirmed_story_findings, matches_authored_tool_action, owned_npc_facts,
     },
 };
-use crate::models::InteractiveEntitySummaryDto;
+use crate::models::{InteractiveEntitySummaryDto, TaskAuthorStep};
 
 #[derive(Debug, Clone)]
 pub struct StoryContinuationPlan {
@@ -25,6 +25,7 @@ pub struct StoryContinuationPlan {
     pub current_objective: String,
     /// Only one new TASK. The caller resets player focus through normal graph sync.
     pub state_proposal: Value,
+    pub action_steps: Vec<TaskAuthorStep>,
 }
 
 fn text(value: &Value, field: &str) -> String {
@@ -115,7 +116,7 @@ fn signature(objective: &Value) -> (String, String, String) {
     )
 }
 
-fn check_completed_task(task: &InteractiveEntitySummaryDto) -> Result<(), String> {
+pub(crate) fn check_completed_task(task: &InteractiveEntitySummaryDto) -> Result<(), String> {
     if task.status != "COMPLETED" {
         return Err("请先完成全部现有受管任务，失败或锁定任务不能跳过".into());
     }
@@ -160,6 +161,13 @@ fn check_completed_task(task: &InteractiveEntitySummaryDto) -> Result<(), String
 fn continuation_baseline(
     context: &RuntimeActionResolverContext,
 ) -> Result<(&InteractiveEntitySummaryDto, &InteractiveEntitySummaryDto), String> {
+    authoring_baseline(context, true)
+}
+
+fn authoring_baseline(
+    context: &RuntimeActionResolverContext,
+    require_completed: bool,
+) -> Result<(&InteractiveEntitySummaryDto, &InteractiveEntitySummaryDto), String> {
     let player = key_entity(context, &context.player_entity_key)
         .filter(|entity| entity.entity_type == "ACTOR")
         .ok_or("续章缺少当前玩家")?;
@@ -185,25 +193,31 @@ fn continuation_baseline(
     if location.name.trim() != context.current_scene.trim() {
         return Err("玩家位置与当前场景不一致，不能续章".into());
     }
-    let tasks = context
-        .entities
-        .iter()
-        .filter(|entity| {
-            entity.entity_type == "TASK" && entity.payload.get("progression").is_some()
-        })
-        .collect::<Vec<_>>();
-    if tasks.is_empty()
-        || !tasks
+    if require_completed {
+        let blockers = super::task_repair::continuation_blockers(&context.entities);
+        if !blockers.is_empty() {
+            return Err(blockers.join("；"));
+        }
+        let tasks = context
+            .entities
             .iter()
-            .any(|task| task.name.trim() == context.current_task.trim())
-    {
-        return Err("当前任务不是已完成的受管剧情链，不能续章".into());
-    }
-    for task in &tasks {
-        check_completed_task(task)?;
-        let next = text(&task.payload["progression"], "nextTaskKey");
-        if !next.is_empty() && !tasks.iter().any(|task| task.entity_key == next) {
-            return Err("现有任务链引用了缺失的后续任务".into());
+            .filter(|entity| {
+                entity.entity_type == "TASK" && entity.payload.get("progression").is_some()
+            })
+            .collect::<Vec<_>>();
+        if tasks.is_empty()
+            || !tasks
+                .iter()
+                .any(|task| task.name.trim() == context.current_task.trim())
+        {
+            return Err("当前任务不是已完成的受管剧情链，不能续章".into());
+        }
+        for task in &tasks {
+            check_completed_task(task)?;
+            let next = text(&task.payload["progression"], "nextTaskKey");
+            if !next.is_empty() && !tasks.iter().any(|task| task.entity_key == next) {
+                return Err("现有任务链引用了缺失的后续任务".into());
+            }
         }
     }
     for entity in &context.entities {
@@ -316,14 +330,23 @@ fn simulation_key(
 }
 
 fn advance_objective_paths(
-    paths: Vec<(RuntimeActionResolverContext, InteractiveEntitySummaryDto)>,
+    paths: Vec<(
+        RuntimeActionResolverContext,
+        InteractiveEntitySummaryDto,
+        Vec<TaskAuthorStep>,
+    )>,
+    objective_id: &str,
     kind: &str,
     target: &InteractiveEntitySummaryDto,
     tool_action: Option<&Value>,
-) -> Vec<(RuntimeActionResolverContext, InteractiveEntitySummaryDto)> {
+) -> Vec<(
+    RuntimeActionResolverContext,
+    InteractiveEntitySummaryDto,
+    Vec<TaskAuthorStep>,
+)> {
     let mut next_paths = Vec::new();
     let mut seen = HashSet::new();
-    for (simulated, location) in paths {
+    for (simulated, location, prior_steps) in paths {
         let eligible = match kind {
             "TALK" => {
                 target.entity_type == "ACTOR"
@@ -361,6 +384,11 @@ fn advance_objective_paths(
                 continue;
             }
             let mut next = simulated.clone();
+            let Ok(effects) =
+                super::action_effects::prepare_action_effects(&simulated, Some(&action))
+            else {
+                continue;
+            };
             if simulate_action_effects(&mut next, &action).is_err() {
                 continue;
             }
@@ -371,7 +399,18 @@ fn advance_objective_paths(
                 location.clone()
             };
             if seen.insert(simulation_key(&next, &next_location)) {
-                next_paths.push((next, next_location));
+                let mut steps = prior_steps.clone();
+                steps.push(TaskAuthorStep {
+                    objective_id: objective_id.into(),
+                    action_id: action.id.clone(),
+                    action_label: action.label.clone(),
+                    costs: effects
+                        .changes
+                        .iter()
+                        .map(|change| change.label.clone())
+                        .collect(),
+                });
+                next_paths.push((next, next_location, steps));
                 if next_paths.len() >= 256 {
                     return next_paths;
                 }
@@ -437,7 +476,15 @@ fn legal_routes(
 pub fn prepare_story_continuation_context(
     context: &RuntimeActionResolverContext,
 ) -> Result<Value, String> {
-    let (player, location) = continuation_baseline(context)?;
+    continuation_baseline(context)?;
+    prepare_task_authoring_context(context)
+}
+
+/// Shared author inputs without claiming unfinished tasks have been completed.
+pub(crate) fn prepare_task_authoring_context(
+    context: &RuntimeActionResolverContext,
+) -> Result<Value, String> {
+    let (player, location) = authoring_baseline(context, false)?;
     let (reached, routes) = legal_routes(context, location);
     let locations = context
         .entities
@@ -482,7 +529,7 @@ pub fn prepare_story_continuation_context(
             text(tool, "itemKey"),
         )
     });
-    let completed_tasks = context.entities.iter().filter(|entity| entity.entity_type == "TASK" && entity.payload.get("progression").is_some())
+    let completed_tasks = context.entities.iter().filter(|entity| entity.entity_type == "TASK" && check_completed_task(entity).is_ok())
         .map(|task| json!({"key":task.entity_key,"title":task.name,"objectives":task.payload["progression"]["objectives"].as_array().unwrap().iter().map(|objective| {
             json!({"kind":text(objective,"kind"),"targetKey":text(objective,"targetKey"),"requiredReplyText":text(objective,"requiredReplyText")})
         }).collect::<Vec<_>>()})).collect::<Vec<_>>();
@@ -535,12 +582,36 @@ pub fn validate_story_continuation(
     source_node_id: i64,
     response: &Value,
 ) -> Result<StoryContinuationPlan, String> {
-    let (player, start) = continuation_baseline(context)?;
+    continuation_baseline(context)?;
+    validate_task_authoring(context, source_node_id, response, None)
+}
+
+pub(crate) fn validate_task_authoring(
+    context: &RuntimeActionResolverContext,
+    source_node_id: i64,
+    response: &Value,
+    existing_task_key: Option<&str>,
+) -> Result<StoryContinuationPlan, String> {
+    let mut projected = context.clone();
+    if let Some(key) = existing_task_key {
+        let task = projected
+            .entities
+            .iter_mut()
+            .find(|entity| entity.entity_type == "TASK" && entity.entity_key == key)
+            .ok_or("需要补充玩法的任务不存在")?;
+        super::task_repair::ensure_repairable(task)?;
+        task.status = "ACTIVE".into();
+        task.payload["progression"] = json!({"version":1,"objectives":response["objectives"],"completedObjectiveIds":[],"chapter":response["chapter"]});
+    }
+    let context = &projected;
+    let (player, start) = authoring_baseline(context, false)?;
     if source_node_id <= 0 {
         return Err("续章缺少有效来源节点".into());
     }
-    let task_key = format!("chapter-node-{source_node_id}");
-    if key_entity(context, &task_key).is_some() {
+    let task_key = existing_task_key
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("chapter-node-{source_node_id}"));
+    if existing_task_key.is_none() && key_entity(context, &task_key).is_some() {
         return Err("该来源节点已创建续章，不能重复创建".into());
     }
     exact_fields(
@@ -549,8 +620,17 @@ pub fn validate_story_continuation(
     )?;
     let chapter = authored_chapter(&response["chapter"])?;
     let task_name = required_text(response, "title", 120)?;
+    if let Some(key) = existing_task_key {
+        let task = key_entity(context, key)
+            .filter(|entity| entity.entity_type == "TASK")
+            .ok_or("需要补充玩法的任务不存在")?;
+        if task.name != task_name {
+            return Err("补充玩法不能更改原任务名称".into());
+        }
+    }
     if context.entities.iter().any(|entity| {
         entity.entity_type == "TASK"
+            && Some(entity.entity_key.as_str()) != existing_task_key
             && entity.name.trim().to_lowercase() == task_name.to_lowercase()
     }) {
         return Err("续章任务名称与已有任务重复".into());
@@ -573,7 +653,7 @@ pub fn validate_story_continuation(
     let mut finding_ids = HashSet::new();
     let mut finding_contents = HashSet::new();
     for entity in &context.entities {
-        if entity.entity_type == "TASK" {
+        if entity.entity_type == "TASK" && Some(entity.entity_key.as_str()) != existing_task_key {
             for objective in entity.payload["progression"]["objectives"]
                 .as_array()
                 .into_iter()
@@ -593,7 +673,7 @@ pub fn validate_story_continuation(
     }
     let mut new_finding_count = 0;
     let mut normalized = Vec::new();
-    let mut simulated_paths = vec![(context.clone(), start.clone())];
+    let mut simulated_paths = vec![(context.clone(), start.clone(), Vec::new())];
     for objective in objectives {
         exact_fields(
             objective,
@@ -685,7 +765,7 @@ pub fn validate_story_continuation(
             _ => return Err("续章目标仅支持 TALK、TRAVEL、INSPECT".into()),
         }
         simulated_paths =
-            advance_objective_paths(simulated_paths, &kind, target, entry.get("toolAction"));
+            advance_objective_paths(simulated_paths, &id, &kind, target, entry.get("toolAction"));
         if simulated_paths.is_empty() {
             return Err(match kind.as_str() {
                 "TALK" => "续章交谈目标尚未到达、不可见、资源不足或当前不可交谈",
@@ -710,6 +790,7 @@ pub fn validate_story_continuation(
         .entities
         .iter()
         .filter(|entity| entity.entity_type == "TASK")
+        .filter(|entity| Some(entity.entity_key.as_str()) != existing_task_key)
         .any(|task| {
             task.payload
                 .pointer("/progression/objectives")
@@ -719,9 +800,30 @@ pub fn validate_story_continuation(
     {
         return Err("续章与已有任务使用了相同目标序列，请提出新的章节".into());
     }
+    let action_steps = simulated_paths
+        .into_iter()
+        .next()
+        .map(|path| path.2)
+        .ok_or("作者目标缺少完整可执行路径")?;
+    // A travel objective authorizes movement only. Keep the final affordable
+    // action and costs in the preview, but do not treat its author-editable
+    // label as permission to pick up, carry, inspect, or deliver materials.
+    for objective in &mut normalized {
+        if objective["kind"] == "TRAVEL" {
+            let id = text(objective, "id");
+            action_steps
+                .iter()
+                .find(|step| step.objective_id == id && !step.action_label.trim().is_empty())
+                .ok_or("移动目标缺少实际授权行动说明")?;
+            let target = key_entity(context, &text(objective, "targetKey"))
+                .filter(|target| target.entity_type == "LOCATION")
+                .ok_or("移动目标缺少已验证的地点")?;
+            objective["description"] = json!(format!("前往{}", target.name));
+        }
+    }
     let current_objective = text(&normalized[0], "description");
     let state_proposal = json!({"entities":[{"entityType":"TASK","entityKey":task_key,"name":task_name,"summary":summary,"status":"ACTIVE",
-        "payload":{"description":summary,"source":"STORY_CONTINUATION","sourceNodeId":source_node_id,
+        "payload":{"description":summary,"source":if existing_task_key.is_some() {"AUTHOR_PLAN"} else {"STORY_CONTINUATION"},"sourceNodeId":source_node_id,
             "progression":{"version":1,"objectives":normalized,"completedObjectiveIds":[],"objectiveEvidence":{},"unlockLocationKeys":[],
                 "chapter":chapter,"confirmedFindings":[]},
             "eventStatus":"ACTIVE","eventLifecycle":{"status":"ACTIVE","lockedActionIds":[]}}}],"relations":[]});
@@ -731,6 +833,7 @@ pub fn validate_story_continuation(
         summary,
         current_objective,
         state_proposal,
+        action_steps,
     })
 }
 
@@ -1017,7 +1120,13 @@ mod tests {
         context
             .relations
             .push(relation(10, "LOCATION_HOSTS_TASK", 4, 10));
-        let safe = prepare_story_continuation_context(&context).unwrap();
+        assert!(
+            prepare_story_continuation_context(&context)
+                .unwrap_err()
+                .contains("档案室警报"),
+            "unfinished legacy tasks cannot be skipped by continuing a managed chain"
+        );
+        let safe = prepare_task_authoring_context(&context).unwrap();
         assert!(safe["toolActions"]
             .as_array()
             .unwrap()
@@ -1100,6 +1209,45 @@ mod tests {
         cheaper.effects[0].amount = Some(1);
         context.transition_rules.action_templates.push(cheaper);
         assert!(validate_story_continuation(&context, 45, &response()).is_ok());
+        assert_eq!(context.entities[0].payload["attributes"]["energy"], 3);
+    }
+
+    #[test]
+    fn travel_description_is_host_movement_even_when_the_affordable_action_label_promises_more() {
+        let mut context = budgeted_context(3);
+        charge(&mut context, "travel", 2);
+        charge(&mut context, "inspect_location", 2);
+        let mut cheaper = context
+            .transition_rules
+            .action_templates
+            .iter()
+            .find(|template| template.intent == "travel")
+            .unwrap()
+            .clone();
+        cheaper.id = "walk:{targetKey}".into();
+        cheaper.label_template = "携带样片步行前往{targetName}并交付扫描输出".into();
+        cheaper.effects[0].amount = Some(1);
+        context.transition_rules.action_templates.push(cheaper);
+        let mut original = response();
+        original["objectives"] = json!([
+            {"id":"go","kind":"TRAVEL","targetKey":"archive","description":"携带样片与第一步保存的扫描输出前往接收台，准备核对纸面接收记录。"},
+            {"id":"look","kind":"INSPECT","targetKey":"archive","description":"检查档案室","authoredFinding":response()["objectives"][0]["authoredFinding"]}
+        ]);
+        let raw = original.clone();
+        let plan = validate_story_continuation(&context, 45, &original).unwrap();
+        assert_eq!(plan.action_steps[0].action_id, "walk:archive");
+        assert_eq!(plan.current_objective, "前往北档案室");
+        assert!(plan.action_steps[0].action_label.contains("携带样片"));
+        assert_eq!(
+            plan.state_proposal["entities"][0]["payload"]["progression"]["objectives"][0]
+                ["description"],
+            "前往北档案室"
+        );
+        assert!(!plan.current_objective.contains("样片"));
+        assert_eq!(
+            original, raw,
+            "normalization must not rewrite the raw author response"
+        );
         assert_eq!(context.entities[0].payload["attributes"]["energy"], 3);
     }
 
