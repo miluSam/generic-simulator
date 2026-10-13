@@ -9,9 +9,7 @@ use crate::{
     },
     services::{
         action_effects::ActionEffectPlan,
-        state_machine::{
-            derive_event_lifecycle, RuntimeActionResolverContext, RuntimeResolvedAction,
-        },
+        state_machine::{RuntimeActionResolverContext, RuntimeResolvedAction},
     },
 };
 
@@ -61,71 +59,7 @@ pub(super) fn is_brief_effect_turn(
     !has_local_turn_event_gate(scene)
 }
 
-/// Shared by deterministic travel and ordinary numeric settlement. An ACTIVE
-/// managed task waiting for an ordinary objective is not itself a scene lock.
-/// Explicit event phases, gates and unknown event contracts remain authoritative.
-pub(super) fn has_local_turn_event_gate(scene: &SceneInteractionModelDto) -> bool {
-    if scene.mode != "FREE_ROAM" || !scene.free_input_allowed || scene.locked_reason.is_some() {
-        return true;
-    }
-    scene.active_events.iter().any(|event| {
-        let explicit_gate = [
-            "/lifecycle/interactionMode",
-            "/eventLifecycle/interactionMode",
-            "/interactionMode",
-        ]
-        .iter()
-        .any(|path| {
-            event
-                .payload
-                .pointer(path)
-                .and_then(Value::as_str)
-                .is_some_and(|mode| mode != "FREE_ROAM")
-        }) || [
-            "/lifecycle/freeInputAllowed",
-            "/eventLifecycle/freeInputAllowed",
-        ]
-        .iter()
-        .any(|path| event.payload.pointer(path).and_then(Value::as_bool) == Some(false));
-        let lifecycle = derive_event_lifecycle(Some(&event.payload));
-        let terminal_phase = lifecycle.phase.as_deref().is_some_and(|phase| {
-            matches!(
-                (
-                    lifecycle.status.as_str(),
-                    phase.trim().to_ascii_uppercase().as_str()
-                ),
-                ("RESOLVED", "COMPLETED" | "RESOLVED") | ("FAILED", "FAILED")
-            )
-        });
-        // The task still advances only through the common progression check;
-        // an ordinary movement or supply action does not bypass its objectives.
-        let waiting_managed_task = event.entity_type == "TASK"
-            && lifecycle.status == "ACTIVE"
-            && matches!(event.status.as_str(), "ACTIVE" | "IN_PROGRESS")
-            && event
-                .payload
-                .pointer("/progression/version")
-                .and_then(Value::as_u64)
-                == Some(1)
-            && event
-                .payload
-                .pointer("/progression/objectives")
-                .and_then(Value::as_array)
-                .is_some_and(|goals| {
-                    !goals.is_empty()
-                        && goals.iter().all(|goal| {
-                            matches!(goal["kind"].as_str(), Some("TALK" | "TRAVEL" | "INSPECT"))
-                        })
-                });
-        explicit_gate
-            || (!matches!(lifecycle.status.as_str(), "IDLE" | "RESOLVED" | "FAILED")
-                && !waiting_managed_task)
-            || lifecycle.active_event_key.is_some()
-            || (lifecycle.phase.is_some() && !terminal_phase)
-            || !lifecycle.locked_action_ids.is_empty()
-            || lifecycle.cooldown_until.is_some()
-    })
-}
+pub(super) use crate::services::state_machine::has_local_turn_event_gate;
 
 /// Inventory is private to its owner. Ordinary prose gets only a current,
 /// unambiguously player-owned item's public fields, never the whole payload.
@@ -137,6 +71,49 @@ pub(super) fn player_owned_item_to_prompt_value(
     entities: &[InteractiveEntitySummaryDto],
     relations: &[InteractiveRelationDto],
     schema: Option<&PayloadSchema>,
+) -> Option<Value> {
+    project_owned_item(
+        worldbook_id,
+        branch_id,
+        player_entity_key,
+        item,
+        entities,
+        relations,
+        schema,
+        false,
+    )
+}
+
+pub(super) fn player_owned_item_to_record_value(
+    worldbook_id: i64,
+    branch_id: i64,
+    player_entity_key: &str,
+    item: &InteractiveEntitySummaryDto,
+    entities: &[InteractiveEntitySummaryDto],
+    relations: &[InteractiveRelationDto],
+    schema: Option<&PayloadSchema>,
+) -> Option<Value> {
+    project_owned_item(
+        worldbook_id,
+        branch_id,
+        player_entity_key,
+        item,
+        entities,
+        relations,
+        schema,
+        true,
+    )
+}
+
+fn project_owned_item(
+    worldbook_id: i64,
+    branch_id: i64,
+    player_entity_key: &str,
+    item: &InteractiveEntitySummaryDto,
+    entities: &[InteractiveEntitySummaryDto],
+    relations: &[InteractiveRelationDto],
+    schema: Option<&PayloadSchema>,
+    allow_unknown_quantity: bool,
 ) -> Option<Value> {
     if item.entity_type != "ITEM"
         || item.worldbook_id != worldbook_id
@@ -154,10 +131,10 @@ pub(super) fn player_owned_item_to_prompt_value(
                     "HIDDEN" | "SECRET" | "LOCAL_HIDDEN"
                 )
             })
-        || item
-            .payload
-            .get("quantity")
-            .is_some_and(|value| !value.as_i64().is_some_and(|quantity| quantity > 0))
+        || item.payload.get("quantity").is_some_and(|value| {
+            !(allow_unknown_quantity && value.is_null())
+                && !value.as_i64().is_some_and(|quantity| quantity > 0)
+        })
     {
         return None;
     }
@@ -1522,22 +1499,44 @@ mod tests {
             assert_eq!(contract["kind"], "FREE_INPUT");
             assert_eq!(contract["startScene"], "值班台");
             assert!(contract["destinationScene"].is_null());
-            assert!(contract["boundary"].as_str().unwrap().contains("具体意图以 actionText"));
-            assert!(contract["boundary"].as_str().unwrap().contains("授权效果与时间仍以 mechanicalAuthority 为准"));
-            assert_eq!(action.to_prompt_value(), original, "projection cannot change action permissions");
+            assert!(contract["boundary"]
+                .as_str()
+                .unwrap()
+                .contains("具体意图以 actionText"));
+            assert!(contract["boundary"]
+                .as_str()
+                .unwrap()
+                .contains("授权效果与时间仍以 mechanicalAuthority 为准"));
+            assert_eq!(
+                action.to_prompt_value(),
+                original,
+                "projection cannot change action permissions"
+            );
         }
         action.target_actor_key = Some("chen".into());
-        assert_eq!(build_turn_action_contract("值班台", Some(&action))["kind"], "NPC_INTERACTION");
+        assert_eq!(
+            build_turn_action_contract("值班台", Some(&action))["kind"],
+            "NPC_INTERACTION"
+        );
         action.target_actor_key = None;
         action.target_item_key = Some("tool".into());
-        assert_ne!(build_turn_action_contract("值班台", Some(&action))["kind"], "FREE_INPUT");
+        assert_ne!(
+            build_turn_action_contract("值班台", Some(&action))["kind"],
+            "FREE_INPUT"
+        );
         action.target_item_key = None;
         action.is_dialogue_action = false;
         action.intent = "inspect".into();
-        assert_eq!(build_turn_action_contract("值班台", Some(&action))["kind"], "INSPECT");
+        assert_eq!(
+            build_turn_action_contract("值班台", Some(&action))["kind"],
+            "INSPECT"
+        );
         action.is_dialogue_action = true;
         action.availability.available = false;
-        assert_ne!(build_turn_action_contract("值班台", Some(&action))["kind"], "FREE_INPUT");
+        assert_ne!(
+            build_turn_action_contract("值班台", Some(&action))["kind"],
+            "FREE_INPUT"
+        );
     }
 
     #[test]

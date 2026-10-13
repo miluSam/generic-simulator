@@ -2,7 +2,7 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, narrativeErrorMessage, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
@@ -13,7 +13,8 @@ import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
 import { NpcProfileEditor } from "@app/components/NpcProfileEditor";
 import { WorldKnowledgeEditor } from "@app/components/WorldKnowledgeEditor";
-import { ActorStatusView } from "@app/components/play/ActorStatusView";
+import { ActorStatusView, type ItemRecordControls } from "@app/components/play/ActorStatusView";
+import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConfirmation";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
 import { fillMissingWorldRuntime, updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
 import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
@@ -1381,8 +1382,14 @@ function ChatPanel({
   }, [objectiveActions, quickChoices, sceneInteractions]);
   const inputInference = useMemo(() => chatInput.trim() && !dialogueTarget
     ? inferSceneInteraction(chatInput, sceneInteractions) : null, [chatInput, dialogueTarget, sceneInteractions]);
-  const inspectionOptions = useMemo(() => !dialogueTarget && readiness === "ready"
-    ? inspectionInputOptions(chatInput, journal, sceneInteractions) : [], [chatInput, dialogueTarget, readiness, journal, sceneInteractions]);
+  // A saved local read is a turn, so it must not replace the formal opening.
+  // timelineNodes is empty until this exact world's/branch's history is loaded.
+  const recordActions = useMemo(() => readiness === "ready" && timelineNodes.length > 0
+    ? itemRecordActions(sceneInteractions) : [], [readiness, timelineNodes.length, sceneInteractions]);
+  const recordInputOption = useMemo(() => !dialogueTarget && readiness === "ready" && timelineNodes.length > 0
+    ? itemRecordInputOption(chatInput, sceneInteractions) : null, [chatInput, dialogueTarget, readiness, timelineNodes.length, sceneInteractions]);
+  const inspectionOptions = useMemo(() => !dialogueTarget && !recordInputOption && readiness === "ready"
+    ? inspectionInputOptions(chatInput, journal, sceneInteractions) : [], [chatInput, dialogueTarget, recordInputOption, readiness, journal, sceneInteractions]);
   const actionsRefreshing = readiness !== "ready";
   const currentObjective = actionsRefreshing ? readiness === "error" ? "当前进度加载失败，请重试" : "正在加载当前进度…"
     : chapterFeedback.currentObjective || (timelineNodes.length === 0 ? "等待开场确认目标" : chapterFeedback.ready ? "暂无进行中的目标" : "当前目标暂未加载");
@@ -1464,6 +1471,10 @@ function ChatPanel({
       setMessage("当前时间线尚未加载完成，请等待加载或点击重试。");
       return;
     }
+    if (!choice && !interaction && recordInputOption && !dialogueTarget) {
+      await handleConfirmItemRecords(recordInputOption);
+      return;
+    }
     const prepared = prepareSceneSubmission({
       input: chatInput,
       model: sceneInteractions,
@@ -1492,6 +1503,14 @@ function ChatPanel({
     if (actionsRefreshing || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
       || npcProfileScope || worldKnowledgeOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
     const prepared = prepareInspectionSubmission({ input: chatInput, journal, model: sceneInteractions, option });
+    if (prepared.status !== "ready") { setMessage(prepared.message); return; }
+    await submitNarrativeTurn(prepared.submission);
+  }
+
+  async function handleConfirmItemRecords(option: ItemRecordInputOption) {
+    if (actionsRefreshing || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
+      || npcProfileScope || worldKnowledgeOpenRef.current || dialogueTarget || !samePlayScope(playScopeRef.current, option)) return;
+    const prepared = prepareItemRecordSubmission({ input: chatInput, model: sceneInteractions, option });
     if (prepared.status !== "ready") { setMessage(prepared.message); return; }
     await submitNarrativeTurn(prepared.submission);
   }
@@ -1595,6 +1614,7 @@ function ChatPanel({
   function chooseSceneAction(interaction: SceneInteraction) {
     if (actionsRefreshing || isSubmitting || narrativeSubmittingRef.current || isSaveActionSubmitting || npcProfileScope || worldKnowledgeOpenRef.current) return;
     setScenePanelOpen(false);
+    if (recordActions.some((item) => interactionKey(item) === interactionKey(interaction))) setSavePanelMode(null);
     if (isNpcDialogueInteraction(interaction) && interaction.action.available && !freeInputLocked) {
       selectDialogueTarget(interaction);
       setMessage(null);
@@ -1760,6 +1780,7 @@ function ChatPanel({
           saveDescription={saveDescription}
           actorStatus={actorStatus}
           actorStatusMessage={actorStatusMessage}
+          itemRecords={{ actions: recordActions, disabled: isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope), onAction: chooseSceneAction }}
           statusScope={{ worldbookId: narrativeDraft.worldbookId, branchId: requestedBranchId ?? currentBranch?.id ?? null }}
           stateGraph={stateGraph}
           stateGraphMessage={stateGraphMessage}
@@ -1935,9 +1956,11 @@ function ChatPanel({
                   {actionsRefreshing ? <span role="status">{readiness === "error" ? "进度加载失败，请重试" : "正在加载当前进度…"}</span> : null}
                 </label>
                 {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由行动。</p>
+                  : recordInputOption ? null
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
                   : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <p className="text-amber-600">{inputInference.message}</p>
                   : <p className="text-[var(--text-faint)]">描述你要做的具体动作；与人物交谈时，可以先选择对话对象。</p>}
+                {recordInputOption ? <ItemRecordInputConfirmation option={recordInputOption} /> : null}
                 {inspectionOptions.length > 0 ? <div className="space-y-1.5" aria-label="确认当前目标调查">
                   <p className="text-[var(--text-muted)]">按当前目标调查，并保留你写下的限制。请选择调查对象；未知物件仍需实际查证。</p>
                   <div className="flex flex-wrap gap-2">{inspectionOptions.map((option) => <button key={interactionKey(option)} type="button"
@@ -1976,7 +1999,7 @@ function ChatPanel({
                   disabled={isSubmitting || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope)}
                   onClick={() => void handleSendAction()}
                 >
-                {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
+                {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
               </button>
             </div>
           </div>
@@ -2351,6 +2374,7 @@ function PlayArchivePanel({
   saveDescription,
   actorStatus,
   actorStatusMessage,
+  itemRecords,
   statusScope,
   stateGraph,
   stateGraphMessage,
@@ -2373,6 +2397,7 @@ function PlayArchivePanel({
   saveDescription: string;
   actorStatus: PlayableActorStatus | null;
   actorStatusMessage: string;
+  itemRecords: ItemRecordControls;
   statusScope: ActorStatusScope;
   stateGraph: SimulationStateGraph | null;
   stateGraphMessage: string;
@@ -2500,6 +2525,7 @@ function PlayArchivePanel({
             <PlayStateView
               actorStatus={actorStatus}
               actorStatusMessage={actorStatusMessage}
+              itemRecords={itemRecords}
               statusScope={statusScope}
               stateGraph={stateGraph}
               stateGraphMessage={stateGraphMessage}
@@ -2972,12 +2998,14 @@ function WorldTreeView({
 function PlayStateView({
   actorStatus,
   actorStatusMessage,
+  itemRecords,
   statusScope,
   stateGraph,
   stateGraphMessage,
 }: {
   actorStatus: PlayableActorStatus | null;
   actorStatusMessage: string;
+  itemRecords: ItemRecordControls;
   statusScope: ActorStatusScope;
   stateGraph: SimulationStateGraph | null;
   stateGraphMessage: string;
@@ -2993,7 +3021,7 @@ function PlayStateView({
           <CardLabel>角色与物品</CardLabel>
           {display ? <span className="text-[11px] text-[var(--text-faint)]">当前时间线</span> : null}
         </div>
-        <ActorStatusView status={actorStatus} scope={statusScope} message={actorStatusMessage} />
+        <ActorStatusView status={actorStatus} scope={statusScope} message={actorStatusMessage} itemRecords={itemRecords} />
       </Card>
       <details className="rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)]">
         <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-[var(--text-secondary)]">查看人物与地点关系</summary>

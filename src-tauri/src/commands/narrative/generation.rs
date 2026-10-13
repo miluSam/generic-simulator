@@ -35,6 +35,8 @@ pub mod history;
 mod authored_turn;
 #[path = "local_inspection.rs"]
 mod local_inspection;
+#[path = "local_item_record.rs"]
+mod local_item_record;
 
 #[path = "actor_status.rs"]
 mod actor_status;
@@ -345,6 +347,10 @@ where
     .ok_or_else(|| "缺少初始状态，无法推进剧情".to_string())?;
     audit.worldbook_version_id = latest_state.worldbook_version_id;
     let latest_node = load_latest_node(&connection, input.worldbook_id, branch.id)?;
+    crate::services::state_machine::validate_item_record_opening(
+        input.action_id.as_deref(),
+        latest_node.is_some(),
+    )?;
 
     let has_action = [
         input.selected_choice.as_deref(),
@@ -466,10 +472,17 @@ where
         )?
     };
     available_actions.retain(|action| action.availability.available);
-    let effect_plan = crate::services::action_effects::prepare_action_effects(
+    let local_item_record_turn = selected_action.as_ref().is_some_and(|action|
+        crate::services::state_machine::is_item_record_action_id(&action.id));
+    if local_item_record_turn && input.action_id.as_deref()!=selected_action.as_ref().map(|action|action.id.as_str()) {
+        return Err("查看物品资料需要明确选择当前资料行动，本轮未执行".into());
+    }
+    let effect_plan = if local_item_record_turn {
+        crate::services::action_effects::ActionEffectPlan::default()
+    } else { crate::services::action_effects::prepare_action_effects(
         &action_context,
         selected_action.as_ref(),
-    )?;
+    )? };
     let action_text = if continuing_story {
         nonempty_original_input(input.custom_input.as_deref())
             .unwrap_or_else(|| "继续剧情".to_string())
@@ -485,6 +498,12 @@ where
         .find(|entity| entity.entity_type == "TASK" && entity.name == context.current_task);
     // Unknown time remains unknown; avoid the generic opening fallback.
     let brief_effect_time = latest_state.current_time.as_deref().unwrap_or("");
+    let item_record_result = if local_item_record_turn {
+        let scene = crate::commands::state_machine::interaction::build_scene_interactions(
+            &connection,input.worldbook_id,Some(branch.id))?;
+        Some(local_item_record::prepare_item_record_turn(&action_context,
+            selected_action.as_ref().ok_or("物品资料缺少已选行动")?,brief_effect_time,&scene)?)
+    } else { None };
     let action_effect_result = if !effect_plan.changes.is_empty()
         && selected_action
             .as_ref()
@@ -506,11 +525,11 @@ where
         None
     };
     let brief_effect_turn = action_effect_result.is_some();
-    let authored_result = authored_turn::prepare_authored_turn(
+    let authored_result = if local_item_record_turn { None } else { authored_turn::prepare_authored_turn(
         &action_context,
         selected_action.as_ref(),
         &context.current_time,
-    )?;
+    )? };
     let local_authored_turn = authored_result.is_some();
     let inspection_result = if !continuing_story
         && !local_authored_turn
@@ -559,7 +578,7 @@ where
         None
     };
     let local_travel_turn = travel_result.is_some();
-    let local_result = authored_result
+    let local_result = item_record_result.or(authored_result)
         .or(inspection_result)
         .or(travel_result)
         .or(action_effect_result);
@@ -985,7 +1004,7 @@ where
             parsed_draft,
             &context,
             selected_action.as_ref(),
-            brief_effect_turn.then_some(brief_effect_time),
+            (brief_effect_turn || local_item_record_turn).then_some(brief_effect_time),
         );
         writer_context::retain_local_choices(
             writer_context_receipt.as_mut(), &mut guarded_draft.choice_set,
@@ -1011,7 +1030,7 @@ where
             guarded_draft.current_task = context.current_task.clone();
             guarded_draft.state_delta.task_changed = false;
         }
-        let mut story_outcome = prepare_story_progression(
+        let mut story_outcome = if local_item_record_turn { local_item_record::unchanged_story() } else { prepare_story_progression(
             &action_context,
             &StoryTurnEvidence {
                 selected_action: if mechanical_fallback { None } else { selected_action.as_ref() },
@@ -1027,7 +1046,7 @@ where
                     })
                     .and_then(|action| action.target_location_key.as_deref()),
             },
-        )?;
+        )? };
         if local_inspection_turn {
             local_inspection::validate_local_inspection_completion(
                 &runtime_result,
@@ -1414,18 +1433,22 @@ where
                 return Err("续章写入范围不符合单个新任务合同，已回滚".into());
             }
         }
-        sync_narrative_state_entities(
-            &transaction,
-            input.worldbook_id,
-            branch.id,
-            node_id,
-            actor.id,
-            actor.name.as_str(),
-            draft.current_scene.as_str(),
-            draft.current_task.as_str(),
-            action_text.as_str(),
-            draft.summary.as_str(),
-        )?;
+        // Reading existing inventory records must not rewrite scene/task
+        // summaries or move the provenance of existing graph relations.
+        if !local_item_record_turn {
+            sync_narrative_state_entities(
+                &transaction,
+                input.worldbook_id,
+                branch.id,
+                node_id,
+                actor.id,
+                actor.name.as_str(),
+                draft.current_scene.as_str(),
+                draft.current_task.as_str(),
+                action_text.as_str(),
+                draft.summary.as_str(),
+            )?;
+        }
 
         // Local costs are applied once, inside the same transaction as prose and
         // snapshots. The model patch below has overlapping fields removed.
@@ -1602,6 +1625,10 @@ where
         if local_inspection_turn {
             planning["inspectionResult"] = runtime_result.data["inspectionResult"].clone();
         }
+        if local_item_record_turn {
+            planning["itemRecordResult"] = runtime_result.data["itemRecordResult"].clone();
+            planning["itemRecordResult"]["sourceNodeId"] = json!(node_id);
+        }
         if local_travel_turn {
             planning["travelResult"] = runtime_result.data["travelResult"].clone();
         }
@@ -1699,7 +1726,7 @@ where
             .map_err(|error| format!("提交剧情推进事务失败：{error}"))?;
 
         let mut task_ids = Vec::new();
-        if !continuing_story {
+        if !continuing_story && !local_item_record_turn {
             if let Some(task_id) =
                 enqueue_post_turn_memory_task(&connection, input.worldbook_id, branch.id)
             {
@@ -2662,7 +2689,8 @@ fn build_narrative_variables(
                 .iter()
                 // Both manual and host-projected templates receive real action
                 // candidates. A selected legacy intention stays separate below.
-                .filter(|action| action.kind != "NARRATIVE_CHOICE")
+                .filter(|action| action.kind != "NARRATIVE_CHOICE"
+                    && !crate::services::state_machine::is_item_record_action_id(&action.id))
                 .map(RuntimeResolvedAction::to_prompt_value)
                 .collect(),
         ),

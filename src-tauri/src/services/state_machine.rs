@@ -133,6 +133,244 @@ pub struct NarrativePatchValidationContext {
 
 // ─── 动态动作解析器 ───
 
+/// Shared by deterministic travel and ordinary numeric settlement. An ACTIVE
+/// managed task waiting for an ordinary objective is not itself a scene lock.
+/// Explicit event phases, gates and unknown event contracts remain authoritative.
+pub(crate) fn has_local_turn_event_gate(scene: &crate::models::SceneInteractionModelDto) -> bool {
+    if scene.mode != "FREE_ROAM" || !scene.free_input_allowed || scene.locked_reason.is_some() {
+        return true;
+    }
+    scene.active_events.iter().any(|event| {
+        let explicit_gate = [
+            "/lifecycle/interactionMode",
+            "/eventLifecycle/interactionMode",
+            "/interactionMode",
+        ]
+        .iter()
+        .any(|path| {
+            event
+                .payload
+                .pointer(path)
+                .and_then(Value::as_str)
+                .is_some_and(|mode| mode != "FREE_ROAM")
+        }) || [
+            "/lifecycle/freeInputAllowed",
+            "/eventLifecycle/freeInputAllowed",
+        ]
+        .iter()
+        .any(|path| event.payload.pointer(path).and_then(Value::as_bool) == Some(false));
+        let lifecycle = derive_event_lifecycle(Some(&event.payload));
+        let terminal_phase = lifecycle.phase.as_deref().is_some_and(|phase| {
+            matches!(
+                (
+                    lifecycle.status.as_str(),
+                    phase.trim().to_ascii_uppercase().as_str()
+                ),
+                ("RESOLVED", "COMPLETED" | "RESOLVED") | ("FAILED", "FAILED")
+            )
+        });
+        // The task still advances only through the common progression check;
+        // an ordinary movement or supply action does not bypass its objectives.
+        let waiting_managed_task = event.entity_type == "TASK"
+            && lifecycle.status == "ACTIVE"
+            && matches!(event.status.as_str(), "ACTIVE" | "IN_PROGRESS")
+            && event
+                .payload
+                .pointer("/progression/version")
+                .and_then(Value::as_u64)
+                == Some(1)
+            && event
+                .payload
+                .pointer("/progression/objectives")
+                .and_then(Value::as_array)
+                .is_some_and(|goals| {
+                    !goals.is_empty()
+                        && goals.iter().all(|goal| {
+                            matches!(goal["kind"].as_str(), Some("TALK" | "TRAVEL" | "INSPECT"))
+                        })
+                });
+        explicit_gate
+            || (!matches!(lifecycle.status.as_str(), "IDLE" | "RESOLVED" | "FAILED")
+                && !waiting_managed_task)
+            || lifecycle.active_event_key.is_some()
+            || (lifecycle.phase.is_some() && !terminal_phase)
+            || !lifecycle.locked_action_ids.is_empty()
+            || lifecycle.cooldown_until.is_some()
+    })
+}
+
+pub(crate) const VIEW_ITEM_RECORD_PREFIX: &str = "host:view_item_record:";
+pub(crate) const VIEW_INVENTORY_RECORDS_ID: &str = "host:view_inventory_records";
+
+pub(crate) fn is_item_record_action_id(id: &str) -> bool {
+    id.starts_with(VIEW_ITEM_RECORD_PREFIX) || id == VIEW_INVENTORY_RECORDS_ID
+}
+
+pub(crate) fn validate_item_record_opening(
+    action_id: Option<&str>,
+    has_narrative_node: bool,
+) -> Result<(), String> {
+    if action_id.is_some_and(is_item_record_action_id) && !has_narrative_node {
+        return Err("请先生成开场，再查看物品资料".into());
+    }
+    Ok(())
+}
+
+/// Current ownership only. This is shared by the host capability and its local
+/// result; old template inventory and invalid/hidden ownership never qualify.
+pub(crate) fn owned_record_items(
+    context: &RuntimeActionResolverContext,
+) -> Result<Vec<&InteractiveEntitySummaryDto>, String> {
+    let players = context
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.entity_type == "ACTOR"
+                && entity.entity_key == context.player_entity_key
+                && entity.payload["isPlayable"] == true
+        })
+        .collect::<Vec<_>>();
+    if players.len() != 1 {
+        return Err("物品资料缺少唯一主控角色".into());
+    }
+    let player = players[0];
+    if player.worldbook_id <= 0
+        || player.branch_id <= 0
+        || context.entities.iter().any(|entity| {
+            entity.worldbook_id != player.worldbook_id || entity.branch_id != player.branch_id
+        })
+    {
+        return Err("物品资料不属于当前世界与时间线".into());
+    }
+    let mut keys = HashSet::new();
+    let mut ids = HashSet::new();
+    if context
+        .entities
+        .iter()
+        .any(|entity| !keys.insert(entity.entity_key.as_str()) || !ids.insert(entity.id))
+    {
+        return Err("当前实体标识有歧义，无法查看物品资料".into());
+    }
+    let ownership = context
+        .relations
+        .iter()
+        .filter(|relation| {
+            relation.relation_type == "ACTOR_OWNS_ITEM" && relation.from_entity_id == player.id
+        })
+        .collect::<Vec<_>>();
+    if player.payload["inventoryInitialized"] != true && ownership.is_empty() {
+        return Err("本时间线尚未记录当前背包，不能从初始模板推断物品".into());
+    }
+    let items = context
+        .entities
+        .iter()
+        .filter(|item| {
+            item.entity_type == "ITEM"
+                && matches!(item.status.as_str(), "AVAILABLE" | "EQUIPPED" | "ACTIVE")
+                && item.payload.get("quantity").is_none_or(|quantity| {
+                    quantity.is_null() || quantity.as_i64().is_some_and(|quantity| quantity > 0)
+                })
+                && item.payload["isVisible"] != false
+                && item.payload["isHidden"] != true
+                && !item.payload["visibility"].as_str().is_some_and(|value| {
+                    matches!(
+                        value.trim().to_ascii_uppercase().as_str(),
+                        "HIDDEN" | "SECRET" | "LOCAL_HIDDEN"
+                    )
+                })
+                && ownership
+                    .iter()
+                    .any(|relation| relation.status == "ACTIVE" && relation.to_entity_id == item.id)
+        })
+        .collect::<Vec<_>>();
+    for item in &items {
+        let owners = context
+            .relations
+            .iter()
+            .filter(|relation| {
+                relation.relation_type == "ACTOR_OWNS_ITEM"
+                    && relation.status == "ACTIVE"
+                    && relation.to_entity_id == item.id
+            })
+            .collect::<Vec<_>>();
+        if owners.len() != 1 || owners[0].from_entity_id != player.id {
+            return Err("物品持有关系有歧义，无法查看当前资料".into());
+        }
+    }
+    Ok(items)
+}
+
+fn item_record_actions(context: &RuntimeActionResolverContext) -> Vec<RuntimeResolvedAction> {
+    let Ok(items) = owned_record_items(context) else {
+        return vec![];
+    };
+    let player = context
+        .entities
+        .iter()
+        .find(|entity| entity.entity_key == context.player_entity_key)
+        .unwrap();
+    let mut reasons = Vec::new();
+    if matches!(player.status.as_str(), "CAPTURED" | "DEAD" | "ABSENT") {
+        reasons.push("主控角色当前无法自由查看物品资料".into());
+    }
+    let host_ids = std::iter::once(VIEW_INVENTORY_RECORDS_ID.to_string())
+        .chain(
+            items
+                .iter()
+                .map(|item| format!("{VIEW_ITEM_RECORD_PREFIX}{}", item.entity_key)),
+        )
+        .collect::<Vec<_>>();
+    if context
+        .transition_rules
+        .action_templates
+        .iter()
+        .any(|template| {
+            is_item_record_action_id(&template.id)
+                || host_ids
+                    .iter()
+                    .any(|id| matches_template_action_id(&template.id, id))
+                || matches!(
+                    template.intent.as_str(),
+                    "view_item_record" | "view_inventory_records"
+                )
+        })
+    {
+        reasons.push("作者动作与宿主只读资料标识冲突，请先修正动作定义".into());
+    }
+    let make = |item: Option<&InteractiveEntitySummaryDto>| RuntimeResolvedAction {
+        id: item
+            .map(|item| format!("{VIEW_ITEM_RECORD_PREFIX}{}", item.entity_key))
+            .unwrap_or_else(|| VIEW_INVENTORY_RECORDS_ID.into()),
+        label: item
+            .map(|item| format!("查看{}的已有资料", item.name))
+            .unwrap_or_else(|| "查看整个背包的已有资料".into()),
+        intent: if item.is_some() {
+            "view_item_record"
+        } else {
+            "view_inventory_records"
+        }
+        .into(),
+        difficulty: "低".into(),
+        kind: if item.is_some() { "ITEM" } else { "SELF" }.into(),
+        target_location_key: None,
+        target_location_name: None,
+        target_actor_key: None,
+        target_actor_name: None,
+        target_task_key: None,
+        target_task_name: None,
+        target_item_key: item.map(|item| item.entity_key.clone()),
+        target_item_name: item.map(|item| item.name.clone()),
+        is_dialogue_action: false,
+        availability: RuntimeActionAvailability {
+            available: reasons.is_empty(),
+            reasons: reasons.clone(),
+        },
+    };
+    std::iter::once(make(None))
+        .chain(items.into_iter().map(|item| make(Some(item))))
+        .collect()
+}
+
 pub fn resolve_dynamic_actions(
     context: &RuntimeActionResolverContext,
 ) -> Vec<RuntimeResolvedAction> {
@@ -159,6 +397,15 @@ pub fn resolve_dynamic_actions(
     let mut actions: Vec<RuntimeResolvedAction> = Vec::new();
 
     for template in templates {
+        // Reserved host capabilities are not author-defined actions or effects.
+        if is_item_record_action_id(&template.id)
+            || matches!(
+                template.intent.as_str(),
+                "view_item_record" | "view_inventory_records"
+            )
+        {
+            continue;
+        }
         match template.kind {
             ActionTemplateKind::ActionSelf => {
                 let availability = evaluate_preconditions(
@@ -275,6 +522,10 @@ pub fn resolve_dynamic_actions(
         }
     }
 
+    // Template placeholders can also expand into a reserved ID. Never let
+    // an author action/effect impersonate the local read-only capability.
+    actions.retain(|action| !is_item_record_action_id(&action.id));
+    actions.extend(item_record_actions(context));
     // Apply event lifecycle locks
     actions
         .into_iter()
@@ -454,6 +705,7 @@ pub fn build_choice_set_from_actions(actions: &[RuntimeResolvedAction]) -> Vec<N
         .iter()
         .filter(|action| {
             !action.is_dialogue_action
+                && !is_item_record_action_id(&action.id)
                 && matches!(
                     action.kind.as_str(),
                     "SELF" | "INTERACT" | "LOCATION" | "ITEM"
@@ -523,7 +775,10 @@ pub fn ensure_selected_action_allowed(
     let selected_key = normalize_action_match_text(selected);
     let action = actions
         .iter()
-        .find(|action| action_matches_selection(action, selected, selected_key.as_str()))
+        .find(|action| {
+            !is_item_record_action_id(&action.id)
+                && action_matches_selection(action, selected, selected_key.as_str())
+        })
         .cloned()
         .ok_or_else(|| {
             let available = actions

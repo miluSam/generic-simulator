@@ -1,5 +1,5 @@
 import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, NarrativeTurnOutcome, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
-import { canConfirmInspectionInput, inferSceneInteraction, isCurrentSceneObservation, isNpcDialogueInteraction, prepareSceneSubmission, type PreparedSceneSubmission, type SceneInteraction } from "./interaction-inference";
+import { canConfirmInspectionInput, inferSceneInteraction, interactionEntityNames, isCurrentSceneObservation, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type PreparedSceneSubmission, type SceneInteraction } from "./interaction-inference";
 import { asRecord, readStringArray } from "./types";
 import type { TaskSourceReference } from "./task-source";
 
@@ -72,6 +72,101 @@ export function npcDialogueTargets(model: SceneInteractionModel | null): SceneIn
   const visible = new Set(model?.visibleActors.map((actor) => actor.entityKey));
   return (model?.actionGroups ?? []).flatMap((group) => group.actions.map((action) => ({ group, action })))
     .filter((item) => item.action.available && visible.has(item.group.targetKey ?? "") && isNpcDialogueInteraction(item));
+}
+
+/** These are explicit host capabilities, never model-authored inspect/use labels. */
+export function itemRecordActions(model: SceneInteractionModel | null): SceneInteraction[] {
+  if (!model || model.mode !== "FREE_ROAM" || sceneFreeInputBlockReason(model) || model.lockedReason) return [];
+  const candidates = model.actionGroups.flatMap((group) => group.actions.map((action) => ({ group, action })))
+    .filter(({ group, action }) => action.available && (
+      group.targetType === "ITEM" && Boolean(group.targetKey) && action.kind === "ITEM"
+        && action.intent === "view_item_record" && action.id === `host:view_item_record:${group.targetKey}`
+      || group.targetType === "SELF" && action.kind === "SELF"
+        && action.intent === "view_inventory_records" && action.id === "host:view_inventory_records"));
+  // Duplicate capabilities are not a reliable confirmation target.
+  return candidates.filter((item) => candidates.filter((other) => other.action.id === item.action.id).length === 1);
+}
+
+export type ItemRecordInputOption = SceneInteraction & {
+  worldbookId: number; branchId: number; input: string; itemKeys: string[]; itemNames: string[]; wholeInventory: boolean;
+};
+
+function staysAtCurrentLocation(name: string, model: SceneInteractionModel): boolean {
+  if (!model.location) return false;
+  if (["原地", "这里", "此处"].includes(name)) return true;
+  const names = new Map<string, Set<string>>();
+  for (const entity of [model.location, ...model.exits]) names.set(entity.entityKey, new Set(interactionEntityNames(entity)));
+  for (const group of model.actionGroups.filter((group) => group.targetType === "LOCATION" && group.targetKey)) {
+    if (!names.has(group.targetKey!)) names.set(group.targetKey!, new Set());
+    names.get(group.targetKey!)!.add(group.targetName.replace(/\s+/gu, "").toLowerCase());
+  }
+  // A local place-name suffix (温室值班台 → 值班台) is accepted only when
+  // every other currently exposed location/alias remains distinguishable.
+  const matches = [...names].filter(([, aliases]) => [...aliases].some((alias) => alias === name || name.length >= 2 && alias.endsWith(name)));
+  return matches.length === 1 && matches[0][0] === model.location.entityKey;
+}
+
+/** A deliberately small confirmation grammar. Unknown nouns, mixed actions,
+ * questions and quoted speech remain editable input rather than partial success. */
+export function itemRecordInputOption(input: string, model: SceneInteractionModel | null): ItemRecordInputOption | null {
+  const actions = itemRecordActions(model);
+  if (!model || !actions.length || /[?？“”‘’「」『』"']/u.test(input)) return null;
+  const clauses = input.replace(/\s+/gu, "").toLowerCase().split(/[，,。；;\n]/u).filter(Boolean);
+  if (!clauses.length) return null;
+  const staying = clauses[0].match(/^我(?:仍|继续)?(?:留在|待在|站在)(.+)$/u);
+  if (staying) {
+    if (!staysAtCurrentLocation(staying[1], model)) return null;
+    clauses.shift();
+    if (!clauses.length) return null;
+  }
+  // Preserve explicit restrictions without pretending to perform a second act.
+  // The noun may be an unmodelled object (e.g. 阀门); action/sequence tails do not pass.
+  if (clauses.slice(1).some((clause) => {
+    const restriction = clause.match(/^(?:也|先)?(?:不|不要|无需)(?:消耗或补充|操作|使用|消耗|补充|检测|测试|修理|拆卸|取走|拿取|打开|移动)([\p{L}\p{N}]{0,24})$/u);
+    return !restriction || /然后|之后|接着|再|并|但|而|和|与|及|用|修|开|拿|取|走|去|问|说|检测|测试|操作|消耗/u.test(restriction[1]);
+  })) return null;
+  const command = clauses[0].match(/^(?:我(?:想|要)?|请)?(?:现在)?(?:只|仅)?(?:核对|查看|查阅|看看|检查)(?:一下)?(.+)$/u);
+  if (!command) return null;
+  const names = command[1].split(/以及|和|与|及|、/u);
+  if (names.some((name) => !name)) return null;
+  const items = actions.filter((item) => item.group.targetType === "ITEM");
+  const matched = new Map<string, SceneInteraction>();
+  let collection = false;
+  for (const raw of names) {
+    const name = raw.replace(/^(?:我的|我随身的|背包里的|随身的)/u, "")
+      .replace(/(?:的)?(?:已有)?(?:资料|记录|信息|规格|参数|说明)$/u, "");
+    if (["工具", "物品", "背包", "整个背包", "随身物品", "所有物品", "全部物品", "已有物品"].includes(name)) {
+      collection = true; continue;
+    }
+    const found = items.filter((item) => {
+      const entity = model.usableItems.find((entity) => entity.entityKey === item.group.targetKey);
+      const aliases = [...(entity ? interactionEntityNames(entity) : []), item.group.targetName.replace(/\s+/gu, "").toLowerCase()];
+      // Only a unique name suffix, never an arbitrary substring or a property
+      // inferred from the description. Ambiguity across owned items fails below.
+      return aliases.some((alias) => alias === name || name.length >= 2 && alias.endsWith(name));
+    });
+    if (found.length !== 1) return null;
+    matched.set(found[0].group.targetKey!, found[0]);
+  }
+  const wholeInventory = collection || matched.size > 1;
+  const selected = wholeInventory ? actions.find((item) => item.group.targetType === "SELF") : [...matched.values()][0];
+  if (!selected) return null;
+  return { ...selected, worldbookId: model.worldbookId, branchId: model.branchId, input, wholeInventory,
+    itemKeys: [...matched.keys()], itemNames: [...matched.values()].map((item) => item.group.targetName) };
+}
+
+export function prepareItemRecordSubmission({ input, model, option }: {
+  input: string; model: SceneInteractionModel | null; option: ItemRecordInputOption;
+}): PreparedSceneSubmission {
+  const current = itemRecordInputOption(input, model);
+  if (!current || current.worldbookId !== option.worldbookId || current.branchId !== option.branchId
+    || current.input !== option.input || interactionKey(current) !== interactionKey(option)
+    || current.action.label !== option.action.label || current.wholeInventory !== option.wholeInventory
+    || JSON.stringify(current.itemKeys) !== JSON.stringify(option.itemKeys)) {
+    return { status: "blocked", message: "输入、物品或可用资料查看已改变，请重新确认。" };
+  }
+  const prepared = prepareSceneSubmission({ input, model, interaction: current });
+  return prepared.status === "ready" ? { ...prepared, submission: { ...prepared.submission, customInput: input } } : prepared;
 }
 
 export type NarrativeHistoryLoad = {

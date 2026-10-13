@@ -4,6 +4,9 @@ import {
   formatActorAttribute, formatActorNumber,
   type ActorStatusAttribute, type ActorStatusScope,
 } from "@core/state-machine/actor-status-view";
+import type { SceneInteraction } from "@core/state-machine/interaction-inference";
+
+export type ItemRecordControls = { actions: SceneInteraction[]; disabled: boolean; onAction: (item: SceneInteraction) => void };
 
 function AttributeValue({ attribute }: { attribute: ActorStatusAttribute }) {
   const range = actorAttributeRange(attribute);
@@ -27,10 +30,11 @@ function AttributeList({ attributes }: { attributes: ActorStatusAttribute[] }) {
 const sourceLabels = { CURRENT: "当前记录", LEGACY: "旧版记录", UNRECORDED: "尚未记录" };
 
 /** Read-only player view. It intentionally cannot display the raw runtime payload. */
-export function ActorStatusView({ status, message, scope }: {
+export function ActorStatusView({ status, message, scope, itemRecords }: {
   status: unknown;
   message?: string;
   scope?: ActorStatusScope;
+  itemRecords?: ItemRecordControls;
 }) {
   const display = useMemo(() => actorStatusDisplay(status, scope), [status, scope?.worldbookId, scope?.branchId]);
   if (!display) {
@@ -38,6 +42,8 @@ export function ActorStatusView({ status, message, scope }: {
       {message || "暂无可展示的角色状态。"}
     </div>;
   }
+  const recordActions = display.inventorySource === "CURRENT" ? itemRecords?.actions ?? [] : [];
+  const inventoryAction = recordActions.find((item) => item.group.targetType === "SELF");
   return (
     <div className="min-w-0 space-y-5">
       <div>
@@ -51,11 +57,17 @@ export function ActorStatusView({ status, message, scope }: {
       </section>
       <section aria-label={display.inventorySource === "LEGACY" ? "初始物品记录" : "随身物品"} className="space-y-2">
         <h3 className="text-sm font-semibold text-[var(--text-primary)]">{display.inventorySource === "LEGACY" ? "初始物品记录" : "随身物品"}</h3>
+        {inventoryAction && itemRecords ? <div className="space-y-1.5">
+          <button type="button" disabled={itemRecords.disabled} onClick={() => itemRecords.onAction(inventoryAction)}
+            className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-700 disabled:opacity-50">查看整个背包资料</button>
+          <p className="text-xs leading-5 text-[var(--text-muted)]">将已有记录显示在对话中，不使用、检测或消耗物品；输入框草稿会保留。</p>
+        </div> : null}
         {display.inventorySource === "LEGACY" ? <p className="text-xs leading-5 text-[var(--text-muted)]">以下为旧存档的初始记录，当前是否持有尚未确认。</p> : null}
         {display.items.length > 0 ? (
           <div className="grid gap-3 lg:grid-cols-2">
             {display.items.map((item) => {
               const statusLabel = actorItemStatusLabel(item.status);
+              const recordAction = recordActions.find((action) => action.group.targetType === "ITEM" && action.group.targetKey === item.key);
               return <article key={item.key} className="min-w-0 space-y-3 rounded-2xl border border-[var(--glass-border)] p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -66,6 +78,9 @@ export function ActorStatusView({ status, message, scope }: {
                 </div>
                 {item.description ? <p className="break-words whitespace-pre-wrap text-xs leading-5 text-[var(--text-muted)]">{item.description}</p> : null}
                 {item.attributes.length > 0 ? <AttributeList attributes={item.attributes} /> : null}
+                {recordAction && itemRecords ? <button type="button" disabled={itemRecords.disabled} onClick={() => itemRecords.onAction(recordAction)}
+                  className="rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-xs text-[var(--text-secondary)] disabled:opacity-50"
+                  aria-label={`查看${item.name}的已有资料`}>查看资料</button> : null}
               </article>;
             })}
           </div>

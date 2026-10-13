@@ -105,7 +105,7 @@ pub(crate) fn build_scene_interactions(
         Some("当前事件暂时锁定自由输入".to_string())
     };
 
-    Ok(SceneInteractionModelDto {
+    let mut scene = SceneInteractionModelDto {
         worldbook_id,
         branch_id,
         mode,
@@ -117,7 +117,33 @@ pub(crate) fn build_scene_interactions(
         free_input_allowed,
         locked_reason,
         action_groups,
-    })
+    };
+    let has_item_record_actions = scene.action_groups.iter().flat_map(|group| &group.actions)
+        .any(|action| crate::services::state_machine::is_item_record_action_id(&action.id));
+    if has_item_record_actions {
+        let has_narrative_node: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM NarrativeNode WHERE worldbookId = ?1 AND branchId = ?2)",
+            params![worldbook_id, branch_id],
+            |row| row.get(0),
+        ).map_err(|error| format!("读取开场状态失败：{error}"))?;
+        for action in scene.action_groups.iter_mut().flat_map(|group| &mut group.actions) {
+            if let Err(reason) = crate::services::state_machine::validate_item_record_opening(
+                Some(&action.id), has_narrative_node,
+            ) {
+                action.available = false;
+                action.reasons.push(reason);
+            }
+        }
+    }
+    if crate::services::state_machine::has_local_turn_event_gate(&scene) {
+        for action in scene.action_groups.iter_mut().flat_map(|group| &mut group.actions) {
+            if crate::services::state_machine::is_item_record_action_id(&action.id) {
+                action.available = false;
+                action.reasons.push("当前事件暂时不允许查看物品资料".into());
+            }
+        }
+    }
+    Ok(scene)
 }
 
 #[derive(Debug, Clone)]
@@ -436,10 +462,40 @@ mod tests {
         assert!(model.action_groups.iter().any(|group| group.target_type == "TASK"));
     }
 
+    #[test]
+    fn item_records_require_an_opening_in_the_same_world_and_branch() {
+        let connection = Connection::open_in_memory().expect("打开内存数据库");
+        create_test_schema(&connection);
+        seed_scene_graph(&connection);
+        let record_actions = |scene: SceneInteractionModelDto| scene.action_groups.into_iter()
+            .flat_map(|group| group.actions)
+            .filter(|action| crate::services::state_machine::is_item_record_action_id(&action.id))
+            .collect::<Vec<_>>();
+        let before = record_actions(build_scene_interactions(&connection, 1, Some(1)).unwrap());
+        assert_eq!(before.len(), 2);
+        assert!(before.iter().all(|action| !action.available
+            && action.reasons.iter().any(|reason| reason.contains("先生成开场"))));
+        connection.execute_batch(
+            "INSERT INTO NarrativeNode (worldbookId, branchId) VALUES (2, 1), (1, 2);",
+        ).unwrap();
+        assert!(record_actions(build_scene_interactions(&connection, 1, Some(1)).unwrap())
+            .iter().all(|action| !action.available));
+        connection.execute(
+            "INSERT INTO NarrativeNode (worldbookId, branchId) VALUES (1, 1)", [],
+        ).unwrap();
+        assert!(record_actions(build_scene_interactions(&connection, 1, Some(1)).unwrap())
+            .iter().all(|action| action.available));
+    }
+
     fn create_test_schema(connection: &Connection) {
         connection
             .execute_batch(
                 r#"
+                CREATE TABLE NarrativeNode (
+                  id INTEGER PRIMARY KEY,
+                  worldbookId INTEGER NOT NULL,
+                  branchId INTEGER NOT NULL
+                );
                 CREATE TABLE SimulationState (
                   id INTEGER PRIMARY KEY,
                   worldbookId INTEGER NOT NULL,
