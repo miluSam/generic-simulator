@@ -100,14 +100,14 @@ fn replay_cases() -> Result<Vec<ReplayCase>, String> {
     .collect()
 }
 
-fn required_env(name: &str) -> Result<String, String> {
+pub(crate) fn required_env(name: &str) -> Result<String, String> {
     env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| format!("缺少显式回放参数 {name}"))
 }
 
-fn existing_absolute_file(raw: &str) -> Result<PathBuf, String> {
+pub(crate) fn existing_absolute_file(raw: &str) -> Result<PathBuf, String> {
     let path = Path::new(raw);
     if !path.is_absolute() {
         return Err("回放路径必须是绝对路径".into());
@@ -121,7 +121,7 @@ fn existing_absolute_file(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn ensure_isolated(path: &Path, root: &Path) -> Result<(), String> {
+pub(crate) fn ensure_isolated(path: &Path, root: &Path) -> Result<(), String> {
     if !path.starts_with(root) || path == root {
         return Err("回放数据库和报告必须位于本仓库 .codex-tmp/desktop-smoke 内".into());
     }
@@ -144,7 +144,7 @@ fn validate_official_endpoint(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn load_model(database: &Path, id: i64) -> Result<ResolvedModelConfig, String> {
+pub(crate) fn load_model(database: &Path, id: i64) -> Result<ResolvedModelConfig, String> {
     let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_| "无法只读打开隔离数据库")?;
     // No bootstrap, migrations, model update, audit insert, or world command.
@@ -169,14 +169,14 @@ fn load_model(database: &Path, id: i64) -> Result<ResolvedModelConfig, String> {
     Ok(model)
 }
 
-fn timestamp_ms() -> u128 {
+pub(crate) fn timestamp_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
 }
 
-fn persist_report(file: &mut File, value: &Value) -> Result<(), String> {
+pub(crate) fn persist_report(file: &mut File, value: &Value) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| "序列化回放报告失败")?;
     file.seek(SeekFrom::Start(0))
         .map_err(|_| "定位回放报告失败")?;
@@ -186,7 +186,7 @@ fn persist_report(file: &mut File, value: &Value) -> Result<(), String> {
     file.sync_all().map_err(|_| "保存回放报告失败".to_string())
 }
 
-fn safe_error_kind(error: &str) -> &'static str {
+pub(crate) fn safe_error_kind(error: &str) -> &'static str {
     if error.starts_with("Jev 判定请求超时") {
         "TIMEOUT"
     } else if error.starts_with("Jev 判定服务返回 HTTP ") {

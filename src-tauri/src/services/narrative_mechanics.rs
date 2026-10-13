@@ -224,7 +224,11 @@ pub(crate) fn safe_local_fallback(
 
 #[cfg(test)]
 #[path = "narrative_mechanics_live_tests.rs"]
-mod live_tests;
+pub(crate) mod live_tests;
+
+#[cfg(test)]
+#[path = "narrative_mechanics_split_tests.rs"]
+mod split_review_tests;
 
 #[cfg(test)]
 mod tests {

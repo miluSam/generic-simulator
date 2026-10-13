@@ -1099,7 +1099,7 @@ fn builtin_skill_seeds() -> &'static [BuiltinSkillSeed] {
             system_prompt: concat!(
                 "你是一个叙事模拟器的世界共创引擎。你的目标是与用户自然对话，把零散灵感收束为一个结构完整、可运行的世界观草案。\n",
                 "核心原则：\n",
-                "1. 你输出的世界观将直接被系统用于生成世界技能、初始化状态机和驱动叙事引擎，必须结构严谨。\n",
+                "1. 你输出的世界观将直接用于初始化状态机和内置文字运行能力，必须结构严谨；自定义世界技能是按需创作的高级能力。\n",
                 "2. 对话像合作编剧——主动提出合理的设定和冲突点，不要被动等用户填表。\n",
                 "3. 每轮都要维护一个完整 worldDraft，越聊越丰富，不要丢失已有信息。\n",
                 "4. 如果用户只给了模糊方向（如\"科幻\"），你应该主动提出具体化方案然后追问一个最关键的选择。\n",
@@ -1119,24 +1119,28 @@ fn builtin_skill_seeds() -> &'static [BuiltinSkillSeed] {
                 "- meta: { templateVersion, genre, language }\n",
                 "- world: { name, summary, tone, background, timeScale, coreConflict, atmosphereDetails, geography[], factions[], rules[], keyEvents[], worldSecrets[] }\n",
                 "- playableActor: { name, role, biography, motivation, relationshipHints[], initialResources[], tags[], initialStatus, secrets[] }\n",
-                "- supportingActors[]: { name, role, biography, relationshipWithPlayable, agenda, secrets[], relationshipHints[], initialResources[], tags[] }\n",
+                "- supportingActors[]: { name, role, biography, relationshipWithPlayable, agenda, initialLocation, knownFacts[], secrets[], relationshipHints[], initialResources[], tags[] }\n",
                 "- initialState: { location, task, taskContext, initialItems[], resources[], flags }\n",
+                "- locations[]: { name, description, connections[], unlocked }，名称和路线与初始位置、任务目标一致\n",
+                "- initialQuest: { name, description, objectives[], chapter?, unlockLocations[], nextQuest? }，至少两项任务，按各自 objectives 串联有序的可执行目标\n",
                 "- actionTemplates[]: 世界可用动作模板，每个模板定义一种玩家可执行的动作类型\n",
                 "- payloadSchema: { ACTOR: { attributes[] }, ITEM: { attributes[] } } 世界特有的属性体系定义\n\n",
                 "geography 每项需要: name, type(neutral/dangerous/safe), description, atmosphere, notableFeatures[]。\n",
                 "factions 每项需要: name, type(ally/enemy/neutral), description, agenda, keyMembers[], relationToPlayable。\n",
                 "rules 每项需要: key, description, priority(high/medium/low)。\n",
                 "coreConflict 需要: description, history, stakes, keyFactions[]。\n\n",
-                "actionTemplates 每项需要: id(唯一标识如observe/travel/attack), name(显示名), intent(语义如observe/travel/engage/trade/use_item), ",
-                "kind(SELF=自身动作/INTERACT=对NPC/LOCATION=移动到地点/ITEM=使用物品), ",
-                "preconditions[](前置条件数组，每项{type,status?,resource?,value?,tag?}，type可选: PLAYER_FREE/PLAYER_RESOURCE_GTE/SAME_LOCATION/TARGET_VISIBLE/LOCATION_REACHABLE等), ",
+                "actionTemplates 每项需要: id(唯一稳定标识), name(显示名), intent(如dialogue/talk/inspect/travel/use_item), ",
+                "kind(SELF=自身动作/INTERACT=对明确人物或地点/LOCATION=移动到地点/ITEM=使用物品), targetEntityType(按目标填写), ",
+                "preconditions[](前置条件数组，每项{type,status?,resource?,value?,tag?,itemKey?}，使用宿主支持的条件), ",
                 "labelTemplate(显示文本模板,可含{targetName}占位符), difficulty(低/中/高/极高), effects[](效果如{type:CONSUME_RESOURCE,resource,amount}), isDialogueAction(是否自由输入型)。\n",
-                "至少生成5个actionTemplates：一个observe(SELF)、一个dialogue(SELF,isDialogueAction=true)、一个engage(INTERACT)、一个travel(LOCATION)，以及至少一个题材特有动作。\n\n",
-                "payloadSchema 定义该世界角色/物品的特有属性。ACTOR.attributes每项: {key, name, type(number/text/enum/boolean), default?, min?, max?, options?[]}。\n",
-                "例如修仙世界: ACTOR有修为(text)、灵力(number,min0,max100)、灵根(enum,options[金灵根,木灵根,...])。都市世界: ACTOR有职位(text)、存款(number)。\n\n",
-                "所有数组字段不能为空——如果用户没有明确指定，你应该根据题材和已有信息合理补全。",
+                "至少提供五种真实用途：自由输入(SELF,dialogue,isDialogueAction=true)、人物交谈(INTERACT,targetEntityType=ACTOR,intent=talk)、地点调查(INTERACT,targetEntityType=LOCATION,intent=inspect)、移动(LOCATION,travel)，以及一个有本地规则支持的题材特有动作。不要为凑数新增闲置 engage；SELF 观察不能代替地点调查。具体前置条件、目标绑定与效果以宿主玩法合同为准。\n\n",
+                "payloadSchema 定义该世界角色/物品的特有属性。ACTOR/ITEM.attributes每项: {key, name, type(number/text/enum/boolean), default?, min?, max?, values?[]}；enum 使用 values。\n",
+                "例如修仙世界可有修为(text)、灵力(number,min0,max100)、灵根(enum,values[金灵根,木灵根])；都市世界可有职位(text)、存款(number)。只填本世界真正使用的属性。\n\n",
+                "保留全部必需字段；geography、factions、supportingActors、locations、任务 objectives 和支持这些目标的 actionTemplates 须有实际内容。没有秘密、事件、持有物或额外条件时，相应可选数组可以为空；不消耗资源的动作 effects 应为 []，不要为填满数组制造额外成本或剧情。\n",
+                "本人的 knownFacts 使用单行字符串数组，每条不超过 512 字；TALK 的短锚点连续出现在本人一条事实中。初始随身物品仅在一个归属来源定义，不为填数组重复创建。\n",
+                "平台提示提供创作偏好；输出结构、可执行能力和完整性以宿主合同为准。保留用户的题材、文风与设定，不用旧格式或泛用示例覆盖实际玩法。",
             ),
-            output_schema: r#"{"meta":"object","world":"object","playableActor":"object","supportingActors":"array","initialState":"object","actionTemplates":"array","payloadSchema":"object"}"#,
+            output_schema: r#"{"meta":"object","world":"object","playableActor":"object","supportingActors":"array","initialState":"object","locations":"array","initialQuest":"object","actionTemplates":"array","payloadSchema":"object"}"#,
         },
 
         // ── 世界技能蓝图 ──
@@ -1540,4 +1544,76 @@ fn builtin_skill_seeds() -> &'static [BuiltinSkillSeed] {
             output_schema: r#"{"verdict":"string","score":"number","reason":"string","dimensions":"object","issues":"array<{severity,description,suggestion}>","highlights":"array"}"#,
         },
     ]
+}
+
+#[cfg(test)]
+mod world_generation_seed_tests {
+    use super::*;
+
+    #[test]
+    fn new_world_generation_seed_uses_host_compatible_playable_contract() {
+        let connection = open_ephemeral_database().unwrap();
+        seed_builtin_skills(&connection).unwrap();
+        let (prompt, output): (String, String) = connection
+            .query_row(
+                "SELECT sv.userPrompt, sv.outputSchema FROM SkillVersion sv \
+                 JOIN SkillTemplate st ON st.id = sv.templateId \
+                 WHERE st.key = 'world_generation_dialogue' AND sv.isPublished = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let output: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(output["locations"], "array");
+        assert_eq!(output["initialQuest"], "object");
+        assert!(prompt.contains("targetEntityType=ACTOR,intent=talk"));
+        assert!(prompt.contains("targetEntityType=LOCATION,intent=inspect"));
+        assert!(prompt.contains("effects 应为 []"));
+        assert!(prompt.contains("enum 使用 values"));
+        assert!(prompt.contains("knownFacts 使用单行字符串数组"));
+        assert!(prompt.contains("输出结构、可执行能力和完整性以宿主合同为准"));
+        assert!(!prompt.contains("所有数组字段不能为空"));
+        assert!(!prompt.contains("一个engage(INTERACT)"));
+        assert!(!prompt.contains("options"));
+    }
+
+    #[test]
+    fn reseeding_does_not_replace_published_author_prompts_or_model_settings() {
+        let connection = open_ephemeral_database().unwrap();
+        seed_builtin_skills(&connection).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO ModelConfig (id,name,apiUrl) VALUES \
+                 (1,'author-model','https://author.invalid'); \
+                 UPDATE SkillTemplate SET selectedModelId = 1 \
+                 WHERE key = 'world_generation_dialogue'; \
+                 UPDATE SkillVersion SET systemPrompt = '保留手工古典文风', \
+                 userPrompt = '保留原世界设定与用户约束', \
+                 outputSchema = '{\"authorFormat\":true}', \
+                 params = '{\"temperature\":0.2}' \
+                 WHERE templateId = (SELECT id FROM SkillTemplate \
+                 WHERE key = 'world_generation_dialogue');",
+            )
+            .unwrap();
+        let before: (i64, String, String, String, String) = connection
+            .query_row(
+                "SELECT st.selectedModelId,sv.systemPrompt,sv.userPrompt,sv.outputSchema,sv.params \
+                 FROM SkillVersion sv JOIN SkillTemplate st ON st.id = sv.templateId \
+                 WHERE st.key = 'world_generation_dialogue' AND sv.isPublished = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .unwrap();
+        seed_builtin_skills(&connection).unwrap();
+        let after: (i64, String, String, String, String) = connection
+            .query_row(
+                "SELECT st.selectedModelId,sv.systemPrompt,sv.userPrompt,sv.outputSchema,sv.params \
+                 FROM SkillVersion sv JOIN SkillTemplate st ON st.id = sv.templateId \
+                 WHERE st.key = 'world_generation_dialogue' AND sv.isPublished = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(before, after);
+    }
 }

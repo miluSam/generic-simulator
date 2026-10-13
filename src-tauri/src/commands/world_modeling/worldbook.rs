@@ -754,19 +754,76 @@ impl WorldbuildingCallFailure {
 }
 
 fn safe_worldbuilding_provider_error(error: &str) -> String {
+    // Only recognize complete host-produced errors. In particular, do not
+    // forward provider bodies or infer a specific finish reason from the
+    // synchronous adapter's deliberately combined completion error.
     let status = error
         .strip_prefix("模型调用失败：")
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|word| word.parse::<u16>().ok())
-        .filter(|code| (100..600).contains(code));
+        .and_then(|rest| rest.split_once(' '))
+        .and_then(|(word, detail)| {
+            let code = word
+                .parse::<u16>()
+                .ok()
+                .filter(|code| (100..600).contains(code))?;
+            let expected = match code {
+                401 | 403 => "认证失败或无模型访问权限，请检查 API Key",
+                402 => "账户余额或计费额度不足，请检查服务商账户，或切换可用模型",
+                404 => "接口地址或模型 ID 不存在",
+                429 => "服务限流或额度不足",
+                500..=599 => "模型服务暂时不可用",
+                _ => "模型服务拒绝请求，请检查协议与参数配置",
+            };
+            (detail == expected).then_some(code)
+        });
+    let timeout = error
+        .strip_prefix("模型请求超时（")
+        .and_then(|rest| rest.strip_suffix("秒），请稍后重试或检查模型响应速度"))
+        .is_some_and(|seconds| !seconds.is_empty() && seconds.bytes().all(|b| b.is_ascii_digit()));
     let detail = if let Some(status) = status {
         format!("HTTP {status}")
-    } else if error.contains("超时") {
+    } else if timeout {
         "请求超时".into()
-    } else if error.contains("无法连接") {
-        "连接失败".into()
     } else {
-        "请求或响应协议未成功".into()
+        match error {
+            "无法连接到模型服务，请检查 API 地址与网络" => "连接失败",
+            "模型 HTTP 请求或响应读取失败，请检查协议与服务状态" => "HTTP 请求或响应读取失败",
+            "模型流式响应未正常完成（finish_reason=length），本轮结果无效"
+            | "Claude 输出达到长度限制，本轮结果无效，请提高输出上限"
+            | "Gemini 输出达到长度上限，本轮结果无效"
+            | "Ollama 输出达到长度上限，本轮结果无效" => "输出达到长度上限",
+            "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效" =>
+                "正文未正常完成：可能为长度限制、工具调用或内容过滤，当前响应无法区分",
+            "模型流式响应未正常完成（finish_reason=content_filter），本轮结果无效" => "正文被内容过滤终止",
+            "模型流式响应未正常完成（finish_reason=tool_calls），本轮结果无效" => "服务返回工具调用，文字回答未完成",
+            "模型流式响应未正常完成（finish_reason=unknown），本轮结果无效" => "服务返回未识别的结束原因",
+            "模型返回空正文，未收到有效的 message.content"
+            | "模型返回空正文，未收到有效的 delta.content"
+            | "Claude 返回空正文" | "Gemini 返回空正文" | "Ollama 返回空正文" => "模型返回空正文",
+            "模型流式响应意外结束，未收到结束标记，本轮结果无效"
+            | "Claude 流式响应意外结束，本轮结果无效"
+            | "Gemini 流意外结束，未收到正常结束标记"
+            | "Ollama 流意外结束，未收到 done 标记" => "流式响应意外结束，未收到结束标记",
+            "解析模型流式事件失败：服务返回无效 JSON"
+            | "Claude 流式事件 JSON 无效"
+            | "Gemini 流包含无效 JSON 事件"
+            | "Ollama 流包含无效 JSON 事件" => "流式事件不是有效 JSON",
+            "模型流式响应包含无效 UTF-8 字节"
+            | "Claude 流式响应包含无效 UTF-8 字节"
+            | "Gemini 流包含无效 UTF-8"
+            | "Ollama 流包含无效 UTF-8" => "流式响应包含无效 UTF-8 字节",
+            "模型流式调用失败：服务端返回错误事件，本轮结果无效"
+            | "Claude 流式服务返回错误，本轮结果无效"
+            | "Gemini 流返回错误事件，本轮结果无效" => "服务端返回流式错误事件",
+            "Claude 服务返回错误，本轮结果无效"
+            | "Gemini 服务端返回错误，本轮结果无效"
+            | "Ollama 服务端返回错误，本轮结果无效" => "服务端返回错误响应",
+            "解析模型响应失败：服务未返回兼容的 JSON"
+            | "解析模型响应失败：Claude 未返回兼容的 JSON"
+            | "Gemini 返回无效 JSON"
+            | "Ollama 返回无效 JSON" => "服务响应不是有效 JSON",
+            _ => "请求或响应协议未成功",
+        }
+        .into()
     };
     // Do not copy error bodies, credentials, endpoint URLs or adapter details.
     format!("世界共创模型调用失败（{detail}）；正文和用量仅记录实际可得值，未自动重试。")
@@ -1761,9 +1818,9 @@ fn world_seed_prompt_contract() -> &'static str {
 - locations 是具体可到达的场景数组，至少提供能支撑剧情的几个场景；每项 {name,description,connections:[其他场景名],unlocked:true|false}。名称唯一，connections 表示双向实际路线；全部场景须经路线连接开场地点。world.geography 可保留宏观地理，不能替代 locations。
 - initialState.location 必须精确引用某个已解锁场景。supportingActors 每人必须有 initialLocation 精确引用场景，勿把异地角色都放在主角旁边。
 - initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?,toolAction?}],chapter?:{question,resolution,nextHook},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
-- 用 nextQuest 串联至少三步可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；每步任务名称与目标 id 唯一。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
+- 至少两项任务通过 nextQuest 衔接，各自 objectives 合起来至少三步有序且可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；任务名称与目标 id 唯一，不要求每个目标都拆成一项任务。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。
-- 获取线索的 TALK 目标用 requiredReplyText 指定物品或地点的短锚点（最多 32 字），不要整句话；同一线索必须出现在该 NPC 自己的 knownFacts 中，让其能够自然说出；不要把线索复制给其他 NPC。第一项交谈目标应为开场同地可交谈角色。
+- 获取线索的 TALK 目标用 requiredReplyText 指定物品或地点的短锚点（最多 32 字），不要整句话；同一线索必须出现在该 NPC 自己的 knownFacts 中，让其能够自然说出；不要把线索复制给其他 NPC。knownFacts 必须是平铺字符串数组，每条≤512字，不能用嵌套对象代替可读取事实。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
 - 整条初始任务链至少安排一处真正有产出的地点 INSPECT：authoredFinding 为 {id,title,content}，写明届时观察到的具体材料/痕迹及完整内容（id≤100字、title≤120字、content≤1200字）。同一任务必须同时有 chapter（question≤300字、resolution≤1200字、nextHook≤500字），最后一个目标须为调查或交谈。只有实际完成该调查才揭示发现，完成整项任务才给出阶段结局；不要提前写进 assistantReply、开场、地点描述或公开目标。
 - 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只总结该任务能够验证的结果，nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
@@ -1799,7 +1856,7 @@ fn build_worldbuilding_dialogue_system_prompt(
 ## 角色\n\
 你是用户的合作编剧——通过自然对话共同创造一个可运行的世界观。\n\
 你不是问卷填写机器人，也不是被动等待用户填表的表单引擎。\n\
-你应该主动提出有张力的设定提案（冲突、秘密、势力纠葛），用创意激发用户灵感。\n\
+你应该主动提出符合题材的具体人物、目标和场景，用创意激发用户灵感；只有题材需要时才加入秘密或势力纠葛，日常小目标也能驱动世界。\n\
 \n\
 ## 输出格式\n\
 每一轮只输出 JSON，不要输出任何额外解释。结构固定为：\n\
@@ -1824,8 +1881,8 @@ assistantReply 中只告诉用户他作为玩家「该知道」的信息：\n\
 - 原则：让用户对世界感到好奇和期待，而不是在创建阶段就知道所有真相。\n\
 \n\
 ## worldDraft 规则\n\
-4. worldDraft 必须始终返回尽可能完整的世界草案，至少包含：meta、world、playableActor、supportingActors、initialState。\n\
-5. 每轮都要维护完整 worldDraft——只增不减，不要丢失已有信息，新信息与已有事实不得矛盾。\n\
+4. worldDraft 必须始终返回尽可能完整的世界草案，至少包含：meta、world、playableActor、supportingActors、locations、initialQuest、initialState、payloadSchema、actionTemplates。\n\
+5. 每轮都要维护完整 worldDraft，保留用户未修改的信息；用户明确修订设定时同步更新相关引用，不要同时保留冲突的新旧定义。\n\
    worldDraft 必须是实际的非空对象，不能省略、返回 null 或把草案写成字符串；只在 assistantReply 中描述世界不能用于创建。\n\
 6. 你可以合理补全符合题材的细节；geography、factions 必须提供实际地点与群体，rules、keyEvents、worldSecrets 按世界需要填写，可为空。用户选择日常生活或无阴谋题材时，不要强塞秘密、阴谋或重大事件。\n\
 7. initialState 必须包含：location、task、taskContext、resources、flags。\n\
@@ -1835,14 +1892,17 @@ assistantReply 中只告诉用户他作为玩家「该知道」的信息：\n\
 10. supportingActors 至少 1 个，每个必须有 name、role、biography、agenda。\n\
 \n\
 ## 完成度判定\n\
-11. readyToCreate = true 的条件：世界有核心冲突、主角有明确动机、至少 1 个配角有独立议程、初始场景和任务已定义、geography 和 factions 均非空。\n\
+11. readyToCreate = true 必须同时满足：世界有具体目标或冲突、主角有明确动机、至少 1 个配角有独立议程、geography 和 factions 均非空，以及下面初始可玩世界与属性物品合同的全部结构、位置、真实行动、线索归属和累计资源要求。只完成故事设定还不能创建。\n\
 12. missingFields 只列当前最关键的缺口（最多 3 个）；如果已足够就返回空数组。\n\
 \n\
 ## 系统目标\n\
-worldDraft 将被系统用于：初始化状态图谱（WORLD/ACTOR/LOCATION/TASK/RELATION 实体）-> 生成世界运行模块 -> 驱动叙事引擎运行。\n\
+worldDraft 将被系统用于：初始化状态图谱（WORLD/ACTOR/LOCATION/TASK/RELATION 实体）-> 使用内置文字玩法驱动剧情；用户可另外选择高级自定义模块。\n\
 因此结构必须严谨，字段必须稳定。\n\
 \n\
-参考世界生成任务：{task}\n\n{initial_graph}\n\n{property_contract}",
+## 平台创作补充与宿主合同的优先级\n\
+保留以下平台提示中的世界设定、创作风格及非冲突偏好；输出结构、支持能力和可创建条件必须服从本提示的当前宿主合同。旧通用模板的数组数量要求、所有数组非空、固定 engage 动作或 enum.options 不能覆盖宿主合同。\n\
+参考世界生成任务（仅作上述补充）：{task}\n\n{initial_graph}\n\n{property_contract}\n\n\
+最终自检：rules、keyEvents、worldSecrets 及动作无效果时的 effects 可以为空；不强造消耗或互动来填满数组。只保留本世界可用的动作，TALK/INSPECT/TRAVEL 按上方用途定义，enum 使用 values。缺任一可玩条件时明确返回 readyToCreate=false 与实际缺口。",
         base = base_system_prompt.unwrap_or("你是叙事模拟器的世界共创助手。"),
         task = base_user_prompt,
         initial_graph = world_seed_prompt_contract(),

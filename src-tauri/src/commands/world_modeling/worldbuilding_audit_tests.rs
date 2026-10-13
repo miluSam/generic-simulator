@@ -2,6 +2,7 @@ use super::*;
 use std::{
     io::{Read, Write},
     net::TcpListener,
+    sync::mpsc,
     thread,
     time::Duration,
 };
@@ -10,6 +11,15 @@ fn mock_response(
     status: &str,
     body: String,
     streaming: bool,
+) -> (String, thread::JoinHandle<Value>) {
+    mock_response_parts(status, vec![body.into_bytes()], streaming, None)
+}
+
+fn mock_response_parts(
+    status: &str,
+    parts: Vec<Vec<u8>>,
+    streaming: bool,
+    first_chunk_received: Option<mpsc::Receiver<()>>,
 ) -> (String, thread::JoinHandle<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -60,7 +70,17 @@ fn mock_response(
         } else {
             "application/json"
         };
-        write!(socket,"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        let length: usize = parts.iter().map(Vec::len).sum();
+        write!(socket,"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").unwrap();
+        for (index, part) in parts.into_iter().enumerate() {
+            socket.write_all(&part).unwrap();
+            socket.flush().unwrap();
+            if index == 0 {
+                if let Some(received) = first_chunk_received.as_ref() {
+                    received.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            }
+        }
         request
     });
     // These are fake sentinels, not credentials. They must never enter logs.
@@ -104,6 +124,20 @@ fn invoke_mock(
     String,
 ) {
     let (url, worker) = mock_response(status, body, streaming);
+    invoke_mock_server(db, url, worker, streaming, None)
+}
+
+fn invoke_mock_server(
+    db: &mut Connection,
+    url: String,
+    worker: thread::JoinHandle<Value>,
+    streaming: bool,
+    mut chunk_received: Option<mpsc::Sender<()>>,
+) -> (
+    Result<(WorldbuildingDialogueTurnDto, String), String>,
+    Value,
+    String,
+) {
     let model = ResolvedModelConfig {
         name: "co-creation-mock".into(),
         provider: Some("local-test".into()),
@@ -125,7 +159,12 @@ fn invoke_mock(
             Path::new("unused"),
             json!({}),
             None,
-            Some(|chunk: String| chunks.push_str(&chunk)),
+            Some(|chunk: String| {
+                chunks.push_str(&chunk);
+                if let Some(sent) = chunk_received.take() {
+                    sent.send(()).unwrap();
+                }
+            }),
         ))
     } else {
         runtime.block_on(execute_worldbuilding_dialogue_audited(
@@ -283,13 +322,129 @@ fn interrupted_stream_keeps_received_chunks_without_fabricating_usage_or_retryin
     );
     let mut db = crate::db::open_ephemeral_database().unwrap();
     let (result, request, chunks) = invoke_mock(&mut db, "200 OK", body, true);
-    assert!(result.is_err());
+    assert!(result
+        .unwrap_err()
+        .contains("流式响应意外结束，未收到结束标记"));
     assert_eq!(chunks, partial);
     let log = receipt(&db);
     assert_audit_only(&db, &log, &request);
     assert_eq!(log["response"], partial);
     assert_eq!(log["errorType"], "PROVIDER_CALL_FAILED");
     assert!(log["input"].is_null() && log["output"].is_null());
+}
+
+#[test]
+fn fixed_stream_failures_are_distinct_and_preserve_already_delivered_body() {
+    let partial = "这是共创模型已经发送并由调用方实际收到的部分正文，后续错误不能抹掉它。";
+    let first = format!(
+        "data: {}\n\n",
+        json!({"choices":[{"delta":{"content":partial}}]})
+    )
+    .into_bytes();
+    let finish = |reason: &str| {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{},"finish_reason":reason}]})
+        )
+        .into_bytes()
+    };
+    let cases = [
+        (finish("length"), "输出达到长度上限"),
+        (finish("content_filter"), "正文被内容过滤终止"),
+        (finish("tool_calls"), "服务返回工具调用，文字回答未完成"),
+        (finish("BODY_SECRET_SENTINEL"), "服务返回未识别的结束原因"),
+        (
+            b"data: {BODY_SECRET_SENTINEL}\n\n".to_vec(),
+            "流式事件不是有效 JSON",
+        ),
+        (
+            b"data: \xffBODY_SECRET_SENTINEL\n\n".to_vec(),
+            "流式响应包含无效 UTF-8 字节",
+        ),
+        (
+            b"data: {\"error\":{\"message\":\"BODY_SECRET_SENTINEL\"}}\n\n".to_vec(),
+            "服务端返回流式错误事件",
+        ),
+        (Vec::new(), "流式响应意外结束，未收到结束标记"),
+    ];
+    for (ending, detail) in cases {
+        let mut db = crate::db::open_ephemeral_database().unwrap();
+        // The callback acknowledges the first HTTP part. This exercises real
+        // delivered evidence, without assuming OS/network packet boundaries.
+        let (sent, received) = mpsc::channel();
+        let (url, worker) =
+            mock_response_parts("200 OK", vec![first.clone(), ending], true, Some(received));
+        let (result, request, chunks) = invoke_mock_server(&mut db, url, worker, true, Some(sent));
+        let error = result.unwrap_err();
+        assert!(error.contains(detail), "{error}");
+        assert!(!error.contains("SECRET_SENTINEL"));
+        assert_eq!(chunks, partial);
+        assert_eq!(request["stream"], true);
+        let log = receipt(&db);
+        assert_audit_only(&db, &log, &request);
+        assert_eq!(log["errorType"], "PROVIDER_CALL_FAILED");
+        assert_eq!(log["errorMessage"], error);
+        assert_eq!(log["response"], partial);
+        assert!(log["input"].is_null() && log["output"].is_null());
+    }
+}
+
+#[test]
+fn empty_body_and_sync_combined_finish_reason_are_reported_without_guessing() {
+    for streaming in [false, true] {
+        let mut db = crate::db::open_ephemeral_database().unwrap();
+        let (result, request, chunks) = invoke_mock(
+            &mut db,
+            "200 OK",
+            provider_body("", streaming, true),
+            streaming,
+        );
+        assert!(result.unwrap_err().contains("模型返回空正文"));
+        assert!(chunks.is_empty());
+        let log = receipt(&db);
+        assert_audit_only(&db, &log, &request);
+        assert_eq!(log["errorType"], "PROVIDER_CALL_FAILED");
+        // The existing failed-call adapter exposes neither usage nor a body;
+        // don't manufacture them from the HTTP fixture's known contents.
+        assert!(log["response"].is_null() && log["input"].is_null() && log["output"].is_null());
+    }
+    for reason in ["length", "content_filter", "tool_calls"] {
+        let mut db = crate::db::open_ephemeral_database().unwrap();
+        let body = json!({"choices":[{"message":{"content":"not delivered by adapter"},"finish_reason":reason}]}).to_string();
+        let (result, request, _) = invoke_mock(&mut db, "200 OK", body, false);
+        let error = result.unwrap_err();
+        assert!(error.contains("可能为长度限制、工具调用或内容过滤，当前响应无法区分"));
+        let log = receipt(&db);
+        assert_audit_only(&db, &log, &request);
+        assert_eq!(log["errorMessage"], error);
+        assert!(log["response"].is_null());
+    }
+}
+
+#[test]
+fn provider_diagnostic_allowlist_does_not_echo_or_classify_unknown_text() {
+    for known in [
+        "模型流式响应未正常完成（finish_reason=length），本轮结果无效",
+        "模型返回空正文，未收到有效的 delta.content",
+        "模型流式响应意外结束，未收到结束标记，本轮结果无效",
+        "解析模型流式事件失败：服务返回无效 JSON",
+        "模型流式响应包含无效 UTF-8 字节",
+        "模型流式调用失败：服务端返回错误事件，本轮结果无效",
+        "模型请求超时（120秒），请稍后重试或检查模型响应速度",
+        "无法连接到模型服务，请检查 API 地址与网络",
+        "模型调用失败：401 认证失败或无模型访问权限，请检查 API Key",
+    ] {
+        assert!(!safe_worldbuilding_provider_error(known).contains("请求或响应协议未成功"));
+        let unknown = format!("{known} https://example.invalid/?key=SECRET_SENTINEL");
+        let safe = safe_worldbuilding_provider_error(&unknown);
+        assert!(safe.contains("请求或响应协议未成功"));
+        assert!(!safe.contains("SECRET_SENTINEL") && !safe.contains("example.invalid"));
+    }
+    let safe = safe_worldbuilding_provider_error(
+        "服务说超时或无法连接 https://example.invalid/SECRET_SENTINEL",
+    );
+    assert!(safe.contains("请求或响应协议未成功"));
+    assert!(!safe.contains("SECRET_SENTINEL"));
 }
 
 #[test]

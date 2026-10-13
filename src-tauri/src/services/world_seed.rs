@@ -159,11 +159,33 @@ pub(crate) fn validate_seed_runtime_actions(
                     simulate_action_effects(&mut simulated, action)
                         .map_err(|error| format!("{prefix}：{error}"))?;
                 } else {
-                    let reasons = matching
+                    let mut reasons = matching
                         .iter()
                         .flat_map(|action| action.availability.reasons.iter())
                         .cloned()
                         .collect::<Vec<_>>();
+                    // Tool completion matching also checks availability. Keep
+                    // its strict success test, but recover the rejected bound
+                    // candidate's actual reasons for authoring diagnostics.
+                    if let Some(binding) = &objective.tool_action {
+                        if let (Some(action_id), Some(item_key)) = (
+                            binding.get("actionId").and_then(Value::as_str),
+                            binding.get("itemKey").and_then(Value::as_str),
+                        ) {
+                            reasons.extend(
+                                actions
+                                    .iter()
+                                    .filter(|action| {
+                                        action.kind == "ITEM"
+                                            && action.id == action_id
+                                            && action.target_item_key.as_deref() == Some(item_key)
+                                    })
+                                    .flat_map(|action| action.availability.reasons.iter().cloned()),
+                            );
+                            reasons.sort();
+                            reasons.dedup();
+                        }
+                    }
                     let required = if objective.kind == "TALK" {
                         "同场 NPC 交谈（talk/dialogue/ask/chat）"
                     } else {
@@ -1603,6 +1625,29 @@ mod tests {
         let before = serde_json::to_value(&context.entities).unwrap();
         validate_seed_runtime_actions(&seed, &context).unwrap();
         assert_eq!(serde_json::to_value(&context.entities).unwrap(), before);
+        let mut misplaced_condition = context.clone();
+        misplaced_condition
+            .transition_rules
+            .action_templates
+            .last_mut()
+            .unwrap()
+            .preconditions
+            .push(serde_json::from_value(json!({"type":"SAME_LOCATION"})).unwrap());
+        let error = validate_seed_runtime_actions(&seed, &misplaced_condition).unwrap_err();
+        assert!(error.contains("需要先到达目标所在地点"), "{error}");
+        assert!(!error.contains("未定义匹配行动"), "{error}");
+        assert_eq!(
+            serde_json::to_value(&misplaced_condition.entities).unwrap(),
+            before,
+            "failed diagnostics must not execute the tool or alter its state"
+        );
+        let mut different_binding = seed.clone();
+        different_binding.quests[0].objectives[0].tool_action =
+            Some(json!({"actionId":"other_scan","itemKey":"scanner"}));
+        let error =
+            validate_seed_runtime_actions(&different_binding, &misplaced_condition).unwrap_err();
+        assert!(error.contains("未定义匹配行动"), "{error}");
+        assert!(!error.contains("需要先到达目标所在地点"), "{error}");
         let mut risky = context.clone();
         risky
             .transition_rules
