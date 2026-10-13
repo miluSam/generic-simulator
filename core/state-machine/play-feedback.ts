@@ -2,11 +2,13 @@ import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, Na
 import { canConfirmInspectionInput, inferSceneInteraction, interactionEntityNames, isCurrentSceneObservation, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type InteractionInference, type PreparedSceneSubmission, type SceneInteraction } from "./interaction-inference";
 import { asRecord, readStringArray } from "./types";
 import type { TaskSourceReference } from "./task-source";
-import { authoringReviewMessage } from "./authoring-review";
+import { authoringReviewFeedback, authoringReviewMessage } from "./authoring-review";
 
 /** Match only host-authored error envelopes; never infer a verdict from model text. */
 export function narrativeFailureKind(error: unknown): NarrativeGenerationFailureKind {
   const message = error instanceof Error ? error.message : error;
+  const authoring = authoringReviewFeedback(error);
+  if (authoring) return authoring.kind === "revision" ? "AUTHORING_REVIEW_REJECTED" : "AUTHORING_REVIEW_UNAVAILABLE";
   if (typeof message === "string" && /^世界技能(?:流式)?返回无效 JSON(?:[：:，。]|$)/u.test(message)) return "MODEL_OUTPUT_INVALID";
   if (message === "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型") return "FACT_REVIEW_REJECTED";
   if (message === "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型") return "FACT_REVIEW_UNAVAILABLE";
@@ -16,6 +18,10 @@ export function narrativeFailureKind(error: unknown): NarrativeGenerationFailure
 /** A Noul probability does not identify a particular false claim or its cause. */
 export function narrativeFailureMessage(kind: NarrativeGenerationFailureKind | null | undefined): string {
   switch (kind) {
+    case "AUTHORING_REVIEW_REJECTED":
+      return "作者预案尚未通过审核，原进度没有变化，方向输入已保留。可查看续章区域的修订入口，明确修订后重新审核；不会自动重试。";
+    case "AUTHORING_REVIEW_UNAVAILABLE":
+      return "作者预案审核未能完成，并不表示你的方向有问题。原进度没有变化，方向输入已保留；不会自动重试。";
     case "MODEL_OUTPUT_INVALID":
       return "模型返回的结果格式不完整，本轮未保存，剧情与任务没有推进。输入已保留，可重新发送或选择其他可用行动；不会自动重试。";
     case "FACT_REVIEW_REJECTED":

@@ -62,6 +62,8 @@ mod npc_dialogue;
 mod npc_runtime;
 #[path = "story_continuation.rs"]
 mod story_continuation;
+#[path = "continuation_revision.rs"]
+pub mod continuation_revision;
 
 use npc_dialogue::{
     capture_npc_dialogue_baseline, is_targeted_npc_dialogue, prepare_npc_dialogue,
@@ -241,6 +243,7 @@ pub async fn stream_narrative_turn(
             action_id: input.action_id,
             interaction_mode: input.interaction_mode,
             intent_match_confirmation: input.intent_match_confirmation,
+            continuation_revision_call_id: input.continuation_revision_call_id,
         };
 
         let result = stream_narrative_turn_inner(&app_state, gen_input, |chunk| {
@@ -333,6 +336,7 @@ where
     F: FnMut(String) + Send,
 {
     let continuing_story = story_continuation::is_continuation(&input);
+    continuation_revision::validate_input(&input)?;
     if continuing_story {
         story_continuation::validate_input(&input)?;
     }
@@ -469,6 +473,19 @@ where
                 context.current_scene
             ),
         )?;
+        if let Some(review_call_id) = input.continuation_revision_call_id {
+            let (head, active) = continuation_revision::branch_scope(&connection, input.worldbook_id, branch.id)?;
+            let sources = story_continuation::authoring_sources(
+                &action_context,
+                continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id,
+                    branch.id, head, None),
+            )?;
+            public_context["revision"] = continuation_revision::prepare_revision(
+                &connection, review_call_id, input.worldbook_id, branch.id,
+                latest_state.worldbook_version_id, &sources,
+                active == Some(branch.id),
+            )?;
+        }
         Some(public_context)
     } else {
         None
@@ -898,8 +915,8 @@ where
             "SELECT headNodeId FROM NarrativeBranch WHERE id=?1 AND worldbookId=?2",
             params![branch.id,input.worldbook_id], |row| row.get(0),
         ).map_err(|_| "读取续章作者来源失败")?;
-        json!({"worldbookId":input.worldbook_id,"worldbookVersionId":latest_state.worldbook_version_id,
-            "branchId":branch.id,"headNodeId":head})
+        continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id,
+            branch.id, head, input.continuation_revision_call_id)
     } else { Value::Null };
     audit.stage(TurnAuditStage::Cas);
     validate_baseline(&connection, input.worldbook_id, &npc_baseline)?;
@@ -951,7 +968,7 @@ where
             &request, input.worldbook_id, latest_state.worldbook_version_id, branch.id,
         ).await?)
     } else { None };
-    validate_npc_reply(
+    let npc_source_receipt = validate_npc_reply(
         &mut runtime_result,
         npc_turn.as_ref(),
         &context.current_scene,
@@ -1291,6 +1308,16 @@ where
             &load_entities(&transaction, input.worldbook_id, branch.id)?,
             &load_relations(&transaction, input.worldbook_id, branch.id)?,
         )?;
+        if let Some(review_call_id) = input.continuation_revision_call_id {
+            let (head, active) = continuation_revision::branch_scope(&transaction, input.worldbook_id, branch.id)?;
+            let sources = story_continuation::authoring_sources(&action_context,
+                continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id, branch.id, head, None))?;
+            let revision = continuation_revision::prepare_revision(&transaction, review_call_id,
+                input.worldbook_id, branch.id, latest_state.worldbook_version_id, &sources, active == Some(branch.id))?;
+            if continuation_context.as_ref().and_then(|value| value.get("revision")) != Some(&revision) {
+                return Err("修订期间原预案已变化，本轮未保存".into());
+            }
+        }
         if crate::commands::state_machine::action_match::validate_action_match_confirmation(
             &transaction,
             &paths.database_path,
@@ -1721,6 +1748,11 @@ where
         }
         if let Some(receipt) = &writer_context_receipt {
             planning["writerContext"] = receipt.clone();
+        }
+        if let Some(receipt) = &npc_source_receipt {
+            // Structural status only: no unpublished source text, references or
+            // false assertion that an NPC's statements have been verified.
+            planning["npcSourceContract"] = receipt.clone();
         }
         if let Some(policy) = &narrative_time_policy {
             planning["timeContract"] = policy.contract();

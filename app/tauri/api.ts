@@ -39,6 +39,7 @@ import type {
   NarrativeNodePage,
   NarrativeTurnResult,
   NarrativeGenerationStatus,
+  StoryContinuationRevisionDto,
   TaskObjectiveSourceDto,
   PlayableActorStatus,
   PromoteToPermanentMemoryInput,
@@ -66,6 +67,8 @@ async function desktopInvoke<T>(command: string, payload?: Record<string, unknow
 }
 
 export const desktopApi = {
+  getStoryContinuationRevision: (worldbookId: number, branchId: number) =>
+    desktopInvoke<StoryContinuationRevisionDto | null>("get_story_continuation_revision", { worldbookId, branchId }),
   getNpcClueRecheck: (worldbookId: number, branchId: number, sourceNodeId: number) =>
     desktopInvoke<NpcClueRecheckDto>("get_npc_clue_recheck", { worldbookId, branchId, sourceNodeId }),
   recheckNpcClue: (input: NpcClueRecheckInput) =>

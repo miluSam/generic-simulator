@@ -15,6 +15,8 @@ import { TurnRecoveryPanel } from "@app/components/TurnRecoveryPanel";
 import { NpcClueRecheckPanel } from "@app/components/NpcClueRecheckPanel";
 import { npcClueRecheckSources, prepareNpcClueRecheck, npcClueRecheckResultMatches, npcClueRecheckMessage, type NpcClueRecheckView } from "@core/state-machine/npc-clue-recheck";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
+import { StoryContinuationRevisionPanel } from "@app/components/StoryContinuationRevisionPanel";
+import { prepareContinuationRevision, type ContinuationRevisionView } from "@core/state-machine/story-continuation-revision";
 import { TaskRepairPanel } from "@app/components/TaskRepairPanel";
 import { taskDiagnosticsMatch } from "@core/state-machine/task-repair";
 import { NpcProfileEditor } from "@app/components/NpcProfileEditor";
@@ -59,6 +61,7 @@ import type {
   NarrativeNodeSummary,
   NarrativeTurnResult,
   NarrativeGenerationStatus,
+  StoryContinuationRevisionDto,
   NpcClueRecheckDto,
   NpcClueRecheckResult,
   PlayableActorStatus,
@@ -1103,6 +1106,7 @@ function ChatPanel({
   const [chatInput, setChatInput] = useState("");
   const [chapterDirection, setChapterDirection] = useState("");
   const [isContinuingStory, setIsContinuingStory] = useState(false);
+  const [continuationRevisionReload, setContinuationRevisionReload] = useState(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [historyLoad, setHistoryLoad] = useState<NarrativeHistoryLoad | null>(null);
   const autoStartedRef = useRef(false);
@@ -1512,6 +1516,11 @@ function ChatPanel({
     && sceneInteractions?.mode === "FREE_ROAM" && !sceneFreeInputBlockReason(sceneInteractions) && inputInference?.status !== "matched");
   const confirmedTaskDiagnostics = readiness === "ready" && taskDiagnosticsMatch(taskDiagnostics, playScopeRef.current) ? taskDiagnostics : null;
   const canContinueStory = Boolean(confirmedTaskDiagnostics?.continuation.allowed);
+  const continuationRevisionView = useMemo<ContinuationRevisionView | null>(() =>
+    canContinueStory && sceneInteractions && inspectionHeadNodeId && timelineNodes.length > 0
+      ? { worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId,
+        headNodeId: inspectionHeadNodeId, sceneVersion: inspectionSceneVersion } : null,
+  [canContinueStory, sceneInteractions, inspectionHeadNodeId, inspectionSceneVersion, timelineNodes.length]);
   const repairableTasks = confirmedTaskDiagnostics?.tasks.filter((task) => task.repairable) ?? [];
   const currentObjective = actionsRefreshing ? readiness === "error" ? "当前进度加载失败，请重试" : "正在加载当前进度…"
     : chapterFeedback.currentObjective || (timelineNodes.length === 0 ? "等待开场确认目标" : chapterFeedback.ready ? "暂无进行中的目标" : "当前目标暂未加载");
@@ -1676,12 +1685,28 @@ function ChatPanel({
   }
 
   async function handleContinueStory() {
-    if (narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
+    if (actionMatchBusyRef.current || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
+      || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     if (actionsRefreshing || !canContinueStory || timelineNodes.length === 0) {
       setMessage(confirmedTaskDiagnostics?.continuation.blockers.join("；") || "请先核对章节状态，并完成当前任务后再开启下一段。");
       return;
     }
     await submitNarrativeTurn(buildStoryContinuationSubmission(chapterDirection));
+  }
+
+  async function handleReviseContinuation(candidate: StoryContinuationRevisionDto, captured: ContinuationRevisionView) {
+    if (actionMatchBusyRef.current || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting
+      || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current
+      || actionsRefreshing || !canContinueStory || !continuationRevisionView
+      || captured.worldbookId !== activeWorldbookId || !samePlayScope(captured, playScopeRef.current)) return;
+    const submission = prepareContinuationRevision(candidate, captured,
+      { ...continuationRevisionView, sceneVersion: sceneLoadIdRef.current }, chapterDirection);
+    if (!submission) {
+      setMessage("当前进度已变化，请重新读取续章预案。方向输入已保留，没有发送修订请求。");
+      setContinuationRevisionReload(value => value + 1);
+      return;
+    }
+    await submitNarrativeTurn(submission);
   }
 
   async function handleRecheckNpcClue(preview: NpcClueRecheckDto, view: NpcClueRecheckView): Promise<NpcClueRecheckResult | null> {
@@ -1797,6 +1822,7 @@ function ChatPanel({
         } else if (payload.stage === "error") {
           playSession.finish(scope, requestId, null);
           setMessage(narrativeErrorMessage(payload.error));
+          if (continuingStory) setContinuationRevisionReload(value => value + 1);
           clearStreamingTimer(narrativeStreamFlushTimerRef);
           narrativeRawStreamRef.current = "";
           setNarrativeStreamText("");
@@ -1822,6 +1848,7 @@ function ChatPanel({
       if (!isCurrent()) return;
       playSession.finish(scope, requestId, null);
       setMessage(narrativeErrorMessage(error));
+      if (continuingStory) setContinuationRevisionReload(value => value + 1);
       clearStreamingTimer(narrativeStreamFlushTimerRef);
       narrativeRawStreamRef.current = "";
       setNarrativeStreamText("");
@@ -2161,7 +2188,7 @@ function ChatPanel({
                   <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div><p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">继续故事，或留在这里自由探索。</p></div>
-                      <button type="button" className="play-action play-primary rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={isSubmitting || isSaveActionSubmitting || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
+                      <button type="button" className="play-action play-primary rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
                         {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
                       </button>
                     </div>
@@ -2172,6 +2199,11 @@ function ChatPanel({
                           placeholder="留空即可继续，也可以写下想探索的方向。"
                           className="play-direction-input mt-2 w-full resize-none rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--play-accent)]" />
                       </details>
+                      {continuationRevisionView ? <StoryContinuationRevisionPanel
+                        key={`${continuationRevisionView.worldbookId}:${continuationRevisionView.branchId}:${continuationRevisionView.headNodeId}:${continuationRevisionView.sceneVersion}:${continuationRevisionReload}`}
+                        view={continuationRevisionView}
+                        disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
+                        onRevise={handleReviseContinuation} /> : null}
                   </section>
                 ) : null}
 

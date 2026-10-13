@@ -18,6 +18,15 @@ const MAX_FINISHED_RECEIPTS: usize = 256;
 // Only classify errors authored by our runtime boundaries. Provider messages
 // and rejected prose must never enter the process-local receipt.
 fn failure_kind(error: &str) -> NarrativeGenerationFailureKind {
+    if error == "AUTHORING_REVIEW_UNAVAILABLE" {
+        return NarrativeGenerationFailureKind::AuthoringReviewUnavailable;
+    }
+    if error.strip_prefix("AUTHORING_REVIEW_REJECTED:").is_some_and(|codes| {
+        !codes.is_empty() && codes.split(',').all(|code|
+            super::authoring_review::issue_message(code).is_some())
+    }) {
+        return NarrativeGenerationFailureKind::AuthoringReviewRejected;
+    }
     for prefix in ["世界技能返回无效 JSON", "世界技能流式返回无效 JSON"] {
         if error
             .strip_prefix(prefix)
@@ -510,6 +519,12 @@ mod tests {
                 NarrativeGenerationFailureKind::Unknown,
                 "UNKNOWN",
             ),
+            ("AUTHORING_REVIEW_REJECTED:IDENTITY_UNSUPPORTED,SOURCE_ATTRIBUTION_LOST",
+                NarrativeGenerationFailureKind::AuthoringReviewRejected,"AUTHORING_REVIEW_REJECTED"),
+            ("AUTHORING_REVIEW_UNAVAILABLE",
+                NarrativeGenerationFailureKind::AuthoringReviewUnavailable,"AUTHORING_REVIEW_UNAVAILABLE"),
+            ("AUTHORING_REVIEW_REJECTED:provider secret-token",
+                NarrativeGenerationFailureKind::Unknown,"UNKNOWN"),
             (
                 "provider body: 世界技能返回无效 JSON：secret-token",
                 NarrativeGenerationFailureKind::Unknown,

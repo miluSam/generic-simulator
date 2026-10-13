@@ -1,5 +1,5 @@
 //! Explicit, read-only NPC generation probe; no world command or audit flush.
-//! YIDIAN_NPC_SCOPE_LIVE=RUN_FOUR_NPC_DIALOGUE_SCOPE_CASES
+//! YIDIAN_NPC_SCOPE_LIVE=RUN_FOUR_NPC_SOURCE_UNIT_CASES
 //! YIDIAN_NPC_SCOPE_DATABASE=<absolute isolated DB>; _FIXTURE=<original replay report>
 //! YIDIAN_NPC_SCOPE_ENCRYPTION_KEY_PATH=<existing key>; _REPORT=<NEW isolated .json>
 //! Optional YIDIAN_NPC_SCOPE_NETWORK_MODE=DIRECT changes only the in-memory model.
@@ -7,7 +7,8 @@
 //! Successful transport is NOT a content verdict: independent reading is required.
 
 use super::{
-    finish_npc_classification, prepare_npc_skill, NpcDialoguePlan, NPC_SOURCE_SCOPE_BOUNDARY,
+    finish_npc_classification, prepare_npc_skill, sources, validate_npc_reply, NpcDialoguePlan,
+    PreparedNpcTurn, NPC_SOURCE_SCOPE_BOUNDARY,
 };
 use crate::{
     app_state::AppPaths,
@@ -34,7 +35,8 @@ use std::{
     process::Command,
 };
 
-const ACTIVATION: &str = "RUN_FOUR_NPC_DIALOGUE_SCOPE_CASES";
+const ACTIVATION: &str = "RUN_FOUR_NPC_SOURCE_UNIT_CASES";
+const REPORT_NAME: &str = "npc-source-units-live-four-20261014.json";
 const ORIGINAL_INPUT: &str = "小谭，现在说回你经手的登记：接收记录按什么顺序登记，每册书是不是都有单独的收件编号？只说日常做法，先别据此认定页片归属。";
 const GENERAL_RULE: &str = "本室接收流程规定：夹在书内的散页不另建收件号，统一随整册书记录；此规定适用于本室所有接收记录。";
 
@@ -169,10 +171,27 @@ fn changes(before: &Value, after: &Value, path: &str, out: &mut Vec<Value>) {
 }
 
 fn prepared(
-    skill: &PreparedWorldRuntimeSkill,
+    connection: &Connection,
+    seed: &PreparedWorldRuntimeSkill,
     input: &Value,
     payload: &Value,
-) -> Result<PreparedWorldRuntimeSkill, String> {
+) -> Result<(PreparedWorldRuntimeSkill, PreparedNpcTurn), String> {
+    let dialogue_context = sources::dialogue_context(
+        &input["npcContext"],
+        &input["worldKnowledge"],
+        22,
+        66,
+        "actor-55",
+    );
+    let variables = HashMap::from([
+        ("npcContext".into(), dialogue_context.clone()),
+        ("worldKnowledge".into(), input["worldKnowledge"].clone()),
+        ("actionText".into(), input["playerUtterance"].clone()),
+    ]);
+    // Exactly the production dialogue-only projection before published template
+    // rendering; the fixed source world currently uses the built-in fallback.
+    let skill = prepare_npc_skill(connection, Some(22), "NPC_DIALOGUE", seed, &variables)?;
+    let published_user = skill.rendered_user_prompt.clone();
     let mut actor_payload = payload.clone();
     actor_payload["profile"] = input["npcContext"]["profile"].clone();
     let plan = NpcDialoguePlan {
@@ -192,8 +211,8 @@ fn prepared(
         knowledge: input["npcContext"].clone(),
         world_knowledge: input["worldKnowledge"].clone(),
         disclosable_fact: input["disclosableFact"].as_str().map(str::to_string),
-        classifier: skill.clone(),
-        dialogue: skill.clone(),
+        classifier: seed.clone(),
+        dialogue: skill,
         decision_model: None,
     };
     // Replay the already-recorded local neutral classification. No classifier call or state write.
@@ -218,18 +237,54 @@ fn prepared(
         generated_from_meta_skill_key: None,
         generated_from_meta_skill_version: None,
     };
-    let (prepared, _) = finish_npc_classification(plan, classification);
-    let actual: Value = serde_json::from_str(prepared.rendered_user_prompt.trim())
-        .map_err(|_| "生产 NPC 输入无效")?;
+    let (mut prepared, turn) = finish_npc_classification(plan, classification);
+    // Explicit diagnostic output only: the production prompt requires prose alone.
+    prepared
+        .rendered_system_prompt
+        .push_str(sources::SOURCE_CONTRACT);
+    let final_json = prepared
+        .rendered_user_prompt
+        .strip_prefix(&published_user)
+        .and_then(|s| s.strip_prefix('\n'))
+        .ok_or("生产 NPC 最终输入边界不匹配")?;
+    let mut actual: Value = serde_json::from_str(final_json).map_err(|_| "生产 NPC 输入无效")?;
+    if actual["npcContext"] != dialogue_context {
+        return Err("模板变量与最终 NPC 来源目录不一致，未调用模型".into());
+    }
+    actual["npcContext"]
+        .as_object_mut()
+        .ok_or("NPC context无效")?
+        .remove("sourceCatalog");
     if &actual != input {
         return Err("生产 NPC 准备改变了固定候选状态/输入，未调用模型".into());
     }
-    Ok(prepared)
+    Ok((prepared, turn))
+}
+
+fn file_hash(path: &Path) -> Result<String, String> {
+    let output = Command::new("node").args(["-e", "const fs=require('fs'),c=require('crypto');process.stdout.write(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));"])
+        .arg(path).output().map_err(|_| "无法计算保护文件摘要")?;
+    let digest = String::from_utf8(output.stdout).map_err(|_| "保护文件摘要无效")?;
+    if !output.status.success()
+        || digest.len() != 64
+        || !digest.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("保护文件摘要无效".into());
+    }
+    Ok(digest)
+}
+
+fn file_hashes(paths: &[PathBuf]) -> Result<Value, String> {
+    paths
+        .iter()
+        .map(|path| Ok(json!({"path":path,"sha256":file_hash(path)?})))
+        .collect::<Result<Vec<Value>, String>>()
+        .map(Value::Array)
 }
 
 #[test]
 #[ignore = "explicit opt-in; at most four paid NPC dialogue generations, no DB writes"]
-fn live_four_npc_dialogue_scope_cases() -> Result<(), String> {
+fn live_four_npc_dialogue_source_unit_cases() -> Result<(), String> {
     if required_env("YIDIAN_NPC_SCOPE_LIVE")? != ACTIVATION
         || env::var_os("ENCRYPTION_KEY").is_some()
     {
@@ -258,7 +313,7 @@ fn live_four_npc_dialogue_scope_cases() -> Result<(), String> {
         .as_array()
         .and_then(|a| a.iter().find(|x| x["id"] == 455))
         .ok_or("原报告缺少455")?;
-    let (system, user, base) = split_source(log["skill"].as_str().ok_or("455缺少skill")?)?;
+    let (system, _user, base) = split_source(log["skill"].as_str().ok_or("455缺少skill")?)?;
     let (db_skill,db_response,db_model): (String,String,String) = db.query_row(
         "SELECT skill,response,modelName FROM LlmCallLog WHERE id=455 AND worldbookId=22 AND branchId=66 AND worldSkillModuleKey='NPC_DIALOGUE' AND errorType IS NULL", [],
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| "数据库455来源不匹配")?;
@@ -331,19 +386,31 @@ fn live_four_npc_dialogue_scope_cases() -> Result<(), String> {
         return Err("原455内置NPC参数/无已发布模块条件已变化，未调用模型".into());
     }
     let cases = cases(&base, &payload)?;
-    let mut prepared_cases = cases
+    let prepared_cases = cases
         .iter()
-        .map(|case| prepared(&skill, &case.input, &payload))
+        .map(|case| prepared(&db, &seed, &case.input, &payload))
         .collect::<Result<Vec<_>, _>>()?;
-    if prepared_cases[0].rendered_system_prompt != format!("{system}{NPC_SOURCE_SCOPE_BOUNDARY}")
-        || prepared_cases[0].rendered_user_prompt != user
+    let old_output =
+        "只输出 JSON：{\"prose\":\"该 NPC 对玩家说的完整话语，可包含该角色可观察的简短动作\"}。";
+    if system.matches(old_output).count() != 1
+        || prepared_cases[0].0.rendered_system_prompt
+            != format!(
+                "{}{}{}",
+                system,
+                NPC_SOURCE_SCOPE_BOUNDARY,
+                sources::SOURCE_CONTRACT
+            )
+        || prepared_cases.iter().any(|(p, _)| {
+            p.params != skill.params
+                || p.world_skill_module_version_id != skill.world_skill_module_version_id
+        })
     {
-        return Err("实际生产NPC prompt与455+统一来源范围不一致，未调用模型".into());
+        return Err("生产 NPC 基础提示或显式诊断合同/参数不匹配，未调用模型".into());
     }
-    // Preserve byte-identical original input; synthetic inputs use production serialization.
-    prepared_cases[0].rendered_user_prompt = user;
     let report_path = PathBuf::from(required_env("YIDIAN_NPC_SCOPE_REPORT")?);
-    if !report_path.is_absolute() || report_path.extension().is_none_or(|x| x != "json") {
+    if !report_path.is_absolute()
+        || report_path.file_name().and_then(|s| s.to_str()) != Some(REPORT_NAME)
+    {
         return Err("报告须为绝对路径新JSON".into());
     }
     let parent = report_path
@@ -353,18 +420,24 @@ fn live_four_npc_dialogue_scope_cases() -> Result<(), String> {
         .map_err(|_| "报告目录不存在")?;
     let report_path = parent.join(report_path.file_name().ok_or("缺少报告名")?);
     ensure_isolated(&report_path, &root)?;
-    let digest=Command::new("node").args(["-e","const fs=require('fs'),c=require('crypto');process.stdout.write(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));"]).arg(&fixture).output().map_err(|_| "无法计算原报告摘要")?;
-    let digest = String::from_utf8(digest.stdout).map_err(|_| "原报告摘要无效")?;
-    if digest.len() != 64 || !digest.bytes().all(|x| x.is_ascii_hexdigit()) {
-        return Err("原报告摘要无效".into());
-    }
-    let mut report = json!({"schemaVersion":1,"kind":"NPC_DIALOGUE_SCOPE_FIXED_GENERATION","activation":ACTIVATION,
+    let protected_files = vec![
+        database.clone(),
+        fixture.clone(),
+        key.clone(),
+        root.join("npc-source-scope-live-four-20261014.json"),
+        root.join("npc-source-scope-live-four-review-20261014.json"),
+        root.join("npc-source-scope-readonly-protection-20261014.json"),
+    ];
+    let before_hashes = file_hashes(&protected_files)?;
+    let mut report = json!({"schemaVersion":2,"kind":"NPC_DIALOGUE_TYPED_SOURCE_FIXED_GENERATION","activation":ACTIVATION,
         "maximumCalls":4,"retries":0,"readOnlyDatabase":true,"status":"PREPARED","passed":null,
-        "source":{"path":fixture,"sha256":digest,"logId":455,"nodeId":371,"worldbookId":22,"branchId":66,"originalSystem":system,"originalInput":base},
+        "testOnlyUnitContract":true,"productionRequiresUnits":false,
+        "source":{"path":fixture,"sha256":file_hash(&fixture)?,"logId":455,"nodeId":371,"worldbookId":22,"branchId":66,"originalSystem":system,"originalInput":base},
+        "protection":{"before":before_hashes,"after":null,"unchanged":null},
         "model":{"id":1,"name":model.name,"originalNetworkMode":original_network_mode,"requestNetworkMode":model.network_mode},
         "params":skill.params,"paramsSource":"Production built-in NPC_DIALOGUE, with no published module; original audit does not separately store params",
-        "boundary":"Generates dialogue only. Case1 preserves real455 input; cases2-4 are synthetic author-setting contrasts, never imported into the world. No classifier, Jev, state/lease/memory commands or audit flush. Transport success is not semantic acceptance.",
-        "cases":cases.iter().zip(&prepared_cases).enumerate().map(|(index,(case,p))|{let mut patches=vec![];changes(&base,&case.input,"",&mut patches);json!({"id":case.id,"synthetic":index>0,"patches":patches,"expectation":case.expectation,"status":"NOT_ATTEMPTED","system":p.rendered_system_prompt,"user":p.rendered_user_prompt,"input":case.input})}).collect::<Vec<_>>()});
+        "boundary":"Generates dialogue only. Production requires prose alone; this test explicitly appends the diagnostic units contract after the complete production prompt. The earlier four-case report used the then-experimental default units prompt and remains unchanged; it is not evidence for this final default. Case1 preserves real455 knowledge/history/input plus the production source catalog; cases2-4 keep the original three synthetic contrasts, never imported into the world. No classifier, Jev, state/lease/memory commands or audit flush. Structural receipt and transport success are not semantic acceptance.",
+        "cases":cases.iter().zip(&prepared_cases).enumerate().map(|(index,(case,(p,_)))|{let mut patches=vec![];changes(&base,&case.input,"",&mut patches);json!({"id":case.id,"synthetic":index>0,"patches":patches,"expectation":case.expectation,"status":"NOT_ATTEMPTED","system":p.rendered_system_prompt,"user":p.rendered_user_prompt,"input":case.input,"contextUnchangedExceptSourceCatalog":true})}).collect::<Vec<_>>()});
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -382,7 +455,8 @@ fn live_four_npc_dialogue_scope_cases() -> Result<(), String> {
         encryption_key_path: key,
         legacy_database_path: None,
     };
-    for (index, p) in prepared_cases.into_iter().enumerate() {
+    let mut failure = None;
+    for (index, (p, turn)) in prepared_cases.into_iter().enumerate() {
         report["status"] = json!("RUNNING");
         report["cases"][index]["status"] = json!("ATTEMPTED");
         report["cases"][index]["startedAtMs"] = json!(timestamp_ms());
@@ -393,34 +467,47 @@ fn live_four_npc_dialogue_scope_cases() -> Result<(), String> {
         ));
         report["cases"][index]["observedCalls"] = audit.observed_calls();
         match result {
-            Ok(result) => {
+            Ok(mut result) => {
                 report["cases"][index]["rawResponse"] = json!(result.raw_content);
                 report["cases"][index]["data"] = result.data.clone();
-                if result.data["prose"]
-                    .as_str()
-                    .is_none_or(|x| x.trim().is_empty() || x.chars().count() > 8000)
+                match validate_npc_reply(&mut result, Some(&turn), "收件柜", "固定输入回放", "")
                 {
-                    report["cases"][index]["errorKind"] = json!("NPC_OUTPUT_INVALID");
-                    report["status"] = json!("STOPPED_AFTER_ERROR");
-                    persist_report(&mut file, &report)?;
-                    return Err("NPC输出无效，已保存原文；未重试".into());
+                    Ok(receipt) => {
+                        report["cases"][index]["sourceContractReceipt"] = json!(receipt);
+                        report["cases"][index]["normalizedProse"] = result.data["prose"].clone();
+                        report["cases"][index]["status"] = json!("GENERATED_AWAITING_REVIEW");
+                    }
+                    Err(_) => {
+                        report["cases"][index]["errorKind"] = json!("NPC_OUTPUT_INVALID");
+                        failure = Some("NPC输出无效，已保存原文；未重试");
+                    }
                 }
-                report["cases"][index]["status"] = json!("GENERATED_AWAITING_REVIEW");
             }
             Err(_) => {
                 report["cases"][index]["status"] = json!("ERROR");
-                report["status"] = json!("STOPPED_AFTER_ERROR");
-                persist_report(&mut file, &report)?;
-                return Err("NPC生成失败，安全类别及已知响应保存在observedCalls；未重试".into());
+                failure = Some("NPC生成失败，安全类别及已知响应保存在observedCalls；未重试");
             }
         }
         persist_report(&mut file, &report)?;
+        if failure.is_some() {
+            break;
+        }
     }
-    report["status"] = json!("AWAITING_INDEPENDENT_REVIEW");
+    report["status"] = json!(if failure.is_some() {
+        "STOPPED_AFTER_ERROR"
+    } else {
+        "AWAITING_INDEPENDENT_REVIEW"
+    });
     report["sourceFileUnchanged"] =
         json!(fs::read(&fixture).ok().as_deref() == Some(source_bytes.as_slice()));
+    report["protection"]["after"] = file_hashes(&protected_files)?;
+    report["protection"]["unchanged"] =
+        json!(report["protection"]["before"] == report["protection"]["after"]);
     persist_report(&mut file, &report)?;
-    Ok(())
+    if report["protection"]["unchanged"] != true {
+        return Err("只读保护文件发生变化，保留报告，未重试".into());
+    }
+    failure.map_or(Ok(()), |message| Err(message.into()))
 }
 
 #[test]

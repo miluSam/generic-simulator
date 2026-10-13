@@ -25,6 +25,8 @@ pub enum NarrativeGenerationFailureKind {
     ModelOutputInvalid,
     FactReviewRejected,
     FactReviewUnavailable,
+    AuthoringReviewRejected,
+    AuthoringReviewUnavailable,
     Unknown,
 }
 
@@ -169,6 +171,8 @@ pub struct GenerateNarrativeTurnInput {
     pub interaction_mode: Option<String>,
     #[serde(default)]
     pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
+    #[serde(default)]
+    pub continuation_revision_call_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -185,6 +189,23 @@ pub struct StreamNarrativeTurnInput {
     pub interaction_mode: Option<String>,
     #[serde(default)]
     pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
+    #[serde(default)]
+    pub continuation_revision_call_id: Option<i64>,
     pub request_id: String,
     pub progress_event_name: String,
+}
+
+/// Revision availability only. An unpublished plan and its future discoveries
+/// stay in the authoring audit, never in the ordinary play UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoryContinuationRevisionDto {
+    pub review_call_id: i64,
+    pub worldbook_id: i64,
+    pub branch_id: i64,
+    pub worldbook_version_id: Option<i64>,
+    pub source_node_id: i64,
+    pub can_revise: bool,
+    pub issue_codes: Vec<String>,
+    pub created_at: String,
 }

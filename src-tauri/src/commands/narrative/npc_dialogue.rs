@@ -28,6 +28,9 @@ use super::npc_runtime::{
     load_target_npc_memory, select_owned_npc_knowledge, OwnedNpcKnowledgeSelection,
 };
 
+#[path = "npc_dialogue_sources.rs"]
+mod sources;
+
 #[cfg(test)]
 #[path = "npc_dialogue_failure_tests.rs"]
 mod failure_tests;
@@ -196,6 +199,16 @@ pub(super) fn prepare_npc_dialogue_plan(
         &variables,
     )?;
     let mut dialogue_variables = variables.clone();
+    dialogue_variables.insert(
+        "npcContext".into(),
+        sources::dialogue_context(
+            &knowledge,
+            &world_knowledge,
+            worldbook_id,
+            branch_id,
+            npc_key,
+        ),
+    );
     dialogue_variables.insert("worldKnowledge".into(), world_knowledge.clone());
     let dialogue = prepare_npc_skill(
         connection,
@@ -530,7 +543,8 @@ fn finish_npc_classification(
     );
     let mut dialogue_input = json!({
         "worldKnowledge": plan.world_knowledge,
-        "npcContext": plan.knowledge,
+        "npcContext": sources::dialogue_context(&plan.knowledge, &plan.world_knowledge,
+            plan.worldbook_id, plan.branch_id, &plan.npc_entity_key),
         "playerUtterance": plan.action_text,
         "candidateState": transition.state,
         "npcToPlayerRelationship": transition.relationship,
@@ -581,8 +595,8 @@ pub(super) fn validate_npc_reply(
     current_scene: &str,
     current_task: &str,
     current_time: &str,
-) -> Result<(), String> {
-    let Some(turn) = turn else { return Ok(()) };
+) -> Result<Option<Value>, String> {
+    let Some(turn) = turn else { return Ok(None) };
     let prose = result
         .data
         .get("prose")
@@ -592,6 +606,17 @@ pub(super) fn validate_npc_reply(
     if prose.chars().count() > 8000 {
         return Err("NPC 回复过长，本轮未保存".into());
     }
+    let receipt = sources::validate_units(
+        &result.data,
+        prose,
+        &sources::dialogue_context(
+            &turn.plan.knowledge,
+            &turn.plan.world_knowledge,
+            turn.plan.worldbook_id,
+            turn.plan.branch_id,
+            &turn.plan.npc_entity_key,
+        ),
+    );
     // All world changes from a dialogue model are discarded. The transaction below owns state updates.
     result.data = json!({
         "prose": prose,
@@ -599,7 +624,7 @@ pub(super) fn validate_npc_reply(
         "currentScene": current_scene, "currentTask": current_task, "currentTime": current_time,
         "stateDelta": {"sceneChanged": false, "taskChanged": false, "roundAdvanced": true},
     });
-    Ok(())
+    Ok(Some(receipt))
 }
 
 #[cfg(test)]
@@ -608,6 +633,12 @@ mod tests {
     use crate::services::state_machine::{
         ensure_selected_action_allowed, resolve_dynamic_actions, RuntimeActionResolverContext,
     };
+
+    fn without_source_catalog(context: &Value) -> Value {
+        let mut value = context.clone();
+        value.as_object_mut().unwrap().remove("sourceCatalog");
+        value
+    }
 
     fn actor(id: i64, payload: Value) -> InteractiveEntitySummaryDto {
         InteractiveEntitySummaryDto {
@@ -895,6 +926,89 @@ mod tests {
                 }
             }
         }
+        connection.execute_batch("CREATE TABLE Worldbook(id INTEGER,activeBranchId INTEGER);
+            CREATE TABLE NarrativeBranch(id INTEGER,worldbookId INTEGER,key TEXT,headNodeId INTEGER);
+            CREATE TABLE SimulationState(id INTEGER,worldbookId INTEGER,branchId INTEGER);
+            CREATE TABLE MemoryEntry(id INTEGER,worldbookId INTEGER,branchId INTEGER,type TEXT,content TEXT,createdAt TEXT);
+            INSERT INTO Worldbook VALUES(1,2); INSERT INTO NarrativeBranch VALUES(2,1,'main',NULL);
+            INSERT INTO SimulationState VALUES(10,1,2);
+            UPDATE WorldSkillModuleVersion SET userPrompt='{{npcContext}}';").unwrap();
+        let action = RuntimeResolvedAction {
+            id: "talk".into(),
+            label: "交谈".into(),
+            intent: "talk".into(),
+            kind: "NPC".into(),
+            difficulty: "低".into(),
+            target_actor_key: Some("actor-2".into()),
+            target_actor_name: Some("角色2".into()),
+            target_location_key: None,
+            target_location_name: None,
+            target_item_key: None,
+            target_item_name: None,
+            target_task_key: None,
+            target_task_name: None,
+            is_dialogue_action: true,
+            availability: crate::services::state_machine::RuntimeActionAvailability {
+                available: true,
+                reasons: vec![],
+            },
+        };
+        let baseline = capture_npc_dialogue_baseline(&connection, 1, Some(2)).unwrap();
+        let prepared = prepare_npc_dialogue_plan(
+            &connection,
+            Some(1),
+            1,
+            2,
+            "actor-1",
+            Some(&action),
+            &[
+                actor(1, json!({"isPlayable":true})),
+                actor(
+                    2,
+                    json!({"knownFacts":["每册书有编号。"],
+                "profile":{"personality":"急躁","secret":{"preserved":"自己的隐瞒设定"}}}),
+                ),
+            ],
+            &[],
+            "收件柜",
+            &json!({}),
+            "登记如何编排？",
+            &narrative,
+            &baseline,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let classifier_messages = prepared.classifier.build_messages();
+        let classifier_context: Value =
+            serde_json::from_str(&prepared.classifier.rendered_user_prompt).unwrap();
+        assert_eq!(classifier_context, prepared.knowledge);
+        assert!(classifier_context.get("sourceCatalog").is_none());
+        let original_params = prepared.dialogue.params.clone();
+        let (dialogue, turn) = finish_npc_classification(prepared, runtime(Value::Null));
+        assert!(dialogue.rendered_system_prompt.contains(
+            "只输出 JSON：{\"prose\":\"该 NPC 对玩家说的完整话语，可包含该角色可观察的简短动作\"}。"
+        ));
+        assert!(!dialogue
+            .rendered_system_prompt
+            .contains(sources::SOURCE_CONTRACT));
+        assert!(!dialogue.rendered_system_prompt.contains("units"));
+        let values = serde_json::Deserializer::from_str(&dialogue.rendered_user_prompt)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0], values[1]["npcContext"]);
+        assert_eq!(values[0]["knownFacts"][0], "每册书有编号。");
+        assert!(values[0]["sourceCatalog"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "OWN_KNOWLEDGE"));
+        assert_eq!(dialogue.params, original_params);
+        assert_eq!(dialogue.world_skill_module_version_id, 2);
+        assert!(dialogue.rendered_system_prompt.starts_with("NPC JSON"));
+        assert_eq!(turn.plan.classifier.build_messages(), classifier_messages);
     }
 
     #[test]
@@ -1089,7 +1203,10 @@ mod tests {
             let input: Value = serde_json::from_str(dialogue.rendered_user_prompt.trim()).unwrap();
             assert_eq!(input["playerUtterance"], utterance);
             assert_eq!(input["disclosableFact"], fact);
-            assert_eq!(input["npcContext"], original_knowledge);
+            assert_eq!(
+                without_source_catalog(&input["npcContext"]),
+                original_knowledge
+            );
             assert_eq!(turn.plan.action_text, utterance);
             assert_eq!(turn.plan.disclosable_fact.as_deref(), Some(fact));
             assert!(dialogue
@@ -1133,7 +1250,10 @@ mod tests {
             input["worldKnowledge"]["entries"].as_array().unwrap().len(),
             2
         );
-        assert_eq!(input["npcContext"], personal_knowledge);
+        assert_eq!(
+            without_source_catalog(&input["npcContext"]),
+            personal_knowledge
+        );
         assert!(input.get("disclosableFact").is_none());
         assert!(dialogue
             .rendered_system_prompt
@@ -1188,11 +1308,43 @@ mod tests {
             json!({"prose": "我听见了，但还需要时间。", "currentScene": "远方",
             "stateProposal": {"entities": [{"payload": {"npcState": {"anger": 0}}}]}}),
         );
-        validate_npc_reply(&mut result, Some(&turn), "茶馆", "等待", "清晨").unwrap();
+        let receipt = validate_npc_reply(&mut result, Some(&turn), "茶馆", "等待", "清晨")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt["status"], "SOURCE_CONTRACT_UNVERIFIED");
+        assert_eq!(receipt["reasonCode"], "MISSING_OR_INVALID_UNITS");
         assert_eq!(result.data["currentScene"], "茶馆");
         assert_eq!(result.data["currentTask"], "等待");
         assert!(result.data.get("stateProposal").is_none());
         assert_eq!(result.data["prose"], "我听见了，但还需要时间。");
+        let expected = result.data.clone();
+        let raw = json!({"prose":expected["prose"],"units":[{
+            "text":expected["prose"],"kind":"EXPRESSION","sourceRefs":[]
+        }]})
+        .to_string();
+        result.data = serde_json::from_str(&raw).unwrap();
+        result.raw_content = raw.clone();
+        let receipt = validate_npc_reply(&mut result, Some(&turn), "茶馆", "等待", "清晨")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt["status"], "SOURCE_CONTRACT_STRUCTURALLY_VALID");
+        assert_eq!(result.data, expected);
+        assert_eq!(result.raw_content, raw);
+        for units in [
+            json!([{"text":"不同正文","kind":"EXPRESSION","sourceRefs":[]}]),
+            json!([{"text":"我听见了，但还需要时间。","kind":"KNOWLEDGE","sourceRefs":["另一个角色的秘密"]}]),
+        ] {
+            let raw = json!({"prose":expected["prose"],"units":units}).to_string();
+            result.data = serde_json::from_str(&raw).unwrap();
+            result.raw_content = raw.clone();
+            let receipt = validate_npc_reply(&mut result, Some(&turn), "茶馆", "等待", "清晨")
+                .unwrap()
+                .unwrap();
+            assert_eq!(receipt["status"], "SOURCE_CONTRACT_UNVERIFIED");
+            assert_eq!(result.data, expected);
+            assert_eq!(result.raw_content, raw);
+            assert!(!receipt.to_string().contains("秘密"));
+        }
     }
 
     #[test]
@@ -1291,7 +1443,7 @@ mod tests {
             runtime(json!({"kind":"NEUTRAL","confidence":0.0,"evidence":""})),
         );
         let input: Value = serde_json::from_str(dialogue.rendered_user_prompt.trim()).unwrap();
-        assert_eq!(input["npcContext"], original);
+        assert_eq!(without_source_catalog(&input["npcContext"]), original);
         assert_eq!(input["npcContext"]["knownFacts"], facts);
         assert_eq!(input["npcContext"]["profile"]["beliefs"], beliefs);
         assert_eq!(input["playerUtterance"], utterance);

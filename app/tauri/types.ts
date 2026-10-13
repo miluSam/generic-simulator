@@ -637,6 +637,7 @@ export type GenerateNarrativeTurnInput = {
   actionId?: string | null;
   interactionMode?: InteractionMode | null;
   intentMatchConfirmation?: { revision: string };
+  continuationRevisionCallId?: number | null;
 };
 
 export type StreamNarrativeGenerationInput = {
@@ -650,6 +651,7 @@ export type StreamNarrativeGenerationInput = {
   actionId?: string | null;
   interactionMode?: InteractionMode | null;
   intentMatchConfirmation?: { revision: string };
+  continuationRevisionCallId?: number | null;
   requestId: string;
   progressEventName: string;
 };
@@ -684,7 +686,19 @@ export type NarrativeTurnResult = {
   outcome?: NarrativeTurnOutcome | null;
 };
 
-export type NarrativeGenerationFailureKind = "MODEL_OUTPUT_INVALID" | "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN";
+export type StoryContinuationRevisionDto = {
+  reviewCallId: number;
+  worldbookId: number;
+  branchId: number;
+  worldbookVersionId: number | null;
+  sourceNodeId: number;
+  canRevise: boolean;
+  issueCodes: string[];
+  createdAt: string;
+};
+
+export type NarrativeGenerationFailureKind = "MODEL_OUTPUT_INVALID" | "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE"
+  | "AUTHORING_REVIEW_REJECTED" | "AUTHORING_REVIEW_UNAVAILABLE" | "UNKNOWN";
 
 export type NarrativeGenerationStatus = {
   worldbookId: number;

@@ -52,6 +52,92 @@ pub(crate) struct AuthoringReviewRequest {
     prompt: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct RejectedAuthoringReview {
+    pub plan: Value,
+    pub sources: Value,
+    pub issues: Value,
+    pub issue_codes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredReviewMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredReviewInput {
+    contract: String,
+    plan: Value,
+    sources: Value,
+    claims: Value,
+    required_paths: Value,
+    material_context: Value,
+}
+
+/// Recover only a complete rejection produced under the current host contract.
+/// The caller must separately verify the log's SQL identity, scope and error
+/// category, then compare these sources with the current branch before use.
+pub(crate) fn recover_rejected_review(
+    prompt: &str,
+    response: &str,
+) -> Result<RejectedAuthoringReview, String> {
+    if prompt.chars().count() > MAX_PROMPT_CHARS || response.chars().count() > MAX_RESPONSE_CHARS {
+        return Err(UNAVAILABLE.into());
+    }
+    let messages: Vec<StoredReviewMessage> =
+        serde_json::from_str(prompt).map_err(|_| UNAVAILABLE)?;
+    let [system, user] = messages.as_slice() else {
+        return Err(UNAVAILABLE.into());
+    };
+    if system.role != "system" || system.content != PROMPT || user.role != "user" {
+        return Err(UNAVAILABLE.into());
+    }
+    let stored: StoredReviewInput = serde_json::from_str(&user.content).map_err(|_| UNAVAILABLE)?;
+    let request = AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?;
+    // Parse the embedded JSON rather than comparing its serialized key order or
+    // whitespace. Every input field and all derived indexes must still match.
+    let original_input = json!({
+        "contract":stored.contract, "plan":stored.plan, "sources":stored.sources,
+        "claims":stored.claims, "requiredPaths":stored.required_paths,
+        "materialContext":stored.material_context,
+    });
+    if original_input != request.input {
+        return Err(UNAVAILABLE.into());
+    }
+    // Recovery cannot salvage a JSON fragment from a truncated audit or extra
+    // documents. The live parser remains unchanged; reuse its semantic checks
+    // only after confirming a complete, strictly shaped response document.
+    let _: Verdict = serde_json::from_str(response).map_err(|_| UNAVAILABLE)?;
+    let verdict = parse_verdict(&request, response)?;
+    if verdict.approved {
+        return Err(UNAVAILABLE.into());
+    }
+    let issue_codes = verdict
+        .issues
+        .iter()
+        .map(|issue| issue.code.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let issues = json!(verdict
+        .issues
+        .iter()
+        .map(|issue| json!({
+            "path":issue.path, "code":issue.code, "quote":issue.quote, "reason":issue.reason,
+        }))
+        .collect::<Vec<_>>());
+    Ok(RejectedAuthoringReview {
+        plan: request.input["plan"].clone(),
+        sources: request.input["sources"].clone(),
+        issues,
+        issue_codes,
+    })
+}
+
 fn pointer_key(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
@@ -211,6 +297,11 @@ fn npc_statement(
 }
 
 impl AuthoringReviewRequest {
+    #[cfg(test)]
+    pub(crate) fn saved_prompt(&self) -> &str {
+        &self.prompt
+    }
+
     pub(crate) fn new(plan: Value, sources: Value) -> Result<Self, String> {
         // Keep full conditions and source attribution; never silently truncate.
         if !plan.is_object() || !sources.is_object() {
@@ -333,7 +424,7 @@ struct Verdict {
     issues: Vec<Issue>,
 }
 
-fn issue_message(code: &str) -> Option<&'static str> {
+pub(crate) fn issue_message(code: &str) -> Option<&'static str> {
     Some(match code {
         "QUANTITY_UNSUPPORTED" => {
             "阶段归纳中的数量比较缺少对应材料，请补足可观察数量或保留为待核实。"
@@ -635,3 +726,7 @@ mod tests;
 #[cfg(test)]
 #[path = "authoring_review_live_tests.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "authoring_review_recovery_tests.rs"]
+mod recovery_tests;

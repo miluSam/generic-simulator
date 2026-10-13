@@ -65,6 +65,7 @@ pub fn run() {
             commands::narrative::generation::generate_narrative_turn,
             commands::narrative::generation::stream_narrative_turn,
             commands::narrative::generation::get_narrative_generation_status,
+            commands::narrative::generation::continuation_revision::get_story_continuation_revision,
             commands::narrative::generation::get_playable_actor_status,
             commands::state_machine::memory::enqueue_memory_compression_task,
             commands::state_machine::memory::process_async_tasks,

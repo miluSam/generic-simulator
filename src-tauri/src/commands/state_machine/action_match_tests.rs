@@ -66,6 +66,7 @@ fn confirmation(revision: String, candidate: &ActionMatchCandidate) -> GenerateN
         action_id: Some(candidate.action_id.clone()),
         interaction_mode: Some("FREE_ROAM".into()),
         intent_match_confirmation: Some(IntentMatchConfirmation { revision }),
+        continuation_revision_call_id: None,
     }
 }
 

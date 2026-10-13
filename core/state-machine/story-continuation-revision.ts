@@ -1,0 +1,60 @@
+import type { GenerateNarrativeTurnInput, StoryContinuationRevisionDto } from "../../app/tauri/types";
+import { authoringReviewFeedback } from "./authoring-review";
+import { buildStoryContinuationSubmission } from "./play-feedback";
+
+export type ContinuationRevisionView = {
+  worldbookId: number; branchId: number; headNodeId: number; sceneVersion: number;
+};
+export type ContinuationRevisionState = { status: "hidden" | "loading" }
+  | { status: "ready"; view: ContinuationRevisionView; candidate: StoryContinuationRevisionDto }
+  | { status: "error"; message: string };
+
+export function sameContinuationRevisionView(a: ContinuationRevisionView | null, b: ContinuationRevisionView | null): boolean {
+  return Boolean(a && b && a.worldbookId === b.worldbookId && a.branchId === b.branchId
+    && a.headNodeId === b.headNodeId && a.sceneVersion === b.sceneVersion);
+}
+
+function candidateMatchesScope(candidate: StoryContinuationRevisionDto, view: ContinuationRevisionView): boolean {
+  return candidate.worldbookId === view.worldbookId && candidate.branchId === view.branchId
+    && Number.isSafeInteger(candidate.reviewCallId) && candidate.reviewCallId > 0
+    && Number.isSafeInteger(candidate.sourceNodeId) && candidate.sourceNodeId > 0
+    && (candidate.worldbookVersionId === null || Number.isSafeInteger(candidate.worldbookVersionId) && candidate.worldbookVersionId > 0)
+    && typeof candidate.canRevise === "boolean" && Array.isArray(candidate.issueCodes)
+    && candidate.issueCodes.length <= 8 && candidate.issueCodes.every(code => typeof code === "string");
+}
+
+export function prepareContinuationRevision(candidate: StoryContinuationRevisionDto, captured: ContinuationRevisionView,
+  current: ContinuationRevisionView | null, direction: string): Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId"> | null {
+  if (!sameContinuationRevisionView(captured, current) || !candidateMatchesScope(candidate, captured)
+    || !candidate.canRevise || candidate.sourceNodeId !== captured.headNodeId) return null;
+  return { ...buildStoryContinuationSubmission(direction), continuationRevisionCallId: candidate.reviewCallId };
+}
+
+/** Only fixed host issue codes become visible. No raw draft, quote, reason or source ID is rendered. */
+export function continuationRevisionIssues(candidate: StoryContinuationRevisionDto): string[] {
+  return authoringReviewFeedback(`AUTHORING_REVIEW_REJECTED:${candidate.issueCodes.join(",")}`)?.issues
+    ?? ["这份预案需要调整后重新审核。"];
+}
+
+/** A read never dispatches an author request. Cancel also invalidates a leave-and-return to the same scope. */
+export function createContinuationRevisionReader(read: (view: ContinuationRevisionView) => Promise<StoryContinuationRevisionDto | null>,
+  onState: (state: ContinuationRevisionState) => void) {
+  let epoch = 0;
+  return {
+    cancel() { epoch += 1; },
+    async load(view: ContinuationRevisionView) {
+      const token = ++epoch, captured = { ...view };
+      onState({ status: "loading" });
+      try {
+        const candidate = await read(captured);
+        if (token !== epoch) return;
+        if (!candidate) { onState({ status: "hidden" }); return; }
+        if (!candidateMatchesScope(candidate, captured)
+          || candidate.canRevise && candidate.sourceNodeId !== captured.headNodeId) throw new Error("stale continuation candidate");
+        onState({ status: "ready", view: captured, candidate });
+      } catch {
+        if (token === epoch) onState({ status: "error", message: "暂时无法读取待修订预案。原进度与方向输入已保留，可重新读取；不会调用模型。" });
+      }
+    },
+  };
+}
