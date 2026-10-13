@@ -451,6 +451,7 @@ where
             return Err("当前场景仍受剧情锁限制，不能创建后续章节".into());
         }
         let mut public_context = prepare_story_continuation_context(&action_context)?;
+        story_continuation::append_location_visit_context(&mut public_context, &action_context)?;
         public_context["world"] = json!({
             "name":context.world_name, "genre":context.genre, "tone":context.world_tone,
         });

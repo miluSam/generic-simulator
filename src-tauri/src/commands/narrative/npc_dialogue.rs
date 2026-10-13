@@ -32,6 +32,17 @@ use super::npc_runtime::{
 #[path = "npc_dialogue_failure_tests.rs"]
 mod failure_tests;
 
+#[cfg(test)]
+#[path = "npc_dialogue_scope_live_tests.rs"]
+mod scope_live_tests;
+
+pub(super) const NPC_SOURCE_SCOPE_BOUNDARY: &str = "\n\n## NPC 说法来源范围\n\
+    说法须保留知情主体、对象、时间、条件和确定程度：局部未记载、本人不知道或资料被省略，不能推出普遍不存在、制度禁止或全称保证。\
+    仅有职业、职责或 agenda 不等于作者给出了具体流程规则；有明示规则时按其原范围回答，不由习惯常识补出排除项或必然步骤。\
+    自己过去的 NPC_UTTERANCE 只是当时说过的话，重复它不成为新的佐证，也不因曾经说过就升级为本人已知事实或通用规矩；玩家说法同样保留归属。\
+    人格和情绪可以影响措辞、建议、拒绝及主观判断，不要求每句口吻都有事实条目。作者明确设定的误信、欺骗或隐瞒可按该角色立场表达，\
+    不必把角色写成全知或永远诚实，但其说法不新增世界真相；没有这种明确设定时，不能借“角色可能在撒谎”替无依据的事实扩写开脱。";
+
 pub(super) struct NpcDialogueBaseline {
     pub branch_id: i64,
     head_node_id: Option<i64>,
@@ -547,6 +558,9 @@ fn finish_npc_classification(
         );
         dialogue_input["disclosableFact"] = json!(fact);
     }
+    dialogue
+        .rendered_system_prompt
+        .push_str(NPC_SOURCE_SCOPE_BOUNDARY);
     dialogue
         .rendered_user_prompt
         .push_str(&format!("\n{dialogue_input}"));
@@ -1216,6 +1230,116 @@ mod tests {
             .contains("低信任也不等于拒绝所有公开问题"));
         assert_eq!(input["npcToPlayerRelationship"]["trust"], 38.0);
         assert!(turn.plan.actor_payload.get("knownFacts").is_none());
+    }
+
+    #[test]
+    fn dialogue_keeps_scoped_evidence_and_authored_beliefs_separate_from_old_claims() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE MemoryEntry(id INTEGER PRIMARY KEY,worldbookId INTEGER,branchId INTEGER,type TEXT,content TEXT,createdAt TEXT);").unwrap();
+        let prior_claim = "夹页一律不登记。";
+        let player_claim = "我只看了一页没有盖章，没有看过其他页。";
+        for (id, world, branch, owner, reply) in [
+            (1, 1, 2, "actor-2", prior_claim),
+            (2, 1, 2, "actor-9", "另一人物知道的隐藏流程"),
+            (3, 1, 9, "actor-2", "另一时间线的制度"),
+            (4, 9, 2, "actor-2", "另一世界的制度"),
+        ] {
+            let memory = json!({"worldbookId":world,"branchId":branch,"ownerEntityKey":owner,
+                "sourceNodeId":id+100,"playerUtterance":{"kind":"PLAYER_CLAIM","text":player_claim,"isWorldFact":false},
+                "npcReply":{"kind":"NPC_UTTERANCE","text":reply,"isWorldFact":false}});
+            db.execute(
+                "INSERT INTO MemoryEntry VALUES(?1,?2,?3,'NPC_EPISODE',?4,'2026-01-01 00:00:00')",
+                params![id, world, branch, memory.to_string()],
+            )
+            .unwrap();
+        }
+        let facts = json!([
+            "这一页当时未见盖章，我没有查看其他页。",
+            "每册书有收件编号，但散页是否另记我不清楚。",
+            "本馆明示规程要求借阅原件时登记。"
+        ]);
+        let beliefs = json!({"mistakenBelief":"她误以为旧匣已经清空。",
+            "concealment":"她知道钥匙藏在抽屉里，但会向陌生人否认知道钥匙在哪。"});
+        let npc = actor(
+            2,
+            json!({"knownFacts":facts,"profile":{
+            "personality":"急躁","agenda":"守好登记台","beliefs":beliefs},
+            "confirmedFindings":["尚未告知NPC的新材料"]}),
+        );
+        let utterance = "我只看过一页，能据此说所有页都不登记吗？也请说说已明示的借阅规程。";
+        let memories = load_target_npc_memory(&db, 1, 2, "actor-2", utterance).unwrap();
+        assert_eq!(memories.len(), 1);
+        let knowledge = isolated_npc_knowledge(
+            &npc,
+            &actor(1, json!({})),
+            "登记台",
+            &json!({}),
+            &memories,
+            &select_owned_npc_knowledge(&npc, utterance, None),
+        );
+        let original = knowledge.clone();
+        let mut prepared = plan();
+        prepared.worldbook_id = 1;
+        prepared.branch_id = 2;
+        prepared.npc_entity_key = "actor-2".into();
+        prepared.action_text = utterance.into();
+        prepared.knowledge = knowledge;
+        append_npc_classifier_prompt(&mut prepared);
+        let classifier_messages = prepared.classifier.build_messages();
+        let (dialogue, turn) = finish_npc_classification(
+            prepared,
+            runtime(json!({"kind":"NEUTRAL","confidence":0.0,"evidence":""})),
+        );
+        let input: Value = serde_json::from_str(dialogue.rendered_user_prompt.trim()).unwrap();
+        assert_eq!(input["npcContext"], original);
+        assert_eq!(input["npcContext"]["knownFacts"], facts);
+        assert_eq!(input["npcContext"]["profile"]["beliefs"], beliefs);
+        assert_eq!(input["playerUtterance"], utterance);
+        assert_eq!(turn.plan.classifier.build_messages(), classifier_messages);
+        let episode = &input["npcContext"]["personalMemories"][0];
+        assert_eq!(episode["sourceNodeId"], 101);
+        assert_eq!(episode["ownerEntityKey"], "actor-2");
+        assert_eq!(episode["branchId"], 2);
+        for (field, kind, text) in [
+            ("playerUtterance", "PLAYER_CLAIM", player_claim),
+            ("npcReply", "NPC_UTTERANCE", prior_claim),
+        ] {
+            assert_eq!(episode[field]["kind"], kind);
+            assert_eq!(episode[field]["text"], text);
+            assert_eq!(episode[field]["isWorldFact"], false);
+            assert_eq!(episode[field]["truncated"], false);
+        }
+        for absent in [
+            "另一人物知道的隐藏流程",
+            "另一时间线的制度",
+            "另一世界的制度",
+            "尚未告知NPC的新材料",
+        ] {
+            assert!(!dialogue.rendered_user_prompt.contains(absent));
+        }
+        assert!(!input["npcContext"]["knownFacts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(prior_claim)));
+        assert!(input.get("disclosableFact").is_none());
+        assert!(dialogue
+            .rendered_system_prompt
+            .contains("不能推出普遍不存在、制度禁止或全称保证"));
+        assert!(dialogue
+            .rendered_system_prompt
+            .contains("作者明确设定的误信、欺骗或隐瞒"));
+        assert!(dialogue
+            .rendered_system_prompt
+            .ends_with(NPC_SOURCE_SCOPE_BOUNDARY));
+        assert_eq!(
+            dialogue
+                .rendered_system_prompt
+                .matches(NPC_SOURCE_SCOPE_BOUNDARY)
+                .count(),
+            1
+        );
+        // This checks the exact available sources and their roles, not whether
+        // a future model response will obey the semantic boundary.
     }
 
     #[test]

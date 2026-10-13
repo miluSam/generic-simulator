@@ -34,9 +34,52 @@ pub(super) fn prepare_authoring_review(
     origin: Value,
 ) -> Result<AuthoringReviewRequest, String> {
     let mut sources = prepare_task_authoring_context(context)?;
+    append_location_visit_context(&mut sources, context)?;
     sources["origin"] = origin;
     AuthoringReviewRequest::new(review_plan_value(plan), sources)
         .map_err(|_| "AUTHORING_REVIEW_UNAVAILABLE".into())
+}
+
+/// Reuse the branch's positive visit evidence, restricted to the locations the
+/// author can already see. Reachable routes are not a record of routes taken.
+pub(super) fn append_location_visit_context(
+    public_context: &mut Value,
+    context: &RuntimeActionResolverContext,
+) -> Result<(), String> {
+    let players = context
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.entity_type == "ACTOR" && entity.entity_key == context.player_entity_key
+        })
+        .collect::<Vec<_>>();
+    let [player] = players.as_slice() else {
+        return Err("续章到访资料缺少唯一玩家来源".into());
+    };
+    let mut visits = super::generation_context::build_location_visit_context(
+        player.worldbook_id,
+        player.branch_id,
+        &context.player_entity_key,
+        &context.entities,
+        &context.relations,
+    );
+    let allowed = public_context["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|location| location["key"].as_str())
+        .collect::<Vec<_>>();
+    for field in ["currentLocations", "visitedLocations"] {
+        if let Some(locations) = visits[field].as_array_mut() {
+            locations.retain(|location| {
+                location["entityKey"]
+                    .as_str()
+                    .is_some_and(|key| allowed.contains(&key))
+            });
+        }
+    }
+    public_context["locationVisitContext"] = visits;
+    Ok(())
 }
 
 pub(super) async fn review_before_commit(
@@ -177,6 +220,7 @@ pub(super) fn prepare_continuation_skill(
          heardNpcStatements 是玩家已经听过的完整已存说法摘录，sourceNodeId 指原话来源，recheck 另记后续复核。\
          承接这些已听信息及其未知范围，不将已告知的方法写成全无答案，也不只换措辞重设同一交谈任务；可以围绕新材料回访求证。\
          这些摘录不是世界事实或所有人物的共同知识；预算省略不表示玩家从未听过，不能补造未收录的台词。\
+         locationVisitContext 是本分支有限的到访正证据，已列地点不能写成从未来过；routes仅表示可达，到访不证明走过某条具体路线，未列出也不表示从未到访或走过。\
          confirmedFindings 只证明曾观察到所记载的材料，其中身份、因果、数量等解释不自动为真；\
          chapterResolutions 的 AUTHORED_RESOLUTION 仅表示作者对旧材料的归纳，不是独立证据，也不优先于原材料。\
          不用旧结论与其重复摘录互相证明；保留矛盾和未知，不将旧推断升级为新章节事实，也不要重新把已取得的同一线索包装成新发现。\
@@ -405,6 +449,74 @@ mod tests {
         assert!(prepared
             .rendered_system_prompt
             .contains("直接用人物姓名，不猜代词"));
+    }
+
+    #[test]
+    fn continuation_visit_evidence_reaches_published_template_and_final_json_without_hidden_places()
+    {
+        let connection = crate::db::open_ephemeral_database().unwrap();
+        connection.execute_batch(
+            "INSERT INTO ModelConfig(name,apiUrl,callMethod,isDefaultChat) VALUES('author','https://model.example','openai-chat',1);
+             INSERT INTO WorldSkillPack(id,worldbookVersionId,status) VALUES(1,1,'PUBLISHED');
+             INSERT INTO WorldSkillModule(id,packId,moduleKey) VALUES(1,1,'STORY_CONTINUATION');
+             INSERT INTO WorldSkillModuleVersion(moduleId,version,userPrompt,isPublished) VALUES(1,1,'{{continuationContext}}',1);",
+        ).unwrap();
+        let mut runtime = crate::services::story_continuation::tests::context();
+        let mut context = prepare_task_authoring_context(&runtime).unwrap();
+        // Authoring rejects mixed scopes. Obtain its valid allowlist first,
+        // then exercise the shared projection's defensive scope filtering.
+        let mut foreign = runtime.entities[3].clone();
+        foreign.id = 99;
+        foreign.branch_id = 99;
+        foreign.entity_key = "other-branch-place".into();
+        runtime.entities.push(foreign);
+        // Native restored ACTOR_AT evidence retains its source id in payload;
+        // the reader must not fetch the ancestor's later narrative.
+        for (id, destination) in [(20, 4), (21, 5), (22, 99)] {
+            runtime.relations.push(InteractiveRelationDto {
+                id,
+                from_entity_id: 1,
+                to_entity_id: destination,
+                relation_type: "ACTOR_AT".into(),
+                status: "INACTIVE".into(),
+                payload: json!({"sourceNodeId":359}),
+                updated_at: None,
+            });
+        }
+        let original = serde_json::to_value((&runtime.entities, &runtime.relations)).unwrap();
+        let original_npcs = context["npcs"].clone();
+        append_location_visit_context(&mut context, &runtime).unwrap();
+        let visits = &context["locationVisitContext"];
+        assert_eq!(visits["worldbookId"], 1);
+        assert_eq!(visits["branchId"], 3);
+        assert_eq!(
+            visits["currentLocations"],
+            json!([{"entityKey":"square","name":"广场"}])
+        );
+        assert_eq!(
+            visits["visitedLocations"],
+            json!([
+                {"entityKey":"archive","name":"北档案室","evidenceSources":["PREVIOUS_POSITION"]},
+                {"entityKey":"square","name":"广场","evidenceSources":["CURRENT_POSITION"]}
+            ])
+        );
+        assert_eq!(visits["unlistedLocations"], "UNKNOWN_VISIT_HISTORY");
+        assert!(!visits.to_string().contains("地下室"));
+        assert!(!visits.to_string().contains("other-branch-place"));
+        assert_eq!(context["npcs"], original_npcs);
+        let prepared = prepare_continuation_skill(&connection, Some(1), &context, None).unwrap();
+        let mut messages =
+            serde_json::Deserializer::from_str(&prepared.rendered_user_prompt).into_iter::<Value>();
+        assert_eq!(messages.next().unwrap().unwrap(), context);
+        let sent = messages.next().unwrap().unwrap();
+        assert!(messages.next().is_none());
+        assert_eq!(sent["continuationContext"], context);
+        assert_eq!(sent["direction"], Value::Null);
+        assert_eq!(prepared.world_skill_pack_id, 1);
+        assert_eq!(
+            serde_json::to_value((&runtime.entities, &runtime.relations)).unwrap(),
+            original
+        );
     }
 
     #[test]
