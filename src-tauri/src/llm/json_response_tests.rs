@@ -138,3 +138,64 @@ fn response_json_valid_body_is_unchanged() {
         json!({"content":"正文","usage":{"prompt_tokens":0}})
     );
 }
+
+#[test]
+fn observed_sync_failure_preserves_returned_text_and_usage_without_accepting_it() {
+    for body in [
+        r#"{"choices":[{"message":{"content":"partial","reasoning_content":"PRIVATE_THINKING"},"finish_reason":"length"}],"usage":{"prompt_tokens":81,"completion_tokens":2048}}"#,
+        r#"{"choices":[{"message":{"content":null,"reasoning_content":"PRIVATE_THINKING"},"finish_reason":"stop"}],"usage":{"prompt_tokens":81,"completion_tokens":2048}}"#,
+    ] {
+        let (url, worker) = local_body(body, body.len(), Duration::ZERO);
+        let model = ResolvedModelConfig {
+            name: "test".into(),
+            provider: None,
+            api_url: url,
+            api_key: None,
+            protocol: Some("openai-chat".into()),
+        };
+        let failure = tauri::async_runtime::block_on(call_openai_compatible_model_observed(
+            &model,
+            vec![json!({"role":"user","content":"check"})],
+            None,
+            Path::new("unused-key"),
+        ))
+        .unwrap_err();
+        let result = failure.response.unwrap();
+        assert_eq!(result.prompt_tokens, Some(81));
+        assert_eq!(result.completion_tokens, Some(2048));
+        assert_eq!(
+            result.content,
+            if body.contains("partial") {
+                "partial"
+            } else {
+                ""
+            }
+        );
+        assert!(!failure.message.contains("PRIVATE_THINKING"));
+        assert!(!failure.message.contains("URL_SECRET_SENTINEL"));
+        assert_eq!(worker.join().unwrap(), 1);
+    }
+}
+
+#[test]
+fn observed_sync_invalid_wire_has_no_invented_content_or_usage() {
+    let body = "{INVALID_WIRE_PRIVATE";
+    let (url, worker) = local_body(body, body.len(), Duration::ZERO);
+    let model = ResolvedModelConfig {
+        name: "test".into(),
+        provider: None,
+        api_url: url,
+        api_key: None,
+        protocol: Some("openai-chat".into()),
+    };
+    let failure = tauri::async_runtime::block_on(call_openai_compatible_model_observed(
+        &model,
+        vec![json!({"role":"user","content":"check"})],
+        None,
+        Path::new("unused-key"),
+    ))
+    .unwrap_err();
+    assert!(failure.response.is_none());
+    assert!(!failure.message.contains("PRIVATE"));
+    assert_eq!(worker.join().unwrap(), 1);
+}

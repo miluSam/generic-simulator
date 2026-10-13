@@ -390,7 +390,7 @@ fn fixed_stream_failures_are_distinct_and_preserve_already_delivered_body() {
 }
 
 #[test]
-fn empty_body_and_sync_combined_finish_reason_are_reported_without_guessing() {
+fn empty_body_and_sync_finish_reasons_are_reported_precisely() {
     for streaming in [false, true] {
         let mut db = crate::db::open_ephemeral_database().unwrap();
         let (result, request, chunks) = invoke_mock(
@@ -408,22 +408,39 @@ fn empty_body_and_sync_combined_finish_reason_are_reported_without_guessing() {
         // don't manufacture them from the HTTP fixture's known contents.
         assert!(log["response"].is_null() && log["input"].is_null() && log["output"].is_null());
     }
-    for reason in ["length", "content_filter", "tool_calls"] {
+    for (reason, detail) in [
+        ("length", "输出达到长度上限"),
+        ("content_filter", "正文被内容过滤终止"),
+        ("tool_calls", "服务返回工具调用，文字回答未完成"),
+        ("function_call", "服务返回工具调用，文字回答未完成"),
+        (
+            "https://private.invalid/?key=SECRET_SENTINEL",
+            "服务返回未识别的结束原因",
+        ),
+    ] {
         let mut db = crate::db::open_ephemeral_database().unwrap();
         let body = json!({"choices":[{"message":{"content":"not delivered by adapter"},"finish_reason":reason}]}).to_string();
         let (result, request, _) = invoke_mock(&mut db, "200 OK", body, false);
         let error = result.unwrap_err();
-        assert!(error.contains("可能为长度限制、工具调用或内容过滤，当前响应无法区分"));
+        assert!(error.contains(detail), "{error}");
+        assert!(!error.contains("SECRET_SENTINEL") && !error.contains("private.invalid"));
+        assert_eq!(request["stream"], false);
         let log = receipt(&db);
         assert_audit_only(&db, &log, &request);
+        assert_eq!(log["errorType"], "PROVIDER_CALL_FAILED");
         assert_eq!(log["errorMessage"], error);
-        assert!(log["response"].is_null());
+        assert!(log["response"].is_null() && log["input"].is_null() && log["output"].is_null());
     }
 }
 
 #[test]
 fn provider_diagnostic_allowlist_does_not_echo_or_classify_unknown_text() {
     for known in [
+        "模型正文未正常完成（finish_reason=length），本轮结果无效",
+        "模型正文未正常完成（finish_reason=content_filter），本轮结果无效",
+        "模型正文未正常完成（finish_reason=tool_calls），本轮结果无效",
+        "模型正文未正常完成（finish_reason=unknown），本轮结果无效",
+        "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效",
         "模型流式响应未正常完成（finish_reason=length），本轮结果无效",
         "模型返回空正文，未收到有效的 delta.content",
         "模型流式响应意外结束，未收到结束标记，本轮结果无效",
@@ -445,6 +462,21 @@ fn provider_diagnostic_allowlist_does_not_echo_or_classify_unknown_text() {
     );
     assert!(safe.contains("请求或响应协议未成功"));
     assert!(!safe.contains("SECRET_SENTINEL"));
+
+    // Persisted legacy diagnostics contain no exact finish reason. Keep that
+    // uncertainty instead of retroactively assigning a cause to old failures.
+    let legacy = safe_worldbuilding_provider_error(
+        "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效",
+    );
+    assert!(legacy.contains("可能为长度限制、工具调用或内容过滤，当前响应无法区分"));
+    for specific in [
+        "输出达到长度上限",
+        "正文被内容过滤终止",
+        "服务返回工具调用",
+        "未识别的结束原因",
+    ] {
+        assert!(!legacy.contains(specific));
+    }
 }
 
 #[test]

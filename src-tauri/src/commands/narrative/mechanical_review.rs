@@ -12,7 +12,7 @@ use super::public_observation::READER_BOUNDARY;
 use crate::{
     app_state::AppPaths,
     llm::{
-        call_openai_compatible_model, extract_json_payload, interactive_json_params,
+        call_openai_compatible_model_observed, extract_json_payload, interactive_json_params,
         jev::evaluate_jev, ResolvedModelConfig,
     },
     services::{
@@ -32,6 +32,23 @@ use crate::{
 #[cfg(test)]
 #[path = "source_bound_review.rs"]
 mod source_bound_review;
+
+// Quoted violations and reasoning share the output budget on thinking models.
+// A real 2048-token review ended before returning a complete verdict.
+const REVIEW_MAX_TOKENS: u32 = 8192;
+
+fn chat_review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
+    // Only the verified interactive model allowlist opts into the larger budget.
+    // Other providers and older models keep the existing 2048-token contract.
+    let mut params = interactive_json_params(model, None, REVIEW_MAX_TOKENS)?;
+    params
+        .get_or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("正文核验参数必须是 JSON 对象")?
+        .entry("max_tokens")
+        .or_insert_with(|| json!(2048));
+    Ok(params)
+}
 
 pub(super) struct MechanicalReviewPlan {
     authority: Value,
@@ -400,8 +417,8 @@ async fn call_review(
             ),
         ))
     } else {
-        let params = interactive_json_params(&plan.model, Some(json!({"max_tokens":2048})), 2048)?;
-        let result = call_openai_compatible_model(
+        let params = chat_review_params(&plan.model)?;
+        let result = call_openai_compatible_model_observed(
             &plan.model,
             vec![
                 json!({"role":"system","content":system}),
@@ -411,9 +428,18 @@ async fn call_review(
             &paths.encryption_key_path,
         )
         .await
-        .map_err(|error| {
-            audit.provider_failure(attempt, &error);
-            error
+        .map_err(|failure| {
+            if let Some(response) = failure.response {
+                audit.response(
+                    attempt,
+                    &response.content,
+                    response.prompt_tokens,
+                    response.completion_tokens,
+                    None,
+                );
+            }
+            audit.provider_failure(attempt, &failure.message);
+            failure.message
         })?;
         audit.response(
             attempt,
@@ -554,6 +580,10 @@ pub(super) async fn verify_prose(
 #[cfg(test)]
 #[path = "turn_facts_live_tests.rs"]
 mod turn_facts_live_tests;
+
+#[cfg(test)]
+#[path = "grounding_chat_live_tests.rs"]
+mod grounding_chat_live_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1125,6 +1155,99 @@ mod tests {
         }
     }
     #[test]
+    fn chat_review_budget_only_expands_for_verified_interactive_deepseek_models() {
+        for name in ["deepseek-flash", "deepseek-v4-pro"] {
+            let model = ResolvedModelConfig {
+                name: name.into(),
+                provider: Some("custom display name".into()),
+                api_url: "https://api.deepseek.com/v1".into(),
+                api_key: None,
+                protocol: Some("openai-chat".into()),
+            };
+            let before = model.api_url.clone();
+            let params = chat_review_params(&model).unwrap().unwrap();
+            assert_eq!(params["max_tokens"], REVIEW_MAX_TOKENS);
+            assert_eq!(params["reasoning_effort"], "low");
+            assert_eq!(params["response_format"], json!({"type":"json_object"}));
+            assert_eq!(model.api_url, before);
+        }
+        for (name, url, protocol, json_path, format) in [
+            (
+                "deepseek-flash",
+                "https://proxy.invalid/v1",
+                "openai-chat",
+                None,
+                Value::Null,
+            ),
+            (
+                "deepseek-flash",
+                "https://api.deepseek.com:444",
+                "openai-chat",
+                Some("/response_format/type"),
+                json!("json_object"),
+            ),
+            (
+                "deepseek-chat",
+                "https://api.deepseek.com",
+                "openai-chat",
+                Some("/response_format/type"),
+                json!("json_object"),
+            ),
+            (
+                "unknown-model",
+                "https://api.deepseek.com",
+                "openai-chat",
+                Some("/response_format/type"),
+                json!("json_object"),
+            ),
+            (
+                "gpt-custom",
+                "https://api.openai.com/v1",
+                "openai-chat",
+                Some("/response_format/type"),
+                json!("json_object"),
+            ),
+            (
+                "gemini-custom",
+                "https://generativelanguage.googleapis.com",
+                "gemini-native",
+                Some("/generationConfig/responseMimeType"),
+                json!("application/json"),
+            ),
+            (
+                "local-model",
+                "http://localhost:11434",
+                "ollama-native",
+                Some("/format"),
+                json!("json"),
+            ),
+            (
+                "claude-custom",
+                "https://api.anthropic.com",
+                "anthropic-messages",
+                None,
+                Value::Null,
+            ),
+        ] {
+            let model = ResolvedModelConfig {
+                name: name.into(),
+                provider: Some("DeepSeek".into()),
+                api_url: url.into(),
+                api_key: None,
+                protocol: Some(protocol.into()),
+            };
+            let params = chat_review_params(&model).unwrap().unwrap();
+            assert_eq!(params["max_tokens"], 2048, "{name} {url} {protocol}");
+            assert!(params.get("reasoning_effort").is_none());
+            if let Some(pointer) = json_path {
+                assert_eq!(params.pointer(pointer), Some(&format));
+            } else {
+                assert_eq!(params, json!({"max_tokens":2048}));
+            }
+        }
+    }
+
+    #[test]
     fn unconfigured_jev_uses_one_chat_review_with_grounded_evidence() {
         let verdict = json!({"consistent":false,"confidence":0.98,"violations":[{"kind":"HARD_REQUIREMENT","evidence":"门就绝对打不开"}]});
         let (mut model, server) = mock(
@@ -1201,6 +1324,50 @@ mod tests {
         assert!(result.fallback.is_none());
         assert!(result.notice.is_none());
         assert!(result.audit.is_some());
+    }
+
+    #[test]
+    fn incomplete_chat_review_keeps_reported_usage_without_becoming_a_verdict() {
+        let partial = "{\"consistent\":";
+        let (mut model, server) = mock(
+            "200 OK",
+            json!({"choices":[{
+            "message":{"content":partial,"reasoning_content":"PRIVATE_REASONING"},
+            "finish_reason":"length"}],"usage":{"prompt_tokens":83,"completion_tokens":2048}}),
+        );
+        model.protocol = Some("openai-chat".into());
+        let plan = MechanicalReviewPlan {
+            authority: json!({}),
+            grounding_context: None,
+            fact_packet: None,
+            source_bound: false,
+            public_observation_context: json!({}),
+            model,
+            uses_jev: false,
+            fallback: Some(fallback()),
+        };
+        let mut audit = NarrativeCallAudit::default();
+        let mut original = writer();
+        original.skill_key = "story.narrative_writer".into();
+        original.world_skill_module_key = Some("NARRATIVE_WRITER".into());
+        let result =
+            tauri::async_runtime::block_on(verify_prose(&paths(), plan, &original, &mut audit))
+                .unwrap();
+        server.join().unwrap();
+        assert!(result.audit.is_none() && result.fallback.is_some());
+        assert_eq!(result.receipt["accepted"], false);
+        assert!(result.receipt["probability"].is_null());
+        let observed = audit.observed_calls();
+        assert_eq!(observed.as_array().unwrap().len(), 1);
+        assert_eq!(observed[0]["response"], partial);
+        assert_eq!(observed[0]["inputTokens"], 83);
+        assert_eq!(observed[0]["outputTokens"], 2048);
+        assert_eq!(observed[0]["failure"], "PROVIDER_CALL_FAILED");
+        assert!(observed[0]["failureDetail"]
+            .as_str()
+            .unwrap()
+            .contains("OUTPUT_LIMIT"));
+        assert!(!observed.to_string().contains("PRIVATE_REASONING"));
     }
     #[test]
     fn reviewer_authority_excludes_npc_secrets_memories_and_old_rules_from_prose() {

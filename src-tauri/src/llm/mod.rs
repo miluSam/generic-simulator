@@ -129,6 +129,24 @@ pub struct ModelCallResult {
     pub completion_tokens: Option<i64>,
 }
 
+/// A complete HTTP JSON response can still be an unusable answer. Preserve
+/// only its assistant content and reported usage for callers that audit a paid
+/// attempt; never include reasoning, headers, request credentials or wire data.
+#[derive(Debug)]
+pub(crate) struct ModelCallFailure {
+    pub message: String,
+    pub response: Option<ModelCallResult>,
+}
+
+impl From<String> for ModelCallFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            response: None,
+        }
+    }
+}
+
 /// 在供应商没有返回 usage 时使用的保守估算。
 /// 中文场景下字符数通常比英文 token 更接近实际消耗，至少能让观测面板反映调用规模。
 pub fn estimate_token_count(text: &str) -> i64 {
@@ -269,8 +287,29 @@ pub async fn call_openai_compatible_model(
             ollama::call(model, messages, params, encryption_key_path).await
         }
         ModelProtocol::OpenAiChat => {
-            call_chat_completions(model, messages, params, encryption_key_path).await
+            call_chat_completions(model, messages, params, encryption_key_path)
+                .await
+                .map_err(|failure| failure.message)
         }
+    }
+}
+
+/// Opt-in response observation. Other native adapters retain their existing
+/// failure semantics until they expose equivalent observations explicitly.
+pub(crate) async fn call_openai_compatible_model_observed(
+    model: &ResolvedModelConfig,
+    messages: Vec<Value>,
+    params: Option<Value>,
+    encryption_key_path: &Path,
+) -> Result<ModelCallResult, ModelCallFailure> {
+    if model.protocol.as_deref() != Some("jev-systemone")
+        && model_protocol(model) == ModelProtocol::OpenAiChat
+    {
+        call_chat_completions(model, messages, params, encryption_key_path).await
+    } else {
+        call_openai_compatible_model(model, messages, params, encryption_key_path)
+            .await
+            .map_err(ModelCallFailure::from)
     }
 }
 
@@ -319,7 +358,7 @@ async fn call_chat_completions(
     messages: Vec<Value>,
     params: Option<Value>,
     encryption_key_path: &Path,
-) -> Result<ModelCallResult, String> {
+) -> Result<ModelCallResult, ModelCallFailure> {
     let api_key = decrypt_if_present(&model.api_key, encryption_key_path)?;
     let endpoint = build_chat_completions_endpoint(model.api_url.as_str())?;
     let body = build_request_body(
@@ -347,11 +386,10 @@ async fn call_chat_completions(
         .map_err(|error| transport_error(&error))?;
 
     if !response.status().is_success() {
-        return Err(http_status_error(response.status().as_u16()));
+        return Err(http_status_error(response.status().as_u16()).into());
     }
 
     let parsed = read_response_json(response, "解析模型响应失败：服务未返回兼容的 JSON").await?;
-    let content = message_content(&parsed)?;
     let prompt_tokens = parsed
         .get("usage")
         .and_then(|usage| usage.get("prompt_tokens"))
@@ -361,6 +399,20 @@ async fn call_chat_completions(
         .and_then(|usage| usage.get("completion_tokens"))
         .and_then(Value::as_i64);
 
+    let content = message_content(&parsed).map_err(|message| ModelCallFailure {
+        message,
+        response: Some(ModelCallResult {
+            // Empty means a complete response lacked assistant text, not that
+            // a valid empty answer was accepted. The failure remains fatal.
+            content: parsed
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            prompt_tokens,
+            completion_tokens,
+        }),
+    })?;
     Ok(ModelCallResult {
         content,
         prompt_tokens,

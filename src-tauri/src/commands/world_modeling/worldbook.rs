@@ -756,7 +756,8 @@ impl WorldbuildingCallFailure {
 fn safe_worldbuilding_provider_error(error: &str) -> String {
     // Only recognize complete host-produced errors. In particular, do not
     // forward provider bodies or infer a specific finish reason from the
-    // synchronous adapter's deliberately combined completion error.
+    // legacy adapter's combined completion error. New explicit sync and stream
+    // finish reasons can be classified without inferring unavailable detail.
     let status = error
         .strip_prefix("模型调用失败：")
         .and_then(|rest| rest.split_once(' '))
@@ -786,23 +787,40 @@ fn safe_worldbuilding_provider_error(error: &str) -> String {
     } else {
         match error {
             "无法连接到模型服务，请检查 API 地址与网络" => "连接失败",
-            "模型 HTTP 请求或响应读取失败，请检查协议与服务状态" => "HTTP 请求或响应读取失败",
-            "模型流式响应未正常完成（finish_reason=length），本轮结果无效"
+            "模型 HTTP 请求或响应读取失败，请检查协议与服务状态" => {
+                "HTTP 请求或响应读取失败"
+            }
+            "模型正文未正常完成（finish_reason=length），本轮结果无效"
+            | "模型流式响应未正常完成（finish_reason=length），本轮结果无效"
             | "Claude 输出达到长度限制，本轮结果无效，请提高输出上限"
             | "Gemini 输出达到长度上限，本轮结果无效"
             | "Ollama 输出达到长度上限，本轮结果无效" => "输出达到长度上限",
-            "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效" =>
-                "正文未正常完成：可能为长度限制、工具调用或内容过滤，当前响应无法区分",
-            "模型流式响应未正常完成（finish_reason=content_filter），本轮结果无效" => "正文被内容过滤终止",
-            "模型流式响应未正常完成（finish_reason=tool_calls），本轮结果无效" => "服务返回工具调用，文字回答未完成",
-            "模型流式响应未正常完成（finish_reason=unknown），本轮结果无效" => "服务返回未识别的结束原因",
+            "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效" => {
+                "正文未正常完成：可能为长度限制、工具调用或内容过滤，当前响应无法区分"
+            }
+            "模型正文未正常完成（finish_reason=content_filter），本轮结果无效"
+            | "模型流式响应未正常完成（finish_reason=content_filter），本轮结果无效" => {
+                "正文被内容过滤终止"
+            }
+            "模型正文未正常完成（finish_reason=tool_calls），本轮结果无效"
+            | "模型流式响应未正常完成（finish_reason=tool_calls），本轮结果无效" => {
+                "服务返回工具调用，文字回答未完成"
+            }
+            "模型正文未正常完成（finish_reason=unknown），本轮结果无效"
+            | "模型流式响应未正常完成（finish_reason=unknown），本轮结果无效" => {
+                "服务返回未识别的结束原因"
+            }
             "模型返回空正文，未收到有效的 message.content"
             | "模型返回空正文，未收到有效的 delta.content"
-            | "Claude 返回空正文" | "Gemini 返回空正文" | "Ollama 返回空正文" => "模型返回空正文",
+            | "Claude 返回空正文"
+            | "Gemini 返回空正文"
+            | "Ollama 返回空正文" => "模型返回空正文",
             "模型流式响应意外结束，未收到结束标记，本轮结果无效"
             | "Claude 流式响应意外结束，本轮结果无效"
             | "Gemini 流意外结束，未收到正常结束标记"
-            | "Ollama 流意外结束，未收到 done 标记" => "流式响应意外结束，未收到结束标记",
+            | "Ollama 流意外结束，未收到 done 标记" => {
+                "流式响应意外结束，未收到结束标记"
+            }
             "解析模型流式事件失败：服务返回无效 JSON"
             | "Claude 流式事件 JSON 无效"
             | "Gemini 流包含无效 JSON 事件"

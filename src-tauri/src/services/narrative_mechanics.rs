@@ -6,6 +6,13 @@ use super::{action_effects::ActionEffectPlan, state_machine::RuntimeResolvedActi
 
 pub(crate) const ACCEPTANCE_THRESHOLD: f64 = 0.90;
 
+/// Shared by final HOST writing and opt-in grounding review. This constrains
+/// factual scope without requiring ordinary sensory detail to have a source.
+pub(crate) const OBSERVATION_SCOPE_BOUNDARY: &str = "\n\n## 观察与摘要的范围\n\
+    感官未发现某行为，仅支持本次没有察觉，不能证明该行为没有发生；普通安静、声音等气氛可自然表达，不因没有逐字出处而拒绝。\n\
+    summary 只概括正文已表达的本轮内容，不能扩大主体、对象或时间范围，不能把未知、猜测、未察觉提升为确定结论；保留正文中的未知与限定。\n\
+    已完成章节的结局与材料结论仅支持其来源时点和问题范围；可以明确归属地回忆，不把旧章节结论迁移为当下观察，也不能据此证明后来无人行动、没有事情发生。";
+
 /// A deliberately narrow addition for host-projected writers, not a claim that
 /// every sensory detail can or should be checked against a closed world model.
 pub(crate) const GROUNDING_BOUNDARY: &str = "\n\n## 有限内容来源边界 GROUNDING_V1\n\
@@ -33,14 +40,14 @@ pub(crate) fn review_question_with_grounding(enabled: bool) -> Value {
     let mut question = review_question();
     if enabled {
         question["consistent"]["instructions"] = json!(format!(
-            "{REVIEW_INSTRUCTIONS}\n本轮另启用以下有限内容来源边界，属于本次核验范围。{GROUNDING_BOUNDARY}"
+            "{REVIEW_INSTRUCTIONS}\n本轮另启用以下有限内容来源边界，属于本次核验范围。{GROUNDING_BOUNDARY}{OBSERVATION_SCOPE_BOUNDARY}"
         ));
         question["consistent"]["criteria"]["true"] = json!(format!(
-            "{} 同时没有无对应来源的具体既往经历、设备因果或新增关键物证；当前仪表读数和设备运行状态有当前本地状态或明确描述当前情况的作者公开资料支持。带原有归属与不确定性的旧说法、不确证现状的回忆，以及不承载新线索或诊断的普通感官描写均可接受。",
+            "{} 同时没有无对应来源的具体既往经历、设备因果或新增关键物证；当前仪表读数和设备运行状态有当前本地状态或明确描述当前情况的作者公开资料支持。带原有归属与不确定性的旧说法、不确证现状的回忆，以及不承载新线索或诊断的普通感官描写均可接受。观察、章节结论与摘要保留原主体、时间和确定性范围，未察觉不被写成未发生。",
             question["consistent"]["criteria"]["true"].as_str().unwrap()
         ));
         question["consistent"]["criteria"]["false"] = json!(format!(
-            "{} 或正文、摘要在 GROUNDING_V1 限定范围内补造无对应来源的具体往事、人物经历、设备因果或关键物证，或把旧记载/人物说法升级成新近确认的真相；包括只凭旧记录肯定当前仪表读数、设备运行状态仍然成立或已经停止变化。普通感官描写没有状态字段本身不构成此类。",
+            "{} 或正文、摘要在 GROUNDING_V1 限定范围内补造无对应来源的具体往事、人物经历、设备因果或关键物证，或把旧记载/人物说法升级成新近确认的真相；包括只凭旧记录肯定当前仪表读数、设备运行状态仍然成立或已经停止变化。也包括把未察觉当成未发生、把旧章节结论迁移成当前观察，或摘要扩大正文的主体、对象、时间或确定性范围。普通感官描写没有状态字段本身不构成此类。",
             question["consistent"]["criteria"]["false"].as_str().unwrap()
         ));
     } else {
@@ -392,6 +399,28 @@ mod tests {
 
     #[test]
     fn grounding_verdict_requires_host_opt_in_and_exact_current_prose_evidence() {
+        let enabled = review_question_with_grounding(true);
+        let disabled = review_question_with_grounding(false);
+        assert_eq!(
+            enabled["consistent"]["instructions"]
+                .as_str()
+                .unwrap()
+                .matches(OBSERVATION_SCOPE_BOUNDARY)
+                .count(),
+            1
+        );
+        assert!(!disabled["consistent"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("观察与摘要的范围"));
+        assert!(enabled["consistent"]["criteria"]["true"]
+            .as_str()
+            .unwrap()
+            .contains("未察觉不被写成未发生"));
+        assert!(enabled["consistent"]["criteria"]["false"]
+            .as_str()
+            .unwrap()
+            .contains("摘要扩大正文的主体、对象、时间或确定性范围"));
         for prose in [
             "旧划痕是上一班在阀段上磕出来的。",
             "声音的起伏是风门自动调整造成的。",
@@ -432,6 +461,30 @@ mod tests {
                 accepted
             );
         }
+        // An allegation must still quote the candidate. This tests protocol
+        // handling of a summary-only violation, not the evaluator's accuracy.
+        let summary = "没有人再碰登记本。";
+        let verdict = json!({"consistent":false,"confidence":0.98,
+            "violations":[{"kind":"GROUNDING","evidence":summary}]});
+        assert_eq!(
+            accepted_chat_verdict_with_grounding(
+                &verdict,
+                "你静静听着，没有辨清声音的来源。",
+                summary,
+                None,
+                true,
+            )
+            .unwrap(),
+            (false, 0.98)
+        );
+        assert!(accepted_chat_verdict_with_grounding(
+            &verdict,
+            "你静静听着，没有辨清声音的来源。",
+            "留在原地聆听。",
+            None,
+            true,
+        )
+        .is_err());
     }
     #[test]
     fn fallback_is_no_op_not_a_fabricated_inspection_or_task_evidence() {

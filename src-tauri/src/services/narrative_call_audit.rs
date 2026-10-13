@@ -9,6 +9,10 @@ use crate::{app_state::AppPaths, llm::ResolvedModelConfig};
 
 const MAX_AUDIT_TEXT_CHARS: usize = 64_000;
 
+#[cfg(test)]
+#[path = "narrative_call_audit_provider_tests.rs"]
+mod provider_tests;
+
 #[derive(Clone)]
 pub(crate) struct CallMetadata {
     pub model_name: String,
@@ -111,7 +115,180 @@ fn bounded(text: &str) -> String {
     result
 }
 
+/// Match complete errors emitted by our adapters, not provider text or loose
+/// keywords. Keep the broad errorType for existing consumers; the stable code
+/// in errorMessage distinguishes known host failures without retaining secrets.
+fn safe_provider_failure_detail(error: &str) -> Option<String> {
+    let http_status = error
+        .strip_prefix("模型调用失败：")
+        .and_then(|rest| rest.split_once(' '))
+        .and_then(|(word, detail)| {
+            let code = word
+                .parse::<u16>()
+                .ok()
+                .filter(|code| (100..600).contains(code))?;
+            let expected = match code {
+                401 | 403 => "认证失败或无模型访问权限，请检查 API Key",
+                402 => "账户余额或计费额度不足，请检查服务商账户，或切换可用模型",
+                404 => "接口地址或模型 ID 不存在",
+                429 => "服务限流或额度不足",
+                500..=599 => "模型服务暂时不可用",
+                _ => "模型服务拒绝请求，请检查协议与参数配置",
+            };
+            (word == code.to_string() && detail == expected).then_some(code)
+        })
+        .or_else(|| {
+            let word = error.strip_prefix("Jev 判定服务返回 HTTP ")?;
+            let code = word
+                .parse::<u16>()
+                .ok()
+                .filter(|code| (100..600).contains(code))?;
+            (word == code.to_string()).then_some(code)
+        });
+    if let Some(status) = http_status {
+        return Some(format!("[HTTP_STATUS] HTTP {status}"));
+    }
+    // Durations are host-formatted integers, not a substring-based timeout guess.
+    let timeout_seconds = error
+        .strip_prefix("模型请求超时（")
+        .and_then(|rest| rest.strip_suffix("秒），请稍后重试或检查模型响应速度"))
+        .or_else(|| {
+            error
+                .strip_prefix("Jev 判定请求超时（最长等待 ")
+                .and_then(|rest| rest.strip_suffix(" 秒），请稍后重试或检查网络。"))
+        });
+    if timeout_seconds.is_some_and(|seconds| {
+        seconds
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|value| value > 0 && value.to_string() == seconds)
+    }) {
+        return Some("[REQUEST_TIMEOUT] 请求超时".into());
+    }
+    let (code, detail) = match error {
+        "无法连接到模型服务，请检查 API 地址与网络" => {
+            ("CONNECTION_FAILED", "连接失败")
+        }
+        "模型 HTTP 请求或响应读取失败，请检查协议与服务状态" => {
+            ("HTTP_TRANSPORT_FAILED", "HTTP 请求或响应读取失败")
+        }
+        "模型流式响应未正常完成（finish_reason=length），本轮结果无效"
+        | "模型正文未正常完成（finish_reason=length），本轮结果无效"
+        | "Claude 输出达到长度限制，本轮结果无效，请提高输出上限"
+        | "Gemini 输出达到长度上限，本轮结果无效"
+        | "Ollama 输出达到长度上限，本轮结果无效" => {
+            ("OUTPUT_LIMIT", "输出达到长度上限")
+        }
+        "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效" => {
+            (
+                "COMPLETION_INCOMPLETE",
+                "正文未正常完成；现有错误未区分长度限制、工具调用或内容过滤",
+            )
+        }
+        "模型流式响应未正常完成（finish_reason=content_filter），本轮结果无效"
+        | "模型正文未正常完成（finish_reason=content_filter），本轮结果无效" => {
+            ("CONTENT_FILTERED", "正文被内容过滤终止")
+        }
+        "模型流式响应未正常完成（finish_reason=tool_calls），本轮结果无效"
+        | "模型正文未正常完成（finish_reason=tool_calls），本轮结果无效"
+        | "Ollama 返回工具调用，文字轮次无法完成" => {
+            ("TOOL_CALL_RETURNED", "服务返回工具调用，文字回答未完成")
+        }
+        "模型流式响应未正常完成（finish_reason=unknown），本轮结果无效"
+        | "模型正文未正常完成（finish_reason=unknown），本轮结果无效"
+        | "Claude 未正常完成文字回答，本轮结果无效"
+        | "Gemini 输出未正常完成，本轮结果无效"
+        | "Ollama 输出未正常完成，本轮结果无效" => (
+            "COMPLETION_INCOMPLETE",
+            "服务未正常完成文字回答，具体结束原因未确定",
+        ),
+        "Claude 拒绝了本次请求，本轮结果无效" | "Gemini 拒绝生成此请求，本轮结果无效" => {
+            ("REQUEST_REFUSED", "服务拒绝生成本次请求")
+        }
+        "模型返回空正文，未收到有效的 message.content"
+        | "模型返回空正文，未收到有效的 delta.content"
+        | "Claude 返回空正文"
+        | "Gemini 返回空正文"
+        | "Ollama 返回空正文" => ("EMPTY_CONTENT", "模型返回空正文"),
+        "模型流式响应意外结束，未收到结束标记，本轮结果无效"
+        | "Claude 流式响应意外结束，本轮结果无效"
+        | "Gemini 流意外结束，未收到正常结束标记"
+        | "Ollama 流意外结束，未收到 done 标记" => {
+            ("STREAM_INCOMPLETE", "流式响应意外结束，未收到结束标记")
+        }
+        "解析模型流式事件失败：服务返回无效 JSON"
+        | "Claude 流式事件 JSON 无效"
+        | "Gemini 流包含无效 JSON 事件"
+        | "Ollama 流包含无效 JSON 事件" => ("STREAM_JSON_INVALID", "流式事件不是有效 JSON"),
+        "模型流式响应包含无效 UTF-8 字节"
+        | "Claude 流式响应包含无效 UTF-8 字节"
+        | "Gemini 流包含无效 UTF-8"
+        | "Ollama 流包含无效 UTF-8" => ("STREAM_UTF8_INVALID", "流式响应包含无效 UTF-8 字节"),
+        "模型流式调用失败：服务端返回错误事件，本轮结果无效"
+        | "Claude 流式服务返回错误，本轮结果无效"
+        | "Gemini 流返回错误事件，本轮结果无效" => {
+            ("STREAM_ERROR_EVENT", "服务端返回流式错误事件")
+        }
+        "Claude 服务返回错误，本轮结果无效"
+        | "Gemini 服务端返回错误，本轮结果无效"
+        | "Ollama 服务端返回错误，本轮结果无效" => {
+            ("PROVIDER_ERROR_RESPONSE", "服务端返回错误响应")
+        }
+        "解析模型响应失败：服务未返回兼容的 JSON"
+        | "解析模型响应失败：Claude 未返回兼容的 JSON"
+        | "Gemini 返回无效 JSON"
+        | "Ollama 返回无效 JSON"
+        | "Jev 响应不是有效 JSON" => ("RESPONSE_JSON_INVALID", "服务响应不是有效 JSON"),
+        "Gemini 响应缺少正常结束标记，本轮结果无效"
+        | "Ollama 响应缺少 done 标记"
+        | "Ollama 响应未正常完成，本轮结果无效" => {
+            ("COMPLETION_MARKER_MISSING", "响应缺少有效的正常结束标记")
+        }
+        "Gemini 结束后仍返回正文，本轮结果无效" | "Ollama 结束后仍返回事件，本轮结果无效" => {
+            ("EVENT_AFTER_COMPLETION", "正常结束后仍返回内容或事件")
+        }
+        "Gemini 返回非文字内容，本轮结果无效" | "Ollama 返回非文字正文" => {
+            ("NON_TEXT_CONTENT", "文字调用返回非文字内容")
+        }
+        "Jev 响应超过本地大小限制" => ("RESPONSE_SIZE_LIMIT", "响应超过本地大小限制"),
+        _ => return None,
+    };
+    Some(format!("[{code}] {detail}"))
+}
+
 impl NarrativeCallAudit {
+    /// Offline/live test runners may inspect the same bounded, whitelisted
+    /// receipt buffer without opening a business database or model config.
+    #[cfg(test)]
+    pub(crate) fn observed_calls(&self) -> serde_json::Value {
+        serde_json::Value::Array(
+            self.calls
+                .iter()
+                .map(|call| {
+                    serde_json::json!({
+                        "modelName":call.metadata.model_name,
+                        "providerName":call.metadata.provider_name,
+                        "skillKey":call.metadata.skill_key,
+                        "worldSkillModuleKey":call.metadata.world_skill_module_key,
+                        "prompt":call.metadata.prompt,
+                        "response":call.response,
+                        "inputTokens":call.input_tokens,
+                        "outputTokens":call.output_tokens,
+                        "latencyMs":call.latency_ms,
+                        "failure":match call.failure {
+                            Some(CallFailure::Provider)=>Some("PROVIDER_CALL_FAILED"),
+                            Some(CallFailure::Json)=>Some("MODEL_JSON_INVALID"),
+                            Some(CallFailure::Output)=>Some("MODEL_OUTPUT_INVALID"),
+                            Some(CallFailure::Mechanical)=>Some("NARRATIVE_MECHANICAL_REJECTED"),
+                            None=>None,
+                        },
+                        "failureDetail":call.failure_detail,
+                    })
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn stage(&mut self, stage: TurnAuditStage) {
         self.stage = stage;
     }
@@ -176,25 +353,8 @@ impl NarrativeCallAudit {
     /// text (which an adapter could accidentally decorate with a URL or body).
     pub(crate) fn provider_failure(&mut self, id: usize, error: &str) {
         self.fail(id, CallFailure::Provider);
-        let status = error
-            .strip_prefix("模型调用失败：")
-            .or_else(|| error.strip_prefix("Jev 判定服务返回 HTTP "))
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|number| number.parse::<u16>().ok())
-            .filter(|status| (100..600).contains(status));
-        let detail = status
-            .map(|status| format!("HTTP {status}"))
-            .or_else(|| error.contains("超时").then(|| "请求超时".to_string()))
-            .or_else(|| error.contains("无法连接").then(|| "连接失败".to_string()))
-            .or_else(|| {
-                (error.contains("响应")
-                    && (error.contains("JSON")
-                        || error.contains("无效")
-                        || error.contains("不匹配")))
-                .then(|| "响应格式或协议校验失败".to_string())
-            });
         if let Some(call) = self.calls.get_mut(id) {
-            call.failure_detail = detail;
+            call.failure_detail = safe_provider_failure_detail(error);
         }
     }
 
@@ -331,7 +491,7 @@ mod tests {
         net::TcpListener,
         thread,
     };
-    fn database() -> Connection {
+    pub(super) fn database() -> Connection {
         let c = crate::db::open_ephemeral_database().unwrap();
         c.execute_batch(
             "CREATE TABLE BusinessState(value TEXT); INSERT INTO BusinessState VALUES('unchanged');",
@@ -339,7 +499,7 @@ mod tests {
         .unwrap();
         c
     }
-    fn metadata() -> CallMetadata {
+    pub(super) fn metadata() -> CallMetadata {
         let model = ResolvedModelConfig {
             name: "configured-model".into(),
             provider: Some("provider".into()),
@@ -402,7 +562,10 @@ mod tests {
         let mut c = database();
         let mut audit = NarrativeCallAudit::default();
         let failed = audit.begin(metadata());
-        audit.provider_failure(failed, "模型调用失败：401 NEVER_LOG_PROVIDER_BODY");
+        audit.provider_failure(
+            failed,
+            "模型调用失败：401 认证失败或无模型访问权限，请检查 API Key",
+        );
         let succeeded = audit.begin(metadata());
         audit.response(
             succeeded,
@@ -453,7 +616,7 @@ mod tests {
         assert_eq!((row.1, row.2, row.3), (21, 8, "MODEL_JSON_INVALID".into()));
     }
 
-    fn local_response(
+    pub(super) fn local_response(
         status: &str,
         content_type: &str,
         body: String,
@@ -531,7 +694,7 @@ mod tests {
         (format!("http://{address}/v1"), worker)
     }
 
-    fn paths() -> AppPaths {
+    pub(super) fn paths() -> AppPaths {
         AppPaths {
             app_data_dir: "unused".into(),
             database_path: "unused".into(),
@@ -544,7 +707,7 @@ mod tests {
             legacy_database_path: None,
         }
     }
-    fn prepared(url: String) -> PreparedWorldRuntimeSkill {
+    pub(super) fn prepared(url: String) -> PreparedWorldRuntimeSkill {
         PreparedWorldRuntimeSkill {
             world_skill_pack_id: 1,
             world_skill_module_key: "NPC_STIMULUS".into(),

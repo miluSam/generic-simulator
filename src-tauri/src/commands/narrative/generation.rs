@@ -1481,6 +1481,15 @@ where
             action_text.as_str(),
             local_item_record_turn,
             mechanical_fallback,
+            Some(&FreeInputGraphGuard {
+                context: &context,
+                selected_action: selected_action.as_ref(),
+                effects: &effect_plan,
+                story: &story_outcome,
+                existing_turn: latest_node.is_some(),
+                npc_interaction: npc_turn.is_some(),
+                continuation: continuing_story,
+            }),
         )?;
 
         // Local costs are applied once, inside the same transaction as prose and
@@ -3418,6 +3427,46 @@ fn enforce_draft_action_guardrails(
     draft
 }
 
+/// Only local execution facts can make a free-input turn graph-neutral. The
+/// accepted prose remains a narrative record, not a replacement observation or
+/// source for existing actor/location/task records.
+struct FreeInputGraphGuard<'a> {
+    context: &'a NarrativeContext,
+    selected_action: Option<&'a RuntimeResolvedAction>,
+    effects: &'a crate::services::action_effects::ActionEffectPlan,
+    story: &'a crate::services::story_progression::StoryProgressionOutcome,
+    existing_turn: bool,
+    npc_interaction: bool,
+    continuation: bool,
+}
+
+impl FreeInputGraphGuard<'_> {
+    fn preserves_graph(&self, draft: &NarrativeDraft) -> bool {
+        let empty_patch = |patch: &Value| {
+            patch.as_object().is_some_and(|object| {
+                object.iter().all(|(key, value)| {
+                    matches!(key.as_str(), "entities" | "relations" | "transitions")
+                        && value.as_array().is_some_and(Vec::is_empty)
+                })
+            })
+        };
+        self.existing_turn
+            && !self.npc_interaction
+            && !self.continuation
+            && self
+                .selected_action
+                .is_some_and(RuntimeResolvedAction::is_free_input_entry)
+            && draft.current_scene == self.context.current_scene
+            && draft.current_task == self.context.current_task
+            && self.effects.changes.is_empty()
+            && empty_patch(&self.effects.state_proposal)
+            && self.story.changes.is_empty()
+            && self.story.next_task_name.is_none()
+            && self.story.narrative_addendum.is_none()
+            && empty_patch(&self.story.state_proposal)
+    }
+}
+
 fn sync_turn_graph(
     connection: &Connection,
     worldbook_id: i64,
@@ -3429,12 +3478,16 @@ fn sync_turn_graph(
     action_text: &str,
     local_item_record_turn: bool,
     mechanical_fallback: bool,
+    free_input_guard: Option<&FreeInputGraphGuard<'_>>,
 ) -> Result<(), String> {
     // These are host-derived execution flags, never model output fields.
     // A saved NOT_EXECUTED record, like an inventory lookup, is not a new
     // observation or action source for the existing scene/task graph. Keep
     // its summaries, relation provenance and entity snapshots untouched.
-    if local_item_record_turn || mechanical_fallback {
+    if local_item_record_turn
+        || mechanical_fallback
+        || free_input_guard.is_some_and(|guard| guard.preserves_graph(draft))
+    {
         return Ok(());
     }
     sync_narrative_state_entities(

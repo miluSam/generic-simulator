@@ -525,7 +525,20 @@ fn not_executed_commit_preserves_graph_provenance_summaries_and_earned_evidence(
     )
     .unwrap();
     tx.execute("INSERT INTO SimulationState(worldbookId,branchId,currentScene,currentTask,currentTime,globalState,resourceState) SELECT worldbookId,branchId,currentScene,currentTask,currentTime,globalState,resourceState FROM SimulationState WHERE worldbookId=1 AND branchId=1 ORDER BY id DESC LIMIT 1", []).unwrap();
-    sync_turn_graph(&tx, 1, 1, 2, 7, "学徒", &draft, "安静听一会儿", false, true).unwrap();
+    sync_turn_graph(
+        &tx,
+        1,
+        1,
+        2,
+        7,
+        "学徒",
+        &draft,
+        "安静听一会儿",
+        false,
+        true,
+        None,
+    )
+    .unwrap();
     finalize_story_progression_source(&mut story, 2).unwrap();
     for proposal in [
         &effects.state_proposal,
@@ -582,10 +595,262 @@ fn completed_turn_syncs_graph_but_item_record_lookup_preserves_it() {
         &context(),
     );
     let before = graph_rows(&db);
-    sync_turn_graph(&db, 1, 1, 2, 7, "学徒", &draft, "查看物品资料", true, false).unwrap();
+    sync_turn_graph(
+        &db,
+        1,
+        1,
+        2,
+        7,
+        "学徒",
+        &draft,
+        "查看物品资料",
+        true,
+        false,
+        None,
+    )
+    .unwrap();
     assert_eq!(graph_rows(&db), before);
-    sync_turn_graph(&db, 1, 1, 2, 7, "学徒", &draft, "核对记录", false, false).unwrap();
+    sync_turn_graph(
+        &db,
+        1,
+        1,
+        2,
+        7,
+        "学徒",
+        &draft,
+        "核对记录",
+        false,
+        false,
+        None,
+    )
+    .unwrap();
     assert_ne!(graph_rows(&db), before);
     let relation: (i64, String) = db.query_row("SELECT sourceNodeId,json_extract(payload,'$.summary') FROM SimulationRelation WHERE worldbookId=1 AND branchId=1 AND relationType='LOCATION_HOSTS_TASK'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(relation, (2, "正常获准行动摘要".into()));
+}
+
+#[test]
+fn completed_free_input_saves_narrative_without_rewriting_graph_or_snapshots() {
+    let (mut db, mut resolver) = fixture();
+    let location = location_key("值班台");
+    let task_payload = json!({"progression":{"version":1,
+        "objectives":[{"id":"prior","kind":"INSPECT","targetKey":location,"description":"先前调查"},
+            {"id":"next","kind":"INSPECT","targetKey":location,"description":"后续核对"}],
+        "completedObjectiveIds":["prior"],
+        "objectiveEvidence":{"prior":{"kind":"INSPECT","targetKey":location,"sourceNodeId":1,
+            "evidence":{"source":"ACTION","actionId":"prior","text":"已保存的调查记录"}}}}
+    });
+    db.execute("UPDATE SimulationEntity SET status='IN_PROGRESS',summary='原任务摘要',payload=?1 WHERE entityType='TASK'", [task_payload.to_string()]).unwrap();
+    db.execute("UPDATE SimulationRelation SET payload=?1,sourceNodeId=1 WHERE relationType IN ('ACTOR_FOCUS_ON','LOCATION_HOSTS_TASK')", [json!({"summary":"原发现记录","sourceNodeId":1}).to_string()]).unwrap();
+    sync_narrative_state_entities(
+        &db,
+        1,
+        2,
+        5,
+        7,
+        "学徒",
+        "其他分支",
+        "旧任务",
+        "旧行动",
+        "其他分支摘要",
+    )
+    .unwrap();
+    resolver.entities = load_entities(&db, 1, 1).unwrap();
+    resolver.relations = load_relations(&db, 1, 1).unwrap();
+    let actions = resolve_dynamic_actions(&resolver);
+    let free = actions
+        .iter()
+        .find(|action| action.is_free_input_entry())
+        .unwrap();
+    let effects =
+        crate::services::action_effects::prepare_action_effects(&resolver, Some(free)).unwrap();
+    let original = context();
+    let draft = enforce_draft_action_guardrails(
+        parse_narrative_draft(
+            json!({
+                "prose":"你静静听着周围的细微声响。", "summary":"在原地聆听", "currentTime":"片刻后"
+            }),
+            &original,
+        ),
+        &original,
+        Some(free),
+        None,
+    );
+    let mut story = prepare_story_progression(
+        &resolver,
+        &StoryTurnEvidence {
+            selected_action: Some(free),
+            npc_reply: None,
+            npc_clue_decision: None,
+            narrative_prose: &draft.prose,
+            destination_location_key: None,
+        },
+    )
+    .unwrap();
+    let before = graph_rows(&db);
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute("INSERT INTO NarrativeNode(id,worldbookId,branchId,nodeType,mode,status,planningData,inputText) VALUES(2,1,1,'DIALOGUE','DIALOGUE','COMPLETED','{\"outcome\":\"COMPLETED\"}','我静静地听一会儿周围的声音。')", []).unwrap();
+    tx.execute(
+        "INSERT INTO NarrativeSegment(nodeId,prose) VALUES(2,?1)",
+        [&draft.prose],
+    )
+    .unwrap();
+    tx.execute("INSERT INTO SimulationState(worldbookId,branchId,currentScene,currentTask,currentTime,globalState,resourceState) VALUES(1,1,?1,?2,?3,'{}','{\"battery\":12}')", params![draft.current_scene,draft.current_task,draft.current_time]).unwrap();
+    sync_turn_graph(
+        &tx,
+        1,
+        1,
+        2,
+        7,
+        "学徒",
+        &draft,
+        "我静静地听一会儿周围的声音。",
+        false,
+        false,
+        Some(&FreeInputGraphGuard {
+            context: &original,
+            selected_action: Some(free),
+            effects: &effects,
+            story: &story,
+            existing_turn: true,
+            npc_interaction: false,
+            continuation: false,
+        }),
+    )
+    .unwrap();
+    finalize_story_progression_source(&mut story, 2).unwrap();
+    for proposal in [&effects.state_proposal, &story.state_proposal] {
+        let applied = apply_state_change_proposal(&tx, 1, 1, 2, None, proposal).unwrap();
+        assert!(applied.rejected.is_empty());
+        assert_eq!(
+            applied.entities_created
+                + applied.entities_updated
+                + applied.relations_created
+                + applied.relations_removed,
+            0
+        );
+    }
+    tx.execute("INSERT INTO LlmCallLog(worldbookId,branchId,modelName,providerName,skill,response) VALUES(1,1,'mock-writer','test','写作资料',?1)", [&draft.prose]).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        graph_rows(&db),
+        before,
+        "all scoped and other-branch entities, relations and entity snapshots stay identical"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT prose FROM NarrativeSegment WHERE nodeId=2",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        draft.prose
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM LlmCallLog", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(story.changes.is_empty());
+
+    // The same graph guard must not suppress a real, explicitly bound action.
+    let bound = actions
+        .iter()
+        .find(|action| {
+            action.availability.available
+                && action.intent == "observe"
+                && !action.is_free_input_entry()
+        })
+        .unwrap();
+    sync_turn_graph(
+        &db,
+        1,
+        1,
+        3,
+        7,
+        "学徒",
+        &draft,
+        "观察当前地点",
+        false,
+        false,
+        Some(&FreeInputGraphGuard {
+            context: &original,
+            selected_action: Some(bound),
+            effects: &effects,
+            story: &story,
+            existing_turn: true,
+            npc_interaction: false,
+            continuation: false,
+        }),
+    )
+    .unwrap();
+    assert_ne!(graph_rows(&db), before);
+    let source:i64 = db.query_row("SELECT sourceNodeId FROM SimulationRelation WHERE worldbookId=1 AND branchId=1 AND relationType='LOCATION_HOSTS_TASK'", [], |row|row.get(0)).unwrap();
+    assert_eq!(source, 3);
+}
+
+#[test]
+fn free_input_graph_preservation_requires_local_no_change_contract() {
+    let (_, resolver) = fixture();
+    let free = resolve_dynamic_actions(&resolver)
+        .into_iter()
+        .find(|action| action.is_free_input_entry())
+        .unwrap();
+    let original = context();
+    let draft = parse_narrative_draft(
+        json!({"prose":"听着周围声音。","summary":"原地聆听"}),
+        &original,
+    );
+    let effects = crate::services::action_effects::ActionEffectPlan::default();
+    let story = local_item_record::unchanged_story();
+    let guard = |existing_turn, npc_interaction, continuation| FreeInputGraphGuard {
+        context: &original,
+        selected_action: Some(&free),
+        effects: &effects,
+        story: &story,
+        existing_turn,
+        npc_interaction,
+        continuation,
+    };
+    assert!(guard(true, false, false).preserves_graph(&draft));
+    for (existing, npc, continuation) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        assert!(!guard(existing, npc, continuation).preserves_graph(&draft));
+    }
+    let mut changed = parse_narrative_draft(json!({"prose":"新场景","summary":"移动"}), &original);
+    changed.current_scene = "走廊".into();
+    assert!(!guard(true, false, false).preserves_graph(&changed));
+    changed.current_scene = original.current_scene.clone();
+    changed.current_task = "下一任务".into();
+    assert!(!guard(true, false, false).preserves_graph(&changed));
+    let mut costed = effects.clone();
+    costed
+        .changes
+        .push(crate::services::action_effects::ActionEffectChange {
+            kind: "RESOURCE_CONSUMED".into(),
+            entity_key: "actor-7".into(),
+            label: "电量减少".into(),
+            before: json!(12),
+            after: json!(11),
+            source: json!({"actionId":free.id}),
+        });
+    let mut with_cost = guard(true, false, false);
+    with_cost.effects = &costed;
+    assert!(!with_cost.preserves_graph(&draft));
+    let mut story = local_item_record::unchanged_story();
+    story.state_proposal = json!({"entities":[{"entityKey":"existing-task"}],"relations":[]});
+    let mut with_story = guard(true, false, false);
+    with_story.story = &story;
+    assert!(!with_story.preserves_graph(&draft));
+    story.state_proposal = json!({"entities":[],"relations":[]});
+    story.next_task_name = Some("已获准下一任务".into());
+    let mut with_story = guard(true, false, false);
+    with_story.story = &story;
+    assert!(!with_story.preserves_graph(&draft));
 }

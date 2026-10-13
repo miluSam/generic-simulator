@@ -6,9 +6,10 @@ pub(super) fn message_content(response: &Value) -> Result<String, String> {
         .and_then(Value::as_str)
     {
         if reason != "stop" {
-            return Err(
-                "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效".to_string(),
-            );
+            let reason = safe_finish_reason(reason);
+            return Err(format!(
+                "模型正文未正常完成（finish_reason={reason}），本轮结果无效"
+            ));
         }
     }
     response
@@ -21,6 +22,15 @@ pub(super) fn message_content(response: &Value) -> Result<String, String> {
         .filter(|content| !content.trim().is_empty())
         .map(str::to_owned)
         .ok_or_else(|| "模型返回空正文，未收到有效的 message.content".to_string())
+}
+
+fn safe_finish_reason(reason: &str) -> &'static str {
+    match reason {
+        "length" => "length",
+        "content_filter" => "content_filter",
+        "tool_calls" | "function_call" => "tool_calls",
+        _ => "unknown",
+    }
 }
 
 /// OpenAI-compatible SSE uses one JSON object per data line. Keep network
@@ -109,12 +119,7 @@ impl SseTextDecoder {
             if reason == "stop" {
                 self.stopped = true;
             } else {
-                let reason = match reason {
-                    "length" => "length",
-                    "content_filter" => "content_filter",
-                    "tool_calls" | "function_call" => "tool_calls",
-                    _ => "unknown",
-                };
+                let reason = safe_finish_reason(reason);
                 return Err(format!(
                     "模型流式响应未正常完成（finish_reason={}），本轮结果无效",
                     reason
@@ -138,6 +143,24 @@ impl SseTextDecoder {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sync_finish_diagnostics_are_precise_and_never_echo_unknown_provider_text() {
+        for (reason, safe) in [
+            ("length", "length"),
+            ("content_filter", "content_filter"),
+            ("tool_calls", "tool_calls"),
+            ("function_call", "tool_calls"),
+            ("https://private.invalid/?key=PRIVATE_REASON", "unknown"),
+        ] {
+            let response =
+                json!({"choices":[{"message":{"content":"partial"},"finish_reason":reason}]});
+            assert_eq!(
+                message_content(&response).unwrap_err(),
+                format!("模型正文未正常完成（finish_reason={safe}），本轮结果无效")
+            );
+        }
+    }
 
     #[test]
     fn normal_response_rejects_missing_null_empty_and_reasoning_only_content() {
