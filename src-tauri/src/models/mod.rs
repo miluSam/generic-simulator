@@ -1,3 +1,4 @@
+pub mod action_match;
 pub mod branch_world_knowledge;
 pub mod narrative;
 pub mod npc_profile;
@@ -9,6 +10,7 @@ pub mod task_repair;
 pub mod world_knowledge;
 pub mod world_modeling;
 
+pub use action_match::*;
 pub use branch_world_knowledge::*;
 pub use narrative::*;
 pub use npc_profile::*;

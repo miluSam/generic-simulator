@@ -1,5 +1,5 @@
 import type { GenerateNarrativeTurnInput, InteractionEntity, NarrativeChoice, NarrativeGenerationFailureKind, NarrativeProgress, NarrativeTurnOutcome, SceneInteractionModel, SimulationStateGraph } from "../../app/tauri/types";
-import { canConfirmInspectionInput, inferSceneInteraction, interactionEntityNames, isCurrentSceneObservation, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type PreparedSceneSubmission, type SceneInteraction } from "./interaction-inference";
+import { canConfirmInspectionInput, inferSceneInteraction, interactionEntityNames, isCurrentSceneObservation, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type InteractionInference, type PreparedSceneSubmission, type SceneInteraction } from "./interaction-inference";
 import { asRecord, readStringArray } from "./types";
 import type { TaskSourceReference } from "./task-source";
 
@@ -34,12 +34,34 @@ export function narrativeErrorMessage(error: unknown): string {
 
 /** A committed record is not necessarily an executed action. Warnings about
  * NPC classification or unchanged numbers do not determine this outcome. */
-export function narrativeOutcomeMessage(outcome: NarrativeTurnOutcome | null | undefined, background = false): string | null {
+export function narrativeOutcomeMessage(outcome: NarrativeTurnOutcome | null | undefined, background = false, progress?: NarrativeProgress | null): string | null {
   if (outcome === "NOT_EXECUTED") {
-    return "本轮未执行，未确认新的行动结果。输入已保留，可以修改后重新发送或选择其他可用行动；不会自动重试。";
+    const detail = narrativeNoExecutionFeedback(outcome, progress)!;
+    return `本轮未执行：${detail.explanation} 输入已保留；可查看当前目标的可用行动，或明确匹配原输入；不会自动重试。`;
   }
   if (outcome === "COMPLETED") return background ? "后台生成已完成，已载入最新进度。" : null;
   return "已载入本轮记录，但暂时无法确认行动是否完成。输入已保留，请先查看记录，再决定是否重新发送；不会自动重试。";
+}
+
+export type NoExecutionFeedback = { reason: "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN"; label: string; explanation: string };
+/** Only recognize the host's complete notice on a host-confirmed no-op. A model
+ * probability or words in prose do not establish why a turn was not executed. */
+export function narrativeNoExecutionFeedback(outcome: NarrativeTurnOutcome | null | undefined, progress?: NarrativeProgress | null): NoExecutionFeedback | null {
+  if (outcome !== "NOT_EXECUTED") return null;
+  const notices = progress?.changes.filter(change => change.kind === "MECHANICAL_REVIEW").map(change => change.label) ?? [];
+  if (notices.includes("AI 旁白未通过事实验收，已采用本地结果；没有执行未确认的行动，也未推进任务。"))
+    return { reason: "FACT_REVIEW_REJECTED", label: "正文核验未通过", explanation: "生成的正文未通过事实核验，已保留未执行记录，任务没有推进。这不表示你的目标一定不可行。" };
+  if (notices.includes("AI 旁白的事实验收未能完成，已采用本地结果；没有执行未确认的行动，也未推进任务。"))
+    return { reason: "FACT_REVIEW_UNAVAILABLE", label: "正文核验未完成", explanation: "本轮事实核验未能完成，已保留未执行记录，任务没有推进；这不是行动规则已拒绝的结论。" };
+  return { reason: "UNKNOWN", label: "原因未记录", explanation: "这条记录没有确认新的行动结果，也没有可核对的具体原因，不能据此判断行动是否可行。" };
+}
+
+export function currentInputActionFeedback(inference: InteractionInference | null): { label: string; explanation: string } {
+  if (inference?.status === "matched") return { label: "当前输入已绑定行动", explanation: `${inference.group.targetName} · ${inference.action.label}。请核对目标和行动条件。` };
+  if (inference?.status === "blocked" && inference.reasonCode) return { label: "当前行动条件未满足", explanation: inference.message };
+  if (inference?.status === "ambiguous") return { label: "当前输入需要明确选择", explanation: inference.message };
+  if (inference?.status === "blocked") return { label: "当前输入尚未明确绑定行动", explanation: inference.message };
+  return { label: "当前输入按自由描述处理", explanation: "你可以保留自由观察或表达的原意，不必改成别的行动。若希望实际移动、调查或使用物品，可选择对应的已有行动，或主动匹配一次。" };
 }
 
 /** Compact only text already visible in this node's prose; keep the persisted

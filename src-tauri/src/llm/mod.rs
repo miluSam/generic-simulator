@@ -19,7 +19,7 @@ mod ollama;
 mod response;
 mod security;
 
-pub use self::json_output::json_object_params;
+pub use self::json_output::{interactive_json_params, json_object_params};
 use self::response::{message_content, SseTextDecoder};
 
 pub(crate) use self::security::{

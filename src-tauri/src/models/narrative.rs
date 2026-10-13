@@ -167,6 +167,8 @@ pub struct GenerateNarrativeTurnInput {
     pub target_entity_key: Option<String>,
     pub action_id: Option<String>,
     pub interaction_mode: Option<String>,
+    #[serde(default)]
+    pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -181,6 +183,8 @@ pub struct StreamNarrativeTurnInput {
     pub target_entity_key: Option<String>,
     pub action_id: Option<String>,
     pub interaction_mode: Option<String>,
+    #[serde(default)]
+    pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
     pub request_id: String,
     pub progress_event_name: String,
 }

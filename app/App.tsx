@@ -2,7 +2,7 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, distinctSceneEntities, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeNoExecutionFeedback, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, taskObjectiveProgress, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
@@ -10,6 +10,7 @@ import { ModelSetupPanel as ModelsPanel } from "@app/components/ModelSetupPanel"
 import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
+import { TurnRecoveryPanel } from "@app/components/TurnRecoveryPanel";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
 import { TaskRepairPanel } from "@app/components/TaskRepairPanel";
 import { taskDiagnosticsMatch } from "@core/state-machine/task-repair";
@@ -17,6 +18,8 @@ import { NpcProfileEditor } from "@app/components/NpcProfileEditor";
 import { WorldKnowledgeEditor } from "@app/components/WorldKnowledgeEditor";
 import { ActorStatusView, type ItemRecordControls } from "@app/components/play/ActorStatusView";
 import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConfirmation";
+import { ActionMatchPanel } from "@app/components/ActionMatchPanel";
+import { actionMatchPreviewCurrent, prepareMatchedActionSubmission, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
 import { updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
 import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
@@ -1034,6 +1037,11 @@ function ChatPanel({
   const narrativeSubmittingRef = useRef(false);
   const playScopeRef = useRef<PlayScope | null>(null);
   const turnGuard = useRef(createPlayRequestGuard()).current;
+  const actionMatchGuard = useRef(createPlayRequestGuard()).current;
+  const actionMatchBusyRef = useRef(false);
+  const [isMatchingAction, setIsMatchingAction] = useState(false);
+  const [actionMatchPreview, setActionMatchPreview] = useState<ActionMatchPreview | null>(null);
+  const [actionMatchError, setActionMatchError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
   const [chapterDirection, setChapterDirection] = useState("");
@@ -1076,6 +1084,7 @@ function ChatPanel({
     return () => {
       mountedRef.current = false;
       turnGuard.invalidate();
+      actionMatchGuard.invalidate();
       streamUnlistenRef.current?.();
       clearStreamingTimer(narrativeStreamFlushTimerRef);
     };
@@ -1090,6 +1099,7 @@ function ChatPanel({
 
   function editChatInput(value: string) {
     if (!playScopeRef.current) return;
+    invalidateActionMatch();
     playSession.update(playScopeRef.current, "chatInput", value);
     setChatInput(value);
   }
@@ -1102,6 +1112,7 @@ function ChatPanel({
 
   function selectDialogueTarget(target: SceneInteraction | null) {
     if (!playScopeRef.current) return;
+    invalidateActionMatch();
     playSession.setDialogueTarget(playScopeRef.current, target?.group.targetKey
       ? { targetKey: target.group.targetKey, actionId: target.action.id } : null);
     setDialogueTarget(target);
@@ -1136,6 +1147,7 @@ function ChatPanel({
   }, [activeWorldbookId, narrativeDraft.worldbookId]);
 
   async function refreshPlayContext(worldbookId: number, branchId: number | null) {
+    invalidateActionMatch();
     const loadId = ++sceneLoadIdRef.current;
     olderRequestRef.current += 1;
     setOlderLoading(false);
@@ -1177,6 +1189,10 @@ function ChatPanel({
         if (!mountedRef.current || loadId !== sceneLoadIdRef.current) return;
         const loaded = narrativeHistory.latest(scope, page);
         setNarrativeNodes(loaded.nodes);
+        if (!localSubmitting && generation.value.stage === "SUCCEEDED" && generation.value.outcome === "NOT_EXECUTED") {
+          const recoveredNode = loaded.nodes.find(node => node.id === generation.value.resultNodeId);
+          if (recoveredNode?.id === loaded.nodes[0]?.id) setMessage(narrativeOutcomeMessage(generation.value.outcome, true, recoveredNode?.progress));
+        }
         setOlderCursor(loaded.nextBeforeNodeId);
         setHistoryGap(loaded.fillingGap);
         showDraft({ worldbookId, branchId: graph.value.branchId });
@@ -1378,6 +1394,9 @@ function ChatPanel({
   const timelineNodes = useMemo(() => historyMatchesScope ? [...narrativeNodes].reverse() : [], [historyMatchesScope, narrativeNodes]);
   const canEnterNarrative = worldbooks.length > 0 && narrativeDraft.worldbookId !== 0 && selectedWorldbook !== null;
   const latestNode = historyMatchesScope ? narrativeNodes[0] ?? null : null;
+  const latestNoExecution = narrativeNoExecutionFeedback(latestNode?.outcome
+    ?? (latestNode?.id === narrativeResult?.nodeId ? narrativeResult?.outcome : undefined),
+  latestNode?.progress ?? (latestNode?.id === narrativeResult?.nodeId ? narrativeResult?.progress : undefined));
   const quickChoices = useMemo(
     () => visibleNarrativeChoices(narrativeResult?.choiceSet ?? latestNode?.choiceSet ?? [], sceneInteractions),
     [latestNode?.choiceSet, narrativeResult?.choiceSet, sceneInteractions],
@@ -1416,6 +1435,12 @@ function ChatPanel({
   [chatInput, dialogueTarget, recordInputOption, readiness, timelineNodes.length, journal, sceneInteractions, inspectionHeadNodeId, inspectionSceneVersion]);
   const primaryInspectionOption = singleInspectionInputOption(inspectionOptions);
   const actionsRefreshing = readiness !== "ready";
+  const actionMatchView: ActionMatchView | null = readiness === "ready" && sceneInteractions && inspectionHeadNodeId && timelineNodes.length > 0
+    ? { worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId, headNodeId: inspectionHeadNodeId,
+      sceneVersion: inspectionSceneVersion, inputText: chatInput } : null;
+  const currentActionMatchPreview = actionMatchPreviewCurrent(actionMatchPreview, actionMatchView) ? actionMatchPreview : null;
+  const canMatchAction = Boolean(actionMatchView && chatInput.trim() && !dialogueTarget && !recordInputOption && inspectionOptions.length === 0
+    && sceneInteractions?.mode === "FREE_ROAM" && !sceneFreeInputBlockReason(sceneInteractions) && inputInference?.status !== "matched");
   const confirmedTaskDiagnostics = readiness === "ready" && taskDiagnosticsMatch(taskDiagnostics, playScopeRef.current) ? taskDiagnostics : null;
   const canContinueStory = Boolean(confirmedTaskDiagnostics?.continuation.allowed);
   const repairableTasks = confirmedTaskDiagnostics?.tasks.filter((task) => task.repairable) ?? [];
@@ -1507,9 +1532,14 @@ function ChatPanel({
     group: InteractionActionGroup;
     action: InteractionAction;
   }) {
+    if (actionMatchBusyRef.current) { setMessage("正在匹配已有行动，请等待结果；尚未执行。"); return; }
     if (narrativeSubmittingRef.current || isSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     if (actionsRefreshing) {
       setMessage("当前时间线尚未加载完成，请等待加载或点击重试。");
+      return;
+    }
+    if (!choice && !interaction && currentActionMatchPreview?.result.status === "MATCHED") {
+      setMessage("请先确认上方候选，或收起建议后按原输入发送；不会自动执行 AI 建议。");
       return;
     }
     if (!choice && !interaction && recordInputOption && !dialogueTarget) {
@@ -1533,6 +1563,46 @@ function ChatPanel({
       setMessage(prepared.message);
       return;
     }
+    await submitNarrativeTurn(prepared.submission);
+  }
+
+  function invalidateActionMatch() {
+    actionMatchGuard.invalidate();
+    setActionMatchPreview(null);
+    setActionMatchError(null);
+  }
+
+  async function handleMatchAction() {
+    if (!canMatchAction || !actionMatchView || actionMatchBusyRef.current || isSubmitting || narrativeSubmittingRef.current
+      || isSaveActionSubmitting || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
+    const view = { ...actionMatchView }, request = actionMatchGuard.begin(view);
+    const isCurrent = () => mountedRef.current && request.isCurrent(playScopeRef.current)
+      && sceneLoadIdRef.current === view.sceneVersion && playSession.read(view).chatInput === view.inputText;
+    actionMatchBusyRef.current = true;
+    setIsMatchingAction(true); setActionMatchPreview(null); setActionMatchError(null);
+    try {
+      const result = await desktopApi.matchCurrentAction({ worldbookId: view.worldbookId, branchId: view.branchId,
+        expectedHeadNodeId: view.headNodeId, inputText: view.inputText });
+      if (!isCurrent()) return;
+      const preview = { view, result };
+      if (!actionMatchPreviewCurrent(preview, view)) throw new Error("匹配结果与当前输入或时间线不一致");
+      setActionMatchPreview(preview);
+    } catch {
+      // Never echo an arbitrary provider/IPC response into the play interface.
+      if (isCurrent()) setActionMatchError("匹配请求未完成，没有执行行动。你可以稍后主动重试，或直接选择已有行动。");
+    } finally {
+      actionMatchBusyRef.current = false;
+      if (mountedRef.current) setIsMatchingAction(false);
+    }
+  }
+
+  async function handleConfirmMatchedAction() {
+    if (!currentActionMatchPreview || !actionMatchView || actionMatchBusyRef.current || actionsRefreshing
+      || isSubmitting || narrativeSubmittingRef.current || isSaveActionSubmitting || saveSubmittingRef.current
+      || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || dialogueTarget) return;
+    const prepared = prepareMatchedActionSubmission({ preview: currentActionMatchPreview,
+      view: { ...actionMatchView, sceneVersion: sceneLoadIdRef.current }, model: sceneInteractions });
+    if (prepared.status !== "ready") { setActionMatchError(prepared.message); setActionMatchPreview(null); return; }
     await submitNarrativeTurn(prepared.submission);
   }
 
@@ -1563,11 +1633,12 @@ function ChatPanel({
   }
 
   async function submitNarrativeTurn(submission: Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId">) {
-    if (narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || readiness !== "ready") return;
+    if (actionMatchBusyRef.current || narrativeSubmittingRef.current || isSubmitting || isSaveActionSubmitting || saveSubmittingRef.current || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current || readiness !== "ready") return;
     const scope = playScopeRef.current;
     if (!scope || scope.worldbookId !== narrativeDraft.worldbookId) return;
     const continuingStory = submission.mode === "CONTINUE_STORY";
     const request = turnGuard.begin(scope);
+    invalidateActionMatch();
     const isCurrent = () => mountedRef.current && request.isCurrent(playScopeRef.current);
     narrativeSubmittingRef.current = true;
     setIsSubmitting(true);
@@ -1606,7 +1677,7 @@ function ChatPanel({
               customInput: null,
             }));
             showDraft(scope);
-            setMessage(narrativeOutcomeMessage(result.outcome) ?? result.errorMessage);
+            setMessage(narrativeOutcomeMessage(result.outcome, false, result.progress) ?? result.errorMessage);
             void reloadDashboard();
             setIsSceneRefreshing(true);
             await refreshPlayContext(scope.worldbookId, scope.branchId);
@@ -1895,7 +1966,8 @@ function ChatPanel({
                       <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-[var(--glass-border)] bg-[var(--card-bg)] px-5 py-4 text-sm leading-7 text-[var(--text-secondary)] shadow-sm backdrop-blur-xl">
                         <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-faint)]">
                           {node.currentScene ? <span>📍 {node.currentScene}</span> : null}
-                          <TurnOutcomeBadge outcome={node.outcome ?? (node.id === narrativeResult?.nodeId ? narrativeResult.outcome : undefined)} />
+                          <TurnOutcomeBadge outcome={node.outcome ?? (node.id === narrativeResult?.nodeId ? narrativeResult.outcome : undefined)}
+                            progress={node.progress ?? (node.id === narrativeResult?.nodeId ? narrativeResult.progress : undefined)} />
                           <span className="ml-auto">{toLocalTime(node.createdAt)}</span>
                         </div>
                         <div className="whitespace-pre-wrap">{node.prosePreview}</div>
@@ -1919,11 +1991,19 @@ function ChatPanel({
                   </div>
                 ) : null}
 
-                {message ? (
+                {message && !(latestNoExecution && !actionsRefreshing && !isSubmitting
+                  && message === narrativeOutcomeMessage("NOT_EXECUTED", false, latestNode?.progress)) ? (
                   <div className="mx-auto max-w-md">
                     <Notice text={message} />
                   </div>
                 ) : null}
+
+                {latestNoExecution && !actionsRefreshing && !isSubmitting ? <TurnRecoveryPanel feedback={latestNoExecution}
+                  inference={inputInference} objective={chapterFeedback.currentObjective} actions={objectiveActions}
+                  canMatch={canMatchAction && !currentActionMatchPreview}
+                  disabled={isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
+                  onAction={chooseSceneAction} onMatch={() => void handleMatchAction()} onBrowse={() => setScenePanelOpen(true)}
+                  onEdit={() => { chatInputRef.current?.scrollIntoView({ block: "nearest" }); chatInputRef.current?.focus(); }} /> : null}
 
                 {!actionsRefreshing && taskDiagnosticsError ? <div className="rounded-xl border border-amber-200 px-4 py-3 text-xs text-[var(--text-muted)]"><p>{taskDiagnosticsError}</p><button type="button" disabled={isSubmitting || isSaveActionSubmitting} onClick={() => void refreshPlayContext(narrativeDraft.worldbookId, requestedBranchId)} className="mt-2 text-indigo-600">重新核对章节状态</button></div> : null}
                 {!actionsRefreshing && repairableTasks.length > 0 ? <section className="rounded-2xl border border-amber-200 bg-[var(--card-bg)] px-5 py-4" aria-label="旧任务玩法待补全">
@@ -1951,7 +2031,7 @@ function ChatPanel({
                   </section>
                 ) : null}
 
-                {objectiveActions.length > 0 && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope && !taskRepairScope ? <section className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-4 py-3" aria-label="当前目标行动">
+                {objectiveActions.length > 0 && !latestNoExecution && !isSubmitting && !isSaveActionSubmitting && !actionsRefreshing && !worldKnowledgeScope && !taskRepairScope ? <section className="rounded-2xl border border-indigo-200 bg-[var(--card-bg)] px-4 py-3" aria-label="当前目标行动">
                   <p className="text-xs font-medium text-[var(--text-muted)]">当前目标 · {chapterFeedback.currentObjective}</p>
                   <div className="mt-2 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
                     {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
@@ -2008,11 +2088,16 @@ function ChatPanel({
                   {actionsRefreshing ? <span role="status">{readiness === "error" ? "进度加载失败，请重试" : "正在加载当前进度…"}</span> : null}
                 </label>
                 {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由行动。</p>
-                  : recordInputOption || primaryInspectionOption ? null
+                  : recordInputOption || primaryInspectionOption || currentActionMatchPreview || isMatchingAction ? null
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
                   : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <p className="text-amber-600">{inputInference.message}</p>
                   : <p className="text-[var(--text-faint)]">描述你要做的具体动作；与人物交谈时，可以先选择对话对象。</p>}
                 {recordInputOption ? <ItemRecordInputConfirmation option={recordInputOption} /> : null}
+                {canMatchAction || isMatchingAction || currentActionMatchPreview || actionMatchError ? <ActionMatchPanel
+                  busy={isMatchingAction} preview={currentActionMatchPreview} error={actionMatchError}
+                  disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || (!canMatchAction && !currentActionMatchPreview)
+                    || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
+                  onMatch={() => void handleMatchAction()} onConfirm={() => void handleConfirmMatchedAction()} onDismiss={invalidateActionMatch} /> : null}
                 {inspectionOptions.length > 0 ? <div className="space-y-1.5" aria-label="确认当前目标调查">
                   {primaryInspectionOption ? <p className="font-medium text-indigo-700">本次调查：{primaryInspectionOption.group.targetName} · {primaryInspectionOption.action.label}。点击「按当前目标调查」或按 Enter 确认。</p> : null}
                   <p className="text-[var(--text-muted)]">{inspectionOptions.some((option) => option.group.targetType === "ITEM")
@@ -2052,10 +2137,10 @@ function ChatPanel({
                 <button
                   type="button"
                   className="self-end rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50"
-                  disabled={isSubmitting || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
+                  disabled={isSubmitting || isMatchingAction || currentActionMatchPreview?.result.status === "MATCHED" || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                   onClick={() => void handleSendAction()}
                 >
-                {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
+                {isSubmitting ? backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : isMatchingAction ? "匹配中…" : currentActionMatchPreview?.result.status === "MATCHED" ? "待确认" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
               </button>
             </div>
           </div>

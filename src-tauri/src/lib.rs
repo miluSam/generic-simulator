@@ -76,6 +76,7 @@ pub fn run() {
             commands::runtime::eval::run_worldbook_eval,
             commands::state_machine::graph::get_simulation_state_graph,
             commands::state_machine::interaction::get_scene_interactions,
+            commands::state_machine::action_match::match_current_action,
             commands::state_machine::npc_profile::get_branch_npc_profile,
             commands::state_machine::npc_profile::save_branch_npc_profile,
             commands::state_machine::world_knowledge::get_branch_world_knowledge,

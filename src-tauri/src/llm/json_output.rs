@@ -81,6 +81,46 @@ fn has_explicit_format(params: &Value) -> bool {
             .is_some_and(|config| FORMAT_KEYS.iter().any(|key| config.get(*key).is_some()))
 }
 
+/// Defaults for short interactive JSON workflows, explicitly opted into by the
+/// caller. DeepSeek's current official models otherwise default to high effort
+/// and a large thinking budget. Never infer these capabilities for a proxy or
+/// silently replace advanced settings, including explicit null values.
+pub fn interactive_json_params(
+    model: &ResolvedModelConfig,
+    params: Option<Value>,
+    default_max_tokens: u32,
+) -> Result<Option<Value>, String> {
+    let mut params = json_object_params(model, params)?;
+    let official_deepseek = reqwest::Url::parse(&model.api_url).ok().is_some_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("api.deepseek.com")
+            && url.port_or_known_default() == Some(443)
+    });
+    if !official_deepseek
+        || model_protocol(model) != ModelProtocol::OpenAiChat
+        || !matches!(model.name.as_str(), "deepseek-flash" | "deepseek-v4-pro")
+    {
+        return Ok(params);
+    }
+    let values = params
+        .get_or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("JSON object validated above");
+    if !["thinking", "reasoning_effort", "reasoning"]
+        .iter()
+        .any(|key| values.contains_key(*key))
+    {
+        values.insert("reasoning_effort".into(), json!("low"));
+    }
+    if !["max_tokens", "max_completion_tokens", "max_output_tokens"]
+        .iter()
+        .any(|key| values.contains_key(*key))
+    {
+        values.insert("max_tokens".into(), json!(default_max_tokens));
+    }
+    Ok(params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +133,68 @@ mod tests {
             api_key: None,
             protocol: protocol.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn interactive_defaults_are_limited_to_current_official_deepseek_models() {
+        let official = model("https://api.deepseek.com/v1", Some("openai-chat"));
+        let expected = json!({"response_format":{"type":"json_object"},"reasoning_effort":"low","max_tokens":16384});
+        assert_eq!(
+            interactive_json_params(&official, None, 16384).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            interactive_json_params(&official, Some(expected.clone()), 2048).unwrap(),
+            Some(expected)
+        );
+        for (url, protocol, name) in [
+            (
+                "https://proxy.invalid",
+                Some("openai-chat"),
+                "deepseek-flash",
+            ),
+            (
+                "https://api.deepseek.com.proxy.invalid",
+                None,
+                "deepseek-flash",
+            ),
+            ("http://api.deepseek.com", None, "deepseek-flash"),
+            ("https://api.deepseek.com:444", None, "deepseek-flash"),
+            (
+                "https://api.deepseek.com/anthropic",
+                Some("anthropic-messages"),
+                "deepseek-flash",
+            ),
+            ("https://api.deepseek.com", None, "deepseek-chat"),
+            ("https://api.deepseek.com", None, "unknown-model"),
+            ("https://api.openai.com/v1", None, "deepseek-flash"),
+        ] {
+            let mut config = model(url, protocol);
+            config.name = name.into();
+            assert_eq!(
+                interactive_json_params(&config, None, 16384).unwrap(),
+                json_object_params(&config, None).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn interactive_defaults_preserve_explicit_advanced_choices_and_limits() {
+        let config = model("https://api.deepseek.com", None);
+        for overrides in [
+            json!({"thinking":{"type":"disabled"},"max_tokens":4096}),
+            json!({"thinking":{"type":"enabled"},"max_completion_tokens":8000}),
+            json!({"reasoning_effort":"max","max_output_tokens":20000}),
+            json!({"thinking":null,"max_tokens":null}),
+            json!({"reasoning_effort":null,"max_completion_tokens":null}),
+            json!({"reasoning":{"effort":"high"},"max_tokens":2048}),
+        ] {
+            assert_eq!(
+                interactive_json_params(&config, Some(overrides.clone()), 16384).unwrap(),
+                json_object_params(&config, Some(overrides)).unwrap()
+            );
+        }
+        assert!(interactive_json_params(&config, Some(Value::Null), 16384).is_err());
     }
 
     #[test]

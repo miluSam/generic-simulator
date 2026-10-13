@@ -597,6 +597,7 @@ export type GenerateNarrativeTurnInput = {
   targetEntityKey?: string | null;
   actionId?: string | null;
   interactionMode?: InteractionMode | null;
+  intentMatchConfirmation?: { revision: string };
 };
 
 export type StreamNarrativeGenerationInput = {
@@ -609,8 +610,21 @@ export type StreamNarrativeGenerationInput = {
   targetEntityKey?: string | null;
   actionId?: string | null;
   interactionMode?: InteractionMode | null;
+  intentMatchConfirmation?: { revision: string };
   requestId: string;
   progressEventName: string;
+};
+
+export type MatchCurrentActionInput = {
+  worldbookId: number; branchId: number; expectedHeadNodeId: number; inputText: string;
+};
+export type MatchedActionCandidate = {
+  actionId: string; kind: string; intent: string; label: string;
+  targetEntityType: InteractionTargetType; targetEntityKey: string | null; targetName: string; costs: string[];
+};
+export type MatchCurrentActionResult = MatchCurrentActionInput & {
+  revision: string; status: "MATCHED" | "AMBIGUOUS" | "NO_MATCH"; message: string;
+  candidate: MatchedActionCandidate | null;
 };
 
 export type NarrativeTurnResult = {

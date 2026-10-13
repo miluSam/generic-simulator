@@ -231,6 +231,7 @@ pub async fn stream_narrative_turn(
             target_entity_key: input.target_entity_key,
             action_id: input.action_id,
             interaction_mode: input.interaction_mode,
+            intent_match_confirmation: input.intent_match_confirmation,
         };
 
         let result = stream_narrative_turn_inner(&app_state, gen_input, |chunk| {
@@ -393,6 +394,13 @@ where
     {
         return Err("读取期间世界属性或行动规则已变化，请重新选择行动".into());
     }
+    // A matched intent is a preview of this exact input and world, not new
+    // authority. Check it before any model call or deterministic settlement.
+    let intent_match_receipt = crate::commands::state_machine::action_match::validate_action_match_confirmation(
+        &connection,
+        &paths.database_path,
+        &input,
+    )?;
     let transition_rules = world_schema
         .as_ref()
         .map(|schema| schema.transition_rules.clone())
@@ -1250,6 +1258,14 @@ where
             &load_entities(&transaction, input.worldbook_id, branch.id)?,
             &load_relations(&transaction, input.worldbook_id, branch.id)?,
         )?;
+        if crate::commands::state_machine::action_match::validate_action_match_confirmation(
+            &transaction,
+            &paths.database_path,
+            &input,
+        )? != intent_match_receipt
+        {
+            return Err("行动匹配预览已变化，请重新确认；本轮未保存".into());
+        }
 
         audit.stage(TurnAuditStage::Commit);
 
@@ -1612,6 +1628,9 @@ where
             &[],
         );
         planning["progress"] = serde_json::to_value(&progress).map_err(|_| "序列化本轮进展失败")?;
+        if let Some(receipt) = &intent_match_receipt {
+            planning["intentMatch"] = receipt.clone();
+        }
         planning["outcome"] = json!(if mechanical_fallback {
             NarrativeTurnOutcome::NotExecuted
         } else {

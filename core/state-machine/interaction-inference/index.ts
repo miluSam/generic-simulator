@@ -30,7 +30,7 @@ function currentLocationTravel(interaction: SceneInteraction, model: SceneIntera
 }
 export type InteractionInference =
   | ({ status: "matched" } & SceneInteraction)
-  | { status: "blocked"; message: string }
+  | { status: "blocked"; message: string; reasonCode?: "SCENE_LOCKED" | "ACTION_UNAVAILABLE" }
   | { status: "ambiguous"; message: string }
   | { status: "no-match" };
 
@@ -259,7 +259,7 @@ function chooseRoutine(candidates: SceneInteraction[]): InteractionInference {
   if (candidates.length > 1) return { status: "ambiguous", message: `有多个匹配行动：${candidates.map(({ action }) => action.label).join("、")}。请明确选择一个。` };
   const selected = candidates[0];
   return selected.action.available ? { status: "matched", ...selected }
-    : { status: "blocked", message: selected.action.reasons.filter(Boolean).join("；") || "这个行动当前不可用。" };
+    : { status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: selected.action.reasons.filter(Boolean).join("；") || "这个行动当前不可用。" };
 }
 
 /** Bind ordinary text to the same authored action as its button. Never invent
@@ -371,7 +371,7 @@ export function inferSceneInteraction(input: string, model: SceneInteractionMode
   const original = normalize(input);
   if (!original || !model) return { status: "no-match" };
   const locked = sceneFreeInputBlockReason(model);
-  if (locked) return { status: "blocked", message: locked };
+  if (locked) return { status: "blocked", reasonCode: "SCENE_LOCKED", message: locked };
   const text = withoutQuotedInstructions(original, model);
   const mentions = mentionsIn(text, model);
   if (isNonExecutingNarration(text, model)) return { status: "no-match" };
@@ -433,7 +433,7 @@ export function inferSceneInteraction(input: string, model: SceneInteractionMode
   }
   const selected = actions[0];
   if (!selected.action.available) {
-    return { status: "blocked", message: selected.action.reasons.filter(Boolean).join("；") || `当前无法${selected.action.label}。` };
+    return { status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: selected.action.reasons.filter(Boolean).join("；") || `当前无法${selected.action.label}。` };
   }
   return { status: "matched", ...selected };
 }

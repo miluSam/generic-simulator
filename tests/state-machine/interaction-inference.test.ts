@@ -54,7 +54,7 @@ describe("scene interaction inference", () => {
   it("uses the explicit location action before SELF and preserves its unavailable reason", () => {
     const model = observationScene();
     model.actionGroups.push(group(model.location!, action("inspect_location", "hall", "勘查大厅", false)));
-    expect(inferSceneInteraction("观察大厅", model)).toEqual({ status: "blocked", message: "当前事件禁止此行动" });
+    expect(inferSceneInteraction("观察大厅", model)).toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "当前事件禁止此行动" });
     model.actionGroups.at(-1)!.actions[0].available = true;
     expect(inferSceneInteraction("查看大厅", model)).toMatchObject({ status: "matched", action: { id: "inspect_location:hall" } });
     expect(inferSceneInteraction("观察周围", model).status).toBe("ambiguous");
@@ -66,7 +66,7 @@ describe("scene interaction inference", () => {
     const model = observationScene();
     model.actionGroups.at(-1)!.actions[0].available = false;
     model.actionGroups.at(-1)!.actions[0].reasons = ["当前不能观察"];
-    expect(inferSceneInteraction("检查这里", model)).toEqual({ status: "blocked", message: "当前不能观察" });
+    expect(inferSceneInteraction("检查这里", model)).toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "当前不能观察" });
     model.actionGroups.pop();
     expect(inferSceneInteraction("观察周围", model).status).toBe("blocked");
     expect(inferSceneInteraction("观察院子", observationScene()).status).toBe("blocked");
@@ -138,7 +138,7 @@ describe("scene interaction inference", () => {
   it("does not replace a blocked intended action with another available one", () => {
     const model = fixture();
     model.actionGroups[0].actions = [action("trade", "chen", "与老陈交易"), action("talk", "chen", "询问老陈", false)];
-    expect(inferSceneInteraction("问老陈", model)).toEqual({ status: "blocked", message: "当前事件禁止此行动" });
+    expect(inferSceneInteraction("问老陈", model)).toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "当前事件禁止此行动" });
     expect(prepareSceneSubmission({ input: "问老陈", model }).status).toBe("blocked");
   });
 
@@ -345,14 +345,14 @@ describe("typed everyday actions use the same submission as actual buttons", () 
     const tea = model.actionGroups.find((group) => group.targetKey === "tea")!;
     tea.actions[0].available = false;
     tea.actions[0].reasons = ["温茶已用完"];
-    expect(prepareSceneSubmission({ input: "喝温茶", model })).toEqual({ status: "blocked", message: "温茶已用完" });
+    expect(prepareSceneSubmission({ input: "喝温茶", model })).toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "温茶已用完" });
     model.usableItems = model.usableItems.filter((item) => item.entityKey !== "tea");
     model.actionGroups = model.actionGroups.filter((group) => group.targetKey !== "tea");
     expect(prepareSceneSubmission({ input: "喝温茶", model }).status).toBe("blocked");
     const self = model.actionGroups.find((group) => group.targetType === "SELF")!;
     self.actions[1].available = false;
     self.actions[1].reasons = ["体力已达上限"];
-    expect(prepareSceneSubmission({ input: "休息一下", model })).toEqual({ status: "blocked", message: "体力已达上限" });
+    expect(prepareSceneSubmission({ input: "休息一下", model })).toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "体力已达上限" });
   });
 
   it("keeps multiple real templates ambiguous and lets the complete label disambiguate", () => {
@@ -435,7 +435,7 @@ describe("typed waiting uses only an existing authored wait", () => {
     const wait = model.actionGroups.find((group) => group.targetType === "SELF")!.actions.at(-1)!;
     wait.available = false;
     wait.reasons = ["此处不能停留"];
-    expect(prepareSceneSubmission({ input: "我继续等待", model })).toEqual({ status: "blocked", message: "此处不能停留" });
+    expect(prepareSceneSubmission({ input: "我继续等待", model })).toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "此处不能停留" });
     wait.available = true;
     model.freeInputAllowed = false;
     model.lockedReason = "当前事件尚未结束";
@@ -564,7 +564,7 @@ describe("non-executing narration in the captured world 13 / branch 33 scene", (
     const diagnostic = model.actionGroups.find((group) => group.targetKey === "handheld_diagnostic")!.actions[0];
     diagnostic.available = false;
     diagnostic.reasons = ["电量不足"];
-    expect(prepareSceneSubmission({ input: "使用手持诊断仪", model })).toEqual({ status: "blocked", message: "电量不足" });
+    expect(prepareSceneSubmission({ input: "使用手持诊断仪", model })).toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "电量不足" });
     expect(prepareSceneSubmission({ input: "手持诊断仪还在包里", model })).toMatchObject({ status: "ready", submission: { actionId: null } });
   });
 
@@ -602,7 +602,7 @@ describe("the native locked-location scene contract", () => {
 
   it.each(["去山岚书店·阅读角", "去山岚书店·储藏间", "去“山岚书店·阅读角”"])("keeps the native lock reason for %s", (input) => {
     expect(prepareSceneSubmission({ input, model: capturedScene() }))
-      .toEqual({ status: "blocked", message: "目标地点尚未解锁" });
+      .toEqual({ status: "blocked", reasonCode: "ACTION_UNAVAILABLE", message: "目标地点尚未解锁" });
   });
 
   it.each(["不去不存在的侧院", "去不存在的侧院吗", "去不存在的侧院"])("does not rely on an entity mention to guard physical action: %s", (input) => {

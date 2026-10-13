@@ -24,6 +24,7 @@ pub(super) fn validate_input(input: &GenerateNarrativeTurnInput) -> Result<(), S
         || input.action_id.is_some()
         || input.target_entity_type.is_some()
         || input.target_entity_key.is_some()
+        || input.intent_match_confirmation.is_some()
     {
         return Err("继续剧情不能同时指定选项、行动或交互目标".into());
     }
@@ -194,6 +195,7 @@ mod tests {
             target_entity_key: None,
             action_id: None,
             interaction_mode: None,
+            intent_match_confirmation: None,
         }
     }
 
@@ -211,12 +213,18 @@ mod tests {
             "actionId",
             "targetEntityType",
             "targetEntityKey",
+            "intentMatchConfirmation",
         ] {
             let mut mixed = input();
             match field {
                 "selectedChoice" => mixed.selected_choice = Some("".into()),
                 "actionId" => mixed.action_id = Some("talk".into()),
                 "targetEntityType" => mixed.target_entity_type = Some("ACTOR".into()),
+                "intentMatchConfirmation" => {
+                    mixed.intent_match_confirmation = Some(crate::models::IntentMatchConfirmation {
+                        revision: "action-receipt".into(),
+                    })
+                }
                 _ => mixed.target_entity_key = Some("actor-2".into()),
             }
             assert!(validate_input(&mixed).is_err(), "{field}");

@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  MatchCurrentActionInput,
+  MatchCurrentActionResult,
   BranchTaskDiagnosticsDto,
   LegacyTaskPlanBase,
   LegacyTaskPlanInput,
@@ -61,6 +63,8 @@ async function desktopInvoke<T>(command: string, payload?: Record<string, unknow
 }
 
 export const desktopApi = {
+  matchCurrentAction: (input: MatchCurrentActionInput) =>
+    desktopInvoke<MatchCurrentActionResult>("match_current_action", { input }),
   getBranchTaskDiagnostics: (worldbookId: number, branchId: number) =>
     desktopInvoke<BranchTaskDiagnosticsDto>("get_branch_task_diagnostics", { worldbookId, branchId }),
   previewLegacyTaskPlan: (input: LegacyTaskPlanInput) =>
