@@ -20,6 +20,8 @@ mod mechanical_review;
 mod narrative_time;
 #[path = "authored_rules.rs"]
 mod authored_rules;
+#[path = "initial_public_setup.rs"]
+mod initial_public_setup;
 #[path = "writer_context.rs"]
 mod writer_context;
 #[path = "narrative_provenance.rs"]
@@ -878,6 +880,7 @@ where
     // saved. NPC speech, authored chapters and all existing local result routes
     // retain their own contracts and do not incur this additional call.
     let mut narrative_time_policy = None;
+    let mut initial_public_setup = None;
     let mechanical_review_plan = if let Some((prepared, npc_plan)) = &mut prepared_turn {
         if !continuing_story && npc_plan.is_none() {
             let scene = crate::commands::state_machine::interaction::build_scene_interactions(
@@ -888,15 +891,28 @@ where
                 generation_context::has_local_turn_event_gate(&scene),
                 brief_effect_time, &action_text,
             );
+            // Opening is the host's actual first turn (normally mode MIXED),
+            // never a client mode label or a return to the initial location.
+            if latest_node.is_none() && !has_action
+                && writer_context_receipt.as_ref().is_some_and(|receipt| receipt["mode"] == "HOST_CONTEXT_V1") {
+                initial_public_setup = initial_public_setup::load(
+                    &connection, input.worldbook_id, branch.id, latest_state.worldbook_version_id,
+                    &context.current_scene, &context.current_task,
+                )?;
+            }
+            let mut public_authored_context = json!({"worldName":context.world_name,"worldSummary":context.world_summary,
+                "worldBackground":context.world_background,
+                "worldbookVersionId":latest_state.worldbook_version_id,"worldRules":world_rules,
+                "playerName":context.playable_actor_name,"playerRole":context.playable_actor_role,
+                "playerBiography":context.playable_actor_biography});
+            if let Some(setup) = &initial_public_setup {
+                public_authored_context["initialPublicSetup"] = setup.projection();
+            }
             let mut plan = mechanical_review::prepare_review_plan(
                 &connection, input.worldbook_id, branch.id, &action_context,
                 selected_action.as_ref(), &effect_plan,
                 prepared.selected_model.as_ref().ok_or("正文验收缺少本轮文字模型")?,
-                json!({"worldName":context.world_name,"worldSummary":context.world_summary,
-                    "worldBackground":context.world_background,
-                    "worldbookVersionId":latest_state.worldbook_version_id,"worldRules":world_rules,
-                    "playerName":context.playable_actor_name,"playerRole":context.playable_actor_role,
-                    "playerBiography":context.playable_actor_biography}),
+                public_authored_context,
                 &format!("{action_text}\n{}",context.current_scene), brief_effect_time,
                 time_policy.contract(),
                 public_observation_context.clone(),
@@ -927,6 +943,9 @@ where
     } else { Value::Null };
     audit.stage(TurnAuditStage::Cas);
     validate_baseline(&connection, input.worldbook_id, &npc_baseline)?;
+    if let Some(setup) = &initial_public_setup {
+        setup.validate_baseline(&connection)?;
+    }
     audit.stage(TurnAuditStage::Output);
     story_continuation::validate_graph_baseline(
         &action_context,
@@ -1304,6 +1323,9 @@ where
             .map_err(|error| format!("开启剧情推进事务失败：{error}"))?;
         audit.stage(TurnAuditStage::Cas);
         validate_baseline(&transaction, input.worldbook_id, &npc_baseline)?;
+        if let Some(setup) = &initial_public_setup {
+            setup.validate_baseline(&transaction)?;
+        }
         if let Some(source) = &chapter_answer_source {
             source.validate_baseline(&transaction)?;
         }

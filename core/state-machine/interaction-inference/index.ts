@@ -126,7 +126,6 @@ function withoutQuotedInstructions(text: string, model: SceneInteractionModel): 
 }
 
 const routineWords = /饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾|等待|等候/;
-const routineStart = /^(饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾|等待|等候)/;
 const routineIntents: Record<string, string[]> = {
   喝: ["drink", "consume", "use", "use_item"], 饮用: ["drink", "consume", "use", "use_item"],
   吃: ["eat", "consume", "use", "use_item"], 服用: ["eat", "consume", "use", "use_item"], 吞服: ["eat", "consume", "use", "use_item"],
@@ -313,9 +312,17 @@ function inferRoutineInteraction(text: string, model: SceneInteractionModel, men
       .map((action) => ({ group, action })));
   const exact = ordinary.filter(({ action }) => actionLabelCommand(action.label) === command
     || actionCommand(normalize(action.label)) === command);
-  const verb = routineStart.exec(command)?.[1];
+  // The command may start with a place/item name such as 整理桌 or 休息台.
+  // Match predicates outside full public names; retain offsets and keep looking
+  // for a real verb after a name. actionCommand removed prefixes, so its name
+  // spans must be computed from this same command rather than the original text.
+  const commandMentions = mentionsIn(command, model);
+  const firstVerb = [...command.matchAll(new RegExp(routineWords.source, "g"))].find((match) =>
+    !commandMentions.some((mention) => match.index! >= mention.start
+      && match.index! + match[0].length <= mention.end));
+  const verb = firstVerb?.index === 0 ? firstVerb[0] : undefined;
   if (!exact.length && !verb) {
-    const mentionedVerb = routineWords.exec(command);
+    const mentionedVerb = firstVerb;
     const prefix = mentionedVerb ? command.slice(0, mentionedVerb.index) : "";
     if (mentionedVerb && /不|别|没|未|如果|假如|假设|要是|是否|能否|能不能|可以|能|昨天|前天|刚才|已经|曾经|上次/.test(prefix)) {
       return { status: "blocked", message: "这句话是否执行行动尚不明确，请明确本次要做的动作；否定、假设或询问不会直接结算。" };
@@ -353,7 +360,12 @@ function inferRoutineInteraction(text: string, model: SceneInteractionModel, men
   // label prefix may have a harmless purpose suffix; otherwise require choice.
   // Waiting for a person/event or for an authored duration requires its complete
   // label; a generic wait must not absorb arbitrary conditions or time spans.
-  const named = waiting ? [] : candidates.filter(({ action }) => command.startsWith(actionLabelCommand(action.label)));
+  const named = waiting ? [] : candidates.filter(({ action }) => {
+    const label = actionLabelCommand(action.label);
+    // A bare verb is not a named chore: “休息间旁听窗声” must not settle
+    // “稍作休息”. Bare verbs still require the harmless remainder below.
+    return label.length > verb!.length && command.startsWith(label);
+  });
   if (named.length) return chooseRoutine(named);
   const remainder = command.slice(verb!.length);
   if (!/^(?:一下|一会儿?|会儿?|片刻|一阵|吧|一下吧)*$/.test(remainder)) {

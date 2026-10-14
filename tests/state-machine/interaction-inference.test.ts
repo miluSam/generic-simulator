@@ -318,6 +318,47 @@ function routineFixture(): SceneInteractionModel {
 }
 
 describe("typed everyday actions use the same submission as actual buttons", () => {
+  function namedWorktable() {
+    const model = routineFixture();
+    model.location = entity("LOCATION", "worktable", "整理桌", { aliases: ["休息台"], description: "休息间" });
+    model.actionGroups.push(group(model.location, action("inspect_location", "worktable", "查看整理桌")));
+    return model;
+  }
+
+  it.each([
+    "我先不问编号，也不碰录音带。只在整理桌旁听一会儿窗边的声音，留意纸张和光线。",
+    "整理桌旁有纸张轻响。",
+    "我先在休息台旁听窗声。",
+  ])("keeps public names containing routine verbs as nouns in %s", (input) => {
+    expect(prepareSceneSubmission({ input, model: namedWorktable() })).toMatchObject({
+      status: "ready", submission: { mode: "DIALOGUE", actionId: null,
+        targetEntityKey: null, targetEntityType: null, customInput: input },
+    });
+  });
+
+  it("keeps actual predicates, explicit labels, locks and unavailable actions around these names", () => {
+    const model = namedWorktable();
+    for (const input of ["我不在整理桌使用温茶", "我暂时不在休息台喝温茶", "使用温茶然后休息", "休息间旁听窗声"])
+      expect(prepareSceneSubmission({ input, model }).status).not.toBe("ready");
+    const tidy = { ...action("arrange", "worktable", "整理整理桌"), id: "tidy_worktable", kind: "SELF" };
+    model.actionGroups.push({ targetType: "SELF", targetKey: null, targetName: "自身", actions: [tidy] });
+    expect(prepareSceneSubmission({ input: "我先整理整理桌", model })).toMatchObject({
+      status: "ready", submission: { actionId: tidy.id, customInput: "我先整理整理桌" },
+    });
+    tidy.available = false;
+    expect(prepareSceneSubmission({ input: "整理整理桌", model }).status).toBe("blocked");
+    model.freeInputAllowed = false;
+    expect(prepareSceneSubmission({ input: "整理桌旁有纸张轻响。", model }).status).toBe("blocked");
+  });
+
+  it("does not hide a predicate that extends beyond a short public alias", () => {
+    const model = namedWorktable();
+    model.usableItems.find(item => item.entityKey === "tea")!.payload = { alias: "使" };
+    expect(prepareSceneSubmission({ input: "使用温茶", model })).toMatchObject({
+      status: "ready", submission: { actionId: "drink_tea", targetEntityKey: "tea" },
+    });
+  });
+
   it.each([
     ["喝温茶", "drink_tea", "ITEM", "tea"],
     ["  我先喝一口温茶恢复体力。\n", "drink_tea", "ITEM", "tea"],

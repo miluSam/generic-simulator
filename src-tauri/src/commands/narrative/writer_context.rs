@@ -337,11 +337,12 @@ pub(super) fn bind_turn_facts(
         "currentScene",
         "currentTime",
         "actionText",
+        "mode",
     ] {
         object.remove(key);
     }
     prepared.rendered_system_prompt = format!(
-        "你是当前世界的普通旁白作者。只回应 turnFactPacket.request 中玩家这一轮的意图与停止点。\n\
+        "你是当前世界的普通旁白作者。本轮阶段只由 turnFactPacket.request.actionContract.kind 确定；只回应 request 中玩家这一轮的意图与停止点。\n\
         先按主体读取 currentState 的现有事实，再看 authorizedChanges 允许的变化。核对已有值不是使用设备或造成变化；未知保持未知。\n\
         authoredStatements 与 publicObservations 提供原文资料，attributedHistory 只供带归属的叙事衔接。不要为了衔接而重演、扩写旧说法。\n\
         题材和人物形态由资料决定，愿望不等于已发生的转变；locationVisitContext 中再访地点不得写成初次抵达。\n\
@@ -797,6 +798,11 @@ mod tests {
                 .unwrap();
             let final_context: Value = serde_json::from_str(context_text).unwrap();
             let final_packet: Value = serde_json::from_str(packet_text).unwrap();
+            assert!(final_context.get("mode").is_none());
+            assert_eq!(
+                final_packet["request"]["actionContract"]["kind"],
+                "FREE_INPUT"
+            );
             assert_eq!(
                 final_context["expressionAdvice"],
                 context["expressionAdvice"]
@@ -832,6 +838,52 @@ mod tests {
             );
             assert_eq!(prepared.params, original.params);
         }
+    }
+
+    #[test]
+    fn final_opening_uses_the_host_phase_without_the_legacy_choice_mode() {
+        let mut prepared = prepared();
+        let original_params = prepared.params.clone();
+        let mut variables = variables();
+        variables.insert("mode".into(), json!("CHOICE"));
+        variables.insert("actionText".into(), json!("开场生成"));
+        let projection = project_writer(&mut prepared, &variables);
+        assert_eq!(context(&prepared)["mode"], "CHOICE");
+        let action_contract =
+            super::super::generation_context::build_turn_action_contract("整理桌", None);
+        let setup = json!({"text":"你刚在整理桌放下东西，眼前有一盒旧录音带。",
+            "phase":"INITIAL_OPENING","isActionResult":false});
+        let packet = super::super::turn_facts::build_turn_fact_packet(
+            &json!({"currentLocation":"整理桌","authorizedAction":null,"authorizedEffects":[],
+                "turnActionContract":action_contract,
+                "publicAuthoredContext":{"initialPublicSetup":setup},
+                "timeContract":{"mode":"NARRATIVE","source":"OPENING_NARRATIVE","playerRequest":"开场生成"}}),
+            &json!({}),
+            &projection.grounding_context.unwrap(),
+        );
+        bind_turn_facts(&mut prepared, &packet).unwrap();
+        let (context_text, packet_text) = prepared
+            .rendered_user_prompt
+            .strip_prefix("narrativeContext = ")
+            .unwrap()
+            .split_once("\n\nturnFactPacket = ")
+            .unwrap();
+        let final_context: Value = serde_json::from_str(context_text).unwrap();
+        let final_packet: Value = serde_json::from_str(packet_text).unwrap();
+        assert!(final_context.get("mode").is_none());
+        assert!(final_context.get("turnActionContract").is_none());
+        assert_eq!(final_packet["request"]["actionContract"], action_contract);
+        assert_eq!(final_packet["request"]["actionContract"]["kind"], "OPENING");
+        assert!(final_packet["request"]["action"].is_null());
+        assert_eq!(final_packet["authorizedChanges"]["effects"], json!([]));
+        assert_eq!(
+            final_packet["authoredStatements"]["backgroundAndRules"]["initialPublicSetup"],
+            setup
+        );
+        assert!(prepared
+            .rendered_system_prompt
+            .contains("允许普通感官与比喻"));
+        assert_eq!(prepared.params, original_params);
     }
 
     #[test]

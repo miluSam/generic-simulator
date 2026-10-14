@@ -246,7 +246,7 @@ pub(super) fn build_turn_action_contract(
         ),
         None => (
             "OPENING",
-            "呈现当前处境和可以着手的问题，等待玩家行动；不替玩家移动、调查、发言、接受邀请或作决定。",
+            "呈现当前处境和可以着手的问题，可承接作者明确设定的初始已发生处境，等待玩家行动；不新增玩家摆弄物件的操作，不替玩家移动、调查、发言、接受邀请或作决定。",
             None,
         ),
     };
@@ -1476,7 +1476,16 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("不让旁人开口补充知识"));
-        assert_eq!(build_turn_action_contract("广场", None)["kind"], "OPENING");
+        let opening = build_turn_action_contract("广场", None);
+        assert_eq!(opening["kind"], "OPENING");
+        assert!(opening["boundary"]
+            .as_str()
+            .unwrap()
+            .contains("可承接作者明确设定的初始已发生处境"));
+        assert!(opening["boundary"]
+            .as_str()
+            .unwrap()
+            .contains("不新增玩家摆弄物件的操作"));
         assert_eq!(
             build_turn_action_contract("广场", Some(&talk_action()))["kind"],
             "NPC_INTERACTION"

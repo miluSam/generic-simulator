@@ -87,7 +87,7 @@ impl MechanicalReviewPlan {
             "version":packet["version"], "source":"HOST_TURN_FACT_PACKET",
             "serializedChars":packet.to_string().chars().count(),
             "wholeRecordsOnly":true,"reviewShape":"ORIGINAL_SHARED_SOURCES","writerContract":"TURN_FACT_PACKET_V1","reviewerContract":"GROUNDING_V1","identicalWireFormat":false,
-            "omittedWriterFields":["payloadSchema","allowedActions","selectedAction","turnActionContract","history","playerIdentity","currentScene","currentTime","actionText"],
+            "omittedWriterFields":["payloadSchema","allowedActions","selectedAction","turnActionContract","history","playerIdentity","currentScene","currentTime","actionText","mode"],
         })).unwrap_or(Value::Null);
         #[cfg(test)]
         let receipt = if self.source_bound && receipt.is_object() {
@@ -898,8 +898,12 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        let opening_setup = json!({"text":"桌边有一盒旧录音带；编号尚未读出。",
+            "phase":"INITIAL_OPENING","claimScope":"PUBLIC_AUTHOR_INITIAL_SETUP","mechanicalAuthority":false,
+            "source":{"worldbookId":3,"branchId":36,"worldbookVersionId":9,"stateId":25,"path":"/initialState/taskContext"}});
         let mut plan = MechanicalReviewPlan {
-            authority: json!({"publicAuthoredContext":{"playerBiography":"做纸质档案修复十一年"}}),
+            authority: json!({"publicAuthoredContext":{"playerBiography":"做纸质档案修复十一年",
+                "initialPublicSetup":opening_setup}}),
             public_observation_context: json!({"mechanicalAuthority":false}),
             grounding_context: None,
             fact_packet: None,
@@ -965,6 +969,22 @@ mod tests {
             .rendered_user_prompt
             .split_once("\n\nturnFactPacket = ")
             .unwrap();
+        let packet: Value = serde_json::from_str(tail).unwrap();
+        assert_eq!(
+            packet["authoredStatements"]["backgroundAndRules"]["initialPublicSetup"],
+            opening_setup
+        );
+        assert_eq!(
+            state["mechanicalAuthority"]["publicAuthoredContext"]["initialPublicSetup"],
+            opening_setup
+        );
+        assert_eq!(
+            prepared
+                .rendered_user_prompt
+                .matches("桌边有一盒旧录音带；编号尚未读出。")
+                .count(),
+            1
+        );
         assert_eq!(
             serde_json::from_str::<Value>(tail).unwrap(),
             super::super::turn_facts::build_turn_fact_packet(
@@ -985,6 +1005,7 @@ mod tests {
             "currentScene",
             "currentTime",
             "actionText",
+            "mode",
         ] {
             assert!(
                 reduced.get(omitted).is_none(),

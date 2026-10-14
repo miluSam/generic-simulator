@@ -120,6 +120,7 @@ pub(super) fn build_turn_fact_packet(
             "worldSummary",
             "worldBackground",
             "worldbookVersionId",
+            "initialPublicSetup",
             "worldRules",
             "playerRole",
             "playerBiography",
@@ -235,6 +236,9 @@ mod tests {
             Value::Null
         );
         assert_eq!(packet["modelWriteAuthority"], false);
+        assert!(packet["authoredStatements"]["backgroundAndRules"]
+            .get("initialPublicSetup")
+            .is_none());
     }
 
     #[test]
