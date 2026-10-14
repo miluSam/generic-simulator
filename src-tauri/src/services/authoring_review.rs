@@ -14,6 +14,7 @@ use crate::llm::{
 
 const CONTRACT: &str = "AUTHORING_EVIDENCE_V1";
 const ANSWER_CONTRACT: &str = "AUTHORING_ANSWERS_V1";
+const NEW_WORLD_SETUP_CONTRACT: &str = "AUTHORING_NEW_WORLD_SETUP_V1";
 const CONTINUATION_PRESENTATION_CONTRACT: &str = "AUTHORING_CONTINUATION_PRESENTATION_V1";
 const GENERAL_BACKGROUND_PERMISSION: &str = "世界开场与地点的公开设定可以创作可见背景，不要求提前调查；但不能提前公布计划专门等待调查揭示的答案。";
 const ANSWER_RULES: &str = r#"
@@ -22,6 +23,11 @@ authorPrivateAnswerPlan（新世界为plan.world.answerPlan）是版本固定的
 "#;
 const NEW_WORLD_ANSWER_DEPENDENCIES: &str = r#"
 仅当 sources.kind=NEW_WORLD：上述答案范围按每个章节将来完成时判断，不按世界创建时判断。materialContext 中 previousChapterIndexes 指向的严格前序章节，若已安排必须先执行的 INSPECT，可沿原 findingId、完整原文和地点作为后章答案的先后依赖；此时无需它已在 sources.confirmedFindings 中，也不要求在后章重复调查。创建时这些仍是未来作者材料，不能标成已赚证据或提前公开具体答案；运行时必须实际取得前序材料才可结算。后续章节、未安排调查的私有答案材料、TALK 说法或旧结局不能借此充当已观察证据。仍检查每项值的引文、范围与确定性，不改变本地执行和来源验证。
+"#;
+const NEW_WORLD_SETUP_RULES: &str = r#"
+本次仅审核新世界。除上述材料与结论外，交叉核对同一待调查物件或材料在 initialState.location/taskContext、地点描述、初始随身物品、人物完整说法及 INSPECT 目标地点中的指代与起点。AUTHORED_INITIAL_PLACEMENT 是作者初始位置或持有资料，PLANNED_INVESTIGATION_LOCATION 是将来调查地点；NPC_AUTHORED_STATEMENT_NOT_WORLD_FACT 仍只是人物说法，不能自动覆盖作者位置或变成世界事实。这些索引逐字来自 plan，不代表宿主已确认它们一致。
+只拒明确不相容的安排，例如原稿明确把同一盒材料在同一初始时点放在两处不同台面，却没有相容解释；或既定调查实际依赖未授权取物、搬运或取得所有权。普通 TRAVEL 只移动人物，工具使用或扣资源本身不提供这些效果，不能用“带过去”补齐缺失玩法。不要自行补成两个物件或已经携带，也不能反向把NPC所说地点当成确定位置。“眼前有一盒”并不等于放在主角所在的桌上，房间内可能看见另一台面；仅凭“眼前/那盒”或未明说视线关系不能认定矛盾，不要求作者补写无关空间细节。
+允许不同的相似物件、示例物、历史说法、人物误信或作者明确设计的隐瞒，但原稿须给出足以区分其对象、时点或说法归属的上下文；不要求向玩家提前揭穿秘密，也不能把所有人物说法都要求为真。普通气氛、光影与不影响目标的背景物可以自由创作，不要求每件环境物都有实体、坐标或归属表，不因“这里”“那盒”等措辞本身机械拒绝。仅报告确切矛盾或会使既定调查对象/路线无法明确的缺口；沿用既有问题代码和逐字引文，不补证据、不改稿。
 "#;
 const SKILL: &str = "story.authoring_evidence_review";
 const UNAVAILABLE: &str = "AUTHORING_REVIEW_UNAVAILABLE";
@@ -128,7 +134,7 @@ pub(crate) fn recover_rejected_review(
     }
     let stored: StoredReviewInput = serde_json::from_str(&user.content).map_err(|_| UNAVAILABLE)?;
     let request = match stored.contract.as_str() {
-        CONTINUATION_PRESENTATION_CONTRACT => {
+        CONTINUATION_PRESENTATION_CONTRACT | NEW_WORLD_SETUP_CONTRACT => {
             AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?
         }
         CONTRACT | ANSWER_CONTRACT => {
@@ -309,6 +315,76 @@ fn collect_claims(value: &Value, path: &str, parent: &str, claims: &mut Vec<Valu
     }
 }
 
+// New-world-only original leaves. Do not infer which props are identical, move
+// objects, or turn a character's words into an authored current location.
+fn new_world_setup_claims(plan: &Value, materials: &Value) -> Vec<Value> {
+    let mut claims = Vec::new();
+    let mut add = |path: String, kind: &str| {
+        if let Some(text) = plan.pointer(&path).and_then(Value::as_str) {
+            claims.push(json!({"path":format!("/plan{path}"),"kind":kind,"text":text}));
+        }
+    };
+    add(
+        "/initialState/location".into(),
+        "AUTHORED_INITIAL_PLACEMENT",
+    );
+    let mut owners = vec!["/playableActor".to_string()];
+    if let Some(actors) = plan.get("supportingActors").and_then(Value::as_array) {
+        for index in 0..actors.len() {
+            let path = format!("/supportingActors/{index}");
+            add(
+                format!("{path}/initialLocation"),
+                "AUTHORED_INITIAL_PLACEMENT",
+            );
+            owners.push(path);
+        }
+    }
+    let mut inventories = owners
+        .iter()
+        .map(|path| format!("{path}/initialResources"))
+        .collect::<Vec<_>>();
+    inventories.push("/initialState/initialItems".into());
+    for path in inventories {
+        if let Some(items) = plan.pointer(&path).and_then(Value::as_array) {
+            for index in 0..items.len() {
+                add(
+                    format!("{path}/{index}/description"),
+                    "AUTHORED_INITIAL_PLACEMENT",
+                );
+            }
+        }
+    }
+    if let Some(chapters) = materials["chapters"].as_array() {
+        for chapter in chapters {
+            if let Some(statements) = chapter["npcStatements"].as_array() {
+                for statement in statements {
+                    if let Some(path) = statement["factPath"]
+                        .as_str()
+                        .and_then(|p| p.strip_prefix("/plan"))
+                    {
+                        add(path.into(), "NPC_AUTHORED_STATEMENT_NOT_WORLD_FACT");
+                    }
+                }
+            }
+            if let Some(observations) = chapter["observableMaterials"].as_array() {
+                for observation in observations {
+                    if let Some(path) = observation["path"]
+                        .as_str()
+                        .and_then(|p| p.strip_prefix("/plan"))
+                        .and_then(|p| p.strip_suffix("/authoredFinding"))
+                    {
+                        add(
+                            format!("{path}/targetName"),
+                            "PLANNED_INVESTIGATION_LOCATION",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    claims
+}
+
 // Read only the actual task chain, never recursively promote similarly named
 // fields in NPC profiles, old resolutions, or arbitrary source metadata.
 fn material_context(plan: &Value, sources: &Value) -> Value {
@@ -427,11 +503,50 @@ impl AuthoringReviewRequest {
         &self.prompt
     }
 
+    #[cfg(test)]
+    pub(crate) fn frozen_new_world_for_test(plan: Value) -> Result<Self, String> {
+        Self::new_general(plan, json!({"kind":"NEW_WORLD"}))
+    }
+
     pub(crate) fn new(plan: Value, sources: Value) -> Result<Self, String> {
         let continuation =
             sources.pointer("/origin/purpose").and_then(Value::as_str) == Some("CONTINUE_STORY");
         let mut request = Self::new_general(plan, sources)?;
         if !continuation {
+            if request.input["sources"]["kind"] == "NEW_WORLD" {
+                let additional = new_world_setup_claims(
+                    &request.input["plan"],
+                    &request.input["materialContext"],
+                );
+                let claims = request.input["claims"].as_array_mut().ok_or(UNAVAILABLE)?;
+                let mut paths = claims
+                    .iter()
+                    .map(|claim| claim["path"].as_str().unwrap_or_default().to_string())
+                    .collect::<BTreeSet<_>>();
+                for claim in additional {
+                    if paths.insert(claim["path"].as_str().ok_or(UNAVAILABLE)?.to_string()) {
+                        claims.push(claim);
+                    }
+                }
+                if claims.len() > 128 {
+                    return Err(UNAVAILABLE.into());
+                }
+                let required = claims
+                    .iter()
+                    .map(|claim| claim["path"].clone())
+                    .collect::<Vec<_>>();
+                request.input["requiredPaths"] = json!(required);
+                request.input["contract"] = json!(NEW_WORLD_SETUP_CONTRACT);
+                let general = request.messages[0]["content"].as_str().ok_or(UNAVAILABLE)?;
+                request.messages[0]["content"] =
+                    json!(format!("{general}\n{NEW_WORLD_SETUP_RULES}"));
+                request.messages[1]["content"] = json!(request.input.to_string());
+                request.prompt =
+                    serde_json::to_string(&request.messages).map_err(|_| UNAVAILABLE)?;
+                if request.prompt.chars().count() > MAX_PROMPT_CHARS {
+                    return Err(UNAVAILABLE.into());
+                }
+            }
             return Ok(request);
         }
 
@@ -470,8 +585,8 @@ impl AuthoringReviewRequest {
         Ok(request)
     }
 
-    // Frozen general request shape/prompt: used by new-world/task-repair reviews
-    // and exact recovery of previously saved continuation rejections.
+    // Frozen general shape/prompt: task-repair reviews, exact old new-world
+    // receipts and old continuation rejections. Never revise its projections.
     fn new_general(plan: Value, sources: Value) -> Result<Self, String> {
         // Keep full conditions and source attribution; never silently truncate.
         if !plan.is_object() || !sources.is_object() {
@@ -900,6 +1015,23 @@ fn review_test_params(
     }
 }
 
+/// Creation alone may use an already approved frozen contract before building
+/// the larger current projection. A new review still uses `new` and its full
+/// limits. Neither a failed match nor an oversized draft triggers a model call.
+pub(crate) fn verify_new_world_receipt(
+    db: &Connection,
+    call_id: i64,
+    plan: &Value,
+) -> Result<(), String> {
+    let sources = json!({"kind":"NEW_WORLD"});
+    let frozen = AuthoringReviewRequest::new_general(plan.clone(), sources.clone())?;
+    if verify_receipt(db, call_id, &frozen, None).is_ok() {
+        return Ok(());
+    }
+    let current = AuthoringReviewRequest::new(plan.clone(), sources)?;
+    verify_receipt(db, call_id, &current, None)
+}
+
 /// Exact canonical prompt comparison binds ALL plan and source fields (and this
 /// contract version) without accepting a user-supplied 'passed' flag or hash.
 pub(crate) fn verify_receipt(
@@ -911,14 +1043,32 @@ pub(crate) fn verify_receipt(
     let (world, version, branch) = scope
         .map(|(w, v, b)| (Some(w), v, Some(b)))
         .unwrap_or((None, None, None));
-    let response: Option<String> = db.query_row("SELECT response FROM LlmCallLog WHERE id=?1 AND worldbookId IS ?2 AND worldbookVersionId IS ?3 AND branchId IS ?4 AND worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey=?5 AND skillVersion=1 AND skill=?6 AND errorType IS NULL",
-        params![call_id,world,version,branch,SKILL,request.prompt],|row|row.get(0)).optional().map_err(|_| "读取创作核验记录失败".to_string())?.flatten();
-    if response
-        .as_deref()
-        .and_then(|text| parse_verdict(request, text).ok())
-        .is_some_and(|verdict| verdict.approved)
-    {
-        return Ok(());
+    let saved: Option<(String, Option<String>)> = db.query_row("SELECT skill,response FROM LlmCallLog WHERE id=?1 AND worldbookId IS ?2 AND worldbookVersionId IS ?3 AND branchId IS ?4 AND worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey=?5 AND skillVersion=1 AND errorType IS NULL",
+        params![call_id,world,version,branch,SKILL],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_| "读取创作核验记录失败".to_string())?;
+    if let Some((prompt, Some(response))) = saved {
+        let approved = |candidate: &AuthoringReviewRequest| {
+            prompt == candidate.prompt
+                && parse_verdict(candidate, &response).is_ok_and(|verdict| verdict.approved)
+        };
+        if approved(request) {
+            return Ok(());
+        }
+        // Existing approved drafts (including 472) remain bound to the exact
+        // old prompt and complete original plan/sources. This is not a retry or
+        // a claim that the newer check was performed. Test-only variants and
+        // mismatched scopes cannot enter this compatibility branch.
+        if scope.is_none()
+            && request.input["contract"] == NEW_WORLD_SETUP_CONTRACT
+            && request.input["sources"]["kind"] == "NEW_WORLD"
+        {
+            let frozen = AuthoringReviewRequest::new_general(
+                request.input["plan"].clone(),
+                request.input["sources"].clone(),
+            )?;
+            if approved(&frozen) {
+                return Ok(());
+            }
+        }
     }
     Err("创作核验记录与当前草稿不一致，请重新发送修订要求完成核验；本次未创建世界".into())
 }

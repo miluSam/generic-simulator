@@ -1,7 +1,7 @@
 use super::*;
 
 fn request() -> AuthoringReviewRequest {
-    AuthoringReviewRequest::new(json!({"chapter":{"question":"签名是谁写的？","resolution":"笔迹形状相似，作者身份仍待核实。","nextHook":"向登记人询问。"},"objectives":[{"kind":"INSPECT","description":"查看纸片","authoredFinding":{"id":"ink","title":"签名形状","content":"两处签名的末笔都向上弯。"}}]}),json!({"kind":"NEW_WORLD"})).unwrap()
+    AuthoringReviewRequest::new(json!({"chapter":{"question":"签名是谁写的？","resolution":"笔迹形状相似，作者身份仍待核实。","nextHook":"向登记人询问。"},"objectives":[{"kind":"INSPECT","description":"查看纸片","authoredFinding":{"id":"ink","title":"签名形状","content":"两处签名的末笔都向上弯。"}}]}),json!({"kind":"FIXED_GENERAL_TEST"})).unwrap()
 }
 
 fn cumulative_world_plan() -> Value {
@@ -19,10 +19,12 @@ fn new_world_answers_explain_earlier_dependencies_without_marking_them_earned() 
     assert_eq!(request.input["plan"], plan);
     assert_eq!(request.input["sources"], sources);
     assert!(request.input["sources"].get("confirmedFindings").is_none());
-    assert_eq!(request.input["contract"], ANSWER_CONTRACT);
+    assert_eq!(request.input["contract"], NEW_WORLD_SETUP_CONTRACT);
     assert_eq!(
         request.messages[0]["content"],
-        format!("{PROMPT}\n{ANSWER_RULES}\n{NEW_WORLD_ANSWER_DEPENDENCIES}")
+        format!(
+            "{PROMPT}\n{ANSWER_RULES}\n{NEW_WORLD_ANSWER_DEPENDENCIES}\n{NEW_WORLD_SETUP_RULES}"
+        )
     );
     let chapters = request.input["materialContext"]["chapters"]
         .as_array()
@@ -40,6 +42,172 @@ fn new_world_answers_explain_earlier_dependencies_without_marking_them_earned() 
             assert!(material.get("sourceNodeId").is_none());
         }
     }
+}
+
+#[test]
+fn new_world_setup_projects_original_locations_inventory_and_attributed_statements_only() {
+    let mut plan = cumulative_world_plan();
+    plan["initialState"]["taskContext"] =
+        json!("眼前有一盒待查材料；桌旁另有一盒示例，不是本次对象。");
+    plan["playableActor"]["initialResources"] = json!([{
+        "key":"lamp","name":"检验灯","quantity":1,"description":"你随身携带的检验灯。"
+    }]);
+    let frozen =
+        AuthoringReviewRequest::new_general(plan.clone(), json!({"kind":"NEW_WORLD"})).unwrap();
+    let current = AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})).unwrap();
+    assert_eq!(current.input["plan"], plan);
+    assert_eq!(current.input["sources"], frozen.input["sources"]);
+    assert_eq!(
+        current.input["materialContext"],
+        frozen.input["materialContext"]
+    );
+    let claims = current.input["claims"].as_array().unwrap();
+    let paths = claims
+        .iter()
+        .map(|claim| claim["path"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(paths.len(), claims.len());
+    assert!(paths.contains("/plan/initialState/location"));
+    assert!(paths.contains("/plan/playableActor/initialResources/0/description"));
+    assert!(claims
+        .iter()
+        .any(|claim| claim["kind"] == "PLANNED_INVESTIGATION_LOCATION"));
+    assert!(claims
+        .iter()
+        .any(|claim| claim["kind"] == "NPC_AUTHORED_STATEMENT_NOT_WORLD_FACT"));
+    for claim in claims {
+        assert_eq!(
+            current.input.pointer(claim["path"].as_str().unwrap()),
+            Some(&claim["text"])
+        );
+    }
+    for old_claim in frozen.input["claims"].as_array().unwrap() {
+        assert!(
+            claims.contains(old_claim),
+            "existing evidence and answer claims remain exact"
+        );
+    }
+    // Neither common props nor ambiguous deictic wording is deterministically
+    // declared contradictory. The semantic review keeps their full context.
+    let system = current.messages[0]["content"].as_str().unwrap();
+    assert!(system.contains("仅凭“眼前/那盒”或未明说视线关系不能认定矛盾"));
+    assert!(system.contains("不要求向玩家提前揭穿秘密"));
+    assert!(system.contains("不要求每件环境物都有实体、坐标或归属表"));
+}
+
+#[test]
+fn new_world_creation_accepts_exact_frozen_receipts_but_not_changed_drafts_or_experiments() {
+    for plan in [request().input["plan"].clone(), cumulative_world_plan()] {
+        let sources = json!({"kind":"NEW_WORLD"});
+        let frozen = AuthoringReviewRequest::new_general(plan.clone(), sources.clone()).unwrap();
+        let current = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
+        let db = db();
+        let old_id = outcome(&frozen, verdict(&frozen, json!([])))
+            .save(&db, &model(), None)
+            .unwrap();
+        verify_receipt(&db, old_id, &current, None).unwrap();
+        verify_new_world_receipt(&db, old_id, &plan).unwrap();
+        assert!(verify_receipt(&db, old_id, &current, Some((1, Some(1), 1))).is_err());
+        let new_id = outcome(&current, verdict(&current, json!([])))
+            .save(&db, &model(), None)
+            .unwrap();
+        verify_receipt(&db, new_id, &current, None).unwrap();
+        verify_new_world_receipt(&db, new_id, &plan).unwrap();
+        assert!(verify_receipt(&db, new_id, &frozen, None).is_err());
+
+        let mut changed = plan.clone();
+        changed["initialState"] =
+            json!({"location":"另一地点","taskContext":"审核后移动了同一盒材料。"});
+        let changed = AuthoringReviewRequest::new(changed, sources.clone()).unwrap();
+        assert!(verify_receipt(&db, old_id, &changed, None).is_err());
+        let changed_sources = AuthoringReviewRequest::new(
+            plan.clone(),
+            json!({"kind":"NEW_WORLD","extra":"not reviewed"}),
+        )
+        .unwrap();
+        assert!(verify_receipt(&db, old_id, &changed_sources, None).is_err());
+        let scoped_id = outcome(&frozen, verdict(&frozen, json!([])))
+            .save(&db, &model(), Some((1, Some(1), 1)))
+            .unwrap();
+        assert!(verify_new_world_receipt(&db, scoped_id, &plan).is_err());
+        let other_sources_id = outcome(&changed_sources, verdict(&changed_sources, json!([])))
+            .save(&db, &model(), None)
+            .unwrap();
+        assert!(verify_new_world_receipt(&db, other_sources_id, &plan).is_err());
+        for experiment in [
+            AuthoringReviewRequest::new_legacy(plan.clone(), sources.clone()).unwrap(),
+            AuthoringReviewRequest::new_goal_scope(plan.clone(), sources.clone()).unwrap(),
+        ] {
+            let id = outcome(&experiment, verdict(&experiment, json!([])))
+                .save(&db, &model(), None)
+                .unwrap();
+            assert!(verify_receipt(&db, id, &current, None).is_err());
+            assert!(verify_new_world_receipt(&db, id, &plan).is_err());
+        }
+        // Each rejection is recovered under its original paths and prompt,
+        // never reinterpreted as having passed the newer spatial check.
+        for reviewed in [&frozen, &current] {
+            let issue = json!({"path":reviewed.input["claims"][0]["path"],
+                "quote":reviewed.input["claims"][0]["text"],"code":"OTHER_UNSUPPORTED",
+                "reason":"固定本地夹具，不代替模型语义判定。"});
+            let recovered = recover_rejected_review(
+                &reviewed.prompt,
+                &verdict(reviewed, json!([issue])).to_string(),
+            )
+            .unwrap();
+            assert_eq!(recovered.plan, plan);
+            assert_eq!(recovered.sources, sources);
+        }
+    }
+}
+
+#[test]
+fn frozen_receipt_at_claim_limit_does_not_require_constructing_the_new_projection() {
+    let plan = json!({"initialState":{"location":"样本台"},
+        "objectives":(0..128).map(|i| json!({"kind":"INSPECT","description":format!("原目标{i}")})).collect::<Vec<_>>()});
+    let frozen =
+        AuthoringReviewRequest::new_general(plan.clone(), json!({"kind":"NEW_WORLD"})).unwrap();
+    assert_eq!(frozen.input["claims"].as_array().unwrap().len(), 128);
+    assert!(AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})).is_err());
+    let db = db();
+    let id = outcome(&frozen, verdict(&frozen, json!([])))
+        .save(&db, &model(), None)
+        .unwrap();
+    verify_new_world_receipt(&db, id, &plan).unwrap();
+    let mut changed = plan;
+    changed["initialState"]["location"] = json!("异地");
+    assert!(verify_new_world_receipt(&db, id, &changed).is_err());
+}
+
+#[test]
+#[ignore = "explicit read-only local report proof; no provider or application database writes"]
+fn saved_472_receipt_keeps_the_exact_frozen_prompt_and_new_world_creation_eligibility() {
+    let path =
+        std::env::var("YIDIAN_AUTHORING_OLD_RECEIPT_REPORT").expect("explicit saved report path");
+    let report: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let log = report["steps"]["draft"]["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|call| call["id"] == 472)
+        .expect("original approved 472");
+    assert!(
+        log["worldbookId"].is_null() && log["branchId"].is_null() && log["errorType"].is_null()
+    );
+    assert_eq!(log["skillKey"], SKILL);
+    assert_eq!(log["worldSkillModuleKey"], "AUTHORING_REVIEW");
+    let plan = report["steps"]["draft"]["result"]["worldDraft"].clone();
+    let frozen =
+        AuthoringReviewRequest::new_general(plan.clone(), json!({"kind":"NEW_WORLD"})).unwrap();
+    assert_eq!(log["skill"].as_str().unwrap(), frozen.prompt);
+    let raw = log["response"].as_str().unwrap();
+    assert!(parse_verdict(&frozen, raw).unwrap().approved);
+    let db = db();
+    db.execute("INSERT INTO LlmCallLog(id,worldSkillModuleKey,skillKey,skillVersion,skill,response) VALUES(472,'AUTHORING_REVIEW',?1,1,?2,?3)",
+        params![SKILL,log["skill"].as_str().unwrap(),raw]).unwrap();
+    let current = AuthoringReviewRequest::new(plan, json!({"kind":"NEW_WORLD"})).unwrap();
+    verify_receipt(&db, 472, &current, None).unwrap();
+    verify_new_world_receipt(&db, 472, &current.input["plan"]).unwrap();
 }
 
 #[test]
@@ -88,10 +256,15 @@ fn new_world_answer_receipts_cannot_reuse_the_previous_dependency_prompt() {
         AuthoringReviewRequest::new(cumulative_world_plan(), json!({"kind":"NEW_WORLD"})).unwrap();
     // Reconstruct the exact pre-change request: only the system instruction
     // differed; no source, claim or draft field may be silently reinterpreted.
-    let mut previous = current.clone();
+    let mut previous = AuthoringReviewRequest::new_general(
+        current.input["plan"].clone(),
+        current.input["sources"].clone(),
+    )
+    .unwrap();
     previous.messages[0]["content"] = json!(format!("{PROMPT}\n{ANSWER_RULES}"));
     previous.prompt = serde_json::to_string(&previous.messages).unwrap();
-    assert_eq!(previous.input, current.input);
+    assert_eq!(previous.input["plan"], current.input["plan"]);
+    assert_eq!(previous.input["sources"], current.input["sources"]);
     let db = db();
     let old_id = outcome(&previous, verdict(&previous, json!([])))
         .save(&db, &model(), None)

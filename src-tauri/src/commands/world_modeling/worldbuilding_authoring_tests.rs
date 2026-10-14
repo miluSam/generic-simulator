@@ -214,6 +214,24 @@ fn run_reviewed_turn(
         "review must receive the whole authored draft"
     );
     assert_eq!(request["sources"], json!({"kind":"NEW_WORLD"}));
+    assert_eq!(request["contract"], "AUTHORING_NEW_WORLD_SETUP_V1");
+    let system = requests[1]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("同一待调查物件或材料"));
+    assert!(system.contains("仅凭“眼前/那盒”或未明说视线关系不能认定矛盾"));
+    // The wire request checks only original leaves; projections cannot move
+    // props or promote an NPC's full statement into a world fact.
+    for claim in request["claims"].as_array().unwrap() {
+        assert_eq!(
+            request.pointer(claim["path"].as_str().unwrap()),
+            Some(&claim["text"])
+        );
+    }
+    assert!(request["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|claim| claim["path"] == "/plan/initialState/location"
+            && claim["kind"] == "AUTHORED_INITIAL_PLACEMENT"));
     assert_eq!(
         database
             .query_row("SELECT COUNT(*) FROM LlmCallLog", [], |row| row
@@ -338,5 +356,74 @@ fn reviewed_creation_binds_the_entire_draft_and_manual_import_remains_explicit()
                 .get::<_, i64>(0))
             .unwrap(),
         0
+    );
+}
+
+#[test]
+fn worldbuilding_writer_contract_clarifies_target_location_without_requiring_a_prop_graph() {
+    let prompt = build_worldbuilding_dialogue_system_prompt(None, "保留用户题材与人物风格。");
+    assert!(prompt.contains(
+        "同一待调查物件/材料在开场、地点描述、NPC完整说法与调查目标中的指代和位置要一致"
+    ));
+    assert!(prompt.contains("普通背景物无需逐件建实体"));
+    assert!(prompt.contains("TRAVEL只移动人物"));
+    assert!(prompt.contains("保留用户题材与人物风格。"));
+}
+
+#[test]
+fn frozen_review_at_original_prompt_limit_still_creates_the_exact_world_without_a_new_call() {
+    let mut draft = super::worldbuilding_dialogue_tests::authored_world();
+    draft["world"]["background"] = json!("");
+    let base = AuthoringReviewRequest::frozen_new_world_for_test(draft.clone()).unwrap();
+    // A real, structurally playable draft at the old 60,000-character limit.
+    // Background remains original author data, not a fake extra review field.
+    let padding = 60_000 - base.saved_prompt().chars().count();
+    assert!(padding > 1_000);
+    draft["world"]["background"] = json!("景".repeat(padding));
+    let frozen = AuthoringReviewRequest::frozen_new_world_for_test(draft.clone()).unwrap();
+    assert_eq!(frozen.saved_prompt().chars().count(), 60_000);
+    assert!(
+        new_world_review_request(&draft).is_err(),
+        "new review budget is not relaxed"
+    );
+    assert!(collect_missing_world_fields(&draft).is_empty());
+
+    let messages: Vec<Value> = serde_json::from_str(frozen.saved_prompt()).unwrap();
+    let packet: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
+    let response = json!({"approved":true,"reviewedPaths":packet["requiredPaths"],"issues":[]});
+    let mut database = crate::db::open_ephemeral_database().unwrap();
+    database.execute("INSERT INTO LlmCallLog(worldSkillModuleKey,skillKey,skillVersion,modelName,skill,response) VALUES('AUTHORING_REVIEW','story.authoring_evidence_review',1,'offline-receipt-fixture',?1,?2)",
+        params![frozen.saved_prompt(),response.to_string()]).unwrap();
+    let id = database.last_insert_rowid();
+    let mut changed = draft.clone();
+    changed["world"]["background"] = json!("异".repeat(padding));
+    assert!(prepare_worldbook_payload_for_creation(
+        &database,
+        creation_input(&changed, Some(id), "AI_REVIEWED_JSON"),
+        "悬疑"
+    )
+    .is_err());
+
+    let payload = prepare_worldbook_payload_for_creation(
+        &database,
+        creation_input(&draft, Some(id), "AI_REVIEWED_JSON"),
+        "悬疑",
+    )
+    .unwrap();
+    let version_id = create_worldbook_in_connection(&mut database, payload, "悬疑").unwrap();
+    let stored: String = database
+        .query_row(
+            "SELECT rawDefinition FROM WorldbookVersion WHERE id=?1",
+            [version_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), draft);
+    assert_eq!(
+        database
+            .query_row("SELECT COUNT(*) FROM LlmCallLog", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
     );
 }

@@ -162,8 +162,7 @@ fn prepare_worldbook_payload_for_creation(
                 .ok_or("AI 共创草案不能为空")?,
         )
         .map_err(|_| "AI 共创草案不是有效 JSON")?;
-        let request = new_world_review_request(&draft)?;
-        authoring_review::verify_receipt(connection, call_id, &request, None)?;
+        authoring_review::verify_new_world_receipt(connection, call_id, &draft)?;
         input.mode = "TEMPLATE_JSON".into();
     }
     prepare_worldbook_payload(input, genre)
@@ -1940,6 +1939,7 @@ fn world_seed_prompt_contract() -> &'static str {
     r#"初始可玩世界的结构合同（写入 worldDraft；直接生成世界时写入根对象）：
 - locations 是具体可到达的场景数组，至少提供能支撑剧情的几个场景；每项 {name,description,connections:[其他场景名],unlocked:true|false}。名称唯一，connections 表示双向实际路线；全部场景须经路线连接开场地点。world.geography 可保留宏观地理，不能替代 locations。
 - initialState.location 必须精确引用某个已解锁场景。supportingActors 每人必须有 initialLocation 精确引用场景，勿把异地角色都放在主角旁边。
+- 同一待调查物件/材料在开场、地点描述、NPC完整说法与调查目标中的指代和位置要一致：主角在甲地时“眼前这盒”不能又无说明地成为乙地待查的同一盒。若是不同相似物、远处可见、旧说法或人物误信，明确对象/时点/说法归属，不替人物把猜测当世界事实。普通背景物无需逐件建实体。TRAVEL只移动人物，不能靠“带过去”补造持有、取物或搬运权限；让目标在真实可调查地点已有，或只承诺现有规则确能完成的转移。
 - initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?,toolAction?}],chapter?:{question,resolution,nextHook,answer?},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
 - 至少两项任务通过 nextQuest 衔接，各自 objectives 合起来至少三步有序且可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；任务名称与目标 id 唯一，不要求每个目标都拆成一项任务。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。

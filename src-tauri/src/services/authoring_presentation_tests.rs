@@ -94,10 +94,9 @@ fn continuation_presentation_changes_only_the_two_current_fields_and_contract() 
 }
 
 #[test]
-fn new_world_task_repair_and_nonexact_purposes_keep_the_frozen_general_request() {
+fn task_repair_and_nonexact_purposes_keep_the_frozen_general_request() {
     let (plan, _) = data(true);
     for sources in [
-        json!({"kind":"NEW_WORLD"}),
         json!({"origin":{"purpose":"REPAIR_TASK","worldbookId":23,"branchId":76}}),
         json!({"origin":{"worldbookId":23,"branchId":76}}),
         json!({"origin":{"purpose":"continue_story"}}),
@@ -109,16 +108,12 @@ fn new_world_task_repair_and_nonexact_purposes_keep_the_frozen_general_request()
         let frozen = AuthoringReviewRequest::new_general(plan.clone(), sources.clone()).unwrap();
         assert_eq!(current.prompt, frozen.prompt);
         assert_eq!(current.input, frozen.input);
-        let expected = if sources["kind"] == "NEW_WORLD" {
-            format!("{PROMPT}\n{ANSWER_RULES}\n{NEW_WORLD_ANSWER_DEPENDENCIES}")
-        } else {
-            format!("{PROMPT}\n{ANSWER_RULES}")
-        };
+        let expected = format!("{PROMPT}\n{ANSWER_RULES}");
         assert_eq!(current.messages[0]["content"], expected);
         assert_eq!(current.input["contract"], ANSWER_CONTRACT);
     }
     let (plan, _) = data(false);
-    let unchanged = AuthoringReviewRequest::new(plan, json!({"kind":"NEW_WORLD"})).unwrap();
+    let unchanged = AuthoringReviewRequest::new(plan, json!({})).unwrap();
     assert_eq!(unchanged.messages[0]["content"], PROMPT);
     assert_eq!(unchanged.input["contract"], CONTRACT);
 }
