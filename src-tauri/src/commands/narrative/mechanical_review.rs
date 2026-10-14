@@ -1348,6 +1348,90 @@ mod tests {
     }
 
     #[test]
+    fn rejected_opening_can_show_local_setup_without_reclassifying_or_retrying_review() {
+        let db = crate::db::open_ephemeral_database().unwrap();
+        db.execute(
+            "INSERT INTO Worldbook(id,name,sourceType,rawDefinition) VALUES(1,'开场测试','TEMPLATE_JSON','{}')",
+            [],
+        )
+        .unwrap();
+        let raw = json!({"world":{"timeScale":"夜"},"initialState":{
+            "location":"山门","task":"寻药","taskContext":"山门外有一张告示，内容尚未查看。"
+        },"worldSecrets":["PRIVATE_ANSWER"]});
+        db.execute("INSERT INTO WorldbookVersion(id,worldbookId,version,name,sourceType,rawDefinition) VALUES(1,1,1,'开场测试','TEMPLATE_JSON',?1)", [raw.to_string()]).unwrap();
+        db.execute(
+            "INSERT INTO NarrativeBranch(id,worldbookId,key,name) VALUES(1,1,'main','主线')",
+            [],
+        )
+        .unwrap();
+        db.execute("INSERT INTO SimulationState(id,worldbookId,branchId,worldbookVersionId,currentScene,currentTask,currentTime) VALUES(1,1,1,1,'山门','寻药','夜')", []).unwrap();
+        let setup = super::super::initial_public_setup::load(&db, 1, 1, Some(1), "山门", "寻药")
+            .unwrap()
+            .unwrap();
+        let initial_changes: i64 = db
+            .query_row("SELECT total_changes()", [], |r| r.get(0))
+            .unwrap();
+        for (kind, consistent, confidence, status) in [
+            ("REPORTED_VIOLATION", false, 0.98, "200 OK"),
+            ("LOW_CONFIDENCE", true, 0.86, "200 OK"),
+            ("UNAVAILABLE", true, 0.99, "503 Service Unavailable"),
+        ] {
+            let verdict = json!({"consistent":consistent,"confidence":confidence,
+                "violations": if consistent {json!([])} else {json!([{
+                    "kind":"HARD_REQUIREMENT","evidence":"门就绝对打不开"}])}});
+            let (mut model, server) = mock(
+                status,
+                json!({"choices":[{
+                "message":{"content":verdict.to_string()},"finish_reason":"stop"}]}),
+            );
+            model.protocol = Some("openai-chat".into());
+            let plan = MechanicalReviewPlan {
+                authority: json!({}),
+                public_observation_context: json!({}),
+                grounding_context: None,
+                fact_packet: None,
+                source_bound: false,
+                model,
+                uses_jev: false,
+                fallback: Some(fallback()),
+            };
+            let original = writer();
+            let mut audit = NarrativeCallAudit::default();
+            let checked =
+                tauri::async_runtime::block_on(verify_prose(&paths(), plan, &original, &mut audit))
+                    .unwrap();
+            server.join().unwrap(); // Every case makes exactly one request.
+            assert_eq!(checked.receipt["decisionKind"], kind);
+            assert_eq!(checked.receipt["accepted"], false);
+            let mut local = checked.fallback.unwrap();
+            setup.present_fallback(&mut local).unwrap();
+            assert_eq!(local.data["mechanicalFallback"]["review"], checked.receipt);
+            assert!(local.data["prose"]
+                .as_str()
+                .unwrap()
+                .contains("山门外有一张告示，内容尚未查看。"));
+            assert!(!local.data.to_string().contains("银纹钥匙"));
+            assert!(!local.data.to_string().contains("PRIVATE_ANSWER"));
+            assert_eq!(
+                local.data["stateProposal"],
+                json!({"entities":[],"relations":[]})
+            );
+            assert_eq!(local.data["mechanicalFallback"]["actionCompleted"], false);
+            assert_eq!(local.data["mechanicalFallback"]["objectiveEvidence"], false);
+            assert_eq!(local.model_name, "local-mechanical-fallback");
+            assert!(checked.notice.is_some());
+            assert_eq!(original.raw_content, "original writer raw");
+            assert_eq!(audit.observed_calls().as_array().unwrap().len(), 1);
+            setup.validate_baseline(&db).unwrap();
+        }
+        assert_eq!(
+            db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            initial_changes
+        );
+    }
+
+    #[test]
     fn chat_review_preserves_low_confidence_without_claiming_a_violation() {
         for (consistent, confidence, kind, local_fallback) in [
             (true, 0.86, "LOW_CONFIDENCE", true),

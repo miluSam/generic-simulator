@@ -58,7 +58,7 @@ describe("no-execution recovery", () => {
   it("offers actual target actions and a separately paid matcher without retrying or granting imaginary actions", () => {
     const callbacks = { onAction: vi.fn(), onMatch: vi.fn(), onBrowse: vi.fn(), onEdit: vi.fn() };
     const html = renderToStaticMarkup(createElement(TurnRecoveryPanel, { feedback: narrativeNoExecutionFeedback("NOT_EXECUTED", progress(rejected))!,
-      inference: { status: "no-match" }, objective: "核对接收册", actions: [action], canMatch: true, disabled: false, ...callbacks }));
+      inference: { status: "no-match" }, objective: "核对接收册", actions: [action], canMatch: true, disabled: false, hasDraft: true, ...callbacks }));
     expect(html).toContain("正文核验未通过"); expect(html).toContain("当前输入按自由描述处理"); expect(html).toContain("接收台 · 调查接收台");
     expect(html).toContain("不必改成别的行动");
     expect(html).toContain("保留输入框草稿"); expect(html).toContain("调用一次 AI"); expect(html).toContain("仍需你确认执行");
@@ -68,11 +68,49 @@ describe("no-execution recovery", () => {
 
   it("retains unavailable reasons and does not invent a playable option when none exists", () => {
     const props = { feedback: narrativeNoExecutionFeedback("NOT_EXECUTED", null)!, inference: null, objective: "前往档案室",
-      canMatch: false, disabled: false, onAction: vi.fn(), onMatch: vi.fn(), onBrowse: vi.fn(), onEdit: vi.fn() };
+      canMatch: false, disabled: false, hasDraft: false, onAction: vi.fn(), onMatch: vi.fn(), onBrowse: vi.fn(), onEdit: vi.fn() };
     const unavailableAction = { ...action, action: { ...action.action, available: false, reasons: ["需要先到达目标地点"] } };
     const html = renderToStaticMarkup(createElement(TurnRecoveryPanel, { ...props, actions: [unavailableAction] }));
     expect(html).toContain("需要先到达目标地点"); expect(html).toContain('disabled=""'); expect(html).not.toContain("调用一次 AI");
     const empty = renderToStaticMarkup(createElement(TurnRecoveryPanel, { ...props, actions: [] }));
     expect(empty).toContain("尚无可推荐的行动"); expect(empty).toContain("不会把未知能力视为可执行");
+  });
+
+  it("identifies the host's initial setup without promoting a no-op or inventing a cause", () => {
+    const setup = { kind: "INITIAL_PUBLIC_SETUP", label: "以下为作者设定的起始处境；AI 开场未获确认，任务尚未推进。" };
+    for (const notice of [rejected, unavailable, lowConfidence]) {
+      const details = progress(notice); details.changes.push(setup);
+      const feedback = narrativeNoExecutionFeedback("NOT_EXECUTED", details)!;
+      expect(feedback.initialPublicSetup).toBe(true);
+      expect(feedback.reason).toBe(narrativeNoExecutionFeedback("NOT_EXECUTED", progress(notice))!.reason);
+      const html = renderToStaticMarkup(createElement(TurnRecoveryPanel, { feedback, inference: null, objective: "核对接收册",
+        actions: [action], hasDraft: false, canMatch: false, disabled: false,
+        onAction: vi.fn(), onMatch: vi.fn(), onBrowse: vi.fn(), onEdit: vi.fn() }));
+      expect(html).toContain("开场旁白未采用"); expect(html).toContain("作者设定的起始处境"); expect(html).toContain("任务尚未推进");
+      expect(html).toContain("写下新输入"); expect(html).not.toContain("输入仍在下方"); expect(html).not.toContain("编辑保留的输入");
+      expect(html).toContain("接收台 · 调查接收台"); expect(html).not.toContain("调用一次 AI");
+      const badge = renderToStaticMarkup(createElement(TurnOutcomeBadge, { outcome: "NOT_EXECUTED", progress: details }));
+      expect(badge).toContain('data-turn-outcome="NOT_EXECUTED"'); expect(badge).toContain("开场旁白未采用");
+      expect(narrativeOutcomeMessage("NOT_EXECUTED", false, details)).toContain("可从当前可用行动继续");
+      expect(narrativeOutcomeMessage("NOT_EXECUTED", false, details)).not.toContain("输入已保留");
+    }
+    const unknown = { ...progress("unknown"), changes: [setup] };
+    expect(narrativeNoExecutionFeedback("NOT_EXECUTED", unknown)?.reason).toBe("UNKNOWN");
+    for (const change of [{ ...setup, kind: "MODEL_TEXT" }, { ...setup, label: setup.label + "已完成" }]) {
+      expect(narrativeNoExecutionFeedback("NOT_EXECUTED", { ...unknown, changes: [change] })?.initialPublicSetup).toBe(false);
+    }
+    expect(narrativeNoExecutionFeedback("COMPLETED", unknown)).toBeNull();
+    expect(narrativeNoExecutionFeedback(undefined, unknown)).toBeNull();
+  });
+
+  it("only claims a retained input when the current view actually has a draft", () => {
+    const props = { feedback: narrativeNoExecutionFeedback("NOT_EXECUTED", null)!, inference: null, objective: null, actions: [],
+      canMatch: false, disabled: false, onAction: vi.fn(), onMatch: vi.fn(), onBrowse: vi.fn(), onEdit: vi.fn() };
+    const empty = renderToStaticMarkup(createElement(TurnRecoveryPanel, { ...props, hasDraft: false }));
+    expect(empty).toContain("写下新输入"); expect(empty).not.toContain("输入仍在下方");
+    expect(empty).not.toContain("当前输入按自由描述处理");
+    const retained = renderToStaticMarkup(createElement(TurnRecoveryPanel, { ...props, hasDraft: true }));
+    expect(retained).toContain("输入仍在下方"); expect(retained).toContain("编辑保留的输入");
+    expect(retained).toContain("当前输入按自由描述处理");
   });
 });

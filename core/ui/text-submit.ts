@@ -6,6 +6,7 @@ export function shouldSubmitTextOnEnter(event: {
   shiftKey: boolean;
   isComposing?: boolean;
   keyCode?: number;
+  repeat?: boolean;
 }): boolean {
-  return event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
+  return event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !event.repeat;
 }

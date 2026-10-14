@@ -1521,6 +1521,13 @@ function ChatPanel({
     actionMatchPanelRef.current?.focus({ preventScroll: true });
     revealInScrollRegion(composerContextRef.current, actionMatchPanelRef.current);
   }, [currentActionOptions, actionOptionsView]);
+  useEffect(() => {
+    if (!currentActionMatchPreview) return;
+    // The result is bound to this exact view/input. Reveal it locally without
+    // moving the fixed workspace or focusing an executable confirmation button.
+    composerContextRef.current?.scrollTo({ top: 0, behavior: "auto" });
+    actionMatchPanelRef.current?.focus({ preventScroll: true });
+  }, [currentActionMatchPreview]);
   const confirmedTaskDiagnostics = readiness === "ready" && taskDiagnosticsMatch(taskDiagnostics, playScopeRef.current) ? taskDiagnostics : null;
   const canContinueStory = Boolean(confirmedTaskDiagnostics?.continuation.allowed);
   const continuationRevisionView = useMemo<ContinuationRevisionView | null>(() =>
@@ -2148,6 +2155,7 @@ function ChatPanel({
 
                 {latestNoExecution && !actionsRefreshing && !isSubmitting ? <TurnRecoveryPanel feedback={latestNoExecution}
                   inference={inputInference} objective={chapterFeedback.currentObjective} actions={objectiveActions}
+                  hasDraft={Boolean(chatInput.trim())}
                   canMatch={canMatchAction && !currentActionMatchPreview}
                   disabled={isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                   onAction={chooseSceneAction} onMatch={() => void handleMatchAction()} onBrowse={() => setScenePanelOpen(true)}
@@ -2197,6 +2205,7 @@ function ChatPanel({
             {/* Current objective stays beside the input; long confirmations scroll within their own region. */}
             <div className="play-composer shrink-0 px-4 py-3 sm:px-7">
               <div ref={composerContextRef} className="play-composer-context mx-auto mb-2 w-full max-w-[56rem] space-y-1.5 text-xs"
+                data-match-preview={Boolean(currentActionMatchPreview)}
                 data-confirmation={Boolean(recordInputOption || inspectionOptions.length > 0 || currentActionMatchPreview || isMatchingAction || currentActionOptions)}>
                 {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
                   <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">

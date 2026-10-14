@@ -250,6 +250,14 @@ select {
 .play-input-mode select { border-color: transparent; background: transparent; padding-left: 0; }
 .play-input-mode select:focus { border-color: var(--play-accent); }
 .play-match-panel { padding: 8px 0; border: 0; border-radius: 8px; background: transparent; font-size: 12px; line-height: 1.7; }
+/* A returned suggestion owns one keyboard-accessible scroll region. Its actions
+   remain outside that region; long original text and costs are never clipped. */
+.play-composer-context[data-match-preview="true"] { max-height: none; overflow: visible; }
+.play-match-preview { display: flex; flex-direction: column; max-height: min(30vh, 240px); min-height: 0; }
+.play-match-preview-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; scrollbar-width: thin; padding: 2px 4px; }
+.play-match-preview-body:focus-visible { outline: 2px solid var(--play-accent); outline-offset: -2px; }
+.play-match-preview-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid var(--glass-border); background: var(--reading-bg); }
+.play-match-preview-footer > p { margin-bottom: 6px; }
 .play-match-request { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .play-match-request > p { flex: 1 1 20rem; color: var(--text-muted); }
 .play-match-details { margin-top: 5px; color: var(--text-muted); }

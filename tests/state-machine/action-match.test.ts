@@ -199,6 +199,24 @@ describe("explicit AI action confirmation", () => {
     expect(locked).toContain("当前事件锁定，不能移动。"); expect(locked).not.toContain("尚不能确定");
   });
 
+  it("keeps a long exact draft and every cost in one keyboard-readable region with actions outside it", () => {
+    const f = fixture();
+    const longInput = "  只核对已写明的记录，不取走物品。\n".repeat(80);
+    f.preview.result.inputText = longInput;
+    f.preview.result.candidate!.costs = Array.from({ length: 18 }, (_, index) => `资源 ${index + 1}：从 ${index + 5} 消耗至 ${index + 3}；仅按本项规则结算。`);
+    const onConfirm = vi.fn(), onDismiss = vi.fn();
+    const html = renderToStaticMarkup(createElement(ActionMatchPanel, { busy: false, disabled: false, preview: f.preview,
+      error: null, onMatch: vi.fn(), onConfirm, onDismiss }));
+    expect(html).toContain(longInput);
+    for (const cost of f.preview.result.candidate!.costs) expect(html).toContain(cost);
+    expect(html).toContain('role="region" aria-label="匹配详情：完整输入与行动结算" tabindex="0"');
+    const footer = html.slice(html.indexOf('class="play-match-preview-footer"'));
+    expect(footer).toContain("确认执行此行动"); expect(footer).toContain("收起建议，保留输入");
+    expect(footer).toContain("可能另需模型费用"); expect(footer).toContain("输入框内按 Enter 不会执行");
+    expect(footer).not.toContain(longInput); expect(html).not.toContain("max-h-28");
+    expect(onConfirm).not.toHaveBeenCalled(); expect(onDismiss).not.toHaveBeenCalled();
+  });
+
   it("never offers confirmation for ambiguous or missing matches even if a malformed response includes a candidate", () => {
     for (const status of ["AMBIGUOUS", "NO_MATCH"] as const) {
       const f = fixture(); f.preview.result.status = status;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
 
 describe("text submission keyboard intent", () => {
@@ -22,5 +22,22 @@ describe("text submission keyboard intent", () => {
     for (const key of [" ", "Escape", "Backspace", "ArrowDown"]) {
       expect(shouldSubmitTextOnEnter({ key, shiftKey: false, isComposing: false })).toBe(false);
     }
+  });
+
+  it("requires a new key press after a failed send releases its busy guard", () => {
+    const send = vi.fn();
+    let busy = false;
+    const keydown = (repeat: boolean) => {
+      if (!busy && shouldSubmitTextOnEnter({ key: "Enter", shiftKey: false, keyCode: 13, repeat })) {
+        busy = true;
+        send();
+      }
+    };
+    keydown(false);
+    busy = false; // Failure or NOT_EXECUTED preserves the input and allows editing.
+    for (let index = 0; index < 5; index += 1) keydown(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    keydown(false);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });

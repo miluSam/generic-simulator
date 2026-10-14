@@ -9,6 +9,6 @@ export function TurnOutcomeBadge({ outcome, progress }: { outcome?: NarrativeTur
     title={feedback.explanation}
     className="play-outcome inline-flex items-center gap-1.5 py-1 text-xs font-medium">
     <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
-    本轮未执行{feedback.reason !== "UNKNOWN" ? ` · ${feedback.label}` : ""}
+    {feedback.initialPublicSetup ? "开场旁白未采用" : "本轮未执行"}{feedback.reason !== "UNKNOWN" ? ` · ${feedback.label}` : ""}
   </span>;
 }

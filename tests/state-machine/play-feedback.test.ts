@@ -56,7 +56,7 @@ describe("play feedback", () => {
     const live = narrativeOutcomeMessage("NOT_EXECUTED");
     expect(narrativeOutcomeMessage("NOT_EXECUTED", true)).toBe(live);
     expect(live).toContain("本轮未执行");
-    expect(live).toContain("输入已保留");
+    expect(live).toContain("可使用下方输入");
     expect(live).toContain("当前目标的可用行动");
     expect(live).toContain("不会自动重试");
     expect(live).not.toMatch(/生成已完成|未保存|余额|概率|NPC.*失败/);

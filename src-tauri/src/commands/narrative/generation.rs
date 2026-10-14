@@ -1034,6 +1034,7 @@ where
     let mut mechanical_notice = None;
     let mut mechanical_receipt = None;
     let mut mechanical_fallback = false;
+    let mut displayed_initial_setup = false;
     // Keep the original writer response in raw_content for call audit. Only the
     // candidate's redundant time label is normalized before shared review; its
     // prose is still checked for unauthorized elapsed time.
@@ -1044,7 +1045,11 @@ where
         mechanical_review_audit = reviewed.audit;
         mechanical_notice = reviewed.notice;
         mechanical_receipt = Some(reviewed.receipt);
-        if let Some(fallback) = reviewed.fallback {
+        if let Some(mut fallback) = reviewed.fallback {
+            if let Some(setup) = &initial_public_setup {
+                setup.present_fallback(&mut fallback)?;
+                displayed_initial_setup = true;
+            }
             runtime_result = fallback;
             mechanical_fallback = true;
         }
@@ -1224,6 +1229,12 @@ where
         if let Some(notice) = &mechanical_notice {
             progress.changes.push(NarrativeProgressChangeDto {
                 kind: "MECHANICAL_REVIEW".into(), label: notice.clone(),
+            });
+        }
+        if displayed_initial_setup {
+            progress.changes.push(NarrativeProgressChangeDto {
+                kind: "INITIAL_PUBLIC_SETUP".into(),
+                label: initial_public_setup::FALLBACK_NOTICE.into(),
             });
         }
         if let Some(turn) = &npc_turn {

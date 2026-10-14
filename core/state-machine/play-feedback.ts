@@ -47,25 +47,27 @@ export function narrativeErrorMessage(error: unknown): string {
 export function narrativeOutcomeMessage(outcome: NarrativeTurnOutcome | null | undefined, background = false, progress?: NarrativeProgress | null): string | null {
   if (outcome === "NOT_EXECUTED") {
     const detail = narrativeNoExecutionFeedback(outcome, progress)!;
-    return `本轮未执行：${detail.explanation} 输入已保留；可查看当前目标的可用行动，或明确匹配原输入；不会自动重试。`;
+    return `${detail.initialPublicSetup ? "开场旁白未采用" : "本轮未执行"}：${detail.explanation}${detail.initialPublicSetup ? " 已显示作者设定的起始处境，可从当前可用行动继续。" : " 可使用下方输入或当前目标的可用行动继续。"} 不会自动重试。`;
   }
   if (outcome === "COMPLETED") return background ? "后台生成已完成，已载入最新进度。" : null;
   return "已载入本轮记录，但暂时无法确认行动是否完成。输入已保留，请先查看记录，再决定是否重新发送；不会自动重试。";
 }
 
-export type NoExecutionFeedback = { reason: "FACT_REVIEW_REJECTED" | "FACT_REVIEW_LOW_CONFIDENCE" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN"; label: string; explanation: string };
+export type NoExecutionFeedback = { reason: "FACT_REVIEW_REJECTED" | "FACT_REVIEW_LOW_CONFIDENCE" | "FACT_REVIEW_UNAVAILABLE" | "UNKNOWN"; label: string; explanation: string; initialPublicSetup: boolean };
 /** Only recognize the host's complete notice on a host-confirmed no-op. A model
  * probability or words in prose do not establish why a turn was not executed. */
 export function narrativeNoExecutionFeedback(outcome: NarrativeTurnOutcome | null | undefined, progress?: NarrativeProgress | null): NoExecutionFeedback | null {
   if (outcome !== "NOT_EXECUTED") return null;
+  const initialPublicSetup = progress?.changes.some(change => change.kind === "INITIAL_PUBLIC_SETUP"
+    && change.label === "以下为作者设定的起始处境；AI 开场未获确认，任务尚未推进。") ?? false;
   const notices = progress?.changes.filter(change => change.kind === "MECHANICAL_REVIEW").map(change => change.label) ?? [];
   if (notices.includes("AI 旁白的事实核验信心不足，已采用本地结果；没有执行未确认的行动，也未推进任务。"))
-    return { reason: "FACT_REVIEW_LOW_CONFIDENCE", label: "核验信心不足", explanation: "核验结果未达到确认门槛，已保留未执行记录，任务没有推进。这不表示已发现具体违规，也不表示你的目标不可行。" };
+    return { initialPublicSetup, reason: "FACT_REVIEW_LOW_CONFIDENCE", label: "核验信心不足", explanation: "核验结果未达到确认门槛，已保留未执行记录，任务没有推进。这不表示已发现具体违规，也不表示你的目标不可行。" };
   if (notices.includes("AI 旁白未通过事实验收，已采用本地结果；没有执行未确认的行动，也未推进任务。"))
-    return { reason: "FACT_REVIEW_REJECTED", label: "正文核验未通过", explanation: "生成的正文未通过事实核验，已保留未执行记录，任务没有推进。这不表示你的目标一定不可行。" };
+    return { initialPublicSetup, reason: "FACT_REVIEW_REJECTED", label: "正文核验未通过", explanation: "生成的正文未通过事实核验，已保留未执行记录，任务没有推进。这不表示你的目标一定不可行。" };
   if (notices.includes("AI 旁白的事实验收未能完成，已采用本地结果；没有执行未确认的行动，也未推进任务。"))
-    return { reason: "FACT_REVIEW_UNAVAILABLE", label: "正文核验未完成", explanation: "本轮事实核验未能完成，已保留未执行记录，任务没有推进；这不是行动规则已拒绝的结论。" };
-  return { reason: "UNKNOWN", label: "原因未记录", explanation: "这条记录没有确认新的行动结果，也没有可核对的具体原因，不能据此判断行动是否可行。" };
+    return { initialPublicSetup, reason: "FACT_REVIEW_UNAVAILABLE", label: "正文核验未完成", explanation: "本轮事实核验未能完成，已保留未执行记录，任务没有推进；这不是行动规则已拒绝的结论。" };
+  return { initialPublicSetup, reason: "UNKNOWN", label: "原因未记录", explanation: "这条记录没有确认新的行动结果，也没有可核对的具体原因，不能据此判断行动是否可行。" };
 }
 
 export function currentInputActionFeedback(inference: InteractionInference | null): { label: string; explanation: string } {
