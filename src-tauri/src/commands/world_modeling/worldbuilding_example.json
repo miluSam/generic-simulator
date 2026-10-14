@@ -9,7 +9,15 @@
     "coreConflict":{"description":"一张字迹模糊的纸签需要与登记栏目核对。","history":"旧纸签的字迹逐渐变淡。","stakes":"先分清记录了什么，再决定如何整理。","keyFactions":["记录站"]},
     "geography":[{"name":"记录站","description":"设有样本台、记录架和门廊。"}],
     "factions":[{"name":"记录站","description":"负责整理样本记录的小组。"}],
-    "rules":[],"keyEvents":[],"worldSecrets":[]
+    "rules":[],"keyEvents":[],"worldSecrets":[],
+    "answerPlan":{"version":1,"questions":[{
+      "id":"label-and-date","question":"纸签编号和同编号登记栏目所记日期是什么？",
+      "values":[{"key":"number","label":"纸签编号","value":"E3"},{"key":"date","label":"栏目所记日期","value":"五月十一日"}],
+      "materials":[
+        {"id":"label-mark","title":"灯下的纸签","content":"检验灯照射下，纸签左上角可辨出字符‘E3’，其余字迹仍无法辨认。纸签没有可辨认的署名或数量。","locationName":"样本台"},
+        {"id":"register-column","title":"接收簿的一栏","content":"接收簿中有一栏编号写着‘E3’，日期写着‘五月十一日’，数量栏留空。这一栏未填写交接者姓名，也没有描述样本外观。","locationName":"记录架"}
+      ]
+    }]}
   },
   "payloadSchema": {
     "ACTOR":{"attributes":[{"key":"powerReserve","name":"随身电源余量","type":"number","min":0,"max":20}]},
@@ -37,14 +45,21 @@
       {"id":"ask-label","kind":"TALK","targetName":"阿禾","description":"询问阿禾怎样辨认纸签。","requiredReplyText":"检验灯"},
       {"id":"inspect-label","kind":"INSPECT","targetName":"样本台","description":"在样本台用检验灯观察纸签。","toolAction":{"actionId":"use_inspection_lamp","itemKey":"inspection_lamp"},"authoredFinding":{"id":"label-mark","title":"灯下的纸签","content":"检验灯照射下，纸签左上角可辨出字符‘E3’，其余字迹仍无法辨认。纸签没有可辨认的署名或数量。"}}
     ],
-    "chapter":{"question":"纸签上还有什么可辨认的标记？","resolution":"纸签上读到了‘E3’，其余字迹仍无法辨认。这次观察不能确定署名或数量。","nextHook":"可以去记录架询问如何查找编号，尚未核对它对应的记录。"},
+    "chapter":{"question":"纸签编号和同编号登记栏目所记日期是什么？","resolution":"纸签上读到了‘E3’，同编号登记栏所记日期尚未取得。这次观察不能确定署名或数量。","nextHook":"可以去记录架询问如何查找编号，尚未核对它对应的记录。",
+      "answer":{"version":1,"questionId":"label-and-date","status":"PARTIAL",
+        "values":[{"key":"number","label":"纸签编号","value":"E3","findingId":"label-mark","quote":"纸签左上角可辨出字符‘E3’"}],
+        "remainingUnknowns":["同编号登记栏目所记日期尚未取得。"]}},
     "nextQuest": {
       "name":"核对登记栏目","description":"询问登记方式，再查看与纸签编号相同的栏目。","unlockLocations":[],
       "objectives":[
         {"id":"ask-register","kind":"TALK","targetName":"阿岚","description":"询问阿岚接收记录如何查找。","requiredReplyText":"接收簿"},
         {"id":"inspect-register","kind":"INSPECT","targetName":"记录架","description":"翻看登记簿中的相关栏目。","authoredFinding":{"id":"register-column","title":"接收簿的一栏","content":"接收簿中有一栏编号写着‘E3’，日期写着‘五月十一日’，数量栏留空。这一栏未填写交接者姓名，也没有描述样本外观。"}}
       ],
-      "chapter":{"question":"登记簿里同编号的栏目写了什么？","resolution":"接收簿中同样标着‘E3’的一栏写有五月十一日，数量与交接者姓名未填。编号相同还不足以证明它与纸签属于同一次接收，当前只能记录这些文字。","nextHook":"为何有栏目留空仍未查清，可以继续向现有人物了解登记习惯。"},
+      "chapter":{"question":"纸签编号和同编号登记栏目所记日期是什么？","resolution":"前次观察取得纸签编号‘E3’，本次取得同编号登记栏所记日期五月十一日，数量与交接者姓名未填。编号相同还不足以证明它与纸签属于同一次接收，当前只能记录这些文字。","nextHook":"为何有栏目留空仍未查清，可以继续向现有人物了解登记习惯。",
+        "answer":{"version":1,"questionId":"label-and-date","status":"ANSWERED",
+          "values":[{"key":"number","label":"纸签编号","value":"E3","findingId":"label-mark","quote":"纸签左上角可辨出字符‘E3’"},
+            {"key":"date","label":"栏目所记日期","value":"五月十一日","findingId":"register-column","quote":"日期写着‘五月十一日’"}],
+          "remainingUnknowns":[]}},
       "nextQuest":null
     }
   },

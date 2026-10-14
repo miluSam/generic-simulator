@@ -1509,9 +1509,11 @@ pub fn prepare_story_progression(
         return Ok(outcome);
     }
     let objectives = objectives(progression)?;
-    if let Some(chapter) = &chapter {
-        let prior = super::story_answers::frozen_prior_findings(&task.payload)?;
-        super::story_answers::validate_answer_bindings_with_prior(chapter, objectives, &prior)?;
+    if task.payload["source"] != "WORLD_TEMPLATE" {
+        if let Some(chapter) = &chapter {
+            let prior = super::story_answers::frozen_prior_findings(&task.payload)?;
+            super::story_answers::validate_answer_bindings_with_prior(chapter, objectives, &prior)?;
+        }
     }
     if progression
         .get("completedObjectiveIds")
@@ -1547,7 +1549,16 @@ pub fn prepare_story_progression(
     };
     let objective_id = text(objective, "id");
     completed.push(json!(objective_id));
-    let mut payload = task.payload.clone();
+    // An unrelated/free-input turn neither requires nor earns a dependency.
+    // Once a real objective matches, freeze actual earlier observations in the
+    // same trusted task patch; this is never part of world creation.
+    let mut payload = super::story_answers::prepare_initial_answer_payload(context, task)?;
+    if task.payload["source"] == "WORLD_TEMPLATE" {
+        if let Some(chapter) = &chapter {
+            let prior = super::story_answers::frozen_prior_findings(&payload)?;
+            super::story_answers::validate_answer_bindings_with_prior(chapter, objectives, &prior)?;
+        }
+    }
     payload["progression"]["completedObjectiveIds"] = json!(completed);
     if !payload["progression"]["objectiveEvidence"].is_object() {
         payload["progression"]["objectiveEvidence"] = json!({});

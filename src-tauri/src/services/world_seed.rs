@@ -605,6 +605,9 @@ pub(crate) fn prepare_world_seed(
     let mut quest_names = HashSet::new();
     let mut finding_ids = HashSet::new();
     let mut finding_contents = HashSet::new();
+    // Definitions of earlier mandatory steps, not earned findings. Nothing in
+    // this preflight list is persisted as observation evidence at world creation.
+    let mut earlier_inspections = Vec::new();
     let normalize_finding = |value: &str| {
         value
             .chars()
@@ -747,19 +750,27 @@ pub(crate) fn prepare_world_seed(
         {
             return Err("任务解锁地点必须引用场景表".into());
         }
-        if let Some(chapter) = &chapter {
-            let normalized = objectives.iter().map(|objective| {
+        let normalized = objectives.iter().map(|objective| {
                 let mut value = json!({"id":objective.id,"kind":objective.kind,"targetName":objective.target_name});
                 if let Some(finding) = &objective.authored_finding { value["authoredFinding"] = finding.clone(); }
                 value
             }).collect::<Vec<_>>();
+        if let Some(chapter) = &chapter {
+            let available_definitions = normalized
+                .iter()
+                .chain(earlier_inspections.iter())
+                .cloned()
+                .collect::<Vec<_>>();
             super::world_answer_plan::validate_plan_chapter(
                 answer_plan.as_ref(),
                 chapter,
-                &normalized,
+                &available_definitions,
                 &[],
             )?;
         }
+        earlier_inspections.extend(normalized.into_iter().filter(|objective| {
+            objective["kind"] == "INSPECT" && objective.get("authoredFinding").is_some()
+        }));
         quests.push(QuestSeed {
             name,
             description,

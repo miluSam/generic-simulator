@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use serde_json::{json, Map, Value};
 
 use super::state_machine::RuntimeActionResolverContext;
+use crate::models::InteractiveEntitySummaryDto;
 
 fn bounded<'a>(value: &'a Value, key: &str, limit: usize) -> Result<&'a str, String> {
     value[key]
@@ -220,6 +221,124 @@ pub(crate) fn freeze_prior_evidence(
         "scope":{"worldbookId":player.worldbook_id,"branchId":player.branch_id},"tasks":tasks})))
 }
 
+/// Initial nextQuest entries are authored together, but prior observations are
+/// earned only in play. Freeze a proof on the first successful turn of the later
+/// task, using completed predecessors from this branch's actual task chain.
+pub(crate) fn prepare_initial_answer_payload(
+    context: &RuntimeActionResolverContext,
+    task: &InteractiveEntitySummaryDto,
+) -> Result<Value, String> {
+    let mut payload = task.payload.clone();
+    if payload["source"] != "WORLD_TEMPLATE"
+        || payload["progression"]["chapter"].get("answer").is_none()
+    {
+        return Ok(payload);
+    }
+    let version = payload["worldbookVersionId"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or("初始累计解答缺少作者版本")?;
+    if payload.get("sourceNodeId").is_some() {
+        return Err("初始累计解答不能冒充叙事作者节点".into());
+    }
+    let existing_proof = payload["progression"].get("answerPriorEvidence").cloned();
+    if existing_proof.is_some() {
+        frozen_prior_findings(&payload)?;
+        if payload["progression"]["answerPriorEvidence"]["ownerTaskKey"] != task.entity_key {
+            return Err("初始累计解答的冻结证明不属于当前任务".into());
+        }
+    }
+    let chapter = &payload["progression"]["chapter"];
+    let answer = parse_answer(&chapter["answer"])?;
+    let objectives = payload["progression"]["objectives"]
+        .as_array()
+        .ok_or("初始累计解答缺少目标")?;
+    let needs_prior = answer["values"].as_array().unwrap().iter().any(|value| {
+        !objectives
+            .iter()
+            .any(|objective| objective["authoredFinding"]["id"] == value["findingId"])
+    });
+    if !needs_prior {
+        if existing_proof.is_some() {
+            return Err("初始累计解答包含不需要的历史证明".into());
+        }
+        return Ok(payload);
+    }
+    if !context.entities.iter().any(|entity| {
+        entity.entity_type == "ACTOR"
+            && entity.entity_key == context.player_entity_key
+            && entity.worldbook_id == task.worldbook_id
+            && entity.branch_id == task.branch_id
+    }) {
+        return Err("初始累计解答不属于当前玩家分支".into());
+    }
+    let mut prior_keys = HashSet::new();
+    let mut next_key = task.entity_key.as_str();
+    for _ in 0..12 {
+        let predecessors = context
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.entity_type == "TASK"
+                    && entity.worldbook_id == task.worldbook_id
+                    && entity.branch_id == task.branch_id
+                    && entity.payload["progression"]["nextTaskKey"] == next_key
+            })
+            .collect::<Vec<_>>();
+        if predecessors.is_empty() {
+            break;
+        }
+        if predecessors.len() != 1 {
+            return Err("初始累计解答的前序任务链有歧义".into());
+        }
+        let previous = predecessors[0];
+        if previous.entity_key == task.entity_key
+            || !prior_keys.insert(previous.entity_key.clone())
+            || previous.status != "COMPLETED"
+            || previous.payload["source"] != "WORLD_TEMPLATE"
+            || previous.payload["worldbookVersionId"].as_i64() != Some(version)
+            || super::story_continuation::check_completed_task(previous).is_err()
+        {
+            return Err("初始累计解答必须等待同一作者版本的前序任务实际完成".into());
+        }
+        next_key = &previous.entity_key;
+    }
+    if prior_keys.len() >= 12 {
+        return Err("初始累计解答前序链超出范围".into());
+    }
+    let mut scoped = context.clone();
+    scoped
+        .entities
+        .retain(|entity| entity.entity_type != "TASK" || prior_keys.contains(&entity.entity_key));
+    let fresh_proof = freeze_prior_evidence(&scoped, chapter, version)?;
+    payload["progression"]
+        .as_object_mut()
+        .unwrap()
+        .remove("answerPriorEvidence");
+    if let Some(mut proof) = fresh_proof {
+        proof.as_object_mut().unwrap().remove("authorNodeId");
+        proof["worldbookVersionId"] = json!(version);
+        proof["ownerTaskKey"] = json!(task.entity_key);
+        payload["progression"]["answerPriorEvidence"] = proof;
+    }
+    let prior = frozen_prior_findings(&payload)?;
+    if let Some(existing) = existing_proof {
+        let original = frozen_prior_findings(&task.payload)?;
+        if original != prior {
+            return Err("初始累计解答的已存证明与当前前序调查记录不一致".into());
+        }
+        // Snapshot restores have a new current branch but retain the original
+        // observation scope in the proof. Never replace that historical scope.
+        payload["progression"]["answerPriorEvidence"] = existing;
+    }
+    validate_answer_bindings_with_prior(
+        &payload["progression"]["chapter"],
+        payload["progression"]["objectives"].as_array().unwrap(),
+        &prior,
+    )?;
+    Ok(payload)
+}
+
 /// Recheck the frozen task proof, original scope and author-node binding.
 /// A snapshot restore keeps this original scope; no ancestor is queried live.
 pub(crate) fn frozen_prior_findings(payload: &Value) -> Result<Vec<Value>, String> {
@@ -228,16 +347,26 @@ pub(crate) fn frozen_prior_findings(payload: &Value) -> Result<Vec<Value>, Strin
     };
     let world = proof["scope"]["worldbookId"].as_i64().filter(|id| *id > 0);
     let branch = proof["scope"]["branchId"].as_i64().filter(|id| *id > 0);
-    if proof["version"] != 1
-        || world.is_none()
-        || branch.is_none()
-        || !proof["authorNodeId"].as_i64().is_some_and(|id| id > 0)
-        || proof["authorNodeId"] != payload["sourceNodeId"]
-        || !matches!(
-            payload["source"].as_str(),
-            Some("STORY_CONTINUATION" | "AUTHOR_PLAN")
-        )
-    {
+    let author_matches = match payload["source"].as_str() {
+        Some("WORLD_TEMPLATE") => {
+            payload.get("sourceNodeId").is_none()
+                && proof.get("authorNodeId").is_none()
+                && proof["worldbookVersionId"]
+                    .as_i64()
+                    .is_some_and(|id| id > 0)
+                && proof["worldbookVersionId"] == payload["worldbookVersionId"]
+                && bounded(proof, "ownerTaskKey", 500).is_ok()
+                && payload["progression"]
+                    .get("chapterResolution")
+                    .is_none_or(|resolution| resolution["taskKey"] == proof["ownerTaskKey"])
+        }
+        Some("STORY_CONTINUATION" | "AUTHOR_PLAN") => {
+            proof["authorNodeId"].as_i64().is_some_and(|id| id > 0)
+                && proof["authorNodeId"] == payload["sourceNodeId"]
+        }
+        _ => false,
+    };
+    if proof["version"] != 1 || world.is_none() || branch.is_none() || !author_matches {
         return Err("累计解答的冻结作者来源无效".into());
     }
     let tasks = proof["tasks"]

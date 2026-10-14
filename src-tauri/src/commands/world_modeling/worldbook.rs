@@ -1940,16 +1940,16 @@ fn world_seed_prompt_contract() -> &'static str {
     r#"初始可玩世界的结构合同（写入 worldDraft；直接生成世界时写入根对象）：
 - locations 是具体可到达的场景数组，至少提供能支撑剧情的几个场景；每项 {name,description,connections:[其他场景名],unlocked:true|false}。名称唯一，connections 表示双向实际路线；全部场景须经路线连接开场地点。world.geography 可保留宏观地理，不能替代 locations。
 - initialState.location 必须精确引用某个已解锁场景。supportingActors 每人必须有 initialLocation 精确引用场景，勿把异地角色都放在主角旁边。
-- initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?,toolAction?}],chapter?:{question,resolution,nextHook},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
+- initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?,toolAction?}],chapter?:{question,resolution,nextHook,answer?},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
 - 至少两项任务通过 nextQuest 衔接，各自 objectives 合起来至少三步有序且可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；任务名称与目标 id 唯一，不要求每个目标都拆成一项任务。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。
 - 获取线索的 TALK 目标先写该 NPC 自己的 knownFacts，再从其中一条原文逐字复制连续短语到 requiredReplyText（最多32字，如“接收簿”）；这里是创作时的引用绑定，不可改写成语义相似的另一句话。人物后续对白可以自然表达。本人不知道的事不能成为必说线索，worldSecrets 或别人的事实不能代替本人知识。knownFacts 必须是平铺字符串数组，每条≤512字。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
-- 整条初始任务链至少安排一处真正有产出的地点 INSPECT。需要得到具体材料的每项调查，必须在该目标上写 authoredFinding:{id,title,content}，完整给出届时能观察到的材料/痕迹（id≤100字、title≤120字、content≤1200字）。含发现的任务必须有 chapter:{question,resolution,nextHook}（分别≤300/1200/500字），有 chapter 的任务也必须有真实 finding，最后一个目标须为调查或交谈。chapter 只归纳本任务材料，不能把原材料只写在结局里。只有实际完成该调查才揭示发现，完成整项任务才给出阶段结局；不要提前写进 assistantReply、开场、地点描述或公开目标。
-- 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只总结该任务能够验证的结果，nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
-- 章节调查承诺得到编号、姓名、书名、数量等具体内容时，给 chapter 增加 answer:{version:1,status:"ANSWERED"|"PARTIAL",values:[{key,label,value,findingId,quote}],remainingUnknowns:[文字]}。values 1至8项，value必须是实际具体值并逐字位于quote，quote必须逐字属于本章对应INSPECT authoredFinding.content；不是“编号写全了”“可以看见书名”等承诺。ANSWERED无剩余未知；PARTIAL明确列出还缺什么。回答范围是观察材料所载内容，不等于材料讲的事真实发生；TALK不能代替调查材料。下一章只能使用已实际赚取的答案。
+- 整条初始任务链至少安排一处真正有产出的地点 INSPECT。需要得到具体材料的每项调查，必须在该目标上写 authoredFinding:{id,title,content}，完整给出届时能观察到的材料/痕迹（id≤100字、title≤120字、content≤1200字）。含发现的任务必须有 chapter:{question,resolution,nextHook}（分别≤300/1200/500字），有 chapter 的任务也必须有真实 finding，最后一个目标须为调查或交谈。chapter 可归纳本任务调查材料及固定前序任务实际取得的材料，不能借未来任务定义提前获得发现。带 authoredFinding 的 INSPECT 只能绑定地点，不能绑定任务自身；汇总答案由 chapter.answer 给出，不再造“回答问题”等 TASK 调查或重复的 final-answer 发现。只有实际完成调查才揭示材料，完成整项任务才给出阶段结局；公开任务及目标描述也不得提前写出编号、姓名等未取得的具体值，可写“已取得的编号”，不能将具体值提前写进 assistantReply、开场或地点描述。
+- 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只归纳到本任务完成时实际取得的本章与前序材料，保留原范围；nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
+- 章节调查承诺得到编号、姓名、书名、数量等具体内容时，给 chapter 增加 answer:{version:1,questionId?:计划问题id,status:"ANSWERED"|"PARTIAL",values:[{key,label,value,findingId,quote}],remainingUnknowns:[文字]}。values 1至8项，value必须是实际具体值并逐字位于quote，quote逐字引用本章或固定前序任务的 INSPECT authoredFinding.content；前序引用只声明依赖，运行时须先实际完成该前序调查，不能创建时当作已取得。不是“编号写全了”“可以看见书名”等承诺。ANSWERED无剩余未知；PARTIAL明确列出还缺什么。回答范围是观察材料所载内容，不等于材料讲的事真实发生；TALK不能代替调查材料，不要求重复调查前章材料。
 - 对围绕固定谜底、编号或归属展开的世界，在 world.answerPlan 保存有界私有计划：{version:1,questions:[{id,question,values:[{key,label,value}],materials:[{id,title,content,locationName}]}]}。问题最多8个、每个答案字段最多8个、揭示材料最多12份；id/key最多80字，label最多100字，value最多500字，question最多300字，材料title/content最多120/1200字。locationName引用已有地点，每个具体值必须逐字出现在至少一份材料中。创作时固定实际答案与全文材料，后续不能临时改号或补造对应关系。它不进入NPC知识、开场或公开描述，也不是玩家已知事实。
-- 章节回答某个计划问题时，在answer加questionId引用它，并原样使用该question；value/label及被引用材料的id/title/content/地点必须与固定计划完全一致。ANSWERED必须覆盖该问题全部字段，PARTIAL只陈述取得的部分及未知。每项值仍要有本章可执行INSPECT及逐字quote；私有答案本身不能直接当公开证据。无关旁支允许不关联questionId；不得借此改写或绕过已有固定答案。
+- 章节回答某个计划问题时，在answer加questionId引用它，并原样使用该question；value/label及被引用材料的id/title/content/地点必须与固定计划完全一致。ANSWERED必须覆盖该问题全部字段，PARTIAL只陈述取得的部分及未知。每项值须绑定本章可执行 INSPECT 或固定前序任务实际取得的 INSPECT 材料及逐字quote；例如前章 PARTIAL 取得 A，后章新增 B 后用原 findingId 引用 A 并给出 ANSWERED A+B。私有答案本身不能直接当公开证据，也不能以无 answer 的结局文字替代结构化答案。无关旁支允许不关联questionId；不得借此改写或绕过已有固定答案。
 - 若调查需要使用已有工具，给该地点 INSPECT 增加 toolAction:{actionId,itemKey}，并定义它实际产生的 authoredFinding 和所在任务的 chapter。itemKey 必须是玩家真实初始物品 key，actionId 必须是合法 ITEM/use_item 动作的具体展开 ID（如模板 scan_{itemKey} 对 scanner 的 ID 为 scan_scanner），不能保留占位符或使用宿主资料查看 ID。仅绑定低/中难度、没有独立事件门槛的确定性工具调查；不能用预设发现跳过风险或事件。目标地点仍由 targetName 指定，使用地点与成本均参与初始可达性及累计预算预检。普通观察、查看工具资料或其他物品使用不能完成该目标。
 - 工具发现可以是明确预设的纸面/屏幕/样本观察结果，应说明读数或材料的局限；它不会自动修改设备状态，也不是连续物理模拟。若要玩家实际取物、修理或使供水恢复，不能仅写一句发现/结局替代未定义的效果。任务名称及描述只承诺已定义目标确实能完成的事。
 - actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION，实际绑定该地点。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
@@ -1976,7 +1976,7 @@ const WORLDBUILDING_EXAMPLE: &str = include_str!("worldbuilding_example.json");
 fn worldbuilding_example_prompt() -> String {
     format!(
         "## 完整可执行结构示例（只借鉴字段与关联，不复制题材）\n\
-下面是一个完整 worldDraft，展示人物原文锚点、两项任务的调查材料与结局、通用动作和单一资源归属。它通过本地创建预检，但仍是虚构创作示例，不是用户世界的默认值或事实。根据用户题材重新设计名字、人物知识、属性、工具、材料与任务；不要把 E3、记录站等示例内容带进无关世界。没有工具玩法时不用照搬工具。\n{WORLDBUILDING_EXAMPLE}"
+下面是一个完整 worldDraft，展示人物原文锚点、固定答案计划、前章 PARTIAL 与后章累积 ANSWERED、通用动作和单一资源归属。后章直接引用前章材料，不重复调查；公开目标不含未取得的值，玩家电源仅在自己的 stats 初始化，不设全体 ACTOR 的 default。它通过本地创建预检，但仍是虚构创作示例，不是用户世界的默认值或事实。根据用户题材重新设计名字、人物知识、属性、工具、材料与任务；不要把 E3、记录站等示例内容带进无关世界。没有工具玩法时不用照搬工具。\n{WORLDBUILDING_EXAMPLE}"
     )
 }
 
@@ -2013,7 +2013,7 @@ worldDraft 必须是实际的非空完整对象。保留本轮未修改的用户
 
 ## 提交前逐项对照实际草案
 1. 每项 TALK 的短锚点逐字存在于目标本人 knownFacts，不能凭改写或他人知识满足绑定。
-2. 每个承诺具体调查结果的 INSPECT 自带 authoredFinding；chapter 只总结该任务实际材料，区分人物说法与可观察内容，不把缺少记录扩大为从未发生。
+2. 每个承诺具体调查结果的 INSPECT 绑定真实地点并自带 authoredFinding；chapter.answer 汇总本章及已完成前序任务实际材料，保留未解字段，不另造任务自身调查。区分人物说法与可观察内容，不把缺少记录扩大为从未发生，也不在公开目标提前泄露具体值。
 3. 所有引用、路线、工具展开 ID、目标条件、累计资源都可执行；没有按人物/地点重复定义同一通用动作，也没有给同一资源造不结算的副本。
 4. readyToCreate=true 仅在完整草案满足全部合同后；否则 false，missingFields 列最多三项关键缺口。任何缺项都由本轮实际草案补齐，不能依赖系统填入示例。"#,
         base = base_system_prompt.unwrap_or("你是叙事模拟器的世界共创助手。"),
@@ -2805,7 +2805,7 @@ mod worldbuilding_dialogue_tests {
     }
 
     #[test]
-    fn prompt_example_passes_real_creation_with_one_owned_resource_and_bound_tool() {
+    fn prompt_example_passes_real_creation_with_cumulative_answers_and_one_owned_resource() {
         let draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
         let turn =
             finalize_worldbuilding_dialogue_response(&response(draft.clone()), template(), None);
@@ -2814,7 +2814,49 @@ mod worldbuilding_dialogue_tests {
         let mut database = crate::db::open_ephemeral_database().unwrap();
         let prepared = prepare_template_worldbook(Some(draft.to_string())).unwrap();
         assert_eq!(prepared.world_seed.quests.len(), 2);
+        let quests = &prepared.world_seed.quests;
+        let first = quests[0].chapter.as_ref().unwrap();
+        let last = quests[1].chapter.as_ref().unwrap();
+        let question = &draft["world"]["answerPlan"]["questions"][0];
+        assert_eq!(first["answer"]["status"], "PARTIAL");
+        assert_eq!(last["answer"]["status"], "ANSWERED");
+        assert_eq!(first["question"], question["question"]);
+        assert_eq!(last["question"], question["question"]);
+        assert_eq!(first["answer"]["questionId"], question["id"]);
+        assert_eq!(last["answer"]["questionId"], question["id"]);
+        assert_eq!(first["answer"]["values"].as_array().unwrap().len(), 1);
+        assert_eq!(last["answer"]["values"].as_array().unwrap().len(), 2);
+        assert_eq!(last["answer"]["values"][0], first["answer"]["values"][0]);
+        assert!(!first["answer"]["remainingUnknowns"].as_array().unwrap().is_empty());
+        assert_eq!(last["answer"]["remainingUnknowns"], json!([]));
+        assert!(quests[1].objectives.iter().all(|objective| {
+            objective.authored_finding.as_ref().is_none_or(|finding| {
+                finding["id"] != first["answer"]["values"][0]["findingId"]
+            })
+        }), "the later chapter must reuse earned material, not repeat its investigation");
+        for quest in quests {
+            for objective in &quest.objectives {
+                if objective.authored_finding.is_some() {
+                    assert_eq!(objective.kind, "INSPECT");
+                    assert!(prepared.world_seed.locations.iter().any(|location| location.name == objective.target_name));
+                    assert_ne!(objective.target_name, quest.name, "no final-answer TASK investigation");
+                }
+            }
+            for answer in question["values"].as_array().unwrap() {
+                let concrete = answer["value"].as_str().unwrap();
+                assert!(!quest.description.contains(concrete));
+                assert!(quest.objectives.iter().all(|objective| !objective.description.contains(concrete)));
+            }
+        }
         let version = create_worldbook_in_connection(&mut database, prepared, "日常记录").unwrap();
+        let task_payloads: Vec<Value> = database.prepare("SELECT payload FROM SimulationEntity WHERE entityType='TASK'").unwrap()
+            .query_map([], |row| row.get::<_, String>(0)).unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap()).collect();
+        assert!(task_payloads.iter().all(|payload| {
+            payload["progression"].get("answerPriorEvidence").is_none()
+                && payload["progression"].get("chapterResolution").is_none()
+                && payload["progression"]["completedObjectiveIds"] == json!([])
+        }), "creation records author dependencies, never earned answers");
         let payloads: Vec<(String, Value)> = database.prepare(
             "SELECT entityType,payload FROM SimulationEntity WHERE entityType IN ('ACTOR','ITEM')"
         ).unwrap().query_map([], |row| {
@@ -2851,11 +2893,11 @@ mod worldbuilding_dialogue_tests {
     fn private_answer_plan_is_version_saved_without_becoming_runtime_or_npc_knowledge() {
         let mut draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
         let location = draft["locations"][0]["name"].clone();
-        draft["world"]["answerPlan"] = json!({"version":1,"questions":[{
+        draft["world"]["answerPlan"]["questions"].as_array_mut().unwrap().push(json!({
             "id":"private-register","question":"登记页的编号是什么？",
             "values":[{"key":"number","label":"编号","value":"PRIVATE-024"}],
             "materials":[{"id":"private-record","title":"待调查登记页","content":"登记页编号PRIVATE-024。","locationName":location}]
-        }]});
+        }));
         let prepared = prepare_template_worldbook(Some(draft.to_string())).unwrap();
         let mut db = crate::db::open_ephemeral_database().unwrap();
         let version = create_worldbook_in_connection(&mut db, prepared, "日常记录").unwrap();
