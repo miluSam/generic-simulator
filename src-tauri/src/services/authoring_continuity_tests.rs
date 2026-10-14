@@ -22,7 +22,7 @@ fn data() -> (Value, Value) {
 #[test]
 fn continuation_phases_preserve_every_field_and_general_contract() {
     let (plan, sources) = data();
-    let general = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
+    let general = AuthoringReviewRequest::new_general(plan.clone(), sources.clone()).unwrap();
     let continuation =
         AuthoringReviewRequest::new_continuation(plan.clone(), sources.clone()).unwrap();
     assert_eq!(continuation.input["plan"], plan);
@@ -172,7 +172,7 @@ fn continuation_rejects_unmapped_public_fields_and_malformed_known_fields() {
 #[test]
 fn continuation_phase_mapping_cannot_silently_skip_or_accept_extra_claims() {
     let (plan, sources) = data();
-    let request = AuthoringReviewRequest::new(plan, sources).unwrap();
+    let request = AuthoringReviewRequest::new_general(plan, sources).unwrap();
     let mut missing = request.input.clone();
     missing["claims"].as_array_mut().unwrap().pop();
     assert!(continuity::apply(&mut missing).is_err());
@@ -189,7 +189,7 @@ fn continuation_phase_mapping_cannot_silently_skip_or_accept_extra_claims() {
 #[test]
 fn continuation_approval_cannot_replace_general_or_cross_scope_receipt() {
     let (plan, sources) = data();
-    let general = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
+    let general = AuthoringReviewRequest::new_general(plan.clone(), sources.clone()).unwrap();
     let continuation = AuthoringReviewRequest::new_continuation(plan, sources).unwrap();
     let db = crate::db::open_ephemeral_database().unwrap();
     let model = ResolvedModelConfig {

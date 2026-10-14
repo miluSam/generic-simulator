@@ -234,7 +234,13 @@ pub(super) fn prepare_continuation_skill(
 你是当前分支的后续章节作者。延续当前世界风格与未解问题，让玩家通过真实行动推进；自然叙述不等于替玩家执行。
 
 ## 当前已知历史：供 prose 与 summary 承接
-prose 和 summary 只回顾已发生内容、保留尚未知的部分，并在当前地点引出下一步；不能引用本次尚未执行的调查结果来改写过去。
+"#,
+    );
+    prepared.rendered_system_prompt.push_str(
+        crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY,
+    );
+    prepared.rendered_system_prompt.push_str(
+        r#"
 confirmedFindings 是已观察的材料原文。承接时保留完整命题的主体、对象、时间、条件、否定与不确定程度；无法确认是否一致不等于已知一致或不一致，不知原因不等于没有原因。
 heardNpcStatements 是玩家已听的 NPC_SAID 摘录，sourceNodeId 指原话，recheck 另记复核；承接已告知的方法及其未知范围，可以围绕新材料回访，但不把同一答复重设成新目标。说法不等于世界真相，也不是所有人物的共同知识。
 chapterResolutions 的 AUTHORED_RESOLUTION 是旧材料的归纳，不是独立证据，也不优先于原材料。latestNarrativeExcerpt 用于场景连续性，其中角色说法和旧推断仍保留归属；不拿归纳与其重复摘录互相证明。
@@ -253,7 +259,7 @@ chapter.question 提出具体问题；chapter.resolution 归纳目标完成后�
 至少一个 INSPECT 含 authoredFinding:{id,title,content}，id 不与既有发现重复，title 简短，content 是具体可观察材料。TALK/TRAVEL 不带 authoredFinding。
 工具调查的 INSPECT 增加 toolAction:{actionId,itemKey}，仅选 continuationContext.toolActions 在该地点列出的真实行动，具体 actionId 原样使用，不用占位符或创造工具。targetKey 仍是地点；普通地点调查或背包资料查看不能代用。结合真实成本安排可完成顺序；工具或消耗本身不证明修复、取物或未知测量成功，结果须有 authoredFinding。无工具时省略 toolAction，不传 null；TALK/TRAVEL 不带 toolAction。
 TALK 必填 requiredReplyText，使用该 NPC 本人 knownFacts 中原样包含的连续短标签，最多 32 字，不借用他人知识；无合适线索则改选其它行动。TALK公开description的承诺必须与该标签匹配的完整本人事实一致，不能要求其确认不知道的数量、去向、身份或原因。开放问题可保留未知；“了解其说法”不等于“确认另一个答案”，本章新材料也不自动成为 NPC 已知。TRAVEL/INSPECT 省略 requiredReplyText。
-只输出 JSON，不输出选择列表、状态提案或额外字段：{"title":"新章节标题","prose":"当前地点的开场正文","summary":"保留未知的简短摘要","chapter":{"question":"具体问题","resolution":"完成调查后可得到的阶段结论","nextHook":"尚待验证的方向"},"objectives":[{"id":"step-1","kind":"INSPECT","targetKey":"已有地点key","description":"具体调查行动","authoredFinding":{"id":"unique-trace","title":"发现名称","content":"本次调查才可观察到的材料"}},{"id":"step-2","kind":"TALK","targetKey":"已有NPC key","description":"具体交谈目标","requiredReplyText":"本人事实中的短标签"}]}。
+只输出一个 JSON 对象，不输出选择列表、状态提案或额外字段。answer 只能放在 chapter 内，顶层仅 title/prose/summary/chapter/objectives。格式示例（实体和行动须替换为本轮真实可用项）：{"title":"核对纸面记录","prose":"当前地点的开场正文","summary":"保留未知的简短摘要","chapter":{"question":"纸面记录上写着什么？","resolution":"记录备注栏写着“待核对”，没有落款；不能据此确认处理是否执行或写字者身份。","nextHook":"记载是谁写下的仍待核对。","answer":{"version":1,"status":"ANSWERED","values":[{"key":"recordText","label":"备注栏文字","value":"待核对","findingId":"unique-trace","quote":"备注栏写着“待核对”"}],"remainingUnknowns":[]}},"objectives":[{"id":"step-1","kind":"TRAVEL","targetKey":"已有可达地点key","description":"前往目标地点"},{"id":"step-2","kind":"INSPECT","targetKey":"同一已有地点key","description":"查看纸面记录","authoredFinding":{"id":"unique-trace","title":"纸面记录","content":"备注栏写着“待核对”，没有落款。"}}]}。
 
 ## 未发布修订稿：待改作品，不是历史来源
 direction 是玩家的续章方向。若有 revision，则 originalPlan 是未发布原稿，issues 是已发现问题，并不穷尽错误。保留合理剧情意图，依据当前资料重读全稿，尤其 prose/summary 对已发生内容和未知程度的表述；未被 issues 点名的句子也不能默认正确。

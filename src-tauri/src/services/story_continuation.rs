@@ -19,6 +19,12 @@ use super::{
 };
 use crate::models::{ActionTemplateKind, InteractiveEntitySummaryDto, TaskAuthorStep};
 
+/// Shared by the continuation author and its reviewer. Current presentation has
+/// a different evidence time from a future authored investigation.
+pub(crate) const CONTINUATION_PRESENTATION_BOUNDARY: &str = r#"续章的 prose/summary 是新目标执行前的公开承接，不是重新创建世界。currentScene 和 NPC 的 locationKey 是当前图谱位置；confirmedFindings 是在 sourceNodeId 时取得的材料，heardNpcStatements 只证明该人物当时说过这些话。旧观察地点、人物说法或 nextHook 不能单独证明某个具体物件现在仍在那里、已被搬回或从未离开；同一说法重复出现在旧摘要中也不增加证据。
+承接旧话时保留人物与当时的归属，例如“某人之前提到柜边的盒子，可以去核对”，不能改成“盒子仍在柜边”。若已知当前位置有明确支持则直接描述，不要求一律加“可能”；没有记录也不反向断言物件不在、已被移动或过去未发生。当前普通光线、陈设、纸张外观可以自然描写，但不能借背景创作确定旧物件的新位置、历史成因、检测结果或新增行动门槛。
+新章可以在已有地点创作待调查的纸张、痕迹、文字和合规工具读数，放进对应 INSPECT 的 authoredFinding；chapter.resolution/answer 评价这些材料取得后的有限结论。未来材料和私有答案不能为当前 prose/summary 的事实断言提供依据，也不能提前公布尚未取得的结果。"#;
+
 #[derive(Debug, Clone)]
 pub struct StoryContinuationPlan {
     pub task_name: String,
@@ -739,7 +745,40 @@ pub fn validate_story_continuation(
     response: &Value,
 ) -> Result<StoryContinuationPlan, String> {
     continuation_baseline(context)?;
-    validate_task_authoring(context, source_node_id, response, None)
+    let canonical = canonicalize_continuation_answer(response)?;
+    validate_task_authoring(
+        context,
+        source_node_id,
+        canonical.as_ref().unwrap_or(response),
+        None,
+    )
+}
+
+/// Accept one unambiguous layout error without rewriting the audited response.
+/// The relocated value still passes every ordinary chapter and evidence check.
+/// This compatibility is deliberately outside the shared task-repair validator.
+fn canonicalize_continuation_answer(response: &Value) -> Result<Option<Value>, String> {
+    let Some(answer) = response.get("answer") else {
+        return Ok(None);
+    };
+    if !answer.is_object() {
+        return Err("续章顶层 answer 必须是对象，不能自动修正".into());
+    }
+    let chapter = response
+        .get("chapter")
+        .and_then(Value::as_object)
+        .ok_or("续章顶层 answer 只能移入已有 chapter 对象")?;
+    if chapter.contains_key("answer") {
+        return Err("续章不能同时提供顶层 answer 与 chapter.answer".into());
+    }
+    let mut canonical = response.clone();
+    let answer = canonical
+        .as_object_mut()
+        .expect("a named answer requires an object")
+        .remove("answer")
+        .expect("answer was present");
+    canonical["chapter"]["answer"] = answer;
+    Ok(Some(canonical))
 }
 
 pub(crate) fn validate_task_authoring(
@@ -1005,6 +1044,10 @@ pub(crate) fn validate_task_authoring(
         action_steps,
     })
 }
+
+#[cfg(test)]
+#[path = "story_continuation_format_tests.rs"]
+mod format_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

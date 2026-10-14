@@ -129,7 +129,7 @@ fn continuation_review_is_independently_audited_without_publishing_or_mutating_t
         )
         .unwrap();
         let before = plan.state_proposal.clone();
-        let origin = json!({"worldbookId":1,"worldbookVersionId":1,"branchId":3,"headNodeId":45});
+        let origin = json!({"purpose":"CONTINUE_STORY","worldbookId":1,"worldbookVersionId":1,"branchId":3,"headNodeId":45});
         let request = prepare_authoring_review(&context, &plan, origin.clone(), None).unwrap();
         let (model, worker) = review_server(approved);
         let result = runtime.block_on(review_before_commit(
@@ -150,8 +150,14 @@ fn continuation_review_is_independently_audited_without_publishing_or_mutating_t
         }
         assert_eq!(sent["plan"], review_plan_value(&plan));
         assert_eq!(sent["sources"]["origin"], origin);
-        // The failed phase-review experiment must not change production calls.
-        assert_eq!(sent["contract"], "AUTHORING_EVIDENCE_V1");
+        // The production presentation contract reuses the single existing call;
+        // the failed larger phase-review experiment remains isolated.
+        assert_eq!(sent["contract"], "AUTHORING_CONTINUATION_PRESENTATION_V1");
+        for path in ["/plan/prose", "/plan/summary"] {
+            assert_eq!(sent["claims"].as_array().unwrap().iter()
+                .find(|claim| claim["path"] == path).unwrap()["kind"],
+                "CURRENT_SCENE_CONTINUITY");
+        }
         assert!(sent.get("reviewPurpose").is_none());
         assert!(sent.get("continuityContext").is_none());
         assert!(sent["claims"]

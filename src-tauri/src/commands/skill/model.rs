@@ -91,6 +91,15 @@ pub fn save_model(
     save_model_record(&mut connection, input, &paths.encryption_key_path)
 }
 
+#[cfg(test)]
+pub(crate) fn save_model_record_for_test(
+    database: &mut Connection,
+    input: SaveModelInput,
+    encryption_key_path: &Path,
+) -> Result<ModelSummaryDto, String> {
+    save_model_record(database, input, encryption_key_path)
+}
+
 fn save_model_record(
     database: &mut Connection,
     input: SaveModelInput,

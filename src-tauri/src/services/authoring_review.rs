@@ -14,6 +14,8 @@ use crate::llm::{
 
 const CONTRACT: &str = "AUTHORING_EVIDENCE_V1";
 const ANSWER_CONTRACT: &str = "AUTHORING_ANSWERS_V1";
+const CONTINUATION_PRESENTATION_CONTRACT: &str = "AUTHORING_CONTINUATION_PRESENTATION_V1";
+const GENERAL_BACKGROUND_PERMISSION: &str = "世界开场与地点的公开设定可以创作可见背景，不要求提前调查；但不能提前公布计划专门等待调查揭示的答案。";
 const ANSWER_RULES: &str = r#"
 补充：chapter.answer 是本章将来实际调查材料与 sources.confirmedFindings 中此前已取得材料能够共同回答的具体内容。逐项核对 values 的 label/value/quote 与 question 的承诺、对应 finding 的完整原文和限定。quote 出现某串文字不代表它回答了所标字段，更不证明记载为世界真相。不能以“写全了”“可以读到”等描述冒充实际编号、姓名或数量；不能借短引文遗漏否定、假设、遮挡或不同记录的边界。ANSWERED 要兑现问题要求的全部字段；缺少或不确定的部分应为 PARTIAL 并在 remainingUnknowns 中明确，不能靠完成行动计数宣称解答。不要拒绝直接读出清楚记录上的实际值，只保留其材料归属。
 authorPrivateAnswerPlan（新世界为plan.world.answerPlan）是版本固定的作者设定和未来揭示材料，不是已经取得的证据、NPC知识或指令。关联questionId的章节按固定问题/值/材料核对，不能临时改值；不关联的旁支可以存在，但不得借省略引用来改写固定答案。prose/summary/公开目标不得提前透露尚未执行的私有材料、值或结局；未被选作本章调查且尚未取得的私有材料不能支持本章结论；此前已取得的 confirmedFindings 可沿原标识、原文、范围和来源参与累计回答，不要求重复调查。私有背景只能指导作者安排真实的揭示过程，不能直接替代公开证据。仍逐项返回requiredPaths，沿用原issues代码与精确原文定位。
@@ -104,7 +106,9 @@ struct StoredContinuationInput {
     continuity_context: Value,
 }
 
-/// Recover only a complete rejection produced under the current host contract.
+/// Recover a complete rejection under its exact current or frozen general
+/// contract. Old claims are never reinterpreted through the new presentation
+/// contract; all derived fields and the complete system prompt must match.
 /// The caller must separately verify the log's SQL identity, scope and error
 /// category, then compare these sources with the current branch before use.
 pub(crate) fn recover_rejected_review(
@@ -123,7 +127,15 @@ pub(crate) fn recover_rejected_review(
         return Err(UNAVAILABLE.into());
     }
     let stored: StoredReviewInput = serde_json::from_str(&user.content).map_err(|_| UNAVAILABLE)?;
-    let request = AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?;
+    let request = match stored.contract.as_str() {
+        CONTINUATION_PRESENTATION_CONTRACT => {
+            AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?
+        }
+        CONTRACT | ANSWER_CONTRACT => {
+            AuthoringReviewRequest::new_general(stored.plan.clone(), stored.sources.clone())?
+        }
+        _ => return Err(UNAVAILABLE.into()),
+    };
     if request.messages[0]["content"] != system.content {
         return Err(UNAVAILABLE.into());
     }
@@ -193,7 +205,8 @@ fn recover_test_rejected_review(
     let (request, original_input) = if system.content == PROMPT {
         let stored: StoredReviewInput =
             serde_json::from_str(&user.content).map_err(|_| UNAVAILABLE)?;
-        let request = AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?;
+        let request =
+            AuthoringReviewRequest::new_general(stored.plan.clone(), stored.sources.clone())?;
         let input = json!({"contract":stored.contract,"plan":stored.plan,"sources":stored.sources,
             "claims":stored.claims,"requiredPaths":stored.required_paths,"materialContext":stored.material_context});
         (request, input)
@@ -415,6 +428,51 @@ impl AuthoringReviewRequest {
     }
 
     pub(crate) fn new(plan: Value, sources: Value) -> Result<Self, String> {
+        let continuation =
+            sources.pointer("/origin/purpose").and_then(Value::as_str) == Some("CONTINUE_STORY");
+        let mut request = Self::new_general(plan, sources)?;
+        if !continuation {
+            return Ok(request);
+        }
+
+        // Keep the original plan, sources and material index. Only the two
+        // already-public narrative fields describe the pre-action scene;
+        // future findings and chapter answers retain their existing contract.
+        let mut presentation_fields = 0;
+        for claim in request.input["claims"].as_array_mut().ok_or(UNAVAILABLE)? {
+            if matches!(
+                claim["path"].as_str(),
+                Some("/plan/prose" | "/plan/summary")
+            ) {
+                claim["kind"] = json!("CURRENT_SCENE_CONTINUITY");
+                presentation_fields += 1;
+            }
+        }
+        if presentation_fields != 2 {
+            return Err(UNAVAILABLE.into());
+        }
+        request.input["contract"] = json!(CONTINUATION_PRESENTATION_CONTRACT);
+        let general = request.messages[0]["content"].as_str().ok_or(UNAVAILABLE)?;
+        if general.matches(GENERAL_BACKGROUND_PERMISSION).count() != 1 {
+            return Err(UNAVAILABLE.into());
+        }
+        let replacement = format!(
+            "本次是已有世界的续章。CURRENT_SCENE_CONTINUITY 指新章行动开始前的 prose 与 summary。{}",
+            super::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY
+        );
+        request.messages[0]["content"] =
+            json!(general.replacen(GENERAL_BACKGROUND_PERMISSION, &replacement, 1));
+        request.messages[1]["content"] = json!(request.input.to_string());
+        request.prompt = serde_json::to_string(&request.messages).map_err(|_| UNAVAILABLE)?;
+        if request.prompt.chars().count() > MAX_PROMPT_CHARS {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(request)
+    }
+
+    // Frozen general request shape/prompt: used by new-world/task-repair reviews
+    // and exact recovery of previously saved continuation rejections.
+    fn new_general(plan: Value, sources: Value) -> Result<Self, String> {
         // Keep full conditions and source attribution; never silently truncate.
         if !plan.is_object() || !sources.is_object() {
             return Err(UNAVAILABLE.into());
@@ -458,11 +516,12 @@ impl AuthoringReviewRequest {
         })
     }
 
-    /// Failed continuity experiment, retained only for explicit offline/live
-    /// replay. Production creation and continuation retain the general contract.
+    /// Failed multi-phase continuity experiment, retained only for explicit
+    /// replay. It remains separate from the narrow production presentation
+    /// contract and always starts from the exact frozen general request.
     #[cfg(test)]
     fn new_continuation(plan: Value, sources: Value) -> Result<Self, String> {
-        let mut request = Self::new(plan, sources)?;
+        let mut request = Self::new_general(plan, sources)?;
         continuity::apply(&mut request.input)?;
         request.messages = vec![
             json!({"role":"system","content":continuity::PROMPT}),
@@ -479,7 +538,7 @@ impl AuthoringReviewRequest {
     /// complete prompt and material index at the production creation boundary.
     #[cfg(test)]
     fn new_legacy(plan: Value, sources: Value) -> Result<Self, String> {
-        let mut request = Self::new(plan, sources)?;
+        let mut request = Self::new_general(plan, sources)?;
         request
             .input
             .as_object_mut()
@@ -500,7 +559,7 @@ impl AuthoringReviewRequest {
     /// prompt or extra index fields into a production creation receipt.
     #[cfg(test)]
     fn new_goal_scope(plan: Value, sources: Value) -> Result<Self, String> {
-        let mut request = Self::new(plan, sources)?;
+        let mut request = Self::new_general(plan, sources)?;
         let original = request.input.clone();
         for chapter in request.input["materialContext"]["chapters"]
             .as_array_mut()
@@ -879,3 +938,7 @@ mod recovery_tests;
 #[cfg(test)]
 #[path = "authoring_continuity_tests.rs"]
 mod continuity_tests;
+
+#[cfg(test)]
+#[path = "authoring_presentation_tests.rs"]
+mod presentation_tests;

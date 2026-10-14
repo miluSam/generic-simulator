@@ -1,4 +1,7 @@
 use super::*;
+#[path = "first_run_flow_tests.rs"]
+mod first_run_flow_tests;
+
 use std::{
     io::{Read, Write},
     net::TcpListener,

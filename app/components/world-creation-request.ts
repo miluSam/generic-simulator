@@ -45,7 +45,7 @@ export function createWorldCreationRequest(deps: Dependencies) {
     invalidate() { if (active) close(active); },
     async start(): Promise<boolean> {
       const state = deps.read(), database = deps.databaseKey(), submittedInput = state.input;
-      if (active || state.request?.status === "RUNNING" || state.createdWorldId !== null || !database || !submittedInput.trim()) return false;
+      if (active || state.request?.status === "RUNNING" || state.creation?.status === "RUNNING" || state.createdWorldId !== null || !database || !submittedInput.trim()) return false;
       const request: Request = { epoch: state.epoch, database, id: deps.requestId(), closed: false, raw: "", release: null, timer: null };
       active = request;
       deps.dispatch({ type: "request_start", epoch: request.epoch, requestId: request.id, submittedInput });

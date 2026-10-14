@@ -33,10 +33,11 @@ import { revealInScrollRegion, scrollReadingToEnd } from "@core/ui/local-scroll"
 import { actorStatusDisplay, type ActorStatusScope } from "@core/state-machine/actor-status-view";
 import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc-profile-editor";
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
-import { emptyWorldCreationSession, enterCreatedWorld, reviewedWorldCreation, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
+import { emptyWorldCreationSession, reviewedWorldCreation, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
 import { WorldDraftRevisionCard } from "@app/components/WorldDraftRevisionCard";
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
+import { createWorldCreationCommit } from "@app/components/world-creation-commit";
 import { isAvailableChatModel, worldSkillDraftFromPublished } from "@core/skill/model-setup";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -348,6 +349,8 @@ export function App() {
   const worldCreationSessionRef = useRef(worldCreationSession);
   worldCreationSessionRef.current = worldCreationSession;
   const worldCreationDatabaseRef = useRef<string | null>(null);
+  const worldCreationViewRef = useRef(false);
+  worldCreationViewRef.current = activeSection === "worldPlay" && activeWorldbookId === null;
   const databaseSwitchRef = useRef(false);
   const dashboardLoadIdRef = useRef(0);
   const worldCreationRequestRef = useRef<ReturnType<typeof createWorldCreationRequest> | null>(null);
@@ -360,18 +363,39 @@ export function App() {
     invoke: (input) => desktopApi.streamWorldbuildingDialogueTurn(input),
     decodeChunk: (raw) => extractAssistantReplyFromStream(raw).text,
   });
+  const worldCreationCommitRef = useRef<ReturnType<typeof createWorldCreationCommit> | null>(null);
+  if (!worldCreationCommitRef.current) worldCreationCommitRef.current = createWorldCreationCommit({
+    read: () => worldCreationSessionRef.current,
+    dispatch: changeWorldCreationSession,
+    databaseKey: () => worldCreationDatabaseRef.current,
+    requestId: () => `world-create-${crypto.randomUUID()}`,
+    invoke: (input) => desktopApi.createWorldbook(input),
+    reload: loadDashboard,
+    isViewingCreation: () => worldCreationViewRef.current,
+    enter: (worldbookId, notice) => {
+      resetWorldCreation();
+      setStartupNotice(notice);
+      setActiveWorldbookId(worldbookId);
+      setActiveSection("worldPlay");
+    },
+  });
 
   function changeWorldCreationSession(action: WorldCreationSessionAction) {
     worldCreationSessionRef.current = worldCreationSessionReducer(worldCreationSessionRef.current, action);
     dispatchWorldCreation(action);
   }
 
-  useEffect(() => () => { worldCreationRequestRef.current?.invalidate(); }, []);
+  useEffect(() => () => {
+    worldCreationRequestRef.current?.invalidate();
+    worldCreationCommitRef.current?.invalidate();
+  }, []);
 
   function resetWorldCreation(notice?: string) {
     // Invalidate asynchronous callbacks immediately, before React renders.
-    const detached = worldCreationSessionRef.current.request?.status === "RUNNING";
+    const detached = worldCreationSessionRef.current.request?.status === "RUNNING"
+      || worldCreationSessionRef.current.creation?.status === "RUNNING";
     worldCreationRequestRef.current?.invalidate();
+    worldCreationCommitRef.current?.invalidate();
     changeWorldCreationSession({ type: "reset", notice: notice ?? (detached ? WORLD_REQUEST_DETACHED_NOTICE : undefined) });
   }
 
@@ -612,7 +636,7 @@ export function App() {
                       if (worldCreationSession.createdWorldId !== null) resetWorldCreation();
                       setActiveSection("worldPlay");
                     }}>
-                    <span>↩</span><span>{worldCreationSession.createdWorldId !== null ? "进入刚创建的世界" : worldCreationSession.request?.status === "RUNNING" ? "世界草案生成中" : "继续未保存草案"}</span>
+                    <span>↩</span><span>{worldCreationSession.createdWorldId !== null ? "进入刚创建的世界" : worldCreationSession.creation?.status === "RUNNING" ? "世界创建中" : worldCreationSession.request?.status === "RUNNING" ? "世界草案生成中" : "继续未保存草案"}</span>
                   </button> : null}
                 </div>
               </div>
@@ -677,7 +701,6 @@ export function App() {
             <WorldCreationPanel
               key={worldCreationSession.epoch}
               worldbooks={data.worldbooks}
-              reloadDashboard={loadDashboard}
               onEnterWorld={(worldbookId, notice) => {
                 if (worldCreationSessionRef.current.epoch !== worldCreationSession.epoch) return;
                 resetWorldCreation();
@@ -689,6 +712,7 @@ export function App() {
               onSessionChange={changeWorldCreationSession}
               isSessionCurrent={(epoch) => worldCreationSessionRef.current.epoch === epoch}
               onGenerate={() => worldCreationRequestRef.current!.start()}
+              onCreate={() => worldCreationCommitRef.current!.start()}
               databaseReady={worldCreationDatabaseRef.current !== null}
             />
           ) : null}
@@ -3095,32 +3119,29 @@ function PlayStateView({
 
 function WorldCreationPanel({
   worldbooks,
-  reloadDashboard,
   onEnterWorld,
   session,
   onSessionChange,
   isSessionCurrent,
   onGenerate,
+  onCreate,
   databaseReady,
 }: {
   worldbooks: WorldbookVersionSummary[];
-  reloadDashboard: () => Promise<void>;
   onEnterWorld: (worldbookId: number, notice: string) => void;
   session: WorldCreationSession;
   onSessionChange: Dispatch<WorldCreationSessionAction>;
   isSessionCurrent: (epoch: number) => boolean;
   onGenerate: () => Promise<boolean>;
+  onCreate: () => Promise<boolean>;
   databaseReady: boolean;
 }) {
-  const { messages: worldChatMessages, draft: worldChatDraft, input: chatInput, epoch } = session;
+  const { messages: worldChatMessages, input: chatInput, epoch } = session;
   const reviewedCreation = reviewedWorldCreation(session);
   const streamingText = session.request?.streamingText ?? "";
-  const [isCreating, setIsCreating] = useState(false);
-  const isSubmitting = isCreating || session.request?.status === "RUNNING";
-  const [message, setMessage] = useState<string | null>(null);
+  const isSubmitting = session.creation?.status === "RUNNING" || session.request?.status === "RUNNING";
   const worldChatScrollRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
-  const submittingRef = useRef(false);
   const requestIsCurrent = () => mountedRef.current && isSessionCurrent(epoch);
 
   useEffect(() => {
@@ -3135,64 +3156,18 @@ function WorldCreationPanel({
   }, [worldChatMessages, streamingText]);
 
   async function handleSendChat() {
-    if (!chatInput.trim() || submittingRef.current || isSubmitting || !databaseReady || !requestIsCurrent() || session.createdWorldId !== null) return;
-    setMessage(null);
+    if (!chatInput.trim() || isSubmitting || !databaseReady || !requestIsCurrent() || session.createdWorldId !== null) return;
     await onGenerate();
   }
 
   async function handleCreateWorld() {
-    if (submittingRef.current || isSubmitting || !databaseReady || !requestIsCurrent() || session.createdWorldId !== null) return;
-    if (!worldChatDraft) {
-      setMessage("还没有生成世界草案，无法创建。请继续和助手对话。");
-      return;
-    }
-    const creation = reviewedWorldCreation(session);
-    if (!creation) {
-      setMessage("当前草案还没有可用的审核凭据。请补充说明并发送审核，再创建世界；草案已保留。");
-      return;
-    }
-    submittingRef.current = true;
-    setIsCreating(true);
-    setMessage(null);
-    try {
-      const createdWorld = await desktopApi.createWorldbook({
-        ...creation,
-        worldName: null,
-        worldSummary: null,
-        worldTone: null,
-        worldBackground: null,
-        currentLocation: null,
-        currentTask: null,
-        playableActorName: null,
-        playableActorRole: null,
-        playableActorBiography: null,
-        sourceBrief: worldChatMessages
-          .filter((m) => m.role === "user")
-          .map((m) => m.content)
-          .join("\n"),
-        genre: null,
-        timeScale: null,
-        geographyText: null,
-        factionsText: null,
-        rulesText: null,
-        actorTagsText: null,
-      });
-      await enterCreatedWorld({ worldbookId: createdWorld.worldbookId,
-        retire: () => onSessionChange({ type: "created", epoch, worldbookId: createdWorld.worldbookId }),
-        isCurrent: requestIsCurrent, reload: reloadDashboard, enter: onEnterWorld });
-    } catch (error) {
-      if (!requestIsCurrent()) return;
-      const msg = authoringReviewMessage(error) ?? "创建世界未完成，草案已保留。请先核对世界列表；若尚未创建，补充说明并重新审核后再创建。";
-      setMessage(msg);
-      onSessionChange({ type: "append", epoch, message: { role: "assistant", content: msg } });
-    } finally {
-      if (requestIsCurrent()) { setIsCreating(false); submittingRef.current = false; }
-    }
+    if (isSubmitting || !databaseReady || !requestIsCurrent() || session.createdWorldId !== null) return;
+    await onCreate();
   }
 
   const visibleMessages: WorldbuildingDialogueMessage[] = worldChatMessages;
   const inputLocked = isSubmitting || !databaseReady || session.createdWorldId !== null;
-  const notice = message ?? session.notice;
+  const notice = session.notice;
 
   return (
     <div className="world-creation flex h-full min-h-0 flex-col">
@@ -3255,7 +3230,7 @@ function WorldCreationPanel({
           {isSubmitting ? (
             <div role="status" className="world-creation-status">
               <span className="world-creation-status-dot" aria-hidden="true" />
-              {session.request?.status === "RUNNING" ? "世界草案正在生成。可以先查看其他页面，回来后继续；本次请求不会重复发送。" : "正在创建世界，请等待完成。"}
+              {session.request?.status === "RUNNING" ? "世界草案正在生成。可以先查看其他页面，回来后继续；本次请求不会重复发送。" : "世界正在创建。可以先查看其他页面，回来后继续；本次请求不会重复发送。"}
             </div>
           ) : null}
           <div className="world-creation-input-heading"><span>{visibleMessages.length === 0 ? "描述你的想法" : "补充或调整设定"}</span><span>Enter 发送 · Shift + Enter 换行</span></div>

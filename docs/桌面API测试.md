@@ -1,5 +1,25 @@
 # 桌面 API 测试
 
+## 2026-10-14：续章呈现合同、创建导航与首次使用组合回归
+
+续章作者/审核共用 `CONTINUATION_PRESENTATION_BOUNDARY`；专用 `AUTHORING_CONTINUATION_PRESENTATION_V1` 仅将 prose/summary 标为当前行动前的承接，完整 plan/sources/materialContext 保留。旧 NPC 说法、旧观察和 nextHook 不单独证明物件当前位置；普通环境允许描写，新调查材料可以创作但不能提前支撑当前叙述。新世界/任务修复合同不变，旧拒绝按原完整提示和输入恢复。
+
+离线验证日志均在 `.codex-tmp/`：`continuation-presentation-authoring-review-20261014.log` 为43通过/1忽略；`continuation-presentation-revision-tests-20261014.log` 为8通过；`continuation-answer-shape-tests-20261014.log` 为45通过，包含先前39项及新增6项，不能重复累加。`world-creation-commit-tests-20261014.log` 与 `world-creation-commit-final-tests-20261014.log` 去重30项前端通过，typecheck通过。App持有创建中的请求，导航返回不重复提交，成功世界可在返回后进入，数据库/epoch变化隔离迟到结果；失败保稿并只允许显式重试。
+
+新增 `first-run-flow-tests-v3-20261014.log` 1/1：全新临时SQLite经真实bootstrap和save_model_record保存首个CHAT并自动默认，未绑定共创技能使用默认模型；localhost作者/审核恰好两次，精确收据创建，服务器关闭后直接运行AUTHOR开场仍成功且0模型调用。完整taskContext、原状态和图谱不改，仅追加相同业务状态的正常节点快照；无可选模块/后台任务。v1环境失败与v2错误要求SimulationState整表不追加的断言保留，v3改为检查原行及业务字段。它是命令helper组合测试，不是实际AppHandle IPC、真实供应商或全GUI新用户验收。
+
+四次真实只读审核使用原502完整来源与固定夹具 `authoring-location-502-fixed-four-20261014.json`（SHA `c6463167df0f7e95c7f3fd944055f4c3b0017997bf5184fa0e3714aba183282d`）。`desktop-smoke/continuation-presentation-fixed-four-live-20261014.json` 记录4/4预期：原398“带子本身和它的盒子，还在整理桌那边。”因人物旧话不能证明当前位置而拒绝；仅替换为人物归属说法、真实当前场景、或删除该句保留普通背景的三例通过。17条requiredPaths全部覆盖，双代理核原理由，完整来源和未来计划相同。输入27,550/输出22,955，4条费用未知，无重试；只读清理26表/旧日志/配置/密钥保持，pending0。这些对照不等于新writer实玩成功。
+
+隐藏包SHA `00DD54726F228BD57B9A78FC9E104539ED9AB595E4C66871DA294FD55F4DD98B`；首次60484因缺同目录WebView2Loader.dll退出，`continuation-presentation-first-startup-failure-20261014.json` 保留，无API或模型调用。补同构建依赖后自建3404启动，26表基线不变。复用快照27恢复分支77/head399，唯一 `CONTINUE_STORY customInput:null` 产生writer审计504，顶层answer不符合原结构，本地返回NARRATIVE_OUTPUT_REJECTED，无author review、新剧情节点或业务状态改变。`dynamic-answer-snapshot27-native-20261014.json` 最终passed=false，0目标执行、无earnedAnswer；未知用量/费用保持null，无后台调用，不因脚本exit0声称剧情通过。
+
+独立审读504另见：新TALK重复389已回答的栏目信息；resolution把“存根记载另附一封”写成入档真实事件；prose“纸页和档案盒还在原位”缺原位及未移动依据。新存根可作为未来调查材料，但不能越过记载归属和时点。未发布、重放或手补504。
+
+实测后修复writer最终示例，完整answer嵌套chapter。兼容仅适用续章：root answer为对象且chapter对象完全没有answer键时原值搬入；重复键位（含null）、错误类型、未知字段、错误材料引文均拒绝，任务修复不放宽。审核与事务得到同一规范计划，原审计响应不变，不提前赚取发现/结局，也不增加模型调用。45项定向通过；上述隐藏包不含此后修复，尚未再次付费验证。
+
+结束顺序已完成return、verify(false)、路由恢复DEFAULT、按路径/SHA关闭3404及独立只读清理。`dynamic-answer-snapshot27-final-cleanup-20261014.json` 为CHECKED/passed=true，仅证明旧世界、旧分支/快照、386/390材料、≤503日志、密钥和配置保持；23活动恢复71，26/75/396和76/head398保持，新77/head399留存，pending0。旧398失败报告未改。完整文字目标仍进行中，下一项是去除重复已知问答关卡、保留记载归属，并有限验新续章兑现，不重跑已通过两章。
+
+全部代码收尾后的正常Debug构建 `continuation-presentation-final-normal-build-20261014.log` 通过（13项既有warning），同名前缀proof记录SHA `9744FDB8616668ADEB8A95D81F85D682FD4D39E02864FF8F9C4D737C746E7CA5`。正常标识存在、隔离标识排除，未启动正式应用。两位独立代理完成格式/合同/事务及创建导航/test-only桥的只读复核，未发现新增阻断；没有以静态复核替代新内容验收。
+
 ## 2026-10-14：默认作者开场、显式 AI 扩写与物品来源边界
 
 默认开场现直接保存固定版本完整 taskContext，零模型调用；COMPLETED 表示作者处境已呈现，图谱、任务、时间与资源不推进。只有唯一原始作者START可显式选择“AI 扩写开场”，前端展示收费提示，原文/版本/状态CAS与空状态提案约束保持；旧失败开场、快照及已开始行动的历史不能借此重新开场。首次普通发送先载入作者开场并保留草稿，不自动调用AI。

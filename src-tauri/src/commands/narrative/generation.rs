@@ -329,6 +329,16 @@ where
     result
 }
 
+#[cfg(test)]
+pub(crate) async fn run_narrative_turn_audited_for_test(
+    paths: &AppPaths,
+    input: GenerateNarrativeTurnInput,
+    streaming: bool,
+    audit: &mut NarrativeCallAudit,
+) -> Result<NarrativeTurnResultDto, String> {
+    run_narrative_turn_audited(paths, input, streaming, |_| {}, audit).await
+}
+
 async fn run_narrative_turn_audited<F>(
     paths: &crate::app_state::AppPaths,
     input: GenerateNarrativeTurnInput,
