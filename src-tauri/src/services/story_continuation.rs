@@ -596,7 +596,8 @@ fn heard_npc_statements(
                 "taskKey":task.entity_key,"objectiveId":record["objectiveId"],
                 "targetKey":npc.entity_key,"npcName":npc.name,"sourceNodeId":record["sourceNodeId"],
                 "source":"TASK_OBJECTIVE_EVIDENCE","sourceKind":"SAVED_EXCERPT",
-                "claimScope":"NPC_SAID","mechanicalAuthority":false,"text":record["evidence"]["text"]});
+                "claimScope":"NPC_SAID","mechanicalAuthority":false,"text":record["evidence"]["text"],
+                "textCoverage":record["evidence"]["textCoverage"]});
             if let Some(recheck) = record.get("recheck") {
                 excerpt["recheck"] = recheck.clone();
             }
@@ -1729,6 +1730,7 @@ pub(crate) mod tests {
         assert_eq!(record["targetKey"], "keeper");
         assert_eq!(record["claimScope"], "NPC_SAID");
         assert_eq!(record["sourceKind"], "SAVED_EXCERPT");
+        assert_eq!(record["textCoverage"]["completeness"], "LEGACY_UNKNOWN");
         assert_eq!(record["mechanicalAuthority"], false);
         for secret in [
             "PRIVATE_COMPLETION_RULE",
@@ -1757,6 +1759,43 @@ pub(crate) mod tests {
             recheck
         );
         assert_eq!(restored["heardNpcStatements"]["records"][0]["text"], reply);
+    }
+
+    #[test]
+    fn heard_whole_replies_keep_long_tail_or_omit_the_whole_record_with_budget_count() {
+        for length in [4500, 8000] {
+            let tail = "但只限当时所见，不能证明其它日期发生过。";
+            let reply = format!("{}{tail}", "字".repeat(length - tail.chars().count()));
+            let mut context = heard_context(&reply);
+            let source = &mut context.entities[5].payload["progression"]["objectiveEvidence"]
+                ["ask"]["evidence"];
+            source["textCoverage"] =
+                json!({"version":1,"completeness":"COMPLETE","storedChars":reply.chars().count()});
+            source["anchorMatch"]["request"]["npcReply"] = json!(reply);
+            let safe = prepare_task_authoring_context(&context).unwrap();
+            let heard = &safe["heardNpcStatements"];
+            assert_eq!(heard["retrieval"]["eligibleRecords"], 1);
+            if length == 4500 {
+                assert_eq!(heard["records"][0]["text"], reply);
+                assert_eq!(
+                    heard["records"][0]["textCoverage"]["completeness"],
+                    "COMPLETE"
+                );
+                assert_eq!(heard["retrieval"]["omittedRecords"], 0);
+            } else {
+                assert!(heard["records"].as_array().unwrap().is_empty());
+                assert_eq!(heard["retrieval"]["omittedRecords"], 1);
+                assert_eq!(
+                    heard["retrieval"]["omittedRecordsAreNotAbsenceEvidence"],
+                    true
+                );
+            }
+            assert_eq!(
+                context.entities[5].payload["progression"]["objectiveEvidence"]["ask"]["evidence"]
+                    ["text"],
+                reply
+            );
+        }
     }
 
     #[test]

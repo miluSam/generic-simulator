@@ -326,6 +326,60 @@ fn recheck_last_talk_preserves_original_reply_and_new_chapter_completion_source(
 }
 
 #[test]
+fn recheck_keeps_full_long_reply_and_source_tail_without_replaying_dialogue() {
+    let mut db = database();
+    let reply = format!(
+        "{}但这仅是柜中当天的记录，我不能保证事实确实发生，也不保证别的日期如此。",
+        "柜子里有交接记录。".repeat(480)
+    );
+    assert!(reply.chars().count() > 4000 && reply.chars().count() < 8000);
+    db.execute(
+        "UPDATE NarrativeSegment SET prose=?1 WHERE nodeId=10",
+        [&reply],
+    )
+    .unwrap();
+    db.execute("UPDATE MemoryEntry SET content=json_set(content,'$.npcReply.text',?1) WHERE type='NPC_EPISODE'", [&reply]).unwrap();
+    db.execute("UPDATE NarrativeNode SET planningData=json_set(planningData,'$.npcCluePending.request.npcReply',?1) WHERE id=10", [&reply]).unwrap();
+    let stored = load(&db, 1, 1, 10).unwrap();
+    assert_eq!(stored.request.npc_reply, reply);
+    let before = unchanged(&db);
+    let call_id = call(&db);
+    let result = commit(
+        &mut db,
+        &input(&stored),
+        &decision(&stored, 0.96),
+        call_id,
+        &stored.baseline,
+    )
+    .unwrap();
+    assert_eq!(unchanged(&db), before);
+    let payload = parse(
+        &db.query_row("SELECT payload FROM SimulationEntity WHERE id=4", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let record = &payload["progression"]["objectiveEvidence"]["ask-record"];
+    assert_eq!(record["sourceNodeId"], 10);
+    assert_eq!(
+        record["recheck"]["verificationNodeId"],
+        result.node_id.unwrap()
+    );
+    assert_eq!(record["evidence"]["text"], reply);
+    assert_eq!(
+        record["evidence"]["textCoverage"]["storedChars"],
+        reply.chars().count()
+    );
+    let source =
+        super::super::journal_source::load_task_objective_source(&db, 1, 1, "ask", "ask-record")
+            .unwrap();
+    assert_eq!(source.evidence_text, reply);
+    assert_eq!(source.npc_reply.as_deref(), Some(reply.as_str()));
+    assert_eq!(source.source_node_id, 10);
+}
+
+#[test]
 fn recheck_commits_only_goal_progress_with_original_dialogue_source_and_no_replay() {
     let mut db = database();
     let stored = load(&db, 1, 1, 10).unwrap();

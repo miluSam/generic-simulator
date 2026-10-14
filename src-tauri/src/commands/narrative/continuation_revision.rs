@@ -91,8 +91,8 @@ fn candidate(db: &Connection, id: i64, world: i64, branch: i64) -> Result<Candid
     })
 }
 
-/// Old audits predate the visit projection and purpose marker. That is the only
-/// source-schema compatibility: never ignore arbitrary fields or the whole origin.
+/// Old audits predate the visit projection, purpose and excerpt coverage markers.
+/// Never ignore arbitrary fields or the whole origin.
 /// This proves the *recorded public sources* agree, not unrecorded old raw state.
 fn same_sources(saved: &Value, current: &Value) -> bool {
     let mut saved = saved.clone();
@@ -128,7 +128,61 @@ fn same_sources(saved: &Value, current: &Value) -> bool {
             saved["locationVisitContext"] = visits.clone();
         }
     }
+    if !normalize_legacy_excerpt_coverage(&saved, &mut current) {
+        return false;
+    }
     saved == current
+}
+
+/// New completeness warnings do not change an old saved excerpt. Only remove
+/// the exact derived LEGACY_UNKNOWN marker, never a COMPLETE claim or changed
+/// text/source. Recalculate its recorded size rather than ignoring the budget.
+fn normalize_legacy_excerpt_coverage(saved: &Value, current: &mut Value) -> bool {
+    let Some(old) = saved["heardNpcStatements"]["records"].as_array() else {
+        return true;
+    };
+    let Some(now) = current["heardNpcStatements"]["records"].as_array() else {
+        return false;
+    };
+    if old.len() != now.len() {
+        return false;
+    }
+    let size = |records: &[Value]| {
+        records
+            .iter()
+            .map(|v| v.to_string().chars().count())
+            .sum::<usize>()
+    };
+    let original_size = size(now);
+    let mut normalized = now.clone();
+    let mut changed = false;
+    for (old, now) in old.iter().zip(&mut normalized) {
+        if old.get("textCoverage").is_some() || now.get("textCoverage").is_none() {
+            continue;
+        }
+        let Some(text) = now["text"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return false;
+        };
+        let expected = crate::services::story_progression::public_npc_reply_coverage(
+            &json!({"source":"NPC_REPLY","claimScope":"NPC_SAID","text":text}),
+        );
+        if now["claimScope"] != "NPC_SAID" || now["textCoverage"] != expected {
+            return false;
+        }
+        now.as_object_mut().unwrap().remove("textCoverage");
+        changed = true;
+    }
+    if changed {
+        let normalized_size = size(&normalized);
+        if current["heardNpcStatements"]["retrieval"]["selectedChars"] != json!(original_size)
+            || saved["heardNpcStatements"]["retrieval"]["selectedChars"] != json!(normalized_size)
+        {
+            return false;
+        }
+        current["heardNpcStatements"]["records"] = json!(normalized);
+        current["heardNpcStatements"]["retrieval"]["selectedChars"] = json!(normalized_size);
+    }
+    true
 }
 
 pub(super) fn prepare_revision(

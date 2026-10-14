@@ -51,6 +51,193 @@ fn input() -> MatchCurrentActionInput {
         input_text: "我把材料扫描器对准样片，读取一份仪器记录。".into(),
     }
 }
+
+fn current_task_payload() -> Value {
+    json!({"privateNotes":"TASK_PRIVATE_NOTE","progression":{"version":1,
+    "completedObjectiveIds":["earlier"],"chapter":{"resolution":"FUTURE_RESOLUTION"},
+    "objectiveEvidence":{"earlier":{"evidence":{"text":"OLD_NPC_QUOTE_NOT_NEEDED"}}},
+    "objectives":[
+        {"id":"earlier","kind":"TALK","targetKey":"remote","description":"OLD_DESCRIPTION"},
+        {"id":"read","kind":"INSPECT","targetKey":"room",
+            "description":"用材料扫描器查看样片，读取表面记录。",
+            "toolAction":{"actionId":"scan_material_scanner","itemKey":"scanner"},
+            "requiredReplyText":"PRIVATE_REPLY_ANCHOR",
+            "authoredFinding":{"content":"FUTURE_FINDING"}},
+        {"id":"later","kind":"TALK","targetKey":"remote","description":"FUTURE_DESCRIPTION"}
+    ]}})
+}
+
+fn request_with_task(payload: &Value, status: &str, current_name: &str) -> Value {
+    let db = database();
+    db.execute(
+        "UPDATE SimulationEntity SET payload=?1,status=?2 WHERE id=3",
+        params![payload.to_string(), status],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE SimulationState SET currentTask=?1 WHERE worldbookId=1 AND branchId=1",
+        [current_name],
+    )
+    .unwrap();
+    let snapshot = load(&db, 1, 1).unwrap();
+    let candidates = catalog(&snapshot.context, &snapshot.scene).unwrap();
+    public_request(
+        &snapshot.scene,
+        &snapshot.context.current_task,
+        &input().input_text,
+        &candidates,
+    )
+    .unwrap()
+}
+
+#[test]
+fn matching_receives_only_the_next_public_objective_with_its_real_tool_binding() {
+    let request = request_with_task(&current_task_payload(), "ACTIVE", "检查材料");
+    assert_eq!(request["inputText"], input().input_text);
+    assert_eq!(
+        request["currentObjective"],
+        json!({"taskKey":"task","objectiveId":"read","kind":"INSPECT",
+        "targetKey":"room","description":"用材料扫描器查看样片，读取表面记录。",
+        "toolAction":{"actionId":"scan_material_scanner","itemKey":"scanner"}})
+    );
+    assert_eq!(request["candidates"].as_array().unwrap().len(), 1);
+    assert!(request["candidates"][0]["costs"][0]
+        .as_str()
+        .unwrap()
+        .contains('3'));
+    for hidden in [
+        "TASK_PRIVATE_NOTE",
+        "FUTURE_RESOLUTION",
+        "OLD_NPC_QUOTE_NOT_NEEDED",
+        "OLD_DESCRIPTION",
+        "PRIVATE_REPLY_ANCHOR",
+        "FUTURE_FINDING",
+        "FUTURE_DESCRIPTION",
+        "authoredFinding",
+        "requiredReplyText",
+    ] {
+        assert!(!request.to_string().contains(hidden), "{hidden}");
+    }
+}
+
+#[test]
+fn ledger_input_keeps_every_field_and_uses_only_the_current_location_goal_as_context() {
+    let db = database();
+    let mut payload = current_task_payload();
+    payload["progression"]["objectives"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("toolAction");
+    let description =
+        "把接收簿翻到七月十二日那一行，看清日期、收件编号、书名、件数和送件人栏的记载。";
+    payload["progression"]["objectives"][1]["description"] = json!(description);
+    db.execute(
+        "UPDATE SimulationEntity SET payload=?1 WHERE id=3",
+        [payload.to_string()],
+    )
+    .unwrap();
+    let rule = json!({"id":"inspect_{targetKey}","name":"调查","kind":"INTERACT","targetEntityType":"LOCATION",
+        "intent":"inspect","labelTemplate":"查看{targetName}","preconditions":[{"type":"SAME_LOCATION"}],"effects":[]});
+    db.execute("UPDATE WorldStateSchema SET transitionRules=json_insert(transitionRules,'$.actionTemplates[#]',json(?1))",[rule.to_string()]).unwrap();
+    let snapshot = load(&db, 1, 1).unwrap();
+    let before = snapshot.baseline.clone();
+    let candidates = catalog(&snapshot.context, &snapshot.scene).unwrap();
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.display.action_id == "inspect_room"));
+    let original =
+        "翻到接收簿七月十二日那一行，看看日期、收件编号、书名、件数和送件人分别写了什么。";
+    input_guard(original).unwrap();
+    let request = public_request(
+        &snapshot.scene,
+        &snapshot.context.current_task,
+        original,
+        &candidates,
+    )
+    .unwrap();
+    assert_eq!(request["inputText"], original);
+    assert_eq!(
+        request["currentObjective"],
+        json!({"taskKey":"task","objectiveId":"read","kind":"INSPECT",
+        "targetKey":"room","description":description})
+    );
+    assert!(!request.to_string().contains("FUTURE_FINDING"));
+    assert_eq!(load(&db, 1, 1).unwrap().baseline, before);
+    // A same-name task is not resolved by selecting whichever appears first.
+    db.execute("INSERT INTO SimulationEntity(worldbookId,branchId,entityType,entityKey,name,status,payload) VALUES(1,1,'TASK','duplicate','检查材料','ACTIVE',?1)",[payload.to_string()]).unwrap();
+    let duplicate_id = db.last_insert_rowid();
+    db.execute("INSERT INTO SimulationRelation(worldbookId,branchId,fromEntityId,toEntityId,relationType,status,payload) VALUES(1,1,1,?1,'ACTOR_FOCUS_ON','ACTIVE','{}')",[duplicate_id]).unwrap();
+    let changed = load(&db, 1, 1).unwrap();
+    let request = public_request(
+        &changed.scene,
+        &changed.context.current_task,
+        original,
+        &catalog(&changed.context, &changed.scene).unwrap(),
+    )
+    .unwrap();
+    assert!(request.get("currentObjective").is_none());
+}
+
+#[test]
+fn matching_omits_hidden_completed_noncurrent_or_invalid_goal_context() {
+    let original = current_task_payload();
+    for (status, name) in [
+        ("COMPLETED", "检查材料"),
+        ("HIDDEN", "检查材料"),
+        ("ACTIVE", "另一任务"),
+    ] {
+        assert!(request_with_task(&original, status, name)
+            .get("currentObjective")
+            .is_none());
+    }
+    let mut variants = vec![];
+    for (key, value) in [
+        ("isVisible", json!(false)),
+        ("visible", json!(false)),
+        ("hidden", json!(true)),
+    ] {
+        let mut payload = original.clone();
+        payload[key] = value;
+        variants.push(payload);
+    }
+    for visibility in ["PRIVATE", "SECRET"] {
+        let mut payload = original.clone();
+        payload["visibility"] = json!(visibility);
+        variants.push(payload);
+    }
+    for (key, value) in [
+        ("version", json!(2)),
+        ("completedObjectiveIds", json!(["unknown"])),
+        ("completedObjectiveIds", json!(["earlier", "earlier"])),
+        ("completedObjectiveIds", json!(["earlier", "read", "later"])),
+    ] {
+        let mut payload = original.clone();
+        payload["progression"][key] = value;
+        variants.push(payload);
+    }
+    for (key, value) in [
+        ("id", json!("earlier")),
+        ("targetKey", json!("remote-room")),
+        ("toolAction", json!(null)),
+        (
+            "toolAction",
+            json!({"actionId":"invented","itemKey":"scanner"}),
+        ),
+        (
+            "toolAction",
+            json!({"actionId":"scan_material_scanner","itemKey":"scanner","secret":"extra"}),
+        ),
+    ] {
+        let mut payload = original.clone();
+        payload["progression"]["objectives"][1][key] = value;
+        variants.push(payload);
+    }
+    for payload in variants {
+        assert!(request_with_task(&payload, "ACTIVE", "检查材料")
+            .get("currentObjective")
+            .is_none());
+    }
+}
 fn matched() -> Value {
     json!({"status":"MATCHED","selection":{"actionId":"scan_material_scanner","kind":"ITEM","targetEntityType":"ITEM","targetEntityKey":"scanner"},"coversWholeInput":true,"constraintsSatisfied":true})
 }
@@ -78,7 +265,13 @@ fn catalog_uses_exact_public_fresh_actions_and_actual_cost_not_private_task_or_n
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0].display.action_id, "scan_material_scanner");
     assert!(choices[0].display.costs[0].contains('3') && choices[0].display.costs[0].contains('1'));
-    let request = public_request(&state.scene, &input().input_text, &choices).unwrap();
+    let request = public_request(
+        &state.scene,
+        &state.context.current_task,
+        &input().input_text,
+        &choices,
+    )
+    .unwrap();
     for secret in [
         "NPC_SECRET",
         "FUTURE_SECRET",
@@ -373,7 +566,13 @@ fn localhost_match_has_one_audit_and_no_business_writes_even_when_provider_or_js
         let snapshot = load(&db, 1, 1).unwrap();
         let before = snapshot.baseline.clone();
         let candidates = catalog(&snapshot.context, &snapshot.scene).unwrap();
-        let request = public_request(&snapshot.scene, &input().input_text, &candidates).unwrap();
+        let request = public_request(
+            &snapshot.scene,
+            &snapshot.context.current_task,
+            &input().input_text,
+            &candidates,
+        )
+        .unwrap();
         drop(db);
         let content = match case {
             0 => matched().to_string(),

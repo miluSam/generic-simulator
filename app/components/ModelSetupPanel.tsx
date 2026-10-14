@@ -118,8 +118,8 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
     });
   }
 
-  return <div className="model-setup-page mx-auto w-full min-w-0 max-w-[1120px] space-y-5">
-    <div className="flex flex-wrap items-center justify-between gap-3">
+  return <div className="model-setup-page mx-auto w-full min-w-0 space-y-5">
+    <div className="model-setup-heading flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-2xl font-semibold text-[var(--text-primary)]">模型接入</h1>
         <p className="mt-1.5 text-sm text-[var(--text-muted)]">连接文字模型，让故事开始。</p></div>
       <div ref={addButtonRef}><Action primary={!inherited} onClick={() => openEditor(!editorOpen && dirty ? { type: "show" } : { type: "new" })} disabled={busy}>
@@ -131,7 +131,7 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
     <section className="model-default-summary flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl bg-[var(--play-soft)] px-4 py-4 sm:px-5" aria-label="默认模型">
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-medium text-[var(--play-accent)]">默认文本模型</p>
-        <p className="mt-1 break-all text-base font-semibold text-[var(--text-primary)]">{inherited?.name ?? "还没有默认模型"}</p>
+        <p className="model-default-name mt-1 break-all font-semibold text-[var(--text-primary)]">{inherited?.name ?? "还没有默认模型"}</p>
         <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">{inherited ? "创建世界、故事与人物对话默认使用此接入。" : "保存首个可用文本模型后，就能开始创建世界。"}</p>
       </div>
       <details className="max-w-md text-xs text-[var(--text-secondary)]">
@@ -237,7 +237,8 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
             <p className="mt-2 text-xs leading-6 text-[var(--text-muted)]">先在表单填写并保存一个模型。<br />首个可用文本模型会自动成为默认。</p>
           </div>
           : <div className="model-connection-list mt-4">{orderedModels.map((model) => (
-            <article key={model.id} aria-label={`${model.name} 接入`} className={`model-connection min-w-0 rounded-xl border bg-[var(--card-bg)] p-4 sm:p-5 ${editorOpen && draft.id === model.id ? "border-[var(--play-accent)]" : "border-[var(--glass-border)]"}`}>
+            <article key={model.id} aria-label={`${model.name} 接入`} className={`model-connection min-w-0 border ${editorOpen && draft.id === model.id ? "border-[var(--play-accent)]" : "border-[var(--glass-border)]"}`}>
+              <div className="model-connection-info">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <h3 className="min-w-0 flex-1 break-all text-base font-semibold text-[var(--text-primary)]">{model.name}</h3>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -250,7 +251,9 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
               <p className="mt-2 break-all text-xs leading-5 text-[var(--text-muted)]">{model.apiUrl || "尚未填写 API 地址"}</p>
               <p className="mt-1 text-[11px] text-[var(--text-faint)]">{model.hasApiKey ? "已保存密钥" : "未设置 API 密钥"}{editorOpen && draft.id === model.id ? " · 正在编辑" : ""}</p>
               {model.modelType === "DECISION" ? <p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">仅用于 NPC 言语刺激与指定对话线索核验。</p> : null}
-              <div className="mt-4 flex flex-wrap gap-2">
+              </div>
+              <div className="model-connection-controls">
+              <div className="flex flex-wrap gap-2">
                 {!model.isDefaultChat && isAvailableChatModel(model) ? <Action quiet disabled={busy} onClick={() => void runAction(`default-${model.id}`, async () => {
                   await desktopApi.setDefaultChatModel(model.id);
                   setNotice({ text: `已将 ${model.name} 设为默认。未单独绑定的文字调用会使用它。` });
@@ -264,9 +267,10 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
                 <Action quiet disabled={busy} onClick={() => openEditor({ type: "edit", model })}>编辑</Action>
               </div>
               <p className="mt-2 text-[11px] leading-5 text-[var(--text-faint)]">{model.modelType === "DECISION" ? "测试连接会调用 Jev 的判定接口。" : "测试连接会向此模型发送一条短测试消息。"}</p>
-              {modelDraftHasUnsavedChanges(draft, model) ? <p className="mt-2 rounded-md bg-[var(--play-warning-soft)] px-3 py-2 text-xs leading-5 text-[var(--play-warning)]">此接入有未保存的修改，请先保存再测试连接。</p> : null}
-              {testResults[model.id] ? <p role={testResults[model.id].error ? "alert" : "status"} className={`mt-3 rounded-md border-l-2 px-3 py-2 text-xs leading-5 ${testResults[model.id].error ? "border-[var(--play-warning)] bg-[var(--play-warning-soft)] text-[var(--play-warning)]" : "border-[var(--play-success)] bg-[var(--play-soft)] text-[var(--play-success)]"}`}>{testResults[model.id].text}</p> : null}
-              <details className="mt-3 border-t border-[var(--glass-border)] pt-1 text-xs text-[var(--text-muted)]">
+              </div>
+              {modelDraftHasUnsavedChanges(draft, model) ? <p className="model-connection-feedback rounded-md bg-[var(--play-warning-soft)] px-3 py-2 text-xs leading-5 text-[var(--play-warning)]">此接入有未保存的修改，请先保存再测试连接。</p> : null}
+              {testResults[model.id] ? <p role={testResults[model.id].error ? "alert" : "status"} className={`model-connection-feedback rounded-md border-l-2 px-3 py-2 text-xs leading-5 ${testResults[model.id].error ? "border-[var(--play-warning)] bg-[var(--play-warning-soft)] text-[var(--play-warning)]" : "border-[var(--play-success)] bg-[var(--play-soft)] text-[var(--play-success)]"}`}>{testResults[model.id].text}</p> : null}
+              <details className="model-connection-management border-t border-[var(--glass-border)] pt-1 text-xs text-[var(--text-muted)]">
                 <summary className={summaryClass}>管理此接入</summary>
                 <p className="mt-1 leading-5">独立绑定 {model.skillRefCount} 个平台技能 / {model.worldSkillRefCount} 个世界技能版本</p>
                 <div className="mt-2 flex flex-wrap gap-2">

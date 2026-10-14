@@ -328,7 +328,12 @@ pub async fn match_current_action(
                 None,
             ));
         }
-        let request = public_request(&snapshot.scene, &input.input_text, &candidates)?;
+        let request = public_request(
+            &snapshot.scene,
+            &snapshot.context.current_task,
+            &input.input_text,
+            &candidates,
+        )?;
         let model = load_default_chat_model(&tx)?.ok_or("匹配行动需要启用默认文字模型")?;
         tx.commit().map_err(|_| "读取行动快照失败")?;
         (snapshot, candidates, model, request)

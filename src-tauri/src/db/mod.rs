@@ -848,8 +848,8 @@ fn seed_main_branches(connection: &Connection) -> Result<(), String> {
         connection
             .execute(
                 r#"UPDATE Worldbook
-           SET activeBranchId = COALESCE(activeBranchId, ?2)
-           WHERE id = ?1"#,
+           SET activeBranchId = ?2
+           WHERE id = ?1 AND activeBranchId IS NULL"#,
                 params![worldbook_id, resolved_branch_id],
             )
             .map_err(|error| format!("回填世界活动分支失败：{error}"))?;
@@ -883,21 +883,18 @@ fn seed_main_branches(connection: &Connection) -> Result<(), String> {
             resolved_branch_id,
         )?;
 
-        let head_node_id = connection
-      .query_row(
-        r#"SELECT id FROM NarrativeNode WHERE worldbookId = ?1 ORDER BY createdAt DESC, id DESC LIMIT 1"#,
-        [worldbook_id],
-        |row| row.get::<_, i64>(0),
-      )
-      .optional()
-      .map_err(|error| format!("读取分支头节点失败：{error}"))?;
-
+        // Startup is a legacy backfill, not a new narrative change. Preserve an
+        // existing head and timestamp, and never borrow a derived branch's head.
         connection
             .execute(
                 r#"UPDATE NarrativeBranch
-           SET headNodeId = COALESCE(headNodeId, ?2), updatedAt = CURRENT_TIMESTAMP
-           WHERE id = ?1"#,
-                params![resolved_branch_id, head_node_id],
+           SET headNodeId = (
+               SELECT id FROM NarrativeNode WHERE worldbookId = ?2 AND branchId = ?1
+               ORDER BY createdAt DESC, id DESC LIMIT 1
+           ), updatedAt = CURRENT_TIMESTAMP
+           WHERE id = ?1 AND worldbookId = ?2 AND headNodeId IS NULL
+             AND EXISTS(SELECT 1 FROM NarrativeNode WHERE worldbookId = ?2 AND branchId = ?1)"#,
+                params![resolved_branch_id, worldbook_id],
             )
             .map_err(|error| format!("回填主分支头节点失败：{error}"))?;
     }
@@ -916,13 +913,220 @@ fn update_branch_backfill(
         .execute(
             &format!(
                 r#"UPDATE "{table}"
-           SET branchId = COALESCE(branchId, ?2)
-           WHERE "{foreign_key}" = ?1"#
+           SET branchId = ?2
+           WHERE "{foreign_key}" = ?1 AND branchId IS NULL"#
             ),
             params![worldbook_id, branch_id],
         )
         .map_err(|error| format!("回填 {table}.branchId 失败：{error}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod main_branch_seed_tests {
+    use super::*;
+
+    fn business_rows(connection: &Connection) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+        [
+            "Worldbook",
+            "WorldbookVersion",
+            "Actor",
+            "NarrativeBranch",
+            "NarrativeNode",
+            "NarrativeSegment",
+            "SimulationState",
+            "SimulationEntity",
+            "SimulationEntityState",
+            "SimulationRelation",
+            "WorldbookSnapshot",
+            "MemoryEntry",
+            "LlmCallLog",
+            "SkillTemplate",
+            "SkillVersion",
+        ]
+        .iter()
+        .map(|table| {
+            let mut statement = connection
+                .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+                .unwrap();
+            let columns = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|index| row.get(index))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn repeated_bootstrap_preserves_existing_heads_timestamps_and_business_rows() {
+        struct TemporaryDatabase(std::path::PathBuf);
+        impl Drop for TemporaryDatabase {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let mut random = [0_u8; 16];
+        getrandom::fill(&mut random).unwrap();
+        let file = TemporaryDatabase(
+            std::env::temp_dir().join(format!("main-branch-seed-{}.sqlite", hex::encode(random))),
+        );
+        assert!(!file.0.exists());
+        bootstrap_database(&file.0).unwrap();
+        let connection = Connection::open(&file.0).unwrap();
+        connection.execute_batch(r#"
+            UPDATE SkillTemplate SET updatedAt='2000-01-01';
+            UPDATE SkillVersion SET updatedAt='2000-01-01';
+            INSERT INTO Worldbook(id,name,sourceType,rawDefinition,activeBranchId,updatedAt)
+              VALUES(1,'已保存的世界','TEMPLATE_JSON','{}',2,'2001-01-01');
+            INSERT INTO WorldbookVersion(id,worldbookId,version,name,sourceType,rawDefinition,updatedAt)
+              VALUES(1,1,1,'已保存的世界','TEMPLATE_JSON','{}','2001-01-01');
+            INSERT INTO NarrativeBranch(id,worldbookId,key,name,headNodeId,updatedAt)
+              VALUES(1,1,'main','主线',1,'2001-01-01'),(2,1,'derived','派生',2,'2002-01-01');
+            INSERT INTO NarrativeNode(id,worldbookId,branchId,nodeType,mode,status,createdAt,updatedAt)
+              VALUES(1,1,1,'NARRATIVE','CHOICE','COMPLETED','2001-01-01','2001-01-01'),
+                    (2,1,2,'NARRATIVE','CHOICE','COMPLETED','2002-01-01','2002-01-01'),
+                    (3,1,1,'NARRATIVE','CHOICE','COMPLETED','2003-01-01','2003-01-01');
+            INSERT INTO NarrativeSegment(nodeId,prose) VALUES(1,'保留主线正文'),(2,'保留派生正文');
+            INSERT INTO SimulationState(worldbookId,branchId,currentScene,globalState) VALUES(1,2,'旧地点','{}');
+            INSERT INTO MemoryEntry(worldbookId,branchId,nodeId,type,memoryKey,content)
+              VALUES(1,2,2,'NPC_EPISODE','saved','{"npcReply":"原话"}');
+            INSERT INTO LlmCallLog(worldbookId,branchId,modelName,skill,response)
+              VALUES(1,2,'local','saved','原审计');
+            INSERT INTO SimulationEntity(id,worldbookId,branchId,entityType,entityKey,name,payload)
+              VALUES(1,1,2,'ACTOR','player','玩家','{"attributes":{"energy":7}}'),
+                    (2,1,2,'LOCATION','room','旧地点','{}');
+            INSERT INTO SimulationRelation(worldbookId,branchId,fromEntityId,toEntityId,relationType,payload)
+              VALUES(1,2,1,2,'ACTOR_AT','{"summary":"旧关系"}');
+        "#).unwrap();
+        let before = business_rows(&connection);
+        let changes = connection.total_changes();
+        seed_main_branches(&connection).unwrap();
+        seed_main_branches(&connection).unwrap();
+        assert_eq!(
+            connection.total_changes(),
+            changes,
+            "an already seeded world needs no UPDATE"
+        );
+        assert_eq!(business_rows(&connection), before);
+        drop(connection);
+        for _ in 0..2 {
+            bootstrap_database(&file.0).unwrap();
+            let connection = Connection::open(&file.0).unwrap();
+            assert_eq!(
+                business_rows(&connection),
+                before,
+                "startup must retain the complete persisted rows"
+            );
+        }
+    }
+
+    #[test]
+    fn null_main_head_uses_only_its_own_world_and_branch_and_empty_heads_stay_untouched() {
+        let connection = open_ephemeral_database().unwrap();
+        connection.execute_batch(r#"
+            INSERT INTO Worldbook(id,name,sourceType,rawDefinition,activeBranchId) VALUES
+              (1,'世界一','TEMPLATE_JSON','{}',11),(2,'世界二','TEMPLATE_JSON','{}',21),
+              (3,'世界三','TEMPLATE_JSON','{}',30);
+            INSERT INTO NarrativeBranch(id,worldbookId,key,name,headNodeId,updatedAt) VALUES
+              (10,1,'main','主线一',NULL,'2001-01-01'),(11,1,'derived','派生一',100,'2001-01-01'),
+              (20,2,'main','空主线',NULL,'2001-01-01'),(21,2,'derived','派生二',200,'2001-01-01'),
+              (30,3,'main','无节点主线',NULL,'2001-01-01');
+            INSERT INTO NarrativeNode(id,worldbookId,branchId,nodeType,mode,createdAt) VALUES
+              (3,1,10,'NARRATIVE','CHOICE','2001-01-02'),(4,1,10,'NARRATIVE','CHOICE','2001-01-02'),
+              (5,1,10,'NARRATIVE','CHOICE','2001-01-01'),(100,1,11,'NARRATIVE','CHOICE','2099-01-01'),
+              (200,2,21,'NARRATIVE','CHOICE','2099-01-01'),(300,3,20,'NARRATIVE','CHOICE','2099-01-01');
+        "#).unwrap();
+        seed_main_branches(&connection).unwrap();
+        let head: Option<i64> = connection
+            .query_row(
+                "SELECT headNodeId FROM NarrativeBranch WHERE id=10",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            head,
+            Some(4),
+            "latest own-branch node wins, with id tie break"
+        );
+        for id in [20, 30] {
+            let actual: (Option<i64>, String) = connection
+                .query_row(
+                    "SELECT headNodeId,updatedAt FROM NarrativeBranch WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(actual, (None, "2001-01-01".into()));
+        }
+        let before = business_rows(&connection);
+        let changes = connection.total_changes();
+        seed_main_branches(&connection).unwrap();
+        assert_eq!(connection.total_changes(), changes);
+        assert_eq!(business_rows(&connection), before);
+    }
+
+    #[test]
+    fn legacy_unscoped_rows_are_backfilled_once_without_reassigning_derived_rows() {
+        let connection = open_ephemeral_database().unwrap();
+        connection.execute_batch(r#"
+            INSERT INTO Worldbook(id,name,sourceType,rawDefinition) VALUES(1,'旧世界','TEMPLATE_JSON','{}');
+            INSERT INTO NarrativeBranch(id,worldbookId,key,name,headNodeId) VALUES(2,1,'derived','派生',2);
+            INSERT INTO NarrativeNode(id,worldbookId,branchId,nodeType,mode,createdAt) VALUES
+              (1,1,NULL,'NARRATIVE','CHOICE','2001-01-01'),(2,1,2,'NARRATIVE','CHOICE','2099-01-01');
+            INSERT INTO SimulationState(worldbookId,branchId,currentScene) VALUES(1,NULL,'原地点'),(1,2,'派生地点');
+            INSERT INTO MemoryEntry(worldbookId,branchId,type,memoryKey,content) VALUES
+              (1,NULL,'NARRATIVE','legacy','{}'),(1,2,'NARRATIVE','derived','{}');
+            INSERT INTO LlmCallLog(worldbookId,branchId,modelName,skill) VALUES
+              (1,NULL,'local','legacy'),(1,2,'local','derived');
+        "#).unwrap();
+        seed_main_branches(&connection).unwrap();
+        let (main, head): (i64, Option<i64>) = connection
+            .query_row(
+                "SELECT id,headNodeId FROM NarrativeBranch WHERE worldbookId=1 AND key='main'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(head, Some(1));
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT activeBranchId FROM Worldbook WHERE id=1",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            main
+        );
+        for table in [
+            "NarrativeNode",
+            "SimulationState",
+            "MemoryEntry",
+            "LlmCallLog",
+        ] {
+            let mut statement = connection
+                .prepare(&format!("SELECT branchId FROM {table} ORDER BY id"))
+                .unwrap();
+            let scopes = statement
+                .query_map([], |row| row.get::<_, i64>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(scopes, vec![main, 2], "{table}");
+        }
+        let before = business_rows(&connection);
+        let changes = connection.total_changes();
+        seed_main_branches(&connection).unwrap();
+        assert_eq!(connection.total_changes(), changes);
+        assert_eq!(business_rows(&connection), before);
+    }
 }
 
 fn backfill_placeholder_world_names(connection: &Connection) -> Result<(), String> {
@@ -1107,6 +1311,12 @@ fn seed_builtin_skills(connection: &Connection) -> Result<(), String> {
                       isPublished = 1,
                       updatedAt = CURRENT_TIMESTAMP
                     WHERE id = ?1
+                      AND (
+                        (TRIM(COALESCE(systemPrompt, '')) = '' AND systemPrompt IS NOT ?2)
+                        OR (TRIM(COALESCE(userPrompt, '')) = '' AND userPrompt IS NOT ?3)
+                        OR (TRIM(COALESCE(outputSchema, '')) = '' AND outputSchema IS NOT ?4)
+                        OR isPublished IS NOT 1
+                      )
                     "#,
                     params![
                         version_id,
@@ -1135,9 +1345,9 @@ fn seed_builtin_skills(connection: &Connection) -> Result<(), String> {
             .execute(
                 r#"
                 UPDATE SkillTemplate
-                SET activeVersion = COALESCE(activeVersion, 1),
+                SET activeVersion = 1,
                     updatedAt = CURRENT_TIMESTAMP
-                WHERE id = ?1
+                WHERE id = ?1 AND activeVersion IS NULL
                 "#,
                 [template_id],
             )
@@ -1645,12 +1855,13 @@ mod world_generation_seed_tests {
             .execute_batch(
                 "INSERT INTO ModelConfig (id,name,apiUrl) VALUES \
                  (1,'author-model','https://author.invalid'); \
-                 UPDATE SkillTemplate SET selectedModelId = 1 \
+                 UPDATE SkillTemplate SET selectedModelId = 1, activeVersion = 7, \
+                 updatedAt = '2000-01-01' \
                  WHERE key = 'world_generation_dialogue'; \
                  UPDATE SkillVersion SET systemPrompt = '保留手工古典文风', \
                  userPrompt = '保留原世界设定与用户约束', \
                  outputSchema = '{\"authorFormat\":true}', \
-                 params = '{\"temperature\":0.2}' \
+                 params = '{\"temperature\":0.2}', updatedAt = '2000-01-01' \
                  WHERE templateId = (SELECT id FROM SkillTemplate \
                  WHERE key = 'world_generation_dialogue');",
             )
@@ -1664,7 +1875,9 @@ mod world_generation_seed_tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .unwrap();
+        let changes = connection.total_changes();
         seed_builtin_skills(&connection).unwrap();
+        assert_eq!(connection.total_changes(), changes);
         let after: (i64, String, String, String, String) = connection
             .query_row(
                 "SELECT st.selectedModelId,sv.systemPrompt,sv.userPrompt,sv.outputSchema,sv.params \
@@ -1675,5 +1888,79 @@ mod world_generation_seed_tests {
             )
             .unwrap();
         assert_eq!(before, after);
+        let metadata: (i64, String, String) = connection
+            .query_row(
+                "SELECT st.activeVersion, st.updatedAt, sv.updatedAt FROM SkillTemplate st \
+             JOIN SkillVersion sv ON sv.templateId=st.id WHERE st.key='world_generation_dialogue'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(metadata, (7, "2000-01-01".into(), "2000-01-01".into()));
+    }
+
+    #[test]
+    fn reseeding_repairs_missing_fields_and_publication_only_once() {
+        let connection = open_ephemeral_database().unwrap();
+        seed_builtin_skills(&connection).unwrap();
+        let seeds = builtin_skill_seeds();
+        // Different records ensure each missing field and publication alone can trigger repair.
+        for (index, seed) in seeds.iter().take(4).enumerate() {
+            let (template_id, version_id): (i64, i64) = connection.query_row(
+                "SELECT st.id,sv.id FROM SkillTemplate st JOIN SkillVersion sv ON sv.templateId=st.id \
+                 WHERE st.key=?1", [seed.key], |row| Ok((row.get(0)?,row.get(1)?)),
+            ).unwrap();
+            connection.execute(
+                "UPDATE SkillTemplate SET activeVersion=NULL,updatedAt='2000-01-01' WHERE id=?1",
+                [template_id],
+            ).unwrap();
+            connection
+                .execute(
+                    "UPDATE SkillVersion SET params='{\"temperature\":0.2}', inputParams='kept', \
+                 updatedAt='2000-01-01' WHERE id=?1",
+                    [version_id],
+                )
+                .unwrap();
+            let mutation = match index {
+                0 => "systemPrompt=NULL",
+                1 => "userPrompt='   '",
+                2 => "outputSchema=''",
+                _ => "isPublished=0",
+            };
+            connection
+                .execute(
+                    &format!("UPDATE SkillVersion SET {mutation} WHERE id=?1"),
+                    [version_id],
+                )
+                .unwrap();
+        }
+        let changes = connection.total_changes();
+        seed_builtin_skills(&connection).unwrap();
+        assert_eq!(connection.total_changes() - changes, 8);
+        for seed in seeds.iter().take(4) {
+            let row: (String,String,String,i64,String,String,i64,String,String) = connection.query_row(
+                "SELECT sv.systemPrompt,sv.userPrompt,sv.outputSchema,sv.isPublished,sv.params,sv.inputParams, \
+                 st.activeVersion,sv.updatedAt,st.updatedAt FROM SkillTemplate st \
+                 JOIN SkillVersion sv ON sv.templateId=st.id WHERE st.key=?1", [seed.key],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?,row.get(8)?)),
+            ).unwrap();
+            assert_eq!(
+                (&row.0[..], &row.1[..], &row.2[..]),
+                (seed.system_prompt, seed.user_prompt, seed.output_schema)
+            );
+            assert_eq!(
+                (row.3, row.4.as_str(), row.5.as_str(), row.6),
+                (1, "{\"temperature\":0.2}", "kept", 1)
+            );
+            assert_ne!(row.7, "2000-01-01");
+            assert_ne!(row.8, "2000-01-01");
+        }
+        let changes = connection.total_changes();
+        seed_builtin_skills(&connection).unwrap();
+        assert_eq!(
+            connection.total_changes(),
+            changes,
+            "a repaired seed needs no further writes"
+        );
     }
 }

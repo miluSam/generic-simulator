@@ -7,7 +7,9 @@ use tauri::State;
 use crate::{
     app_state::AppState,
     models::{TaskObjectiveSourceDto, TaskObjectiveSourceKind},
-    services::story_progression::authored_tool_action,
+    services::story_progression::{
+        authored_tool_action, npc_reply_matches_evidence, npc_reply_text_is_complete,
+    },
 };
 
 #[tauri::command]
@@ -204,9 +206,7 @@ fn rechecked_node_matches(
 }
 
 fn matches_saved_reply(reply: &str, evidence: &Evidence) -> bool {
-    !reply.trim().is_empty()
-        && !evidence.text.is_empty()
-        && reply.trim().chars().take(4000).collect::<String>() == evidence.text
+    npc_reply_matches_evidence(reply, &evidence.record["evidence"])
 }
 
 fn semantic_reply(task_key: &str, objective_id: &str, evidence: &Evidence) -> Option<String> {
@@ -448,7 +448,7 @@ pub(super) fn load_task_objective_source(
     } else {
         "ACTION_EVIDENCE"
     };
-    let (source_kind, text, claim_scope, created_at, message) = match full {
+    let (source_kind, text, claim_scope, created_at, mut message) = match full {
         Some(source) => (source.kind, Some(source.text), "GENERATED_NARRATIVE_CLAIM", source.created_at,
             (evidence.kind == "TALK" && npc_reply.is_none()).then(|| "已找到完整剧情记录；单独的人物原话仅保留摘录，不能把附带旁白或章节结局当作人物说过。".into())),
         None if !evidence.text.trim().is_empty() => (TaskObjectiveSourceKind::SavedExcerpt, Some(evidence.text.clone()), evidence_claim_scope, None,
@@ -456,6 +456,17 @@ pub(super) fn load_task_objective_source(
         None => (TaskObjectiveSourceKind::Unavailable, None, evidence_claim_scope, None,
             Some("该目标保留了完成来源标识，但没有可回看的正文或摘录。".into())),
     };
+    if evidence.kind == "TALK" && !npc_reply_text_is_complete(&evidence.record["evidence"]) {
+        let boundary = if npc_reply.is_some() {
+            "任务证据是完整性未确认的旧片段；人物原话另由匹配的完整保存来源提供。"
+        } else {
+            "人物原话仅存旧片段，可能缺少尾部否定或条件，不能据此认定完整发言含义。"
+        };
+        message = Some(match message {
+            Some(message) => format!("{message} {boundary}"),
+            None => boundary.into(),
+        });
+    }
     Ok(TaskObjectiveSourceDto {
         worldbook_id: world,
         branch_id: branch,

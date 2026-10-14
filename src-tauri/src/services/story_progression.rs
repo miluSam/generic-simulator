@@ -359,6 +359,53 @@ pub(crate) fn completed_story_resolution(payload: &Value) -> Option<Value> {
     Some(attributed)
 }
 
+/// New task evidence keeps the whole already-public reply. Legacy evidence has
+/// no completeness claim, even when its text is shorter than the former limit.
+pub(crate) fn npc_reply_text_is_complete(source: &Value) -> bool {
+    let Some(reply) = source["text"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+    else {
+        return false;
+    };
+    let coverage = &source["textCoverage"];
+    source["source"] == "NPC_REPLY"
+        && source["claimScope"] == "NPC_SAID"
+        && coverage["version"] == 1
+        && coverage["completeness"] == "COMPLETE"
+        && coverage["storedChars"].as_u64() == Some(reply.chars().count() as u64)
+        && source["anchorMatch"].get("request").map_or(
+            source["anchorMatch"]["mode"] != "SEMANTIC_RECEIPT",
+            |request| {
+                request["npcReply"]
+                    .as_str()
+                    .is_some_and(|original| original.trim() == reply)
+            },
+        )
+}
+
+/// This only matches an independently scoped original (semantic receipt,
+/// episode or frozen source); it never fetches an ancestor's current text.
+pub(crate) fn npc_reply_matches_evidence(reply: &str, source: &Value) -> bool {
+    let reply = reply.trim();
+    let Some(stored) = source["text"].as_str().filter(|text| !text.is_empty()) else {
+        return false;
+    };
+    if source.get("textCoverage").is_some() {
+        npc_reply_text_is_complete(source) && reply == stored
+    } else {
+        !reply.is_empty() && reply.chars().take(4000).collect::<String>() == stored
+    }
+}
+
+pub(crate) fn public_npc_reply_coverage(source: &Value) -> Value {
+    let complete = npc_reply_text_is_complete(source);
+    json!({"version":1,"completeness":if complete {"COMPLETE"} else {"LEGACY_UNKNOWN"},
+        "storedChars":source["text"].as_str().map(|s|s.chars().count()).unwrap_or(0),
+        "boundary":if complete {"完整已保存原话；仅代表该人物说过，不证明世界事实。"}
+        else {"旧记录仅为已保存片段，完整性未确认，可能缺少尾部否定、条件或归属；不能据片段判定完整原话含义或未说过什么。"}})
+}
+
 /// Safe for generic narrator contexts, including old payloads. NPC context
 /// builders must still keep their independent knowledge/ownership boundary.
 /// Public excerpts of completed objectives, shared by ordinary narration and
@@ -401,7 +448,8 @@ pub(crate) fn public_objective_evidence(payload: &Value) -> Map<String, Value> {
                         .as_str()
                         .is_some_and(|s| !s.trim().is_empty()) =>
             {
-                json!({"source":"NPC_REPLY","claimScope":"NPC_SAID","text":source["text"]})
+                json!({"source":"NPC_REPLY","claimScope":"NPC_SAID","text":source["text"],
+                    "textCoverage":public_npc_reply_coverage(source)})
             }
             (Some("INSPECT"), Some("ACTION"))
                 if source["actionId"].as_str().is_some_and(|s| !s.is_empty()) =>
@@ -1263,7 +1311,7 @@ fn objective_evidence(
                 return None;
             }
             // This records what the NPC said, not whether the claim is true.
-            let reply = full_reply.chars().take(4000).collect::<String>();
+            let reply = full_reply;
             let anchor = text(objective, "requiredReplyText");
             let anchor_match = if let Some(decision) = turn.npc_clue_decision {
                 let expected = pending_npc_clue_request(context, Some(action), full_reply)?;
@@ -1281,9 +1329,10 @@ fn objective_evidence(
             } else if anchor.is_empty() {
                 None
             } else {
-                Some(reply_anchor_evidence(context, &reply, &anchor)?)
+                Some(reply_anchor_evidence(context, reply, &anchor)?)
             };
-            json!({"source":"NPC_REPLY","text":reply,"claimScope":"NPC_SAID","anchorMatch":anchor_match})
+            json!({"source":"NPC_REPLY","text":reply,"claimScope":"NPC_SAID","anchorMatch":anchor_match,
+                "textCoverage":{"version":1,"completeness":"COMPLETE","storedChars":reply.chars().count()}})
         }
         "INSPECT" => {
             if !inspect_objective_matches(context, task, objective, action, target)
@@ -2634,10 +2683,13 @@ mod tests {
     }
 
     #[test]
-    fn semantic_receipt_binds_the_full_reply_beyond_the_audit_excerpt() {
+    fn semantic_receipt_and_public_evidence_preserve_the_full_reply_including_tail_limits() {
         let context = location_object_clue_context();
         let talk = action(&context, "talk_witness");
-        let reply = "交接记录就在堤岸仓库。".repeat(400);
+        let reply = format!(
+            "{}但我只是转述：只有当天的那份记录可能如此，不能保证它真的发生。",
+            "交接记录就在堤岸仓库。".repeat(400)
+        );
         assert!(reply.chars().count() > 4000);
         let mut decision = NpcClueDecision {
             request: pending_npc_clue_request(&context, Some(&talk), &reply).unwrap(),
@@ -2646,10 +2698,19 @@ mod tests {
         };
         let mut evidence = turn(&talk, Some(&reply), None);
         evidence.npc_clue_decision = Some(&decision);
-        assert!(!prepare_story_progression(&context, &evidence)
-            .unwrap()
-            .changes
-            .is_empty());
+        let mut outcome = prepare_story_progression(&context, &evidence).unwrap();
+        finalize_story_progression_source(&mut outcome, 48).unwrap();
+        let payload = &outcome.state_proposal["entities"][0]["payload"];
+        let stored = &payload["progression"]["objectiveEvidence"][&decision.request.objective_id]
+            ["evidence"];
+        assert_eq!(stored["text"], reply);
+        assert!(npc_reply_text_is_complete(stored));
+        assert_eq!(stored["textCoverage"]["storedChars"], reply.chars().count());
+        let public = public_objective_evidence(payload);
+        let public_reply = &public[&decision.request.objective_id]["evidence"];
+        assert_eq!(public_reply["text"], reply);
+        assert_eq!(public_reply["textCoverage"]["completeness"], "COMPLETE");
+        assert!(public_reply.get("anchorMatch").is_none());
         decision.request.npc_reply.push_str("已修改结尾");
         let mut evidence = turn(&talk, Some(&reply), None);
         evidence.npc_clue_decision = Some(&decision);
@@ -2657,6 +2718,40 @@ mod tests {
             .unwrap()
             .changes
             .is_empty());
+    }
+
+    #[test]
+    fn npc_reply_coverage_requires_character_count_and_exact_original_not_length_guessing() {
+        let reply = "🙂只在这次看过，并不保证别处也一样。";
+        let legacy = json!({"source":"NPC_REPLY","claimScope":"NPC_SAID","text":reply});
+        assert!(!npc_reply_text_is_complete(&legacy));
+        assert_eq!(
+            public_npc_reply_coverage(&legacy)["completeness"],
+            "LEGACY_UNKNOWN"
+        );
+        assert!(npc_reply_matches_evidence(reply, &legacy));
+        let mut complete = legacy.clone();
+        complete["textCoverage"] =
+            json!({"version":1,"completeness":"COMPLETE","storedChars":reply.chars().count()});
+        complete["anchorMatch"] = json!({"request":{"npcReply":reply}});
+        assert!(npc_reply_text_is_complete(&complete));
+        assert!(npc_reply_matches_evidence(reply, &complete));
+        assert!(!npc_reply_matches_evidence(
+            &format!("{reply}另一段"),
+            &complete
+        ));
+        complete["textCoverage"]["storedChars"] = json!(reply.len());
+        assert!(!npc_reply_text_is_complete(&complete));
+        assert!(!npc_reply_matches_evidence(reply, &complete));
+        complete["textCoverage"]["storedChars"] = json!(reply.chars().count());
+        complete["anchorMatch"]["request"]["npcReply"] = json!(format!("{reply}除非还有条件。"));
+        assert!(!npc_reply_text_is_complete(&complete));
+        complete["anchorMatch"]["request"]["npcReply"] = Value::Null;
+        assert!(!npc_reply_text_is_complete(&complete));
+        complete["anchorMatch"] = json!({"mode":"SEMANTIC_RECEIPT"});
+        assert!(!npc_reply_text_is_complete(&complete));
+        complete["textCoverage"] = Value::Null;
+        assert!(!npc_reply_matches_evidence(reply, &complete));
     }
 
     #[test]

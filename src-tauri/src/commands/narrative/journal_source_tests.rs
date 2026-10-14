@@ -89,6 +89,11 @@ fn semantic_reply_preserves_full_npc_quote_without_exposing_private_receipt_or_c
     assert_eq!(result.npc_reply.as_deref(), Some(reply.as_str()));
     assert_eq!(result.text.as_deref(), Some(prose.as_str()));
     assert_eq!(result.evidence_claim_scope, "NPC_SAID");
+    assert!(result
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("完整性未确认的旧片段"));
     let public = serde_json::to_string(&result).unwrap();
     for private in [
         "PRIVATE_AUTHOR_FACT",
@@ -103,6 +108,59 @@ fn semantic_reply_preserves_full_npc_quote_without_exposing_private_receipt_or_c
         ["targetKey"] = json!("other");
     save_task(&db, 1, 10, &payload);
     assert!(read(&db, 10).unwrap().npc_reply.is_none());
+}
+
+#[test]
+fn complete_npc_evidence_requires_exact_full_reply_and_valid_character_count() {
+    let db = database();
+    let reply = format!(
+        "{}仅限那天；我不能确认其它日期也如此。",
+        "🙂原话。".repeat(1100)
+    );
+    let mut payload = payload("TALK", 112, &reply);
+    let source = &mut payload["progression"]["objectiveEvidence"]["goal"]["evidence"];
+    source["text"] = json!(reply);
+    source["textCoverage"] =
+        json!({"version":1,"completeness":"COMPLETE","storedChars":reply.chars().count()});
+    save_task(&db, 1, 10, &payload);
+    save_node(&db, 1, 10, 112, &reply, &planning(&payload));
+    save_memory(&db, 1, 10, 112, "npc", &reply);
+    let result = read(&db, 10).unwrap();
+    assert_eq!(result.npc_reply.as_deref(), Some(reply.as_str()));
+    assert_eq!(result.evidence_text, reply);
+    assert!(result.message.is_none());
+    payload["progression"]["objectiveEvidence"]["goal"]["evidence"]["textCoverage"]
+        ["storedChars"] = json!(reply.len());
+    save_task(&db, 1, 10, &payload);
+    assert!(read(&db, 10).unwrap().npc_reply.is_none());
+}
+
+#[test]
+fn legacy_short_and_cutoff_evidence_are_labeled_unknown_without_reading_ancestor_tail() {
+    for reply in [
+        "仅此处知道。".to_string(),
+        format!("{}但我并不确定。", "字".repeat(4100)),
+    ] {
+        let db = database();
+        let payload = payload("TALK", 113, &reply);
+        save_task(&db, 1, 12, &payload);
+        save_node(&db, 1, 10, 113, &reply, &planning(&payload));
+        save_memory(&db, 1, 10, 113, "npc", &reply);
+        let before = db.total_changes();
+        let result = read(&db, 12).unwrap();
+        assert_eq!(result.source_kind, TaskObjectiveSourceKind::SavedExcerpt);
+        assert!(result.npc_reply.is_none());
+        assert_eq!(
+            result.evidence_text,
+            reply.chars().take(4000).collect::<String>()
+        );
+        assert!(result
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("可能缺少尾部否定或条件"));
+        assert_eq!(db.total_changes(), before);
+    }
 }
 
 fn save_memory(db: &Connection, world: i64, branch: i64, node: i64, owner: &str, reply: &str) {

@@ -128,6 +128,48 @@ fn same_head_but_changed_public_source_cannot_reuse_an_old_plan() {
 }
 
 #[test]
+fn legacy_excerpt_warning_is_compatible_only_when_all_text_source_and_budget_fields_match() {
+    let mut saved = sources();
+    let record = json!({"worldbookId":1,"branchId":3,"taskKey":"old","objectiveId":"talk",
+        "targetKey":"keeper","sourceNodeId":40,"claimScope":"NPC_SAID","text":"我只看过这一页。"});
+    saved["heardNpcStatements"]["records"] = json!([record]);
+    saved["heardNpcStatements"]["retrieval"]["selectedChars"] =
+        json!(record.to_string().chars().count());
+    let mut current = saved.clone();
+    current["heardNpcStatements"]["records"][0]["textCoverage"] =
+        crate::services::story_progression::public_npc_reply_coverage(
+            &json!({"text":record["text"]}),
+        );
+    let selected_chars = current["heardNpcStatements"]["records"][0]
+        .to_string()
+        .chars()
+        .count();
+    current["heardNpcStatements"]["retrieval"]["selectedChars"] = json!(selected_chars);
+    assert!(same_sources(&saved, &current));
+    let db = database(saved.clone());
+    assert!(prepare_revision(&db, 10, 1, 3, Some(2), &current, true).is_ok());
+    for (path, value) in [
+        ("/records/0/textCoverage", Value::Null),
+        ("/records/0/textCoverage/completeness", json!("COMPLETE")),
+        ("/records/0/textCoverage/storedChars", json!(1)),
+        ("/records/0/textCoverage/boundary", json!("full")),
+        ("/records/0/text", json!("我只看过这一页，但不是原记录。")),
+        ("/records/0/sourceNodeId", json!(41)),
+        ("/records/0/branchId", json!(4)),
+        ("/retrieval/selectedChars", json!(1)),
+        ("/retrieval/omittedRecords", json!(1)),
+    ] {
+        let mut invalid = current.clone();
+        *invalid["heardNpcStatements"].pointer_mut(path).unwrap() = value;
+        assert!(!same_sources(&saved, &invalid), "{path}");
+    }
+    let mut bad_saved = saved.clone();
+    bad_saved["heardNpcStatements"]["retrieval"]["selectedChars"] = json!(0);
+    assert!(!same_sources(&bad_saved, &current));
+    assert!(same_sources(&current, &current));
+}
+
+#[test]
 fn same_review_module_never_makes_legacy_task_or_unavailable_a_continuation() {
     let mut legacy = sources();
     legacy["legacyTask"] = json!({"key":"old"});

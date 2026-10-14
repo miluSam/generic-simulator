@@ -536,13 +536,13 @@ export function App() {
   return (
     <div className={`theme-${resolvedTheme} flex h-screen overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)] transition-colors duration-300`}>
       {/* ─── Sidebar ─── */}
-      <aside className="app-sidebar flex h-full w-[216px] shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)]">
+      <aside className="app-sidebar flex h-full shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)]">
         <div className="app-brand flex shrink-0 items-center gap-3 px-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--play-accent)] text-[var(--app-bg)]">
+          <div className="app-brand-mark flex shrink-0 items-center justify-center bg-[var(--play-accent)] text-[var(--app-bg)]">
             <NavigationIcon kind="brand" />
           </div>
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-[var(--text-primary)]">伊甸</div>
+            <div className="app-brand-name truncate text-[var(--text-primary)]">伊甸</div>
             <div className="mt-0.5 text-[10px] tracking-[0.18em] text-[var(--text-muted)]">故事由此生长</div>
           </div>
         </div>
@@ -1983,7 +1983,7 @@ function ChatPanel({
             <span className="play-branch max-w-full truncate text-[11px] text-[var(--text-muted)]" title={currentBranch.name}>{currentBranch.name}</span>
           ) : null}
         </div>
-        <div className="flex max-w-full flex-wrap items-center gap-1">
+        <div className="play-header-tools flex max-w-full flex-wrap items-center gap-1">
           <button type="button" aria-controls="story-journal" aria-expanded={journalOpen}
             className="play-link rounded-lg px-2.5 py-1.5 text-xs font-medium"
             onClick={() => { setJournalOpen((open) => !open); setSavePanelMode(null); }}>剧情与任务</button>
