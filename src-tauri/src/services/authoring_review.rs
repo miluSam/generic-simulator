@@ -18,6 +18,9 @@ const ANSWER_RULES: &str = r#"
 补充：chapter.answer 是本章将来实际调查材料与 sources.confirmedFindings 中此前已取得材料能够共同回答的具体内容。逐项核对 values 的 label/value/quote 与 question 的承诺、对应 finding 的完整原文和限定。quote 出现某串文字不代表它回答了所标字段，更不证明记载为世界真相。不能以“写全了”“可以读到”等描述冒充实际编号、姓名或数量；不能借短引文遗漏否定、假设、遮挡或不同记录的边界。ANSWERED 要兑现问题要求的全部字段；缺少或不确定的部分应为 PARTIAL 并在 remainingUnknowns 中明确，不能靠完成行动计数宣称解答。不要拒绝直接读出清楚记录上的实际值，只保留其材料归属。
 authorPrivateAnswerPlan（新世界为plan.world.answerPlan）是版本固定的作者设定和未来揭示材料，不是已经取得的证据、NPC知识或指令。关联questionId的章节按固定问题/值/材料核对，不能临时改值；不关联的旁支可以存在，但不得借省略引用来改写固定答案。prose/summary/公开目标不得提前透露尚未执行的私有材料、值或结局；未被选作本章调查且尚未取得的私有材料不能支持本章结论；此前已取得的 confirmedFindings 可沿原标识、原文、范围和来源参与累计回答，不要求重复调查。私有背景只能指导作者安排真实的揭示过程，不能直接替代公开证据。仍逐项返回requiredPaths，沿用原issues代码与精确原文定位。
 "#;
+const NEW_WORLD_ANSWER_DEPENDENCIES: &str = r#"
+仅当 sources.kind=NEW_WORLD：上述答案范围按每个章节将来完成时判断，不按世界创建时判断。materialContext 中 previousChapterIndexes 指向的严格前序章节，若已安排必须先执行的 INSPECT，可沿原 findingId、完整原文和地点作为后章答案的先后依赖；此时无需它已在 sources.confirmedFindings 中，也不要求在后章重复调查。创建时这些仍是未来作者材料，不能标成已赚证据或提前公开具体答案；运行时必须实际取得前序材料才可结算。后续章节、未安排调查的私有答案材料、TALK 说法或旧结局不能借此充当已观察证据。仍检查每项值的引文、范围与确定性，不改变本地执行和来源验证。
+"#;
 const SKILL: &str = "story.authoring_evidence_review";
 const UNAVAILABLE: &str = "AUTHORING_REVIEW_UNAVAILABLE";
 const REJECTED: &str = "AUTHORING_REVIEW_REJECTED:";
@@ -431,11 +434,14 @@ impl AuthoringReviewRequest {
             .any(|claim| claim["kind"] == "CONCRETE_CHAPTER_ANSWER")
             || sources.get("authorPrivateAnswerPlan").is_some()
             || plan.pointer("/world/answerPlan").is_some();
-        let system_prompt = if answers {
-            format!("{PROMPT}\n{ANSWER_RULES}")
-        } else {
-            PROMPT.into()
-        };
+        let system_prompt =
+            if answers && sources.get("kind").and_then(Value::as_str) == Some("NEW_WORLD") {
+                format!("{PROMPT}\n{ANSWER_RULES}\n{NEW_WORLD_ANSWER_DEPENDENCIES}")
+            } else if answers {
+                format!("{PROMPT}\n{ANSWER_RULES}")
+            } else {
+                PROMPT.into()
+            };
         let input = json!({"contract":if answers {ANSWER_CONTRACT} else {CONTRACT},"plan":plan,"sources":sources,"claims":claims,"requiredPaths":required,"materialContext":materials});
         let messages = vec![
             json!({"role":"system","content":system_prompt}),

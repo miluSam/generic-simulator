@@ -4,6 +4,117 @@ fn request() -> AuthoringReviewRequest {
     AuthoringReviewRequest::new(json!({"chapter":{"question":"签名是谁写的？","resolution":"笔迹形状相似，作者身份仍待核实。","nextHook":"向登记人询问。"},"objectives":[{"kind":"INSPECT","description":"查看纸片","authoredFinding":{"id":"ink","title":"签名形状","content":"两处签名的末笔都向上弯。"}}]}),json!({"kind":"NEW_WORLD"})).unwrap()
 }
 
+fn cumulative_world_plan() -> Value {
+    serde_json::from_str(include_str!(
+        "../commands/world_modeling/worldbuilding_example.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn new_world_answers_explain_earlier_dependencies_without_marking_them_earned() {
+    let plan = cumulative_world_plan();
+    let sources = json!({"kind":"NEW_WORLD"});
+    let request = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
+    assert_eq!(request.input["plan"], plan);
+    assert_eq!(request.input["sources"], sources);
+    assert!(request.input["sources"].get("confirmedFindings").is_none());
+    assert_eq!(request.input["contract"], ANSWER_CONTRACT);
+    assert_eq!(
+        request.messages[0]["content"],
+        format!("{PROMPT}\n{ANSWER_RULES}\n{NEW_WORLD_ANSWER_DEPENDENCIES}")
+    );
+    let chapters = request.input["materialContext"]["chapters"]
+        .as_array()
+        .unwrap();
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters[0]["previousChapterIndexes"], json!([]));
+    assert_eq!(chapters[1]["previousChapterIndexes"], json!([0]));
+    for chapter in chapters {
+        for material in chapter["observableMaterials"].as_array().unwrap() {
+            assert_eq!(material["sourceKind"], "AUTHORED_FUTURE_OBSERVATION");
+            assert_eq!(
+                request.input.pointer(material["path"].as_str().unwrap()),
+                Some(&material["finding"])
+            );
+            assert!(material.get("sourceNodeId").is_none());
+        }
+    }
+}
+
+#[test]
+fn legacy_and_continuation_answer_prompts_and_receipts_keep_the_original_contract() {
+    let legacy = request();
+    assert_eq!(legacy.messages[0]["content"], PROMPT);
+    let db = db();
+    let id = outcome(&legacy, verdict(&legacy, json!([])))
+        .save(&db, &model(), None)
+        .unwrap();
+    verify_receipt(&db, id, &legacy, None).unwrap();
+
+    let plan = cumulative_world_plan()["initialQuest"].clone();
+    for sources in [
+        json!({}),
+        json!({"origin":{"worldbookId":1,"worldbookVersionId":2,"branchId":3},
+            "confirmedFindings":[{"id":"old","content":"有范围的既往材料。"}]}),
+        json!({"kind":"CONTINUATION"}),
+        json!({"kind":"new_world"}),
+    ] {
+        let current = AuthoringReviewRequest::new(plan.clone(), sources).unwrap();
+        assert_eq!(
+            current.messages[0]["content"],
+            format!("{PROMPT}\n{ANSWER_RULES}")
+        );
+        let id = outcome(&current, verdict(&current, json!([])))
+            .save(&db, &model(), Some((1, Some(2), 3)))
+            .unwrap();
+        verify_receipt(&db, id, &current, Some((1, Some(2), 3))).unwrap();
+        let path = current.input["claims"][0]["path"].clone();
+        let quote = current.input["claims"][0]["text"].clone();
+        let rejected = verdict(
+            &current,
+            json!([{"path":path,"quote":quote,
+            "code":"OTHER_UNSUPPORTED","reason":"固定拒绝夹具，不作语义判断。"}]),
+        );
+        let recovered = recover_rejected_review(&current.prompt, &rejected.to_string()).unwrap();
+        assert_eq!(recovered.plan, current.input["plan"]);
+        assert_eq!(recovered.sources, current.input["sources"]);
+    }
+}
+
+#[test]
+fn new_world_answer_receipts_cannot_reuse_the_previous_dependency_prompt() {
+    let current =
+        AuthoringReviewRequest::new(cumulative_world_plan(), json!({"kind":"NEW_WORLD"})).unwrap();
+    // Reconstruct the exact pre-change request: only the system instruction
+    // differed; no source, claim or draft field may be silently reinterpreted.
+    let mut previous = current.clone();
+    previous.messages[0]["content"] = json!(format!("{PROMPT}\n{ANSWER_RULES}"));
+    previous.prompt = serde_json::to_string(&previous.messages).unwrap();
+    assert_eq!(previous.input, current.input);
+    let db = db();
+    let old_id = outcome(&previous, verdict(&previous, json!([])))
+        .save(&db, &model(), None)
+        .unwrap();
+    assert!(verify_receipt(&db, old_id, &current, None).is_err());
+    let new_id = outcome(&current, verdict(&current, json!([])))
+        .save(&db, &model(), None)
+        .unwrap();
+    verify_receipt(&db, new_id, &current, None).unwrap();
+    assert!(verify_receipt(&db, new_id, &previous, None).is_err());
+
+    let rejected = verdict(
+        &current,
+        json!([{
+            "path":current.input["claims"][0]["path"],
+            "quote":current.input["claims"][0]["text"],
+            "code":"OTHER_UNSUPPORTED","reason":"固定拒绝夹具，不作语义判断。"
+        }]),
+    );
+    assert!(recover_rejected_review(&previous.prompt, &rejected.to_string()).is_err());
+    assert!(recover_rejected_review(&current.prompt, &rejected.to_string()).is_ok());
+}
+
 #[test]
 fn concrete_answers_use_a_separate_complete_review_contract_and_exact_recovery() {
     let mut plan = request().input["plan"].clone();
