@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StreamProgress, StreamWorldbuildingDialogueTurnInput, WorldbuildingDialogueTurn } from "@app/tauri/types";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { StreamProgress, StreamWorldbuildingDialogueTurnInput, WorldbuildingDialogueTurn, WorldSkillBlueprint } from "@app/tauri/types";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
 import { emptyWorldCreationSession, reviewedWorldCreation, worldCreationSessionReducer, type WorldCreationSessionAction } from "@app/components/world-creation-session";
+import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE } from "@app/components/WorldDraftRevisionCard";
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (reason: unknown) => void;
@@ -10,6 +13,10 @@ function deferred<T>() {
 }
 const reviewedTurn = (name = "书屋"): WorldbuildingDialogueTurn => ({ assistantReply: "已整理草案", readyToCreate: true,
   missingFields: [], worldDraft: { world: { name } }, authoringReviewId: 73 });
+const blueprint: WorldSkillBlueprint = { version: 1, name: "书页归档", experience: "在旧书屋辨认纸页，逐步核对材料。",
+  narrativeGuidance: ["保留原话归属，不替模糊记载补结论。"], npcGuidance: ["人物可以谨慎、热情或有所保留。"],
+  progressionGuidance: ["取得材料后再归纳。"], stageDirections: ["以后可以开放装订间；当前尚未开放。"],
+  actionTemplates: [{ id: "inspect", label: "核对纸页", effects: [] }], payloadSchema: { player: { energy: { type: "number" } } } };
 
 function harness() {
   let session = emptyWorldCreationSession(), database: string | null = "actual-a.sqlite", nextId = 0;
@@ -32,6 +39,109 @@ function harness() {
 afterEach(() => vi.useRealTimers());
 
 describe("App-owned world creation request", () => {
+  it("shows real stages, preserves a blueprint checkpoint across navigation and author failure, and reuses it only on explicit send", async () => {
+    const h = harness();
+    const originalDraft = { world: { name: "原草案", background: "原世界背景完整保留" }, quests: [{ name: "未审核的原目标" }] };
+    h.dispatch({ type: "turn", epoch: 0, turn: { ...reviewedTurn(), worldDraft: originalDraft } });
+    h.setInput("  保留原世界，增加纸页核对玩法。\n");
+    await h.controller.start();
+    h.emit("request-1", { stage: "blueprint_started" });
+    expect(renderToStaticMarkup(createElement(WorldCreationRequestStatus, { session: h.read() }))).toContain("设计玩法");
+    h.emit("request-1", { stage: "blueprint_ready", content: JSON.stringify(blueprint) });
+    expect(JSON.parse(h.read().draft!)).toEqual({ ...originalDraft, worldSkillBlueprint: blueprint });
+    expect(h.read()).toMatchObject({ blueprint, ready: false, authoringReviewId: null });
+    expect(reviewedWorldCreation(h.read())).toBeNull();
+    expect(h.read().request?.streamingText).toBe("");
+    // The page may be absent; only App owns the stream. Blueprint data is not a chat chunk.
+    h.emit("request-1", { stage: "world_authoring" });
+    expect(renderToStaticMarkup(createElement(WorldCreationRequestStatus, { session: h.read() }))).toContain("构建世界");
+    h.setInput("  后来补充：不要确定作者身份。\n");
+    h.emit("request-1", { stage: "error", error: "transport raw private output" });
+    const failed = h.read();
+    expect(failed).toMatchObject({ input: "  后来补充：不要确定作者身份。\n", request: { status: "FAILED", phase: "AUTHORING" }, blueprint });
+    expect(JSON.parse(failed.draft!)).toEqual({ ...originalDraft, worldSkillBlueprint: blueprint });
+    expect(reviewedWorldCreation(failed)).toBeNull();
+    expect(renderToStaticMarkup(createElement(WorldDraftRevisionCard, { session: failed }))).toContain("玩法蓝图已保留，本次共创未完成");
+    expect(h.invoke).toHaveBeenCalledOnce();
+    // Explicit next send uses the checkpoint without creating a world or secretly retrying.
+    await h.controller.start();
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(h.invoke.mock.calls[1][0]).toMatchObject({ currentDraftJson: failed.draft,
+      userMessage: "后来补充：不要确定作者身份。", history: failed.messages });
+  });
+
+  it("retains a first blueprint when no world draft exists, keeps its details collapsed, and never presents creation permission", async () => {
+    const h = harness(); h.setInput("做一个书屋世界"); await h.controller.start();
+    h.emit("request-1", { stage: "blueprint_ready", content: JSON.stringify(blueprint) });
+    h.emit("request-1", { stage: "error", error: "AUTHORING_REVIEW_UNAVAILABLE" });
+    expect(JSON.parse(h.read().draft!)).toEqual({ worldSkillBlueprint: blueprint });
+    const html = renderToStaticMarkup(createElement(WorldBlueprintCard, { session: h.read() }));
+    expect(html).toContain("玩法蓝图 · 书页归档");
+    for (const text of [blueprint.experience, ...blueprint.narrativeGuidance, ...blueprint.npcGuidance,
+      ...blueprint.progressionGuidance, ...blueprint.stageDirections]) expect(html).toContain(text);
+    expect(html).toContain("行动与属性设计");
+    expect(html).not.toMatch(/<details[^>]*\sopen(?:=|\s|>)/);
+    expect(html).not.toContain("<button");
+    expect(WORLD_CREATION_COST_NOTICE).toMatch(/先设计玩法.*再构建世界.*按需审核.*三个阶段.*计费.*不会自动重试/);
+    h.dispatch({ type: "create_start", epoch: 0, requestId: "illegal-create" });
+    expect(h.read().creation).toBeNull();
+    expect(reviewedWorldCreation(h.read())).toBeNull();
+  });
+
+  it("grants creation only for the final exact reviewed draft, with its final blueprint unchanged", async () => {
+    const h = harness(); h.setInput("完整方向"); await h.controller.start();
+    h.emit("request-1", { stage: "blueprint_ready", content: JSON.stringify(blueprint) });
+    h.emit("request-1", { stage: "world_review" });
+    expect(renderToStaticMarkup(createElement(WorldCreationRequestStatus, { session: h.read() }))).toContain("审核世界草案");
+    expect(reviewedWorldCreation(h.read())).toBeNull();
+    const worldDraft = { world: { name: "已审核世界" }, worldSkillBlueprint: blueprint };
+    h.emit("request-1", { content: JSON.stringify({ ...reviewedTurn(), worldDraft }) });
+    expect(h.read()).toMatchObject({ blueprint, ready: true, authoringReviewId: 73, input: "", request: { status: "SUCCEEDED" } });
+    expect(reviewedWorldCreation(h.read())?.templateJson).toBe(JSON.stringify(worldDraft, null, 2));
+    expect(renderToStaticMarkup(createElement(WorldCreationRequestStatus, { session: h.read() }))).toBe("");
+    const saved = h.read();
+    h.emit("request-1", { stage: "blueprint_ready", content: JSON.stringify({ ...blueprint, name: "迟到修改" }) });
+    expect(h.read()).toBe(saved);
+    h.dispatch({ type: "created", epoch: 0, worldbookId: 10 });
+    expect(h.read()).toMatchObject({ blueprint: null, draft: null });
+  });
+
+  it.each(["request", "epoch", "database"])("ignores late blueprint and stage events for another %s", async (scope) => {
+    const h = harness(); h.setInput("旧想法"); await h.controller.start();
+    if (scope === "request") h.emit("request-1", { stage: "error", error: "failed" });
+    else if (scope === "epoch") h.reset();
+    else h.switchDatabase("actual-b.sqlite");
+    h.setInput("新想法"); await h.controller.start();
+    const current = h.read();
+    h.emit("request-1", { stage: "blueprint_ready", content: JSON.stringify(blueprint) });
+    h.emit("request-1", { stage: "world_review" });
+    h.emit("request-2", { requestId: "not-request-2", stage: "blueprint_ready", content: JSON.stringify(blueprint) });
+    expect(h.read()).toBe(current);
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["not JSON", "[]", JSON.stringify({ ...blueprint, version: 2 }), JSON.stringify({ ...blueprint, npcGuidance: "wrong" }),
+    JSON.stringify({ ...blueprint, progressionGuidance: [false] }), JSON.stringify({ ...blueprint, stageDirections: undefined }),
+    JSON.stringify({ ...blueprint, actionTemplates: {} }), JSON.stringify({ ...blueprint, payloadSchema: [] })])(
+    "rejects invalid blueprint checkpoints without losing the old draft or retrying: %s", async content => {
+      const h = harness(); h.dispatch({ type: "turn", epoch: 0, turn: reviewedTurn("原草案") });
+      const original = h.read().draft; h.setInput("不丢的修订"); await h.controller.start();
+      h.emit("request-1", { stage: "blueprint_ready", content });
+      expect(h.read()).toMatchObject({ draft: original, blueprint: null, input: "不丢的修订", ready: false, authoringReviewId: null, request: { status: "FAILED" } });
+      expect(h.read().notice).not.toContain(content);
+      expect(reviewedWorldCreation(h.read())).toBeNull();
+      expect(h.invoke).toHaveBeenCalledOnce();
+    });
+
+  it("does not discard a valid checkpoint or unlock creation when done omits that blueprint", async () => {
+    const h = harness(); h.setInput("保留玩法"); await h.controller.start();
+    h.emit("request-1", { stage: "blueprint_ready", content: JSON.stringify(blueprint) });
+    const draft = h.read().draft;
+    h.emit("request-1", { content: JSON.stringify(reviewedTurn()) });
+    expect(h.read()).toMatchObject({ blueprint, draft, input: "保留玩法", ready: false, authoringReviewId: null, request: { status: "FAILED" } });
+    expect(h.invoke).toHaveBeenCalledOnce();
+  });
+
   it("accepts a reviewed done while the creation page is absent, without a second provider call", async () => {
     const h = harness(); h.setInput("  小书屋，暂不确定旧信的作者。\n");
     await h.controller.start();

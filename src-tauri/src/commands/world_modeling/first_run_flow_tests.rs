@@ -63,7 +63,7 @@ fn rows(db: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn first_chat_to_reviewed_world_to_author_opening_uses_only_two_remote_calls() {
+fn first_chat_to_blueprint_reviewed_world_to_author_opening_uses_only_three_remote_calls() {
     let fixture = TemporaryApp::new();
     let paths = &fixture.0;
     let mut db = Connection::open(&paths.database_path).unwrap();
@@ -75,11 +75,16 @@ fn first_chat_to_reviewed_world_to_author_opening_uses_only_two_remote_calls() {
         .model
         .is_none());
 
-    let draft = worldbuilding_dialogue_tests::authored_world();
+    let (blueprint, mut draft) = super::super::world_gameplay_design_tests::blueprint_world();
     let raw = json!({"assistantReply":"世界草案已整理。","readyToCreate":true,
         "missingFields":[],"worldDraft":draft})
     .to_string();
-    let (url, server) = author_and_review_server(raw.clone(), false, ReviewReply::Approve);
+    let (url, server) = blueprint_author_review_server(
+        blueprint.to_string(),
+        Some(Ok(raw.clone())),
+        false,
+        Some(ReviewReply::Approve),
+    );
     let model = save_model_record_for_test(
         &mut db,
         serde_json::from_value(json!({
@@ -110,7 +115,7 @@ fn first_chat_to_reviewed_world_to_author_opening_uses_only_two_remote_calls() {
         .build()
         .unwrap();
     let (turn, _) = runtime
-        .block_on(execute_worldbuilding_dialogue_audited(
+        .block_on(execute_world_design_audited(
             &mut db,
             resolved,
             vec![
@@ -122,23 +127,38 @@ fn first_chat_to_reviewed_world_to_author_opening_uses_only_two_remote_calls() {
             build_worldbook_draft_template("桂雨镇", "悬疑", brief),
             None,
             None::<fn(String)>,
+            None,
         ))
         .unwrap();
-    let requests = server.join().unwrap(); // Listener closes after author + review: no later fallback server.
-    assert_eq!(requests.len(), 2);
+    let requests = server.join().unwrap(); // Closes after blueprint + author + review; opening cannot call it.
+    assert_eq!(requests.len(), 3);
     assert!(requests.iter().all(|r| r["model"] == model.name));
+    let blueprint_input: Value =
+        serde_json::from_str(requests[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        blueprint_input["purpose"],
+        "DESIGN_WORLD_GAMEPLAY_BEFORE_AUTHORING"
+    );
+    assert!(blueprint_input["dialogue"].to_string().contains(brief));
+    assert!(
+        requests[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains(&blueprint.to_string())
+    );
     assert!(turn.ready_to_create, "{:?}", turn.missing_fields);
+    draft["worldSkillBlueprint"] = blueprint.clone();
     assert_eq!(turn.world_draft, draft);
     let review_id = turn.authoring_review_id.unwrap();
     let review_request: Value = serde_json::from_str(
-        requests[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+        requests[2]["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap(),
     )
     .unwrap();
     assert_eq!(review_request["plan"], draft);
     assert_eq!(review_request["sources"], json!({"kind":"NEW_WORLD"}));
-    assert_eq!(rows(&db, "LlmCallLog").len(), 2);
+    assert_eq!(rows(&db, "LlmCallLog").len(), 3);
     assert!(rows(&db, "Worldbook").is_empty());
     assert_eq!(
         db.query_row(
@@ -159,6 +179,14 @@ fn first_chat_to_reviewed_world_to_author_opening_uses_only_two_remote_calls() {
         "悬疑"
     )
     .is_err());
+    let mut altered_blueprint = turn.world_draft.clone();
+    altered_blueprint["worldSkillBlueprint"]["narrativeGuidance"] = json!(["收据之后的新指导"]);
+    assert!(prepare_worldbook_payload_for_creation(
+        &db,
+        creation_input(&altered_blueprint, Some(review_id), "AI_REVIEWED_JSON"),
+        "悬疑"
+    )
+    .is_err());
     let payload = prepare_worldbook_payload_for_creation(
         &db,
         creation_input(&turn.world_draft, Some(review_id), "AI_REVIEWED_JSON"),
@@ -176,7 +204,24 @@ fn first_chat_to_reviewed_world_to_author_opening_uses_only_two_remote_calls() {
         [created.worldbook_id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert!(head.is_none());
     assert!(rows(&db, "NarrativeNode").is_empty());
-    assert_eq!(rows(&db, "LlmCallLog").len(), 2);
+    assert_eq!(rows(&db, "LlmCallLog").len(), 3);
+    let saved_raw: String = db
+        .query_row(
+            "SELECT rawDefinition FROM WorldbookVersion WHERE id=?1",
+            [version_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved_raw).unwrap()["worldSkillBlueprint"],
+        blueprint
+    );
+    let saved_schema =
+        crate::commands::state_machine::schema::get_world_state_schema(&db, version_id).unwrap();
+    assert_eq!(
+        json!(saved_schema.transition_rules.action_templates),
+        blueprint["actionTemplates"]
+    );
     let initial_states = rows(&db, "SimulationState");
     assert_eq!(initial_states.len(), 1);
     let unchanged_tables = [
@@ -244,7 +289,7 @@ fn first_chat_to_reviewed_world_to_author_opening_uses_only_two_remote_calls() {
     assert_eq!(planning["actionEffects"], json!([]));
     assert_eq!(planning["objectiveEvidence"], json!([]));
     assert!(rows(&db, "AsyncTask").is_empty());
-    assert_eq!(rows(&db, "LlmCallLog").len(), 3);
+    assert_eq!(rows(&db, "LlmCallLog").len(), 4);
     assert_eq!(db.query_row("SELECT COUNT(*) FROM LlmCallLog WHERE providerName='local' AND inputTokens=0 AND outputTokens=0 AND errorType IS NULL",
         [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     assert!(!paths.encryption_key_path.exists());

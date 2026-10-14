@@ -33,8 +33,8 @@ import { revealInScrollRegion, scrollReadingToEnd } from "@core/ui/local-scroll"
 import { actorStatusDisplay, type ActorStatusScope } from "@core/state-machine/actor-status-view";
 import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc-profile-editor";
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
-import { emptyWorldCreationSession, reviewedWorldCreation, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
-import { WorldDraftRevisionCard } from "@app/components/WorldDraftRevisionCard";
+import { emptyWorldCreationSession, reviewedWorldCreation, WORLD_CREATION_PHASE_LABEL, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
+import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE } from "@app/components/WorldDraftRevisionCard";
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
 import { createWorldCreationCommit } from "@app/components/world-creation-commit";
@@ -3173,7 +3173,7 @@ function WorldCreationPanel({
     <div className="world-creation flex h-full min-h-0 flex-col">
       {visibleMessages.length > 0 ? <header className="world-creation-header">
         <div><p className="world-creation-kicker">新建世界</p><h2>一起完善故事的起点</h2></div>
-        <span>{session.createdWorldId !== null ? "已创建" : isSubmitting ? "处理中" : reviewedCreation ? "草案已就绪" : "草案可继续修改"}</span>
+        <span>{session.createdWorldId !== null ? "已创建" : session.request?.status === "RUNNING" ? WORLD_CREATION_PHASE_LABEL[session.request.phase] : isSubmitting ? "创建世界" : reviewedCreation ? "草案已就绪" : "草案可继续修改"}</span>
       </header> : null}
       {notice ? <div className="world-creation-notice px-4 pt-3"><div role="status" className="whitespace-pre-wrap border px-3 py-2 leading-6">{notice}</div></div> : null}
       {session.createdWorldId !== null && !isSubmitting ? <div className="px-4 pt-3">
@@ -3186,7 +3186,7 @@ function WorldCreationPanel({
           {visibleMessages.length === 0 ? <section className="world-welcome">
             <p className="world-welcome-eyebrow">一个念头，一整个世界</p>
             <h1>你想从怎样的故事开始？</h1>
-            <p className="world-welcome-description">聊聊你想去的地方、想成为的人。伊甸会与你一起完善设定，准备好后便可进入故事。</p>
+            <p className="world-welcome-description">聊聊你想去的地方、想成为的人。伊甸会先设计这个世界的玩法，再完善设定，审核后便可进入故事。</p>
             <div className="world-welcome-guide">
               <div><span>01 · 世界</span><p>题材、氛围，或一个特别的地方</p></div>
               <div><span>02 · 主角</span><p>你的身份，以及你在意的事情</p></div>
@@ -3208,6 +3208,7 @@ function WorldCreationPanel({
               {streamingText}
             </DialogueBubble>
           ) : null}
+          <WorldBlueprintCard session={session} />
           {!isSubmitting ? <WorldDraftRevisionCard session={session} /> : null}
           {reviewedCreation && !isSubmitting ? (
             <div className="world-draft-ready">
@@ -3227,12 +3228,7 @@ function WorldCreationPanel({
       {/* 输入区 */}
       <div className="world-creation-composer shrink-0 px-4 py-4">
         <div className="world-creation-column mx-auto">
-          {isSubmitting ? (
-            <div role="status" className="world-creation-status">
-              <span className="world-creation-status-dot" aria-hidden="true" />
-              {session.request?.status === "RUNNING" ? "世界草案正在生成。可以先查看其他页面，回来后继续；本次请求不会重复发送。" : "世界正在创建。可以先查看其他页面，回来后继续；本次请求不会重复发送。"}
-            </div>
-          ) : null}
+          <WorldCreationRequestStatus session={session} />
           <div className="world-creation-input-heading"><span>{visibleMessages.length === 0 ? "描述你的想法" : "补充或调整设定"}</span><span>Enter 发送 · Shift + Enter 换行</span></div>
         </div>
         <div className="world-creation-column play-input-shell mx-auto flex gap-2">
@@ -3262,6 +3258,7 @@ function WorldCreationPanel({
             {session.createdWorldId !== null ? "已创建" : inputLocked ? "生成中" : "发送"}
           </button>
         </div>
+        {session.createdWorldId === null ? <p className="world-creation-column mx-auto mt-2 text-xs leading-5 text-[var(--text-muted)]">{WORLD_CREATION_COST_NOTICE}</p> : null}
       </div>
     </div>
   );

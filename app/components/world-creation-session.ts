@@ -1,15 +1,37 @@
-import type { WorldbuildingDialogueMessage, WorldbuildingDialogueTurn } from "../tauri/types";
+import type { WorldbuildingDialogueMessage, WorldbuildingDialogueTurn, WorldSkillBlueprint } from "../tauri/types";
+
+export type WorldCreationPhase = "WAITING" | "DESIGNING" | "BLUEPRINT_READY" | "AUTHORING" | "REVIEWING";
+export const WORLD_CREATION_PHASE_LABEL: Record<WorldCreationPhase, string> = {
+  WAITING: "准备共创", DESIGNING: "设计玩法", BLUEPRINT_READY: "玩法蓝图已保留", AUTHORING: "构建世界", REVIEWING: "审核世界草案",
+};
+
+/** Shape validation is for checkpoint display, never an action or creation grant. */
+export function readWorldSkillBlueprint(value: unknown): WorldSkillBlueprint | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const data = value as Record<string, unknown>;
+  if (data.version !== 1 || typeof data.name !== "string" || typeof data.experience !== "string"
+    || !["narrativeGuidance", "npcGuidance", "progressionGuidance", "stageDirections"].every(key =>
+      Array.isArray(data[key]) && data[key].every((entry: unknown) => typeof entry === "string"))
+    || !Array.isArray(data.actionTemplates) || !data.payloadSchema || typeof data.payloadSchema !== "object" || Array.isArray(data.payloadSchema)) return null;
+  return value as WorldSkillBlueprint;
+}
+
+function draftBlueprint(value: unknown): WorldSkillBlueprint | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? readWorldSkillBlueprint((value as Record<string, unknown>).worldSkillBlueprint) : null;
+}
 
 export type WorldCreationSession = {
   epoch: number;
   messages: WorldbuildingDialogueMessage[];
   input: string;
   draft: string | null;
+  blueprint: WorldSkillBlueprint | null;
   ready: boolean;
   missingFields: string[];
   authoringReviewId: number | null;
   createdWorldId: number | null;
-  request: { id: string; status: "RUNNING" | "SUCCEEDED" | "FAILED"; streamingText: string } | null;
+  request: { id: string; status: "RUNNING" | "SUCCEEDED" | "FAILED"; streamingText: string; phase: WorldCreationPhase } | null;
   creation: { id: string; status: "RUNNING" | "FAILED" } | null;
   notice: string | null;
 };
@@ -23,11 +45,13 @@ export type WorldCreationSessionAction =
   | { type: "turn"; epoch: number; turn: WorldbuildingDialogueTurn; submittedInput?: string }
   | { type: "request_start"; epoch: number; requestId: string; submittedInput: string }
   | { type: "request_chunk"; epoch: number; requestId: string; text: string }
+  | { type: "request_phase"; epoch: number; requestId: string; phase: WorldCreationPhase }
+  | { type: "request_blueprint"; epoch: number; requestId: string; blueprint: WorldSkillBlueprint }
   | { type: "request_done"; epoch: number; requestId: string; turn: WorldbuildingDialogueTurn; submittedInput: string }
   | { type: "request_error"; epoch: number; requestId: string; message: string };
 
 export function emptyWorldCreationSession(epoch = 0): WorldCreationSession {
-  return { epoch, messages: [], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: null, request: null, creation: null, notice: null };
+  return { epoch, messages: [], input: "", draft: null, blueprint: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: null, request: null, creation: null, notice: null };
 }
 
 /** Navigation retains this state. Only an explicit new world or a successful
@@ -35,7 +59,7 @@ export function emptyWorldCreationSession(epoch = 0): WorldCreationSession {
 export function worldCreationSessionReducer(state: WorldCreationSession, action: WorldCreationSessionAction): WorldCreationSession {
   if (action.type === "reset") return { ...emptyWorldCreationSession(state.epoch + 1), notice: action.notice ?? null };
   if (action.epoch !== state.epoch) return state;
-  if (action.type === "created") return { ...state, messages: [{ role: "assistant", content: "世界已创建，可从世界列表进入。" }], input: "", draft: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: action.worldbookId, request: null, creation: null, notice: null };
+  if (action.type === "created") return { ...state, messages: [{ role: "assistant", content: "世界已创建，可从世界列表进入。" }], input: "", draft: null, blueprint: null, ready: false, missingFields: [], authoringReviewId: null, createdWorldId: action.worldbookId, request: null, creation: null, notice: null };
   if (state.createdWorldId !== null) return state;
   if (action.type === "create_error") return state.creation?.id === action.requestId && state.creation.status === "RUNNING"
     ? { ...state, creation: { ...state.creation, status: "FAILED" }, notice: action.message } : state;
@@ -47,11 +71,26 @@ export function worldCreationSessionReducer(state: WorldCreationSession, action:
     if (state.request?.status === "RUNNING") return state;
     return { ...state, ready: false, authoringReviewId: null, creation: null, notice: null,
       messages: [...state.messages, { role: "user", content: action.submittedInput.trim() }],
-      request: { id: action.requestId, status: "RUNNING", streamingText: "" } };
+      request: { id: action.requestId, status: "RUNNING", streamingText: "", phase: "WAITING" } };
   }
-  if (action.type === "request_chunk" || action.type === "request_done" || action.type === "request_error") {
+  if (action.type === "request_chunk" || action.type === "request_phase" || action.type === "request_blueprint" || action.type === "request_done" || action.type === "request_error") {
     if (state.request?.id !== action.requestId || state.request.status !== "RUNNING") return state;
     if (action.type === "request_chunk") return { ...state, request: { ...state.request, streamingText: action.text } };
+    if (action.type === "request_phase") return { ...state, request: { ...state.request, phase: action.phase } };
+    if (action.type === "request_blueprint") {
+      const blueprint = readWorldSkillBlueprint(action.blueprint);
+      if (!blueprint) return state;
+      let draft: Record<string, unknown> = {};
+      if (state.draft !== null) {
+        try {
+          const parsed: unknown = JSON.parse(state.draft);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return state;
+          draft = parsed as Record<string, unknown>;
+        } catch { return state; }
+      }
+      return { ...state, blueprint, draft: JSON.stringify({ ...draft, worldSkillBlueprint: blueprint }, null, 2),
+        ready: false, authoringReviewId: null, request: { ...state.request, phase: "BLUEPRINT_READY" } };
+    }
     if (action.type === "request_error") return { ...state, notice: action.message, request: { ...state.request, status: "FAILED", streamingText: "" } };
     const reviewed = worldCreationSessionReducer({ ...state, request: { ...state.request, status: "SUCCEEDED", streamingText: "" } }, { type: "turn", epoch: action.epoch,
       turn: action.turn, submittedInput: action.submittedInput });
@@ -60,7 +99,7 @@ export function worldCreationSessionReducer(state: WorldCreationSession, action:
   if (action.type === "append") return { ...state, messages: [...state.messages, action.message],
     ...(action.message.role === "user" ? { ready: false, authoringReviewId: null } : {}) };
   const next = { ...state, messages: [...state.messages, { role: "assistant", content: action.turn.assistantReply }],
-    draft: JSON.stringify(action.turn.worldDraft, null, 2), ready: action.turn.readyToCreate,
+    draft: JSON.stringify(action.turn.worldDraft, null, 2), blueprint: draftBlueprint(action.turn.worldDraft), ready: action.turn.readyToCreate,
     missingFields: Array.isArray(action.turn.missingFields) ? action.turn.missingFields.filter((field): field is string => typeof field === "string" && Boolean(field.trim())) : [],
     authoringReviewId: Number.isSafeInteger(action.turn.authoringReviewId) && action.turn.authoringReviewId! > 0 ? action.turn.authoringReviewId! : null };
   return { ...next, input: action.submittedInput === undefined ? state.input

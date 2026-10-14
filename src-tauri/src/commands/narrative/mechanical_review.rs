@@ -358,10 +358,18 @@ async fn call_review(
     let started = Instant::now();
     let grounding_enabled = plan.grounding_context.is_some();
     let mut questions = review_question_with_grounding(grounding_enabled);
-    let instructions = format!(
+    let mut instructions = format!(
         "{}{READER_BOUNDARY}",
         questions["consistent"]["instructions"].as_str().unwrap()
     );
+    if plan
+        .grounding_context
+        .as_ref()
+        .is_some_and(|grounding| grounding.get("authorGuidance").is_some())
+    {
+        instructions.push('\n');
+        instructions.push_str(super::writer_context::AUTHOR_GUIDANCE_BOUNDARY);
+    }
     questions["consistent"]["instructions"] = json!(instructions);
     let system = if plan.uses_jev {
         questions.to_string()
@@ -862,6 +870,17 @@ mod tests {
         let variables = HashMap::from([
             ("worldbookId".into(), json!(3)),
             ("branchId".into(), json!(36)),
+            ("worldbookVersionId".into(), json!(9)),
+            (
+                "worldSkillBlueprint".into(),
+                json!({"version":1,"name":"纸面观察",
+                "experience":"以纸面痕迹和记录整理形成自己的叙事节奏。",
+                "narrativeGuidance":["  精确保留纸面描述的否定和条件。  "],"npcGuidance":[],
+                "progressionGuidance":["后续问题由实际取得的材料展开。"],
+                "stageDirections":["未来可以探访其它收藏室，当前尚未发生。"],
+                "payloadSchema":{},"actionTemplates":[{"id":"observe","name":"观察","kind":"SELF",
+                    "intent":"observe","labelTemplate":"观察","isDialogueAction":false,"preconditions":[],"effects":[]}]}),
+            ),
             (
                 "payloadSchema".into(),
                 json!({"attributes":[{"key":"battery","default":"UNUSED_SCHEMA_DEFAULT"}]}),
@@ -890,7 +909,8 @@ mod tests {
                 ]),
             ),
         ]);
-        let projection = super::super::writer_context::project_writer(&mut prepared, &variables);
+        let projection =
+            super::super::writer_context::project_writer(&mut prepared, &variables).unwrap();
         let writer_context: Value = serde_json::from_str(
             prepared
                 .rendered_user_prompt
@@ -995,6 +1015,21 @@ mod tests {
         );
         let reduced: Value =
             serde_json::from_str(prefix.strip_prefix("narrativeContext = ").unwrap()).unwrap();
+        assert_eq!(
+            reduced["authorGuidance"],
+            state["narrativeGroundingContext"]["authorGuidance"]
+        );
+        assert_eq!(reduced["authorGuidance"], writer_context["authorGuidance"]);
+        assert_eq!(reduced["authorGuidance"]["source"]["worldbookVersionId"], 9);
+        assert_eq!(reduced["authorGuidance"]["mechanicalAuthority"], false);
+        assert!(packet.get("authorGuidance").is_none());
+        assert_eq!(
+            prepared
+                .rendered_user_prompt
+                .matches("精确保留纸面描述的否定和条件。")
+                .count(),
+            1
+        );
         for omitted in [
             "payloadSchema",
             "allowedActions",
@@ -1115,6 +1150,60 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn author_guidance_reaches_the_single_chat_review_with_its_non_fact_boundary() {
+        let verdict = json!({"consistent":true,"confidence":0.95,"violations":[]});
+        let (mut model, server) = mock(
+            "200 OK",
+            json!({"choices":[{
+            "message":{"content":verdict.to_string()},"finish_reason":"stop"}]}),
+        );
+        model.protocol = Some("openai-chat".into());
+        let guidance = json!({"source":{"kind":"WORLD_SKILL_BLUEPRINT","worldbookVersionId":9,"blueprintVersion":1},
+            "name":"潮汐观察","experience":"留意潮声与记录之间的差异。",
+            "narrativeGuidance":["保留观察者的犹疑。"],"progressionGuidance":[],
+            "stageDirections":["未来可以探索外海，尚未发生。"],"stageDirectionsScope":"FUTURE_AUTHORING_ONLY",
+            "mechanicalAuthority":false,"isFact":false,"boundary":super::super::writer_context::AUTHOR_GUIDANCE_BOUNDARY});
+        let mut plan = MechanicalReviewPlan {
+            authority: json!({"authorizedEffects":[]}),
+            public_observation_context: json!({}),
+            grounding_context: None,
+            fact_packet: None,
+            source_bound: false,
+            model,
+            uses_jev: false,
+            fallback: None,
+        };
+        plan.attach_grounding_context(Some(json!({"version":1,"mechanicalAuthority":false,
+            "history":{"records":[]},"playerIdentity":{},"authorGuidance":guidance})));
+        let mut generated = writer();
+        generated.data = json!({"prose":"风声轻轻掠过。","summary":"听见风声"});
+        let result = tauri::async_runtime::block_on(verify_prose(
+            &paths(),
+            plan,
+            &generated,
+            &mut NarrativeCallAudit::default(),
+        ))
+        .unwrap();
+        let request = server.join().unwrap();
+        let state: Value =
+            serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            state["narrativeGroundingContext"]["authorGuidance"],
+            guidance
+        );
+        assert_eq!(state["mechanicalAuthority"]["authorizedEffects"], json!([]));
+        assert_eq!(
+            request["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .matches(super::super::writer_context::AUTHOR_GUIDANCE_BOUNDARY)
+                .count(),
+            1
+        );
+        assert!(result.receipt["accepted"].as_bool().unwrap());
+    }
+
     #[test]
     fn jev_rejection_preserves_actual_receipt_and_produces_honest_local_noop_once() {
         let (model, server) = mock(

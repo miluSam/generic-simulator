@@ -36,6 +36,7 @@ fn history_and_rejected_plan() -> Value {
 
 fn connection(published: bool) -> Connection {
     let db = crate::db::open_ephemeral_database().unwrap();
+    db.execute_batch("INSERT INTO WorldbookVersion(id,worldbookId,version,name,sourceType,rawDefinition) VALUES(1,1,1,'固定作者世界','TEMPLATE_JSON','{}');").unwrap();
     db.execute_batch("INSERT INTO ModelConfig(name,provider,apiUrl,callMethod,isDefaultChat) VALUES('author','custom','https://model.example','openai-chat',1);").unwrap();
     if published {
         db.execute_batch("INSERT INTO WorldSkillPack(id,worldbookVersionId,status) VALUES(1,1,'PUBLISHED');
@@ -50,7 +51,8 @@ fn assert_history_survives(published: bool) {
     let db = connection(published);
     let context = history_and_rejected_plan();
     let original = context.clone();
-    let prepared = prepare_continuation_skill(&db, published.then_some(1), &context, None).unwrap();
+    let prepared =
+        prepare_continuation_skill(&db, 1, published.then_some(1), &context, None).unwrap();
     let messages = serde_json::Deserializer::from_str(&prepared.rendered_user_prompt)
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()
@@ -90,9 +92,8 @@ fn assert_history_survives(published: bool) {
     .map(|name| system.find(name).unwrap());
     assert!(sections.windows(2).all(|pair| pair[0] < pair[1]));
     let historical = &system[sections[0]..sections[1]];
-    assert!(historical.contains(
-        crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY
-    ));
+    assert!(historical
+        .contains(crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY));
     assert!(historical.contains("无法确认是否一致不等于已知一致或不一致"));
     assert!(historical.contains("没有具体路线记录时，只引导前往"));
     let revision = &system[sections[3]..];
@@ -116,21 +117,35 @@ fn final_json_example_places_the_complete_answer_inside_its_chapter() {
     for published in [false, true] {
         let db = connection(published);
         let prepared = prepare_continuation_skill(
-            &db, published.then_some(1), &history_and_rejected_plan(), None,
-        ).unwrap();
-        let line = prepared.rendered_system_prompt.lines()
-            .find(|line| line.starts_with("只输出一个 JSON 对象")).unwrap();
-        let mut example: Value = serde_json::from_str(
-            &line[line.find('{').unwrap()..=line.rfind('}').unwrap()],
-        ).unwrap();
+            &db,
+            1,
+            published.then_some(1),
+            &history_and_rejected_plan(),
+            None,
+        )
+        .unwrap();
+        let line = prepared
+            .rendered_system_prompt
+            .lines()
+            .find(|line| line.starts_with("只输出一个 JSON 对象"))
+            .unwrap();
+        let mut example: Value =
+            serde_json::from_str(&line[line.find('{').unwrap()..=line.rfind('}').unwrap()])
+                .unwrap();
         assert!(example.get("answer").is_none());
         let answer = &example["chapter"]["answer"];
         assert_eq!(answer["status"], "ANSWERED");
         let value = &answer["values"][0];
         let finding = &example["objectives"][0]["authoredFinding"];
         assert_eq!(value["findingId"], finding["id"]);
-        assert!(finding["content"].as_str().unwrap().contains(value["quote"].as_str().unwrap()));
-        assert!(value["quote"].as_str().unwrap().contains(value["value"].as_str().unwrap()));
+        assert!(finding["content"]
+            .as_str()
+            .unwrap()
+            .contains(value["quote"].as_str().unwrap()));
+        assert!(value["quote"]
+            .as_str()
+            .unwrap()
+            .contains(value["value"].as_str().unwrap()));
         // At the current location one genuinely new investigation is enough;
         // the complete example must pass the same validator as a real draft.
         assert_eq!(example["objectives"].as_array().unwrap().len(), 1);
@@ -139,7 +154,8 @@ fn final_json_example_places_the_complete_answer_inside_its_chapter() {
         let runtime = crate::services::story_continuation::tests::context();
         let validated = crate::services::story_continuation::validate_story_continuation(
             &runtime, 45, &example,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(review_plan_value(&validated)["chapter"], example["chapter"]);
     }
 }
@@ -153,20 +169,27 @@ fn misplaced_answer_reaches_review_and_saved_plan_at_the_same_canonical_path() {
          "quote":"页上写着：北册第七行"}],"remainingUnknowns":[]});
     response["answer"] = answer.clone();
     let original = response.clone();
-    let plan = crate::services::story_continuation::validate_story_continuation(
-        &runtime, 45, &response,
-    ).unwrap();
+    let plan =
+        crate::services::story_continuation::validate_story_continuation(&runtime, 45, &response)
+            .unwrap();
     let review = review_plan_value(&plan);
     assert!(review.get("answer").is_none());
     assert_eq!(review["chapter"]["answer"], answer);
-    assert_eq!(review["chapter"], plan.state_proposal["entities"][0]["payload"]["progression"]["chapter"]);
+    assert_eq!(
+        review["chapter"],
+        plan.state_proposal["entities"][0]["payload"]["progression"]["chapter"]
+    );
     assert_eq!(response, original, "raw writer audit must not be rewritten");
-    let request = prepare_authoring_review(&runtime, &plan,
-        json!({"purpose":"CONTINUE_STORY"}), None).unwrap();
+    let request =
+        prepare_authoring_review(&runtime, &plan, json!({"purpose":"CONTINUE_STORY"}), None)
+            .unwrap();
     let messages: Value = serde_json::from_str(request.saved_prompt()).unwrap();
     let sent: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(sent["plan"], review);
-    assert!(sent["requiredPaths"].as_array().unwrap().contains(&json!("/plan/chapter/answer/values/0/value")));
+    assert!(sent["requiredPaths"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("/plan/chapter/answer/values/0/value")));
 }
 
 #[test]
@@ -189,9 +212,10 @@ fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically(
     let review: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(review["sources"], sources);
     assert_eq!(review["contract"], "AUTHORING_CONTINUATION_PRESENTATION_V1");
-    assert!(messages[0]["content"].as_str().unwrap().contains(
-        crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY
-    ));
+    assert!(messages[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains(crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY));
     let mut without_private = sources.clone();
     without_private
         .as_object_mut()
@@ -205,7 +229,7 @@ fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically(
         let db = connection(published);
         let changes = db.total_changes();
         let mut prepared =
-            prepare_continuation_skill(&db, published.then_some(1), &sources, None).unwrap();
+            prepare_continuation_skill(&db, 1, published.then_some(1), &sources, None).unwrap();
         super::super::continuation_revision::bind_writer_basis(&mut prepared, &sources).unwrap();
         let sent = serde_json::Deserializer::from_str(&prepared.rendered_user_prompt)
             .into_iter::<Value>()
@@ -215,7 +239,10 @@ fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically(
             sent.last().unwrap()["continuationContext"],
             review["sources"]
         );
-        assert_eq!(sent.last().unwrap()["continuationRevisionBasis"]["origin"], origin);
+        assert_eq!(
+            sent.last().unwrap()["continuationRevisionBasis"]["origin"],
+            origin
+        );
         if published {
             assert_eq!(sent[0], sources);
         }
@@ -233,8 +260,8 @@ fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically(
             "prompt construction has no business writes"
         );
         assert_eq!(sources["authorPrivateAnswerPlan"], private);
-        assert!(prepared.rendered_system_prompt.contains(
-            crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY
-        ));
+        assert!(prepared
+            .rendered_system_prompt
+            .contains(crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY));
     }
 }

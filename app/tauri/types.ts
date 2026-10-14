@@ -108,6 +108,19 @@ export type WorldbuildingDialogueMessage = {
   content: string;
 };
 
+/** Authoring data only; the host still validates actions and creation approval. */
+export type WorldSkillBlueprint = {
+  version: 1;
+  name: string;
+  experience: string;
+  narrativeGuidance: string[];
+  npcGuidance: string[];
+  progressionGuidance: string[];
+  stageDirections: string[];
+  actionTemplates: unknown[];
+  payloadSchema: Record<string, unknown>;
+};
+
 export type GenerateWorldbuildingDialogueTurnInput = {
   history: WorldbuildingDialogueMessage[];
   userMessage: string;

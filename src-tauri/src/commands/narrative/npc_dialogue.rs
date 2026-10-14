@@ -46,6 +46,28 @@ pub(super) const NPC_SOURCE_SCOPE_BOUNDARY: &str = "\n\n## NPC 说法来源范�
     人格和情绪可以影响措辞、建议、拒绝及主观判断，不要求每句口吻都有事实条目。作者明确设定的误信、欺骗或隐瞒可按该角色立场表达，\
     不必把角色写成全知或永远诚实，但其说法不新增世界真相；没有这种明确设定时，不能借“角色可能在撒谎”替无依据的事实扩写开脱。";
 
+const NPC_AUTHOR_GUIDANCE_BOUNDARY: &str = "authorGuidance 是当前固定世界版本的 NPC 表达与互动指导，可影响说话节奏、关注点和回应方式；它不是本人知识、私密披露许可或当前事实，不能覆盖指定角色的人格、明确误信/隐瞒、当前话题或原资料的范围。它不授予新行动、流程门槛、任务完成，也不改变本地情绪与关系。";
+
+fn load_npc_author_guidance(
+    connection: &Connection,
+    worldbook_id: i64,
+    version_id: Option<i64>,
+) -> Result<Option<Value>, String> {
+    let Some(version_id) = version_id else {
+        return Ok(None);
+    };
+    let world = super::load_world_context(connection, worldbook_id, Some(version_id))?;
+    let Some(blueprint) = world.raw_definition.get("worldSkillBlueprint") else {
+        return Ok(None);
+    };
+    crate::services::world_blueprint::validate(blueprint)?;
+    Ok(Some(json!({
+        "source":{"kind":"WORLD_SKILL_BLUEPRINT","worldbookVersionId":version_id,"blueprintVersion":1},
+        "name":blueprint["name"],"experience":blueprint["experience"],"npcGuidance":blueprint["npcGuidance"],
+        "isFact":false,"mechanicalAuthority":false,"boundary":NPC_AUTHOR_GUIDANCE_BOUNDARY,
+    })))
+}
+
 pub(super) struct NpcDialogueBaseline {
     pub branch_id: i64,
     head_node_id: Option<i64>,
@@ -94,6 +116,7 @@ pub(super) struct NpcDialoguePlan {
     pub relationship_payload: Value,
     knowledge: Value,
     world_knowledge: Value,
+    author_guidance: Option<Value>,
     disclosable_fact: Option<String>,
     classifier: PreparedWorldRuntimeSkill,
     dialogue: PreparedWorldRuntimeSkill,
@@ -198,6 +221,7 @@ pub(super) fn prepare_npc_dialogue_plan(
         narrative_skill,
         &variables,
     )?;
+    let author_guidance = load_npc_author_guidance(connection, worldbook_id, worldbook_version_id)?;
     let mut dialogue_variables = variables.clone();
     dialogue_variables.insert(
         "npcContext".into(),
@@ -210,6 +234,9 @@ pub(super) fn prepare_npc_dialogue_plan(
         ),
     );
     dialogue_variables.insert("worldKnowledge".into(), world_knowledge.clone());
+    if let Some(guidance) = &author_guidance {
+        dialogue_variables.insert("authorGuidance".into(), guidance.clone());
+    }
     let dialogue = prepare_npc_skill(
         connection,
         worldbook_version_id,
@@ -238,6 +265,7 @@ pub(super) fn prepare_npc_dialogue_plan(
         relationship_payload,
         knowledge,
         world_knowledge,
+        author_guidance,
         disclosable_fact,
         classifier,
         dialogue,
@@ -559,6 +587,13 @@ fn finish_npc_classification(
         "npcToPlayerRelationship": transition.relationship,
         "stimulus": transition.stimulus,
     });
+    if let Some(guidance) = &plan.author_guidance {
+        dialogue_input["authorGuidance"] = guidance.clone();
+        dialogue.rendered_system_prompt.push('\n');
+        dialogue
+            .rendered_system_prompt
+            .push_str(NPC_AUTHOR_GUIDANCE_BOUNDARY);
+    }
     if unknown {
         dialogue.rendered_system_prompt.push_str(
             "\n本轮刺激未取得可靠判定（UNKNOWN），不等于中性。沿用当前情绪和关系回应实际话语与人格；\
@@ -935,7 +970,9 @@ mod tests {
                 }
             }
         }
-        connection.execute_batch("CREATE TABLE Worldbook(id INTEGER,activeBranchId INTEGER);
+        connection.execute_batch("CREATE TABLE WorldbookVersion(id INTEGER,worldbookId INTEGER,name TEXT,summary TEXT,regions TEXT,factions TEXT,rawDefinition TEXT);
+            INSERT INTO WorldbookVersion VALUES(1,1,'固定NPC世界',NULL,NULL,NULL,'{}');
+            CREATE TABLE Worldbook(id INTEGER,activeBranchId INTEGER);
             CREATE TABLE NarrativeBranch(id INTEGER,worldbookId INTEGER,key TEXT,headNodeId INTEGER);
             CREATE TABLE SimulationState(id INTEGER,worldbookId INTEGER,branchId INTEGER);
             CREATE TABLE MemoryEntry(id INTEGER,worldbookId INTEGER,branchId INTEGER,type TEXT,content TEXT,createdAt TEXT);
@@ -1089,6 +1126,132 @@ mod tests {
         }
     }
 
+    fn guidance_blueprint() -> Value {
+        json!({"version":1,"name":"沿海记录站","experience":"围绕观察和交流展开。",
+            "narrativeGuidance":["NARRATOR_ONLY"],"npcGuidance":["  回答保留口头停顿，注意玩家关心的细节。  "],
+            "progressionGuidance":["PROGRESSION_ONLY"],"stageDirections":["FUTURE_STAGE_ONLY"],
+            "payloadSchema":{},"actionTemplates":[{"id":"look","name":"观察","kind":"SELF",
+                "intent":"observe","labelTemplate":"观察","preconditions":[],"effects":[]}]})
+    }
+
+    #[test]
+    fn npc_blueprint_guidance_reaches_dialogue_but_not_classifier_knowledge_or_local_transition() {
+        let db = crate::db::open_ephemeral_database().unwrap();
+        db.execute_batch("INSERT INTO Worldbook(id,name,sourceType,rawDefinition,activeBranchId) VALUES(1,'全局另一阶段','TEMPLATE_JSON','{}',2),(2,'另一个世界','TEMPLATE_JSON','{}',NULL);
+            INSERT INTO WorldbookVersion(id,worldbookId,version,name,sourceType,rawDefinition) VALUES(1,1,1,'当前固定版本','TEMPLATE_JSON','{}'),(2,1,2,'其它阶段','TEMPLATE_JSON','{}'),(3,2,1,'另一个世界','TEMPLATE_JSON','{}');
+            INSERT INTO NarrativeBranch(id,worldbookId,key,name) VALUES(2,1,'saved','固定分支');
+            INSERT INTO SimulationState(worldbookId,branchId,worldbookVersionId) VALUES(1,2,1);
+            INSERT INTO WorldSkillPack(id,worldbookVersionId,status) VALUES(1,1,'PUBLISHED');
+            INSERT INTO WorldSkillModule(id,packId,moduleKey) VALUES(1,1,'NPC_STIMULUS'),(2,1,'NPC_DIALOGUE');
+            INSERT INTO WorldSkillModuleVersion(moduleId,version,userPrompt,isPublished) VALUES(1,1,'{{npcContext}}',1),(2,1,'{{authorGuidance}}',1);").unwrap();
+        let baseline = capture_npc_dialogue_baseline(&db, 1, Some(2)).unwrap();
+        let action = RuntimeResolvedAction {
+            id: "talk".into(),
+            label: "交谈".into(),
+            intent: "talk".into(),
+            kind: "NPC".into(),
+            difficulty: "低".into(),
+            target_actor_key: Some("actor-2".into()),
+            target_actor_name: Some("角色2".into()),
+            target_location_key: None,
+            target_location_name: None,
+            target_item_key: None,
+            target_item_name: None,
+            target_task_key: None,
+            target_task_name: None,
+            is_dialogue_action: true,
+            availability: crate::services::state_machine::RuntimeActionAvailability {
+                available: true,
+                reasons: vec![],
+            },
+        };
+        let entities = vec![
+            actor(1, json!({"isPlayable":true})),
+            actor(
+                2,
+                json!({
+            "knownFacts":["我只知道这一栏，其他记录不清楚。"],
+            "profile":{"personality":"急躁","secret":"只属于本人、未获公开的设定"},
+            "npcState":{"anger":24}}),
+            ),
+        ];
+        let prepare = || {
+            prepare_npc_dialogue_plan(
+                &db,
+                Some(1),
+                1,
+                2,
+                "actor-1",
+                Some(&action),
+                &entities,
+                &[],
+                "记录台",
+                &json!({}),
+                "只问你知道的这一栏。",
+                &plan().dialogue,
+                &baseline,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let old = prepare();
+        assert!(old.author_guidance.is_none());
+        let bp = guidance_blueprint();
+        db.execute(
+            "UPDATE WorldbookVersion SET rawDefinition=?1 WHERE id=1",
+            [json!({"worldSkillBlueprint":bp}).to_string()],
+        )
+        .unwrap();
+        db.execute("UPDATE Worldbook SET rawDefinition=?1,publishedVersionId=2 WHERE id=1",[json!({"worldSkillBlueprint":guidance_blueprint(),"newStage":"GLOBAL_MUST_NOT_REACH_DIALOGUE"}).to_string()]).unwrap();
+        let guided = prepare();
+        assert_eq!(
+            old.classifier.build_messages(),
+            guided.classifier.build_messages()
+        );
+        assert_eq!(old.knowledge, guided.knowledge);
+        assert_eq!(old.actor_payload, guided.actor_payload);
+        assert_eq!(old.relationship_payload, guided.relationship_payload);
+        let guidance = guided.author_guidance.clone().unwrap();
+        assert_eq!(guidance["npcGuidance"], bp["npcGuidance"]);
+        assert_eq!(guidance["source"]["worldbookVersionId"], 1);
+        assert_eq!(guidance["isFact"], false);
+        assert_eq!(guidance["mechanicalAuthority"], false);
+        let (old_dialogue, old_turn) = finish_npc_classification(old, runtime(Value::Null));
+        let (dialogue, turn) = finish_npc_classification(guided, runtime(Value::Null));
+        let inputs = serde_json::Deserializer::from_str(&dialogue.rendered_user_prompt)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0], guidance);
+        assert_eq!(inputs[1]["authorGuidance"], guidance);
+        assert!(inputs[1]["npcContext"].get("authorGuidance").is_none());
+        assert_eq!(turn.transition.state, old_turn.transition.state);
+        assert_eq!(
+            turn.transition.relationship,
+            old_turn.transition.relationship
+        );
+        assert_eq!(dialogue.params, old_dialogue.params);
+        assert!(dialogue
+            .rendered_system_prompt
+            .contains(NPC_AUTHOR_GUIDANCE_BOUNDARY));
+        assert!(!old_dialogue
+            .rendered_system_prompt
+            .contains(NPC_AUTHOR_GUIDANCE_BOUNDARY));
+        for excluded in [
+            "NARRATOR_ONLY",
+            "PROGRESSION_ONLY",
+            "FUTURE_STAGE_ONLY",
+            "GLOBAL_MUST_NOT_REACH_DIALOGUE",
+        ] {
+            assert!(!dialogue.rendered_user_prompt.contains(excluded));
+        }
+        assert!(load_npc_author_guidance(&db, 1, Some(3)).is_err());
+        assert!(load_npc_author_guidance(&db, 1, Some(999)).is_err());
+        assert!(load_npc_author_guidance(&db, 1, None).unwrap().is_none());
+    }
+
     pub(super) fn plan() -> NpcDialoguePlan {
         let skill = PreparedWorldRuntimeSkill {
             world_skill_pack_id: 0,
@@ -1116,6 +1279,7 @@ mod tests {
             relationship_payload: json!({"npcRelationship": {"trust": 38, "repairBudget": 2}}),
             knowledge: json!({"name": "老陈", "profile": {"personality": "谨慎"}}),
             world_knowledge: json!({"entries":[]}),
+            author_guidance: None,
             disclosable_fact: None,
             classifier: skill.clone(),
             dialogue: skill,

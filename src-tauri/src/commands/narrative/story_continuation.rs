@@ -166,12 +166,48 @@ pub(super) fn public_narrative_excerpt(prose: Option<&str>) -> Value {
     })
 }
 
+const CONTINUATION_AUTHOR_GUIDANCE_BOUNDARY: &str = "continuationContext.authorGuidance 是固定世界版本的后续玩法关注方向；progressionGuidance 可影响新问题和目标的选择，stageDirections 只表示未来作者方向，不是已发生剧情或本轮必须执行的步骤。它不是当前事实、已赚材料或 NPC 本人知识，不授予新动作、成本、门槛或状态权限；只有上下文中真实可用的动作与当前规则可以形成可执行目标。";
+
+fn append_continuation_author_guidance(
+    connection: &Connection,
+    worldbook_id: i64,
+    version_id: Option<i64>,
+    context: &mut Value,
+) -> Result<(), String> {
+    if context.get("authorGuidance").is_some() {
+        return Err("续章作者指导必须从固定世界版本读取".into());
+    }
+    let Some(version_id) = version_id else {
+        return Ok(());
+    };
+    let world = super::load_world_context(connection, worldbook_id, Some(version_id))?;
+    let Some(blueprint) = world.raw_definition.get("worldSkillBlueprint") else {
+        return Ok(());
+    };
+    crate::services::world_blueprint::validate(blueprint)?;
+    context.as_object_mut().ok_or("续章作者上下文不是对象")?.insert(
+        "authorGuidance".into(),
+        json!({"source":{"kind":"WORLD_SKILL_BLUEPRINT","worldbookVersionId":version_id,"blueprintVersion":1},
+            "name":blueprint["name"],"experience":blueprint["experience"],
+            "progressionGuidance":blueprint["progressionGuidance"],"stageDirections":blueprint["stageDirections"],
+            "isFact":false,"mechanicalAuthority":false,"stageDirectionsScope":"FUTURE_AUTHORING_ONLY",
+            "boundary":CONTINUATION_AUTHOR_GUIDANCE_BOUNDARY}),
+    );
+    Ok(())
+}
+
 pub(super) fn prepare_continuation_skill(
     connection: &Connection,
+    worldbook_id: i64,
     version_id: Option<i64>,
     context: &Value,
     direction: Option<&str>,
 ) -> Result<PreparedWorldRuntimeSkill, String> {
+    // Author guidance is deliberately not an authoring_sources fact or a
+    // revision sourceKey. Keep old factual receipts exact and leave the caller's
+    // context untouched; published templates and the final JSON share this copy.
+    let mut context = context.clone();
+    append_continuation_author_guidance(connection, worldbook_id, version_id, &mut context)?;
     let direction = direction.map(str::trim).filter(|text| !text.is_empty());
     let model = load_default_chat_model(connection)?.ok_or("继续剧情需要启用默认文字模型")?;
     let variables = HashMap::from([
@@ -236,9 +272,9 @@ pub(super) fn prepare_continuation_skill(
 ## 当前已知历史：供 prose 与 summary 承接
 "#,
     );
-    prepared.rendered_system_prompt.push_str(
-        crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY,
-    );
+    prepared
+        .rendered_system_prompt
+        .push_str(crate::services::story_continuation::CONTINUATION_PRESENTATION_BOUNDARY);
     prepared.rendered_system_prompt.push_str(
         r#"
 confirmedFindings 是已观察的材料原文。承接时保留完整命题的主体、对象、时间、条件、否定与不确定程度；无法确认是否一致不等于已知一致或不一致，不知原因不等于没有原因。
@@ -288,6 +324,12 @@ authorPrivateAnswerPlan 只供作者安排未来揭示，不是玩家已知、�
 引用计划材料时，authoredFinding 的id/title/content和调查地点须与固定材料对应；未关联中心问题的旁支调查仍可创作，但不得借省略questionId或挪用材料id改写固定答案。人物说法不单独证明世界真相；完成全部步骤也不自动等于问题已解。保持旧有行动、成本及来源约束，不输出额外状态提案。
 "#);
     }
+    if context.get("authorGuidance").is_some() {
+        prepared.rendered_system_prompt.push('\n');
+        prepared
+            .rendered_system_prompt
+            .push_str(CONTINUATION_AUTHOR_GUIDANCE_BOUNDARY);
+    }
     prepared.rendered_user_prompt.push_str(&format!(
         "\n{}",
         json!({
@@ -305,6 +347,10 @@ mod review_tests;
 #[cfg(test)]
 #[path = "story_continuation_prompt_tests.rs"]
 mod prompt_tests;
+
+#[cfg(test)]
+#[path = "story_continuation_guidance_tests.rs"]
+mod guidance_tests;
 
 #[cfg(test)]
 mod tests {
@@ -437,7 +483,7 @@ mod tests {
             INSERT INTO ModelConfig VALUES('DIRECT','current','DeepSeek','https://api.deepseek.com',NULL,'openai-chat',1,1,'CHAT');").unwrap();
         let context = json!({"currentScene":{"key":"square","name":"广场"},"npcs":[],"completedTasks":[],"worldKnowledge":{"entries":[{"id":"public","title":"公开常识","content":"雨天需要保留避雨处。","audience":"PUBLIC"}],"retrieval":{"scope":"PUBLIC_ONLY"}}});
         let prepared =
-            prepare_continuation_skill(&connection, None, &context, Some("新的疑点")).unwrap();
+            prepare_continuation_skill(&connection, 1, None, &context, Some("新的疑点")).unwrap();
         assert_eq!(prepared.selected_model.as_ref().unwrap().name, "current");
         assert_eq!(
             prepared
@@ -487,6 +533,7 @@ mod tests {
         let connection = crate::db::open_ephemeral_database().unwrap();
         connection.execute_batch(
             "INSERT INTO ModelConfig(name,apiUrl,callMethod,isDefaultChat) VALUES('author','https://model.example','openai-chat',1);
+             INSERT INTO WorldbookVersion(id,worldbookId,version,name,sourceType,rawDefinition) VALUES(1,1,1,'固定作者世界','TEMPLATE_JSON','{}');
              INSERT INTO WorldSkillPack(id,worldbookVersionId,status) VALUES(1,1,'PUBLISHED');
              INSERT INTO WorldSkillModule(id,packId,moduleKey) VALUES(1,1,'STORY_CONTINUATION');
              INSERT INTO WorldSkillModuleVersion(moduleId,version,userPrompt,isPublished) VALUES(1,1,'{{continuationContext}}',1);",
@@ -534,7 +581,7 @@ mod tests {
         assert!(!visits.to_string().contains("地下室"));
         assert!(!visits.to_string().contains("other-branch-place"));
         assert_eq!(context["npcs"], original_npcs);
-        let prepared = prepare_continuation_skill(&connection, Some(1), &context, None).unwrap();
+        let prepared = prepare_continuation_skill(&connection, 1, Some(1), &context, None).unwrap();
         let mut messages =
             serde_json::Deserializer::from_str(&prepared.rendered_user_prompt).into_iter::<Value>();
         assert_eq!(messages.next().unwrap().unwrap(), context);

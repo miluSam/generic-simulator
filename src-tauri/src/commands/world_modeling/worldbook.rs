@@ -6,6 +6,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
 
+#[path = "world_gameplay_design.rs"]
+mod world_gameplay_design;
+#[cfg(test)]
+use world_gameplay_design::execute_worldbuilding_dialogue_audited;
+use world_gameplay_design::{execute_world_design_audited, WorldbuildingPhaseCallback};
+
 use crate::{
     app_state::AppState,
     commands::state_machine::graph::{load_entities, load_relations, sync_world_state_entities},
@@ -26,6 +32,7 @@ use crate::{
     services::{
         authoring_review::{self, AuthoringReviewRequest},
         state_machine::RuntimeActionResolverContext,
+        world_blueprint,
         world_properties::{parse_property_schema, resolve_property_definition},
         world_runtime::load_default_chat_model,
         world_seed::{prepare_world_seed, validate_seed_runtime_actions, WorldSeed},
@@ -175,6 +182,7 @@ fn create_worldbook_in_connection(
     payload: PreparedWorldbookPayload,
     genre: &str,
 ) -> Result<i64, String> {
+    world_blueprint::validate_world_binding(&payload.raw_definition)?;
     let transition_rules =
         extract_transition_rules_from_draft(&payload.raw_definition, &payload.world_seed)?;
     let entity_types = default_entity_types_with_payload(&payload.raw_definition)?;
@@ -605,7 +613,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
             ),
         }));
 
-        let (dialogue, _) = execute_worldbuilding_dialogue_audited(
+        let (dialogue, _) = execute_world_design_audited(
             &mut connection,
             model,
             messages,
@@ -614,6 +622,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
             working_draft,
             current_draft,
             None::<fn(String)>,
+            None,
         )
         .await?;
         Ok(dialogue)
@@ -708,7 +717,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
             }));
 
             let rid = request_id.clone();
-            let (_, result_json) = execute_worldbuilding_dialogue_audited(
+            let (_, result_json) = execute_world_design_audited(
                 &mut connection,
                 model,
                 messages,
@@ -722,6 +731,15 @@ pub async fn stream_worldbuilding_dialogue_turn(
                         stage: "chunk".to_string(),
                         chunk: Some(chunk),
                         content: None,
+                        error: None,
+                    });
+                }),
+                Some(&mut |stage, checkpoint| {
+                    emit(StreamProgressDto {
+                        request_id: request_id.clone(),
+                        stage: stage.to_string(),
+                        chunk: None,
+                        content: checkpoint.map(|value: Value| value.to_string()),
                         error: None,
                     });
                 }),
@@ -906,17 +924,36 @@ impl WorldbuildingCallReceipt {
         model: &ResolvedModelConfig,
         latency_ms: i64,
     ) -> Result<(), String> {
+        self.save_as(
+            connection,
+            model,
+            latency_ms,
+            "world_generation_dialogue",
+            1,
+            None,
+        )
+    }
+
+    fn save_as(
+        &self,
+        connection: &Connection,
+        model: &ResolvedModelConfig,
+        latency_ms: i64,
+        skill_key: &str,
+        skill_version: i64,
+        module_key: Option<&str>,
+    ) -> Result<(), String> {
         let failure = self.failure.as_ref().map(WorldbuildingCallFailure::fields);
         // A co-creation conversation does not own a world or branch yet. Never
         // pass placeholder IDs to the narrative transaction audit service.
         connection.execute(r#"INSERT INTO LlmCallLog (
-            worldbookId,worldbookVersionId,branchId,skillKey,skillVersion,
+            worldbookId,worldbookVersionId,branchId,skillKey,skillVersion,worldSkillModuleKey,
             modelName,providerName,skill,response,inputTokens,outputTokens,latencyMs,errorType,errorMessage
-        ) VALUES (NULL,NULL,NULL,'world_generation_dialogue',1,?1,?2,?3,?4,?5,?6,?7,?8,?9)"#,
+        ) VALUES (NULL,NULL,NULL,?10,?11,?12,?1,?2,?3,?4,?5,?6,?7,?8,?9)"#,
             params![model.name,model.provider,bounded_worldbuilding_audit_text(&self.prompt),
                 self.response.as_deref().map(bounded_worldbuilding_audit_text),
                 self.input_tokens.filter(|value| *value >= 0),self.output_tokens.filter(|value| *value >= 0),
-                latency_ms,failure.map(|value|value.0),failure.map(|value|value.1)])
+                latency_ms,failure.map(|value|value.0),failure.map(|value|value.1),skill_key,skill_version,module_key])
             .map_err(|_| "保存世界共创调用审计失败；请先查看运行观测，勿自动重复请求".to_string())?;
         Ok(())
     }
@@ -925,7 +962,7 @@ impl WorldbuildingCallReceipt {
 /// Both transports share one receipt and preserve it even when parsing or DTO
 /// conversion cannot succeed. Structurally ready drafts receive one separately
 /// audited authoring review. This function never creates a world or retries.
-async fn execute_worldbuilding_dialogue_audited<F>(
+async fn execute_worldbuilding_dialogue_with_phase<F>(
     connection: &mut Connection,
     model: ResolvedModelConfig,
     messages: Vec<Value>,
@@ -934,6 +971,7 @@ async fn execute_worldbuilding_dialogue_audited<F>(
     working_draft: Value,
     current_draft: Option<Value>,
     on_chunk: Option<F>,
+    mut on_phase: WorldbuildingPhaseCallback<'_>,
 ) -> Result<(WorldbuildingDialogueTurnDto, String), String>
 where
     F: FnMut(String) + Send,
@@ -1015,6 +1053,9 @@ where
     receipt.save(connection, &model, latency_ms)?;
     let (mut dialogue, _) = result?;
     if dialogue.ready_to_create {
+        if let Some(emit) = on_phase.as_mut() {
+            emit("world_review", None);
+        }
         review_worldbuilding_draft(connection, &model, encryption_key_path, &mut dialogue).await;
     }
     let serialized = serde_json::to_string(&dialogue)
@@ -1719,6 +1760,7 @@ fn required_string_at(value: &Value, path: &[&str], label: &str) -> Result<Strin
 }
 
 struct LoadedSkill {
+    version: i64,
     system_prompt: Option<String>,
     user_prompt: String,
     params: Option<Value>,
@@ -1726,6 +1768,13 @@ struct LoadedSkill {
 }
 
 fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedSkill>, String> {
+    load_world_author_skill(connection, "world_generation_dialogue")
+}
+
+fn load_world_author_skill(
+    connection: &Connection,
+    key: &str,
+) -> Result<Option<LoadedSkill>, String> {
     let row = connection
         .query_row(
             r#"
@@ -1738,22 +1787,24 @@ fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedS
         mc.apiUrl,
         mc.apiKey,
         mc.callMethod,
-        mc.networkMode
+        mc.networkMode,
+        sv.version
       FROM SkillTemplate st
       JOIN SkillVersion sv
         ON sv.templateId = st.id AND sv.isPublished = 1
       LEFT JOIN ModelConfig mc ON mc.id = st.selectedModelId
         AND mc.isActive = 1 AND mc.modelType = 'CHAT' AND TRIM(COALESCE(mc.apiUrl, '')) <> ''
-      WHERE st.key = 'world_generation_dialogue'
+      WHERE st.key = ?1
       ORDER BY sv.version DESC
       LIMIT 1
       "#,
-            [],
+            [key],
             |row| {
                 let params_text: Option<String> = row.get(2)?;
                 let model_name: Option<String> = row.get(3)?;
                 let network_mode: Option<String> = row.get(8)?;
                 Ok(LoadedSkill {
+                    version: row.get(9)?,
                     system_prompt: row.get(0)?,
                     user_prompt: row.get(1)?,
                     params: params_text
@@ -2144,7 +2195,16 @@ fn parse_worldbuilding_dialogue_response(
     // Readiness validates exactly the draft returned to the create command.
     let mut world_draft = current_draft.cloned().unwrap_or_else(|| json!({}));
     merge_json_value(&mut world_draft, model_draft);
-    let missing_fields = collect_missing_world_fields(&world_draft);
+    let changed_blueprint = current_draft
+        .and_then(|draft| draft.get("worldSkillBlueprint"))
+        .is_some_and(|blueprint| world_draft.get("worldSkillBlueprint") != Some(blueprint));
+    if let Some(blueprint) = current_draft.and_then(|draft| draft.get("worldSkillBlueprint")) {
+        world_draft["worldSkillBlueprint"] = blueprint.clone();
+    }
+    let mut missing_fields = collect_missing_world_fields(&world_draft);
+    if changed_blueprint {
+        missing_fields.push("世界作者改写了本轮固定玩法蓝图，请明确修订后再创建".into());
+    }
 
     let ready_to_create = payload
         .get("readyToCreate")
@@ -2198,6 +2258,9 @@ fn collect_missing_world_fields(world_draft: &Value) -> Vec<String> {
             }
         })
         .collect();
+    if let Err(error) = world_blueprint::validate_world_binding(world_draft) {
+        missing.push(error);
+    }
     for (key, label) in [("geography", "世界地点"), ("factions", "世界势力")] {
         if !world_draft
             .get("world")
@@ -2611,6 +2674,7 @@ mod worldbuilding_audit_tests;
 #[cfg(test)]
 #[path = "worldbuilding_authoring_tests.rs"]
 mod worldbuilding_authoring_tests;
+#[cfg(test)] #[path = "world_gameplay_design_tests.rs"] mod world_gameplay_design_tests;
 
 #[cfg(test)]
 mod worldbuilding_dialogue_tests {
@@ -2827,36 +2891,59 @@ mod worldbuilding_dialogue_tests {
         assert_eq!(first["answer"]["values"].as_array().unwrap().len(), 1);
         assert_eq!(last["answer"]["values"].as_array().unwrap().len(), 2);
         assert_eq!(last["answer"]["values"][0], first["answer"]["values"][0]);
-        assert!(!first["answer"]["remainingUnknowns"].as_array().unwrap().is_empty());
+        assert!(!first["answer"]["remainingUnknowns"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         assert_eq!(last["answer"]["remainingUnknowns"], json!([]));
-        assert!(quests[1].objectives.iter().all(|objective| {
-            objective.authored_finding.as_ref().is_none_or(|finding| {
-                finding["id"] != first["answer"]["values"][0]["findingId"]
-            })
-        }), "the later chapter must reuse earned material, not repeat its investigation");
+        assert!(
+            quests[1].objectives.iter().all(|objective| {
+                objective.authored_finding.as_ref().is_none_or(|finding| {
+                    finding["id"] != first["answer"]["values"][0]["findingId"]
+                })
+            }),
+            "the later chapter must reuse earned material, not repeat its investigation"
+        );
         for quest in quests {
             for objective in &quest.objectives {
                 if objective.authored_finding.is_some() {
                     assert_eq!(objective.kind, "INSPECT");
-                    assert!(prepared.world_seed.locations.iter().any(|location| location.name == objective.target_name));
-                    assert_ne!(objective.target_name, quest.name, "no final-answer TASK investigation");
+                    assert!(prepared
+                        .world_seed
+                        .locations
+                        .iter()
+                        .any(|location| location.name == objective.target_name));
+                    assert_ne!(
+                        objective.target_name, quest.name,
+                        "no final-answer TASK investigation"
+                    );
                 }
             }
             for answer in question["values"].as_array().unwrap() {
                 let concrete = answer["value"].as_str().unwrap();
                 assert!(!quest.description.contains(concrete));
-                assert!(quest.objectives.iter().all(|objective| !objective.description.contains(concrete)));
+                assert!(quest
+                    .objectives
+                    .iter()
+                    .all(|objective| !objective.description.contains(concrete)));
             }
         }
         let version = create_worldbook_in_connection(&mut database, prepared, "日常记录").unwrap();
-        let task_payloads: Vec<Value> = database.prepare("SELECT payload FROM SimulationEntity WHERE entityType='TASK'").unwrap()
-            .query_map([], |row| row.get::<_, String>(0)).unwrap()
-            .map(|row| serde_json::from_str(&row.unwrap()).unwrap()).collect();
-        assert!(task_payloads.iter().all(|payload| {
-            payload["progression"].get("answerPriorEvidence").is_none()
-                && payload["progression"].get("chapterResolution").is_none()
-                && payload["progression"]["completedObjectiveIds"] == json!([])
-        }), "creation records author dependencies, never earned answers");
+        let task_payloads: Vec<Value> = database
+            .prepare("SELECT payload FROM SimulationEntity WHERE entityType='TASK'")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+            .collect();
+        assert!(
+            task_payloads.iter().all(|payload| {
+                payload["progression"].get("answerPriorEvidence").is_none()
+                    && payload["progression"].get("chapterResolution").is_none()
+                    && payload["progression"]["completedObjectiveIds"] == json!([])
+            }),
+            "creation records author dependencies, never earned answers"
+        );
         let payloads: Vec<(String, Value)> = database.prepare(
             "SELECT entityType,payload FROM SimulationEntity WHERE entityType IN ('ACTOR','ITEM')"
         ).unwrap().query_map([], |row| {

@@ -10,7 +10,7 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-enum ReviewReply {
+pub(super) enum ReviewReply {
     Approve,
     Reject,
     Unavailable,
@@ -37,12 +37,48 @@ fn author_and_review_server(
     streaming: bool,
     reply: ReviewReply,
 ) -> (String, thread::JoinHandle<Vec<Value>>) {
+    worldbuilding_sequence_server(vec![
+        MockReply::Content(raw, streaming),
+        MockReply::Review(reply),
+    ])
+}
+
+/// Production design-flow fixture: an optional author/review means the server
+/// closes after the expected stop point, so an accidental extra call is visible.
+pub(super) fn blueprint_author_review_server(
+    blueprint: String,
+    author: Option<Result<String, ()>>,
+    streaming: bool,
+    review: Option<ReviewReply>,
+) -> (String, thread::JoinHandle<Vec<Value>>) {
+    let mut replies = vec![MockReply::Content(blueprint, false)];
+    if let Some(author) = author {
+        replies.push(match author {
+            Ok(raw) => MockReply::Content(raw, streaming),
+            Err(()) => MockReply::Unavailable,
+        });
+    }
+    if let Some(review) = review {
+        replies.push(MockReply::Review(review));
+    }
+    worldbuilding_sequence_server(replies)
+}
+
+enum MockReply {
+    Content(String, bool),
+    Review(ReviewReply),
+    Unavailable,
+}
+
+fn worldbuilding_sequence_server(
+    replies: Vec<MockReply>,
+) -> (String, thread::JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
         let mut requests = Vec::new();
-        for index in 0..2 {
+        for reply in replies {
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut socket = loop {
                 match listener.accept() {
@@ -84,10 +120,13 @@ fn author_and_review_server(
                     }
                 }
             };
-            let (status, body, is_stream) = if index == 0 {
-                assert_eq!(request["stream"], streaming);
-                ("200 OK", model_reply(&raw, streaming), streaming)
-            } else if matches!(reply, ReviewReply::Unavailable) {
+            let (status, body, is_stream) = if let MockReply::Content(raw, streaming) = &reply {
+                assert_eq!(request["stream"], *streaming);
+                ("200 OK", model_reply(raw, *streaming), *streaming)
+            } else if matches!(
+                reply,
+                MockReply::Unavailable | MockReply::Review(ReviewReply::Unavailable)
+            ) {
                 (
                     "503 Service Unavailable",
                     "PRIVATE_PROVIDER_ERROR".into(),
@@ -101,7 +140,7 @@ fn author_and_review_server(
                         .unwrap(),
                 )
                 .unwrap();
-                let approved = matches!(reply, ReviewReply::Approve);
+                let approved = matches!(reply, MockReply::Review(ReviewReply::Approve));
                 let claim = packet["claims"]
                     .as_array()
                     .unwrap()
@@ -125,7 +164,7 @@ fn author_and_review_server(
             socket.flush().unwrap();
         }
         // Dropping this listener also prevents an unexpected retry from being
-        // accepted; approved/rejected/503 paths must finish with these two calls.
+        // accepted; each success/rejection/503 path has a fixed call budget.
         requests
     });
     (format!("http://{address}/v1"), worker)

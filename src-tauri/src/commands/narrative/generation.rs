@@ -359,14 +359,12 @@ where
 
     let npc_baseline =
         capture_npc_dialogue_baseline(&connection, input.worldbook_id, input.branch_id)?;
-    let wb_ctx = load_worldbook_context(&connection, input.worldbook_id)?;
     let branch = load_branch_context(
         &connection,
         input.worldbook_id,
         Some(npc_baseline.branch_id),
     )?;
     let actor = load_playable_actor(&connection, input.worldbook_id)?;
-    let world = load_world_context(&connection, input.worldbook_id)?;
     let latest_state = load_latest_state(
         &connection,
         input.worldbook_id,
@@ -374,6 +372,16 @@ where
         branch.include_legacy,
     )?
     .ok_or_else(|| "缺少初始状态，无法推进剧情".to_string())?;
+    let world = load_world_context(
+        &connection,
+        input.worldbook_id,
+        latest_state.worldbook_version_id,
+    )?;
+    let wb_ctx = WorldbookContext {
+        name: world.name.clone(),
+        genre: world.genre.clone(),
+        default_mode: "MIXED".to_string(),
+    };
     audit.worldbook_version_id = latest_state.worldbook_version_id;
     let chapter_answer_source = if continuing_story {
         chapter_answer_source::load(&connection, input.worldbook_id, latest_state.worldbook_version_id)?
@@ -703,6 +711,7 @@ where
             (
                 story_continuation::prepare_continuation_skill(
                     &connection,
+                    input.worldbook_id,
                     latest_state.worldbook_version_id,
                     continuation_context,
                     input.custom_input.as_deref(),
@@ -806,6 +815,12 @@ where
             narrative_variables.insert("worldKnowledge".into(), world_knowledge);
             narrative_variables.insert("worldRules".into(), world_rules.clone());
             narrative_variables.insert("worldbookId".into(), json!(input.worldbook_id));
+            if !is_targeted_npc_dialogue(selected_action.as_ref()) {
+                narrative_variables.insert("worldbookVersionId".into(), json!(latest_state.worldbook_version_id));
+                if let Some(blueprint) = world.raw_definition.get("worldSkillBlueprint") {
+                    narrative_variables.insert("worldSkillBlueprint".into(), blueprint.clone());
+                }
+            }
             narrative_variables.insert("branchId".into(), json!(branch.id));
             narrative_variables.insert("pendingFinding".into(), Value::Null);
             narrative_variables.insert("briefEffectTurn".into(), json!(brief_effect_turn));
@@ -896,7 +911,7 @@ where
             let mut prepared = prepared
                 .ok_or_else(|| "无可用叙事技能：未发布世界技能且无可用对话模型".to_string())?;
             if !is_targeted_npc_dialogue(selected_action.as_ref()) {
-                let projection = writer_context::project_writer(&mut prepared, &narrative_variables);
+                let projection = writer_context::project_writer(&mut prepared, &narrative_variables)?;
                 let receipt = projection.receipt;
                 writer_grounding_context = projection.grounding_context;
                 if receipt["mode"] != "HOST_CONTEXT_V1" {
@@ -2073,6 +2088,7 @@ struct ActorContext {
 struct WorldContext {
     worldbook_id: i64,
     name: String,
+    genre: String,
     summary: Option<String>,
     regions: Option<Value>,
     factions: Option<Value>,
@@ -2142,27 +2158,6 @@ struct NarrativeDraft {
     state_delta: NarrativeStateDelta,
 }
 
-fn load_worldbook_context(
-    connection: &Connection,
-    worldbook_id: i64,
-) -> Result<WorldbookContext, String> {
-    connection
-        .query_row(
-            r#"SELECT name, COALESCE(genre, ''), COALESCE(status, 'DRAFT') FROM Worldbook WHERE id = ?1 LIMIT 1"#,
-            [worldbook_id],
-            |row| {
-                Ok(WorldbookContext {
-                    name: row.get(0)?,
-                    genre: row.get(1)?,
-                    default_mode: "MIXED".to_string(),
-                })
-            },
-        )
-        .optional()
-        .map_err(|error| format!("读取世界失败：{error}"))?
-        .ok_or_else(|| "世界不存在".to_string())
-}
-
 fn load_branch_context(
     connection: &Connection,
     worldbook_id: i64,
@@ -2230,41 +2225,85 @@ fn load_playable_actor(connection: &Connection, worldbook_id: i64) -> Result<Act
         .ok_or_else(|| "世界缺少主控角色".to_string())
 }
 
-fn load_world_context(connection: &Connection, worldbook_id: i64) -> Result<WorldContext, String> {
-    connection
+fn load_world_context(
+    connection: &Connection,
+    worldbook_id: i64,
+    worldbook_version_id: Option<i64>,
+) -> Result<WorldContext, String> {
+    // A branch's saved version is authoritative even when a different world
+    // version is now published. Only genuinely unversioned legacy state reads
+    // the mutable Worldbook row; an invalid pinned version never falls back.
+    let sql = if worldbook_version_id.is_some() {
+        r#"SELECT worldbookId, name, NULL, summary, regions, factions, rawDefinition
+           FROM WorldbookVersion WHERE worldbookId = ?1 AND id = ?2 LIMIT 1"#
+    } else {
+        r#"SELECT id, name, genre, summary, regions, factions, rawDefinition
+           FROM Worldbook WHERE id = ?1 AND ?2 IS NULL LIMIT 1"#
+    };
+    let row = connection
         .query_row(
-            r#"
-      SELECT id, name, summary, regions, factions, rawDefinition
-      FROM Worldbook
-      WHERE id = ?1
-      ORDER BY updatedAt DESC, id DESC
-      LIMIT 1
-      "#,
-            [worldbook_id],
+            sql,
+            params![worldbook_id, worldbook_version_id],
             |row| {
-                let regions_text: Option<String> = row.get(3)?;
-                let factions_text: Option<String> = row.get(4)?;
-                let raw_definition_text: Option<String> = row.get(5)?;
-                Ok(WorldContext {
-                    worldbook_id: row.get(0)?,
-                    name: row.get(1)?,
-                    summary: row.get(2)?,
-                    regions: regions_text
-                        .as_deref()
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok()),
-                    factions: factions_text
-                        .as_deref()
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok()),
-                    raw_definition: raw_definition_text
-                        .as_deref()
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                        .unwrap_or_else(|| json!({})),
-                })
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
             },
         )
         .optional()
         .map_err(|error| format!("读取世界观失败：{error}"))?
-        .ok_or_else(|| "请先创建世界观".to_string())
+        .ok_or_else(|| {
+            if worldbook_version_id.is_some() {
+                "当前分支的固定世界版本不存在或不属于当前世界".to_string()
+            } else {
+                "请先创建世界观".to_string()
+            }
+        })?;
+    let raw_definition = match row
+        .6
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+    {
+        Some(value) => value,
+        None if worldbook_version_id.is_some() => {
+            return Err("当前分支的固定世界原稿不是有效 JSON".to_string());
+        }
+        None => json!({}),
+    };
+    // WorldbookVersion has no genre column. Keep the genre from its complete
+    // original draft, including the older top-level form, without borrowing a
+    // newer global genre when this version did not declare one.
+    let genre = if worldbook_version_id.is_some() {
+        raw_definition
+            .pointer("/meta/genre")
+            .and_then(Value::as_str)
+            .or_else(|| raw_definition.get("genre").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string()
+    } else {
+        row.2.unwrap_or_default()
+    };
+    Ok(WorldContext {
+        worldbook_id: row.0,
+        name: row.1,
+        genre,
+        summary: row.3,
+        regions: row
+            .4
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok()),
+        factions: row
+            .5
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok()),
+        raw_definition,
+    })
 }
 
 fn load_latest_state(
@@ -3737,6 +3776,10 @@ fn sync_turn_graph(
 #[cfg(test)]
 #[path = "narrative_action_authority_tests.rs"]
 mod narrative_action_authority_tests;
+
+#[cfg(test)]
+#[path = "pinned_world_context_tests.rs"]
+mod pinned_world_context_tests;
 
 pub(super) fn value_to_string_array(value: &Value) -> Vec<String> {
     match value {

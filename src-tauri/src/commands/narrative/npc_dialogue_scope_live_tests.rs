@@ -210,6 +210,7 @@ fn prepared(
         relationship_payload: json!({"npcRelationship":input["npcToPlayerRelationship"]}),
         knowledge: input["npcContext"].clone(),
         world_knowledge: input["worldKnowledge"].clone(),
+        author_guidance: None,
         disclosable_fact: input["disclosableFact"].as_str().map(str::to_string),
         classifier: seed.clone(),
         dialogue: skill,

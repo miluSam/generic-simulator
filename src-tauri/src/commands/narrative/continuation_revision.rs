@@ -399,12 +399,16 @@ pub(super) fn prepare_revision(
 // Same readers and source projection as generation, in a read snapshot. This
 // small preview does not allocate a generation lease or alter branch selection.
 fn current_sources(db: &Connection, world: i64, branch: i64) -> Result<(Value, bool), String> {
-    let wb = super::load_worldbook_context(db, world)?;
     let branch_context = super::load_branch_context(db, world, Some(branch))?;
     let actor = super::load_playable_actor(db, world)?;
-    let world_context = super::load_world_context(db, world)?;
     let state = super::load_latest_state(db, world, branch, branch_context.include_legacy)?
         .ok_or("缺少当前剧情状态")?;
+    let world_context = super::load_world_context(db, world, state.worldbook_version_id)?;
+    let wb = super::WorldbookContext {
+        name: world_context.name.clone(),
+        genre: world_context.genre.clone(),
+        default_mode: "MIXED".to_string(),
+    };
     let context = super::build_narrative_context(&wb, &world_context, &actor, &state);
     super::load_turn_schema_baseline(db, state.worldbook_version_id)?;
     let schema = state

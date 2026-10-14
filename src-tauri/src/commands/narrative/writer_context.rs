@@ -16,6 +16,8 @@ const HISTORY_RECORD_CHARS: usize = 6_000;
 const HISTORY_RECORDS: usize = 24;
 const HISTORY_SCAN_PER_SOURCE: usize = 200;
 
+pub(super) const AUTHOR_GUIDANCE_BOUNDARY: &str = "authorGuidance 是固定世界版本的作者表达与玩法关注方向：在本轮允许的内容中体现其题材、体验、叙述方式和关注点；它不是当前事实、历史证据、已知线索或行动权限，不授予新消耗、门槛、状态变化或任务完成。stageDirections 仅供未来创作方向，不表示已经发生或本轮必须发生；未知、人物旧说法与本地授权边界保持原样。";
+
 const HOST_SYSTEM: &str = "你是当前世界的普通旁白作者。根据 narrativeContext 与 mechanicalAuthority，回应玩家本轮输入，表现已经获准的一次行动及其实际结果。\n\
     世界题材、人物形态与表达方式由资料决定，不默认现代、人类或任何固定题材。playerIdentity 中的当前形态与愿望不同，不能把愿望写成已完成的转变。\n\
     mechanicalAuthority 是世界背景、规则、玩家当前属性、库存、授权效果与时间合同的唯一机械依据；历史、人物原话和文风建议不能补造消耗、工具要求或障碍。turnActionContract 的停止点必须遵守。\n\
@@ -292,6 +294,37 @@ fn expression_advice(
     Value::Object(advice)
 }
 
+fn author_guidance(variables: &HashMap<String, Value>) -> Result<Option<Value>, String> {
+    let Some(blueprint) = variables.get("worldSkillBlueprint") else {
+        return Ok(None);
+    };
+    crate::services::world_blueprint::validate(blueprint)?;
+    let worldbook_version_id = variables
+        .get("worldbookVersionId")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or("世界技能指导缺少当前分支固定版本来源")?;
+    // Preserve every selected string/array entry. Mechanical rules and NPC
+    // guidance remain in their own execution paths, never in narrator facts.
+    let mut guidance = pick(
+        blueprint,
+        &[
+            "name",
+            "experience",
+            "narrativeGuidance",
+            "progressionGuidance",
+            "stageDirections",
+        ],
+    );
+    guidance["source"] = json!({"kind":"WORLD_SKILL_BLUEPRINT",
+        "worldbookVersionId":worldbook_version_id,"blueprintVersion":1});
+    guidance["mechanicalAuthority"] = json!(false);
+    guidance["isFact"] = json!(false);
+    guidance["stageDirectionsScope"] = json!("FUTURE_AUTHORING_ONLY");
+    guidance["boundary"] = json!(AUTHOR_GUIDANCE_BOUNDARY);
+    Ok(Some(guidance))
+}
+
 pub(super) struct WriterProjection {
     pub receipt: Value,
     pub grounding_context: Option<Value>,
@@ -352,6 +385,12 @@ pub(super) fn bind_turn_facts(
         你没有状态写入权。stateProposal 只允许缺省或空 entities/relations 数组，不输出 null、flags、transitions、resourceDelta 或任何实体/关系/属性修改。合法状态及任务结算由本地执行；正文获准不扩大写入权限。{OBSERVATION_SCOPE_BOUNDARY}\n{}",
         super::turn_facts::FACT_PACKET_BOUNDARY,
     );
+    if context.get("authorGuidance").is_some() {
+        prepared.rendered_system_prompt.push('\n');
+        prepared
+            .rendered_system_prompt
+            .push_str(AUTHOR_GUIDANCE_BOUNDARY);
+    }
     prepared.rendered_user_prompt =
         format!("narrativeContext = {context}\n\nturnFactPacket = {packet}");
     Ok(())
@@ -389,7 +428,7 @@ pub(super) fn bind_source_contract(
 pub(super) fn project_writer(
     prepared: &mut PreparedWorldRuntimeSkill,
     variables: &HashMap<String, Value>,
-) -> WriterProjection {
+) -> Result<WriterProjection, String> {
     let host =
         prepared.world_skill_pack_id <= 0 || prepared.generated_from_meta_skill_key.is_some();
     let mut receipt = json!({"version":1,"mode":if host {"HOST_CONTEXT_V1"} else {"CUSTOM_PROMPT"},
@@ -400,11 +439,12 @@ pub(super) fn project_writer(
         "source":if prepared.world_skill_pack_id<=0 {"BUILTIN"}else if host {"GENERATED_MODULE"}else{"MANUAL_MODULE"},
         "storedTemplateUnchanged":true,"bindingAndParamsUnchanged":true});
     if !host {
-        return WriterProjection {
+        return Ok(WriterProjection {
             receipt,
             grounding_context: None,
-        };
+        });
     }
+    let author_guidance = author_guidance(variables)?;
     let mut context = Map::new();
     for key in [
         "actionText",
@@ -443,13 +483,19 @@ pub(super) fn project_writer(
         "wholeRecordsOnly":true,"omittedRecordsAreNotAbsenceEvidence":true}));
     // Select once: acceptance sees the same bounded source records and identity
     // as the writer. Do not add another copy to the writer's user prompt.
-    let grounding_context = json!({
+    let mut grounding_context = json!({
         "version":1,
         "scope":{"worldbookId":variables.get("worldbookId"),"branchId":variables.get("branchId")},
         "mechanicalAuthority":false,
         "playerIdentity":context["playerIdentity"],
         "history":context["history"]
     });
+    if let Some(guidance) = author_guidance {
+        receipt["authorGuidance"] = json!({"source":guidance["source"],
+            "mechanicalAuthority":false,"wholeEntriesOnly":true});
+        grounding_context["authorGuidance"] = guidance.clone();
+        context.insert("authorGuidance".into(), guidance);
+    }
     receipt["grounding"] = json!({"version":1,"source":"SHARED_HOST_HISTORY_AND_IDENTITY","mechanicalAuthority":false});
     receipt["history"] = json!({"countsBySource":history.counts,"selectedChars":history.chars,
         "maxChars":HISTORY_CHARS,"maxRecordChars":HISTORY_RECORD_CHARS,"maxRecords":HISTORY_RECORDS,
@@ -457,11 +503,17 @@ pub(super) fn project_writer(
     prepared.rendered_system_prompt = format!(
         "{HOST_SYSTEM}{GROUNDING_BOUNDARY}{OBSERVATION_SCOPE_BOUNDARY}{NARRATIVE_PATCH_CONTRACT}"
     );
+    if context.contains_key("authorGuidance") {
+        prepared.rendered_system_prompt.push('\n');
+        prepared
+            .rendered_system_prompt
+            .push_str(AUTHOR_GUIDANCE_BOUNDARY);
+    }
     prepared.rendered_user_prompt = format!("narrativeContext = {}", Value::Object(context));
-    WriterProjection {
+    Ok(WriterProjection {
         receipt,
         grounding_context: Some(grounding_context),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -525,18 +577,18 @@ mod tests {
         vars.insert("allowedActions".into(), json!([old, real]));
         vars.insert("selectedAction".into(), json!(null));
         let mut writer = prepared();
-        project_writer(&mut writer, &vars);
+        project_writer(&mut writer, &vars).unwrap();
         let projected = context(&writer);
         assert_eq!(projected["allowedActions"], json!([real]));
         assert!(!writer.rendered_user_prompt.contains("38专用头"));
         vars.insert("selectedAction".into(), old.clone());
-        project_writer(&mut writer, &vars);
+        project_writer(&mut writer, &vars).unwrap();
         assert_eq!(context(&writer)["selectedAction"], old);
         // Manual modules return before projection and retain their own prompt.
         writer.world_skill_pack_id = 9;
         writer.generated_from_meta_skill_key = None;
         writer.rendered_user_prompt = "手工创作：38专用头仅是人物建议。".into();
-        project_writer(&mut writer, &vars);
+        project_writer(&mut writer, &vars).unwrap();
         assert_eq!(
             writer.rendered_user_prompt,
             "手工创作：38专用头仅是人物建议。"
@@ -645,6 +697,199 @@ mod tests {
             "sourceKind":if kind=="RECENT_CONTEXT"{"GENERATED_NARRATIVE"}else{"GENERATED_SUMMARY"}}})
     }
 
+    fn blueprint(name: &str, guidance: &str) -> Value {
+        json!({"version":1,"name":name,"experience":"保留这个世界的不同观察与游玩体验。",
+            "narrativeGuidance":[guidance,"  未知仍保持未知，不删去原句的条件。  "],
+            "npcGuidance":["NPC_GUIDANCE_NOT_FOR_NARRATOR"],
+            "progressionGuidance":["每一阶段关注记录的不同含义。"],
+            "stageDirections":["未来可探索别的地区，尚未发生。"],
+            "payloadSchema":{"ACTOR":{"attributes":[{"key":"focus","name":"专注","type":"number","min":0,"max":10}]}},
+            "actionTemplates":[{"id":"listen","name":"聆听","kind":"SELF","intent":"observe",
+                "labelTemplate":"聆听","isDialogueAction":false,"preconditions":[],"effects":[]}]})
+    }
+
+    #[test]
+    fn world_blueprints_keep_distinct_complete_guidance_through_final_host_binding() {
+        let mut outputs = Vec::new();
+        for (version, name, text) in [
+            (13, "潮汐观察", "让潮声和记录潮线的动作形成安静的节奏。"),
+            (14, "星舰维护", "突出设备声响与维护记录之间的细微差异。"),
+        ] {
+            let bp = blueprint(name, text);
+            let mut variables = variables();
+            variables.insert("worldbookVersionId".into(), json!(version));
+            variables.insert("worldSkillBlueprint".into(), bp.clone());
+            let original_variables = variables.clone();
+            let mut prepared = prepared();
+            let original = prepared.clone();
+            let projection = project_writer(&mut prepared, &variables).unwrap();
+            let projected = context(&prepared);
+            let guidance = projected["authorGuidance"].clone();
+            let grounding = projection.grounding_context.unwrap();
+            assert_eq!(guidance, grounding["authorGuidance"]);
+            assert_eq!(
+                guidance["source"],
+                json!({"worldbookVersionId":version,"blueprintVersion":1,"kind":"WORLD_SKILL_BLUEPRINT"})
+            );
+            for field in [
+                "name",
+                "experience",
+                "narrativeGuidance",
+                "progressionGuidance",
+                "stageDirections",
+            ] {
+                assert_eq!(guidance[field], bp[field]);
+            }
+            assert_eq!(guidance["stageDirectionsScope"], "FUTURE_AUTHORING_ONLY");
+            assert_eq!(guidance["isFact"], false);
+            assert_eq!(guidance["mechanicalAuthority"], false);
+            assert!(guidance.get("actionTemplates").is_none());
+            assert!(guidance.get("payloadSchema").is_none());
+            assert!(guidance.get("npcGuidance").is_none());
+            let packet = super::super::turn_facts::build_turn_fact_packet(
+                &json!({"playerEntityKey":"player","playerAttributes":{"focus":3},"authorizedEffects":[],
+                    "turnActionContract":{"kind":"FREE_INPUT"},"timeContract":{"playerRequest":"静静聆听。"}}),
+                &json!({}),
+                &grounding,
+            );
+            bind_turn_facts(&mut prepared, &packet).unwrap();
+            let (context_text, packet_text) = prepared
+                .rendered_user_prompt
+                .strip_prefix("narrativeContext = ")
+                .unwrap()
+                .split_once("\n\nturnFactPacket = ")
+                .unwrap();
+            let final_context: Value = serde_json::from_str(context_text).unwrap();
+            assert_eq!(final_context["authorGuidance"], guidance);
+            assert_eq!(serde_json::from_str::<Value>(packet_text).unwrap(), packet);
+            assert_eq!(prepared.rendered_user_prompt.matches(text).count(), 1);
+            assert_eq!(
+                prepared
+                    .rendered_system_prompt
+                    .matches(AUTHOR_GUIDANCE_BOUNDARY)
+                    .count(),
+                1
+            );
+            assert_eq!(prepared.params, original.params);
+            assert_eq!(
+                prepared.world_skill_module_version_id,
+                original.world_skill_module_version_id
+            );
+            assert_eq!(variables, original_variables);
+            assert!(!prepared
+                .rendered_user_prompt
+                .contains("NPC_GUIDANCE_NOT_FOR_NARRATOR"));
+            assert!(!prepared
+                .rendered_system_prompt
+                .contains("每轮必须新增危机并扣除十分钟"));
+            outputs.push(guidance);
+        }
+        assert_ne!(outputs[0]["name"], outputs[1]["name"]);
+        assert_ne!(
+            outputs[0]["narrativeGuidance"],
+            outputs[1]["narrativeGuidance"]
+        );
+    }
+
+    #[test]
+    fn author_guidance_does_not_enter_current_facts_effects_or_old_history() {
+        let mut variables = variables();
+        variables.insert("worldbookVersionId".into(), json!(13));
+        variables.insert(
+            "worldSkillBlueprint".into(),
+            blueprint("有限指导", "优先描写玩家使用机器完成修理的体验。"),
+        );
+        variables.insert(
+            "recentContext".into(),
+            json!([memory(
+                1,
+                9,
+                "RECENT_CONTEXT",
+                "有人说机器修好了，但没有确认。"
+            )]),
+        );
+        let mut prepared = prepared();
+        let projection = project_writer(&mut prepared, &variables).unwrap();
+        let grounding = projection.grounding_context.unwrap();
+        let authority = json!({"playerEntityKey":"player","playerAttributes":{"battery":0},
+            "playerInventory":[],"authorizedEffects":[],"turnActionContract":{"kind":"FREE_INPUT"},
+            "timeContract":{"mode":"PRESERVE","currentTime":"现在","playerRequest":"只看一眼，不操作。"}});
+        let public = json!({"currentTaskState":{"status":"ACTIVE"}});
+        let with_guidance =
+            super::super::turn_facts::build_turn_fact_packet(&authority, &public, &grounding);
+        let mut without_guidance = grounding.clone();
+        without_guidance
+            .as_object_mut()
+            .unwrap()
+            .remove("authorGuidance");
+        let original = super::super::turn_facts::build_turn_fact_packet(
+            &authority,
+            &public,
+            &without_guidance,
+        );
+        assert_eq!(
+            with_guidance, original,
+            "author intent cannot change any fact/permission field"
+        );
+        assert_eq!(
+            grounding["history"]["records"][0]["summary"],
+            "有人说机器修好了，但没有确认。"
+        );
+        assert_eq!(
+            grounding["history"]["records"][0]["claimScope"],
+            "GENERATED_NARRATIVE_CLAIM"
+        );
+        assert_eq!(
+            grounding["authorGuidance"]["boundary"],
+            AUTHOR_GUIDANCE_BOUNDARY
+        );
+        assert!(grounding["authorGuidance"].get("currentState").is_none());
+    }
+
+    #[test]
+    fn malformed_or_unsourced_blueprints_fail_before_mutating_writer_prompts() {
+        let base = blueprint("观察", "保留原文全部限定。");
+        let mut bad = vec![Value::Null];
+        let mut invalid = base.clone();
+        invalid["narrativeGuidance"] = json!(["正常条目", 7]);
+        bad.push(invalid);
+        let mut invalid = base.clone();
+        invalid["stageDirections"] = json!(["字".repeat(601)]);
+        bad.push(invalid);
+        let mut invalid = base.clone();
+        invalid["currentFacts"] = json!(["材料已经取得"]);
+        bad.push(invalid);
+        for bp in bad {
+            let mut vars = variables();
+            vars.insert("worldSkillBlueprint".into(), bp);
+            vars.insert("worldbookVersionId".into(), json!(13));
+            let mut writer = prepared();
+            let original = writer.clone();
+            assert!(project_writer(&mut writer, &vars).is_err());
+            assert_eq!(
+                writer.rendered_system_prompt,
+                original.rendered_system_prompt
+            );
+            assert_eq!(writer.rendered_user_prompt, original.rendered_user_prompt);
+            assert_eq!(writer.params, original.params);
+        }
+        let mut vars = variables();
+        vars.insert("worldSkillBlueprint".into(), base);
+        assert!(project_writer(&mut prepared(), &vars).is_err());
+        vars.remove("worldSkillBlueprint");
+        let mut writer = prepared();
+        let legacy = project_writer(&mut writer, &vars).unwrap();
+        assert!(context(&writer).get("authorGuidance").is_none());
+        assert!(legacy
+            .grounding_context
+            .unwrap()
+            .get("authorGuidance")
+            .is_none());
+        assert!(!writer
+            .rendered_system_prompt
+            .contains(AUTHOR_GUIDANCE_BOUNDARY));
+    }
+
     #[test]
     fn manual_templates_are_not_silently_replaced_or_logged_in_receipt() {
         let mut prepared = prepared();
@@ -654,7 +899,7 @@ mod tests {
         prepared.rendered_user_prompt =
             crate::llm::render_template("手工模板节奏：{{loopGuard}}", &variables);
         let original = prepared.clone();
-        let projection = project_writer(&mut prepared, &variables);
+        let projection = project_writer(&mut prepared, &variables).unwrap();
         assert!(projection.grounding_context.is_none());
         let receipt = projection.receipt;
         assert_eq!(receipt["mode"], "CUSTOM_PROMPT");
@@ -698,7 +943,7 @@ mod tests {
                 )]),
             );
             let original_variables = variables.clone();
-            let projection = project_writer(&mut prepared, &variables);
+            let projection = project_writer(&mut prepared, &variables).unwrap();
             let receipt = projection.receipt;
             assert_eq!(receipt["mode"], "HOST_CONTEXT_V1");
             assert_eq!(
@@ -847,7 +1092,7 @@ mod tests {
         let mut variables = variables();
         variables.insert("mode".into(), json!("CHOICE"));
         variables.insert("actionText".into(), json!("开场生成"));
-        let projection = project_writer(&mut prepared, &variables);
+        let projection = project_writer(&mut prepared, &variables).unwrap();
         assert_eq!(context(&prepared)["mode"], "CHOICE");
         let action_contract =
             super::super::generation_context::build_turn_action_contract("整理桌", None);
@@ -895,7 +1140,7 @@ mod tests {
             variables.get_mut("playableActorIdentity").unwrap()["species"] = json!(species);
             variables.get_mut("playableActorIdentity").unwrap()["currentForm"] = json!(form);
             let mut prepared = prepared();
-            project_writer(&mut prepared, &variables);
+            project_writer(&mut prepared, &variables).unwrap();
             let context = context(&prepared);
             assert_eq!(context["expressionAdvice"]["genre"], genre);
             assert_eq!(context["playerIdentity"]["species"], species);
@@ -946,7 +1191,7 @@ mod tests {
             json!({"sentinel":"APPENDED_BY_SHARED_PLAN_ONLY"}),
         );
         let mut prepared = prepared();
-        project_writer(&mut prepared, &variables);
+        project_writer(&mut prepared, &variables).unwrap();
         let projected = context(&prepared);
         assert_eq!(projected["selectedAction"]["targetLocationKey"], "control");
         assert_eq!(projected["turnActionContract"]["kind"], "INSPECT");
@@ -983,7 +1228,7 @@ mod tests {
         variables.insert("summaryMemories".into(), json!([summary]));
         variables.insert("permanentMemories".into(),json!([{"title":"我的提醒","content":"不要把猜测当作事实。","provenance":{"memoryId":4,"sourceNodeId":12,"sourceKind":"MANUAL_OR_LEGACY_MEMORY_UNVERIFIED"}}]));
         let mut prepared = prepared();
-        let projection = project_writer(&mut prepared, &variables);
+        let projection = project_writer(&mut prepared, &variables).unwrap();
         let receipt = projection.receipt;
         let context = context(&prepared);
         assert_eq!(
@@ -1023,7 +1268,7 @@ mod tests {
             {"text":"阿云 / 维护员：后来有了新的经历","provenance":{"sourceKey":"playable-actor-4"}}
         ]));
         let mut prepared = prepared();
-        let receipt = project_writer(&mut prepared, &variables).receipt;
+        let receipt = project_writer(&mut prepared, &variables).unwrap().receipt;
         assert_eq!(
             receipt["history"]["countsBySource"]["permanentMemories"]["omittedIdentityCopy"],
             1
@@ -1061,7 +1306,7 @@ mod tests {
             ]),
         );
         let mut prepared = prepared();
-        let projection = project_writer(&mut prepared, &variables);
+        let projection = project_writer(&mut prepared, &variables).unwrap();
         let receipt = projection.receipt;
         assert_eq!(
             projection.grounding_context.as_ref().unwrap()["history"],
@@ -1118,7 +1363,7 @@ mod tests {
         prepared.params.as_mut().unwrap()["narrativeStyle"]["voice"] = json!("长".repeat(1001));
         prepared.params.as_mut().unwrap()["narrativeStyle"]["cadence"] =
             json!({"instruction":"STYLE_OBJECT_NOT_TEXT"});
-        let receipt = project_writer(&mut prepared, &variables).receipt;
+        let receipt = project_writer(&mut prepared, &variables).unwrap().receipt;
         let context = context(&prepared);
         assert_eq!(
             context["history"]["records"].as_array().unwrap().len(),
@@ -1148,7 +1393,7 @@ mod tests {
         let mut variables = variables();
         variables.insert("worldbookId".into(), json!(13));
         variables.insert("branchId".into(), json!(33));
-        let projection = project_writer(&mut prepared, &variables);
+        let projection = project_writer(&mut prepared, &variables).unwrap();
         let packet = super::super::turn_facts::build_turn_fact_packet(
             &json!({"currentLocation":"控制室","playerEntityKey":"actor-4",
                 "playerAttributes":{"battery":56},"playerInventory":[{"entityKey":"meter","name":"量尺","payload":{"attributes":{"mark":"TOOL_RECORD_ONLY_ONCE"}}}],

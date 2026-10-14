@@ -395,7 +395,7 @@ fn manual_writer_variables_exclude_legacy_suggestions_but_keep_explicit_selectio
             generated_from_meta_skill_key: None,
             generated_from_meta_skill_version: None,
         };
-        let projection = writer_context::project_writer(&mut prepared, &variables);
+        let projection = writer_context::project_writer(&mut prepared, &variables).unwrap();
         let receipt = projection.receipt;
         assert!(projection.grounding_context.is_none());
         assert_eq!(receipt["mode"], "CUSTOM_PROMPT");
