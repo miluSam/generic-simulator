@@ -484,6 +484,7 @@ where
         known_regions: context.regions.clone(),
         transition_rules: transition_rules.clone(),
     };
+    let mut continuation_revision_baseline = None;
     let continuation_context = if continuing_story {
         if latest_node.is_none() {
             return Err("尚未生成开场，不能创建后续章节".into());
@@ -521,6 +522,12 @@ where
             ),
         )?;
         if let Some(review_call_id) = input.continuation_revision_call_id {
+            continuation_revision_baseline = Some(continuation_revision::raw_candidate(
+                &connection,
+                review_call_id,
+                input.worldbook_id,
+                branch.id,
+            )?);
             let (head, active) = continuation_revision::branch_scope(&connection, input.worldbook_id, branch.id)?;
             let sources = story_continuation::authoring_sources(
                 &action_context,
@@ -983,6 +990,17 @@ where
         continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id,
             branch.id, head, input.continuation_revision_call_id)
     } else { Value::Null };
+    if continuing_story {
+        let sources = story_continuation::authoring_sources(
+            &action_context,
+            continuation_origin.clone(),
+            private_answer_plan,
+        )?;
+        continuation_revision::bind_writer_basis(
+            &mut prepared_turn.as_mut().ok_or("续章缺少作者请求")?.0,
+            &sources,
+        )?;
+    }
     audit.stage(TurnAuditStage::Cas);
     validate_baseline(&connection, input.worldbook_id, &npc_baseline)?;
     if let Some(setup) = &initial_public_setup {
@@ -1019,17 +1037,37 @@ where
     // Validate the complete authoring result before any write. The actual source
     // node id is attached by the same pure validator inside the transaction.
     let continuation_plan = if continuing_story {
-        let plan = validate_story_continuation(
-            &action_context,
-            latest_node.as_ref().ok_or("续章缺少已完成的来源节点")?.id,
-            &runtime_result.data,
-        )?;
-        let progression = &plan.state_proposal["entities"][0]["payload"]["progression"];
-        let locations = action_context.entities.iter().filter(|entity| entity.entity_type == "LOCATION")
-            .map(|entity| (entity.entity_key.clone(), entity.name.clone())).collect::<Vec<_>>();
-        let prior_findings = crate::services::story_answers::plan_answer_prior_findings(&plan.state_proposal)?;
-        crate::services::world_answer_plan::validate_plan_chapter_with_prior(private_answer_plan,
-            &progression["chapter"], progression["objectives"].as_array().ok_or("续章缺少目标")?, &locations, &prior_findings)?;
+        let checked = (|| {
+            let plan = validate_story_continuation(
+                &action_context,
+                latest_node.as_ref().ok_or("续章缺少已完成的来源节点")?.id,
+                &runtime_result.data,
+            )?;
+            let progression = &plan.state_proposal["entities"][0]["payload"]["progression"];
+            let locations = action_context
+                .entities
+                .iter()
+                .filter(|entity| entity.entity_type == "LOCATION")
+                .map(|entity| (entity.entity_key.clone(), entity.name.clone()))
+                .collect::<Vec<_>>();
+            let prior_findings =
+                crate::services::story_answers::plan_answer_prior_findings(&plan.state_proposal)?;
+            crate::services::world_answer_plan::validate_plan_chapter_with_prior(
+                private_answer_plan,
+                &progression["chapter"],
+                progression["objectives"].as_array().ok_or("续章缺少目标")?,
+                &locations,
+                &prior_findings,
+            )?;
+            Ok::<_, String>(plan)
+        })();
+        let plan = checked.map_err(|error| {
+            audit.stage(TurnAuditStage::ContinuationStructure(
+                continuation_revision::structure_issue(&error),
+            ));
+            continuation_revision::STRUCTURE_REJECTED.to_string()
+        })?;
+        audit.stage(TurnAuditStage::Output);
         Some(plan)
     } else {
         None
@@ -1414,6 +1452,16 @@ where
             &load_relations(&transaction, input.worldbook_id, branch.id)?,
         )?;
         if let Some(review_call_id) = input.continuation_revision_call_id {
+            if continuation_revision_baseline.as_ref()
+                != Some(&continuation_revision::raw_candidate(
+                    &transaction,
+                    review_call_id,
+                    input.worldbook_id,
+                    branch.id,
+                )?)
+            {
+                return Err("修订期间原预案审计已变化，本轮未保存".into());
+            }
             let (head, active) = continuation_revision::branch_scope(&transaction, input.worldbook_id, branch.id)?;
             let sources = story_continuation::authoring_sources(&action_context,
                 continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id, branch.id, head, None), private_answer_plan)?;

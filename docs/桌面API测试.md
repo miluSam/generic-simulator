@@ -1,5 +1,27 @@
 # 桌面 API 测试
 
+## 2026-10-14：新续章实际兑现与结构拒绝修订
+
+续章目标由2至4项改为1至4项，仍要求新INSPECT材料、真实可执行动作、顺序可达及费用足够；现有任务修复保留2至4项。作者获得仅供创作提示的 earnedTalkFacts，原有审核来源形状及完整人物原话不变。本地仅拒绝同NPC已由完整成功语义收据核验的信息重复成为目标，不用短标签出现推断整条知识已听，也不升级为世界事实。389收据只核验第一条信息，504重复的第二条信息不能冒称被此精确守卫覆盖；它仍需根据完整原话作语义判断。
+
+离线日志均在 `.codex-tmp/`：`continuation-earned-talk-tests-20261014.log` 为50项通过；后续 `continuation-earned-recovery-rust-20261014.log` 的 continuation_ 筛选为41项通过，含真实内置/发布作者请求来源绑定、旧格式隔离和完整原审计检查。`continuation-earned-audit-stage-20261014.log`、`continuation-earned-failure-receipt-20261014.log` 各1项通过。筛选间有重叠，不累加为独立用例总数。`continuation-structure-revision-front-tests-20261014.log` 为3文件99项通过，`continuation-structure-revision-typecheck-20261014.log` 通过。
+
+实际新续章报告是 `desktop-smoke/continuation-earned-talk-20261014.json`（SHA `81405f8729da79f4521bd69db0d7be3ed06730bd75b205efd403e2196906ba3b`）。隐藏产物 `app/continuation-earned-talk-20261014/generic-simulator-desktop.exe`，SHA `E9D7E44A90A62A68934E686112A38A25C5703039C57C9EDDCF8630D32D1027A0`，自建PID43956。同构建WebView2Loader.dll一并暂存，启动基线26表保持；没有物理键鼠、GUI截图或正式应用启动。
+
+复用快照27，从23/72/head390恢复78/head400。唯一CONTINUE_STORY生成401“编号那一格”，作者506、审核505批准后，根与独立代理审读接受。当前普通柜面/纸张描写未被当成物件转移或历史证据；不再断言旧录音带及盒子仍在某处。新计划只有一次当前登记柜INSPECT，401尚无已赚材料或答案。
+
+经实际前端准备函数提交推荐调查，402本地COMPLETED，chapter-node-401完成。借出卡记载借出日期1998年9月3日、归还日期1998年9月10日、借出人签名栏整行留白；三项答案逐字对应新材料，来源为402/OBSERVED_ARTIFACT，来源接口返回完整保存正文。结局明确卡片与录音带的对应关系、实际经手人未知；nextHook仅是UNVERIFIED_LEAD，不能证明实际借还。旧HF-1998-047和林素芬及386/390冻结来源保持，旧TASK全文不变，灯电18→18、物品数量/归属、NPC及时间不变。独立双审接受401和402。
+
+最终 `verification.passed`、`continuationPlayablePassed`、`concreteAnswerContractPassed` 均为true，coverageGaps为空，新目标完成1项。前台两次远程调用输入22,178/输出11,609；本地调查审计507为0/0，没有前台远程请求。随后正常后台压缩55/调用508成功，输入608/输出1,649，pending0，无失败或重试；合计3次远程，费用均未知。此有限通过不追认旧398语义失败或504结构/内容失败。
+
+恢复活动23/71及DEFAULT后，按精确路径和SHA关闭43956。`continuation-earned-talk-final-cleanup-20261014.json` 独立只读检查CHECKED/passed=true，26表检查前后相同、原25其它世界及旧世界23分支/快照、≤504审计、密钥和旧失败报告保持，新78/head402保留。原26/75/396作者开场及77/head399、76/head398未改写。
+
+实玩后加入结构失败修订入口：宿主将固定来源键和精确origin写入实际作者请求，新增失败种类CONTINUATION_STRUCTURE_REJECTED；完整、未截断JSON对象原稿可供明确修订，原稿和未来材料不显示在修订卡。只展示“重复已取得信息”或一般玩法结构问题，未进入内容审核不称审核已完成。修订提交复核原始审计字节、版本/head/完整来源，不自动重试；旧504无宿主绑定，截断或不可读新稿也不补造资格，不回退复活更旧拒绝。上述隐藏产物不包含这部分，当前证据为离线/临时SQLite与前端测试，尚未新一轮原生修订验证。
+
+最终正常Debug构建 `continuation-earned-recovery-final-normal-build-20261014.log` 成功，保留13条既有warning；同名前缀proof记录SHA `01675DA18C2793EACF2D8E9D4355BD0674B3601E61D906719E343302EA4CCE81`，正常identifier存在、隔离identifier排除，未启动正式应用。该产物包含最后加入的结构拒绝修订功能。独立代理对完整信息去重及最终修订实现分别只读审查，无新增阻断；确认writer来源绑定、原审计CAS、旧格式隔离和前端不泄漏未发布材料，不以代码审查代替真实语义验收。
+
+完整文字体验目标继续。剩余P1是NPC局部知识扩大为制度、未知扩大为不存在及作者空间指代问题；P2是完整GUI新用户串联、真实系统输入法及新增结构修订的有限原生验证。已通过的新动态章节无需重复付费生成。
+
 ## 2026-10-14：续章呈现合同、创建导航与首次使用组合回归
 
 续章作者/审核共用 `CONTINUATION_PRESENTATION_BOUNDARY`；专用 `AUTHORING_CONTINUATION_PRESENTATION_V1` 仅将 prose/summary 标为当前行动前的承接，完整 plan/sources/materialContext 保留。旧 NPC 说法、旧观察和 nextHook 不单独证明物件当前位置；普通环境允许描写，新调查材料可以创作但不能提前支撑当前叙述。新世界/任务修复合同不变，旧拒绝按原完整提示和输入恢复。

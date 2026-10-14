@@ -1,5 +1,6 @@
 //! Explicit re-authoring of an immutable rejected plan. Reading this endpoint
 //! never calls a model; revision still uses the normal review and commit CAS.
+use crate::services::narrative_call_audit::ContinuationStructureIssue;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::State;
@@ -12,6 +13,159 @@ use crate::{
 
 const INVALID: &str = "这份续章预案不完整或不属于当前时间线，请重新读取";
 const STALE: &str = "这份预案的进度或创作依据已变化，请重新开启下一段剧情";
+pub(super) const STRUCTURE_REJECTED: &str = "CONTINUATION_STRUCTURE_REJECTED";
+pub(super) fn structure_issue(error: &str) -> ContinuationStructureIssue {
+    if error == "该人物的这条完整信息已通过交谈取得，不能再次设为续章目标"
+    {
+        ContinuationStructureIssue::RepeatsEarnedInformation
+    } else {
+        ContinuationStructureIssue::Invalid
+    }
+}
+const SOURCE_KEYS: &[&str] = &[
+    "currentScene",
+    "player",
+    "locations",
+    "routes",
+    "npcs",
+    "toolActions",
+    "completedTasks",
+    "toolActionBoundary",
+    "confirmedFindings",
+    "chapterResolutions",
+    "heardNpcStatements",
+    "interpretationBoundary",
+    "locationVisitContext",
+];
+
+/// This is written by the host into the actual writer input, never read from
+/// model output. Keep only pointers to already-present, exact review sources.
+pub(super) fn bind_writer_basis(
+    prepared: &mut crate::services::world_runtime::PreparedWorldRuntimeSkill,
+    sources: &Value,
+) -> Result<(), String> {
+    let (prefix, last) = prepared
+        .rendered_user_prompt
+        .rsplit_once('\n')
+        .ok_or(INVALID)?;
+    let mut input: Value = serde_json::from_str(last).map_err(|_| INVALID)?;
+    if !input.as_object().is_some_and(|value| {
+        value.len() == 2
+            && value.contains_key("continuationContext")
+            && value.contains_key("direction")
+    }) {
+        return Err(INVALID.into());
+    }
+    let mut keys = SOURCE_KEYS.to_vec();
+    if input["continuationContext"]
+        .get("authorPrivateAnswerPlan")
+        .is_some()
+    {
+        keys.push("authorPrivateAnswerPlan");
+    }
+    input["continuationRevisionBasis"] =
+        json!({"version":1,"origin":sources["origin"],"sourceKeys":keys});
+    if basis_sources(&input)? != *sources {
+        return Err("续章修订依据与本轮创作来源不一致".into());
+    }
+    prepared.rendered_user_prompt = format!("{prefix}\n{input}");
+    Ok(())
+}
+
+fn basis_sources(input: &Value) -> Result<Value, String> {
+    let basis = input["continuationRevisionBasis"]
+        .as_object()
+        .ok_or(INVALID)?;
+    if basis.len() != 3 || basis.get("version") != Some(&json!(1)) {
+        return Err(INVALID.into());
+    }
+    let context = input["continuationContext"].as_object().ok_or(INVALID)?;
+    let mut keys = SOURCE_KEYS.to_vec();
+    if context.contains_key("authorPrivateAnswerPlan") {
+        keys.push("authorPrivateAnswerPlan");
+    }
+    if basis.get("sourceKeys") != Some(&json!(keys)) {
+        return Err(INVALID.into());
+    }
+    let origin = basis
+        .get("origin")
+        .and_then(Value::as_object)
+        .ok_or(INVALID)?;
+    if origin.len() != 5 + usize::from(origin.contains_key("revisionOfReviewCallId"))
+        || origin.get("purpose") != Some(&json!("CONTINUE_STORY"))
+        || !["worldbookId", "branchId", "headNodeId"].iter().all(|key| {
+            origin
+                .get(*key)
+                .and_then(Value::as_i64)
+                .is_some_and(|id| id > 0)
+        })
+        || !origin
+            .get("worldbookVersionId")
+            .is_some_and(|v| v.is_null() || v.as_i64().is_some_and(|id| id > 0))
+        || origin
+            .get("revisionOfReviewCallId")
+            .is_some_and(|v| !v.as_i64().is_some_and(|id| id > 0))
+    {
+        return Err(INVALID.into());
+    }
+    let mut sources = serde_json::Map::new();
+    for key in keys {
+        let value = context.get(key).filter(|v| !v.is_null()).ok_or(INVALID)?;
+        sources.insert(key.into(), value.clone());
+    }
+    sources.insert("origin".into(), Value::Object(origin.clone()));
+    Ok(Value::Object(sources))
+}
+
+fn recover_structure(
+    prompt: &str,
+    response: &str,
+    issue: ContinuationStructureIssue,
+) -> Result<RejectedAuthoringReview, String> {
+    if [prompt, response]
+        .iter()
+        .any(|text| text.contains("[审计内容已截断]") || text.chars().count() > 64_000)
+    {
+        return Err(INVALID.into());
+    }
+    let input: Value =
+        serde_json::from_str(prompt.rsplit_once('\n').ok_or(INVALID)?.1).map_err(|_| INVALID)?;
+    if !input
+        .as_object()
+        .is_some_and(|v| v.len() == 3 && v.contains_key("direction"))
+    {
+        return Err(INVALID.into());
+    }
+    let sources = basis_sources(&input)?;
+    // Recovery is intentionally narrower than runtime JSON extraction: a full,
+    // untruncated object is required. No repairing JSON or inventing old basis.
+    let plan: Value = serde_json::from_str(response).map_err(|_| INVALID)?;
+    if !plan.as_object().is_some_and(|v| !v.is_empty()) {
+        return Err(INVALID.into());
+    }
+    Ok(RejectedAuthoringReview {
+        plan,
+        sources,
+        issues: json!([{"path":"/plan","code":issue.code(),"reason":issue.message()}]),
+        issue_codes: vec![issue.code().into()],
+    })
+}
+
+/// The raw audit remains outside model input. Recheck exact bytes at commit,
+/// in addition to the existing parsed-plan/source/version/head CAS.
+pub(super) fn raw_candidate(
+    db: &Connection,
+    id: i64,
+    world: i64,
+    branch: i64,
+) -> Result<(String, String), String> {
+    db.query_row(
+        "SELECT skill,response FROM LlmCallLog WHERE id=?1 AND worldbookId=?2 AND branchId=?3",
+        params![id, world, branch],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(|_| INVALID.into())
+}
 
 pub(super) fn validate_input(input: &GenerateNarrativeTurnInput) -> Result<(), String> {
     if let Some(id) = input.continuation_revision_call_id {
@@ -53,16 +207,52 @@ struct Candidate {
     head: i64,
     created_at: String,
     review: RejectedAuthoringReview,
+    structural: bool,
+}
+
+impl Candidate {
+    fn same_sources(&self, current: &Value) -> bool {
+        if !self.structural {
+            return same_sources(&self.review.sources, current);
+        }
+        let mut saved = self.review.sources.clone();
+        let mut current = current.clone();
+        for value in [&mut saved, &mut current] {
+            let Some(origin) = value.get_mut("origin").and_then(Value::as_object_mut) else {
+                return false;
+            };
+            if let Some(id) = origin.remove("revisionOfReviewCallId") {
+                if !id.as_i64().is_some_and(|id| id > 0) {
+                    return false;
+                }
+            }
+        }
+        saved == current
+    }
 }
 
 fn candidate(db: &Connection, id: i64, world: i64, branch: i64) -> Result<Candidate, String> {
-    let (version, prompt, response, created_at): (Option<i64>, String, String, String) = db.query_row(
-        "SELECT worldbookVersionId,skill,response,createdAt FROM LlmCallLog
-         WHERE id=?1 AND worldbookId=?2 AND branchId=?3 AND worldSkillModuleKey='AUTHORING_REVIEW'
-         AND skillKey='story.authoring_evidence_review' AND skillVersion=1 AND errorType='AUTHORING_REVIEW_REJECTED'",
-        params![id,world,branch], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)))
+    let (version, prompt, response, created_at, error, detail): (Option<i64>, String, String, String, String, Option<String>) = db.query_row(
+        "SELECT worldbookVersionId,skill,response,createdAt,errorType,errorMessage FROM LlmCallLog
+         WHERE id=?1 AND worldbookId=?2 AND branchId=?3 AND
+         ((worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey='story.authoring_evidence_review'
+           AND skillVersion=1 AND errorType='AUTHORING_REVIEW_REJECTED')
+          OR (worldSkillModuleKey='STORY_CONTINUATION' AND skillVersion>0 AND errorType='CONTINUATION_STRUCTURE_REJECTED'))",
+        params![id,world,branch], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)))
         .map_err(|_| INVALID)?;
-    let review = recover_rejected_review(&prompt, &response).map_err(|_| INVALID)?;
+    let structural = error == STRUCTURE_REJECTED;
+    let review = if structural {
+        let issue = [
+            ContinuationStructureIssue::Invalid,
+            ContinuationStructureIssue::RepeatsEarnedInformation,
+        ]
+        .into_iter()
+        .find(|issue| detail.as_deref() == Some(issue.message()))
+        .ok_or(INVALID)?;
+        recover_structure(&prompt, &response, issue)?
+    } else {
+        recover_rejected_review(&prompt, &response).map_err(|_| INVALID)?
+    };
     let saved_origin = &review.sources["origin"];
     let head = saved_origin["headNodeId"]
         .as_i64()
@@ -73,12 +263,13 @@ fn candidate(db: &Connection, id: i64, world: i64, branch: i64) -> Result<Candid
         || saved_origin["worldbookVersionId"] != json!(version)
         || review.sources.get("legacyTask").is_some()
         || review.sources.get("worldName").is_some()
-        || !review.plan.as_object().is_some_and(|plan| {
-            plan.len() == 5
-                && ["title", "prose", "summary", "chapter", "objectives"]
-                    .iter()
-                    .all(|key| plan.contains_key(*key))
-        })
+        || (!structural
+            && !review.plan.as_object().is_some_and(|plan| {
+                plan.len() == 5
+                    && ["title", "prose", "summary", "chapter", "objectives"]
+                        .iter()
+                        .all(|key| plan.contains_key(*key))
+            }))
     {
         return Err(INVALID.into());
     }
@@ -88,6 +279,7 @@ fn candidate(db: &Connection, id: i64, world: i64, branch: i64) -> Result<Candid
         head,
         created_at,
         review,
+        structural,
     })
 }
 
@@ -195,7 +387,7 @@ pub(super) fn prepare_revision(
     active: bool,
 ) -> Result<Value, String> {
     let saved = candidate(db, id, world, branch)?;
-    if !active || saved.version != version || !same_sources(&saved.review.sources, sources) {
+    if !active || saved.version != version || !saved.same_sources(sources) {
         return Err(STALE.into());
     }
     Ok(
@@ -256,13 +448,14 @@ fn read_preview(
     world: i64,
     branch: i64,
 ) -> Result<Option<StoryContinuationRevisionDto>, String> {
-    // Read only the latest rejected review. Never silently revive an older plan
+    // Read only the latest eligible rejection. Never silently revive an older plan
     // after an unreadable newer one. A successful chapter moves the branch head.
     let id: Option<i64> = db
         .query_row(
             "SELECT id FROM LlmCallLog WHERE worldbookId=?1 AND branchId=?2
-        AND worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey='story.authoring_evidence_review'
-        AND errorType='AUTHORING_REVIEW_REJECTED' ORDER BY id DESC LIMIT 1",
+        AND ((worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey='story.authoring_evidence_review'
+          AND errorType='AUTHORING_REVIEW_REJECTED') OR (worldSkillModuleKey='STORY_CONTINUATION'
+          AND errorType='CONTINUATION_STRUCTURE_REJECTED')) ORDER BY id DESC LIMIT 1",
             params![world, branch],
             |row| row.get(0),
         )
@@ -281,7 +474,13 @@ fn read_preview(
         branch_id: branch,
         worldbook_version_id: saved.version,
         source_node_id: saved.head,
-        can_revise: active && same_sources(&saved.review.sources, &sources),
+        can_revise: active && saved.same_sources(&sources),
+        candidate_kind: if saved.structural {
+            "STRUCTURE_REJECTED"
+        } else {
+            "AUTHORING_REVIEW_REJECTED"
+        }
+        .into(),
         issue_codes: saved.review.issue_codes,
         created_at: saved.created_at,
     }))

@@ -28,6 +28,7 @@ pub enum NarrativeGenerationFailureKind {
     FactReviewUnavailable,
     AuthoringReviewRejected,
     AuthoringReviewUnavailable,
+    ContinuationStructureRejected,
     Unknown,
 }
 
@@ -212,6 +213,7 @@ pub struct StoryContinuationRevisionDto {
     pub worldbook_version_id: Option<i64>,
     pub source_node_id: i64,
     pub can_revise: bool,
+    pub candidate_kind: String,
     pub issue_codes: Vec<String>,
     pub created_at: String,
 }

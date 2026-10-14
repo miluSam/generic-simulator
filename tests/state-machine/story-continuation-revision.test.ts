@@ -119,7 +119,7 @@ describe("explicit continuation revision recovery", () => {
     expect(html).toContain("身份待核实"); expect(html).toContain("因果结论");
   });
 
-  it.each(["AUTHORING_REVIEW_REJECTED", "AUTHORING_REVIEW_UNAVAILABLE"] as const)("keeps direction and ordinary input after a recovered %s", (failureKind) => {
+  it.each(["AUTHORING_REVIEW_REJECTED", "AUTHORING_REVIEW_UNAVAILABLE", "CONTINUATION_STRUCTURE_REJECTED"] as const)("keeps direction and ordinary input after a recovered %s", (failureKind) => {
     const session = createPlaySessionStore(), direction = "  只写材料能证明的结论。\n";
     session.update(view, "chapterDirection", direction); session.update(view, "chatInput", "稍后询问人物");
     session.begin(view, "revision-1", "chapterDirection");
@@ -140,5 +140,31 @@ describe("explicit continuation revision recovery", () => {
     expect(narrativeFailureKind("AUTHORING_REVIEW_REJECTED:IDENTITY_UNSUPPORTED")).toBe("AUTHORING_REVIEW_REJECTED");
     expect(narrativeFailureKind(new Error("AUTHORING_REVIEW_UNAVAILABLE"))).toBe("AUTHORING_REVIEW_UNAVAILABLE");
     expect(narrativeFailureKind("AUTHORING_REVIEW_REJECTED:IDENTITY_UNSUPPORTED\nsecret")).toBe("UNKNOWN");
+    expect(narrativeFailureKind("CONTINUATION_STRUCTURE_REJECTED")).toBe("CONTINUATION_STRUCTURE_REJECTED");
+    expect(narrativeFailureKind("CONTINUATION_STRUCTURE_REJECTED:future-secret")).toBe("UNKNOWN");
+  });
+
+  it("uses the same explicit revision for local structure failures without claiming content review", async () => {
+    const saved = candidate({ candidateKind: "STRUCTURE_REJECTED", issueCodes: ["CHAPTER_REPEATS_EARNED_INFORMATION"] });
+    const confirm = vi.fn();
+    const states: ContinuationRevisionState[] = [];
+    const reader = createContinuationRevisionReader(vi.fn().mockResolvedValue(saved), state => states.push(state));
+    await reader.load(view);
+    expect(states.at(-1)).toMatchObject({ status: "ready", candidate: saved });
+    const html = renderToStaticMarkup(createElement(StoryContinuationRevisionCard,
+      { candidate: saved, disabled: false, onRevise: confirm }));
+    expect(html).toContain("未通过玩法检查");
+    expect(html).toContain("已经听到并确认的人物信息");
+    expect(html).toContain("尚未进行内容审核");
+    expect(html).toContain("会调用模型，不会自动重试");
+    expect(html).not.toMatch(/CHAPTER_REPEATS|456|372/);
+    expect(confirm).not.toHaveBeenCalled();
+    const direction = "保留原稿，调查新材料。\n不要重复已知说法。";
+    expect(prepareContinuationRevision(saved, view, view, direction)).toEqual({
+      ...buildStoryContinuationSubmission(direction), continuationRevisionCallId: 456,
+    });
+    expect(continuationRevisionIssues(candidate({ candidateKind: "STRUCTURE_REJECTED", issueCodes: ["raw-future-secret"] })))
+      .toEqual(["目标、完成条件或章节解答不符合当前可执行规则，需要修订后重新检查；尚未进行内容审核。"]);
+    expect(prepareContinuationRevision(candidate({ candidateKind: "unknown" as never }), view, view, direction)).toBeNull();
   });
 });

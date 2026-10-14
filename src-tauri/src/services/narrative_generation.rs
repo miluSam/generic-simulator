@@ -18,13 +18,21 @@ const MAX_FINISHED_RECEIPTS: usize = 256;
 // Only classify errors authored by our runtime boundaries. Provider messages
 // and rejected prose must never enter the process-local receipt.
 fn failure_kind(error: &str) -> NarrativeGenerationFailureKind {
+    if error == "CONTINUATION_STRUCTURE_REJECTED" {
+        return NarrativeGenerationFailureKind::ContinuationStructureRejected;
+    }
     if error == "AUTHORING_REVIEW_UNAVAILABLE" {
         return NarrativeGenerationFailureKind::AuthoringReviewUnavailable;
     }
-    if error.strip_prefix("AUTHORING_REVIEW_REJECTED:").is_some_and(|codes| {
-        !codes.is_empty() && codes.split(',').all(|code|
-            super::authoring_review::issue_message(code).is_some())
-    }) {
+    if error
+        .strip_prefix("AUTHORING_REVIEW_REJECTED:")
+        .is_some_and(|codes| {
+            !codes.is_empty()
+                && codes
+                    .split(',')
+                    .all(|code| super::authoring_review::issue_message(code).is_some())
+        })
+    {
         return NarrativeGenerationFailureKind::AuthoringReviewRejected;
     }
     for prefix in ["世界技能返回无效 JSON", "世界技能流式返回无效 JSON"] {
@@ -536,6 +544,10 @@ mod tests {
                 NarrativeGenerationFailureKind::AuthoringReviewRejected,"AUTHORING_REVIEW_REJECTED"),
             ("AUTHORING_REVIEW_UNAVAILABLE",
                 NarrativeGenerationFailureKind::AuthoringReviewUnavailable,"AUTHORING_REVIEW_UNAVAILABLE"),
+            ("CONTINUATION_STRUCTURE_REJECTED",
+                NarrativeGenerationFailureKind::ContinuationStructureRejected,"CONTINUATION_STRUCTURE_REJECTED"),
+            ("CONTINUATION_STRUCTURE_REJECTED:private output",
+                NarrativeGenerationFailureKind::Unknown,"UNKNOWN"),
             ("AUTHORING_REVIEW_REJECTED:provider secret-token",
                 NarrativeGenerationFailureKind::Unknown,"UNKNOWN"),
             (

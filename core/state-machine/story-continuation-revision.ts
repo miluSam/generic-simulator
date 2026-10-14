@@ -20,6 +20,7 @@ function candidateMatchesScope(candidate: StoryContinuationRevisionDto, view: Co
     && Number.isSafeInteger(candidate.sourceNodeId) && candidate.sourceNodeId > 0
     && (candidate.worldbookVersionId === null || Number.isSafeInteger(candidate.worldbookVersionId) && candidate.worldbookVersionId > 0)
     && typeof candidate.canRevise === "boolean" && Array.isArray(candidate.issueCodes)
+    && (candidate.candidateKind === undefined || candidate.candidateKind === "AUTHORING_REVIEW_REJECTED" || candidate.candidateKind === "STRUCTURE_REJECTED")
     && candidate.issueCodes.length <= 8 && candidate.issueCodes.every(code => typeof code === "string");
 }
 
@@ -32,6 +33,9 @@ export function prepareContinuationRevision(candidate: StoryContinuationRevision
 
 /** Only fixed host issue codes become visible. No raw draft, quote, reason or source ID is rendered. */
 export function continuationRevisionIssues(candidate: StoryContinuationRevisionDto): string[] {
+  if (candidate.candidateKind === "STRUCTURE_REJECTED") return candidate.issueCodes.includes("CHAPTER_REPEATS_EARNED_INFORMATION")
+    ? ["这份预案要求再次获取已经听到并确认的人物信息，需要改为真正的新目标；尚未进行内容审核。"]
+    : ["目标、完成条件或章节解答不符合当前可执行规则，需要修订后重新检查；尚未进行内容审核。"];
   return authoringReviewFeedback(`AUTHORING_REVIEW_REJECTED:${candidate.issueCodes.join(",")}`)?.issues
     ?? ["这份预案需要调整后重新审核。"];
 }

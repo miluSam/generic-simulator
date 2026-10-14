@@ -50,9 +50,9 @@ fn rejected(sources: Value) -> (String, String) {
 fn database(sources: Value) -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE LlmCallLog(id INTEGER PRIMARY KEY,worldbookId INTEGER,worldbookVersionId INTEGER,branchId INTEGER,
-        worldSkillModuleKey TEXT,skillKey TEXT,skillVersion INTEGER,errorType TEXT,skill TEXT,response TEXT,createdAt TEXT);").unwrap();
+        worldSkillModuleKey TEXT,skillKey TEXT,skillVersion INTEGER,errorType TEXT,skill TEXT,response TEXT,createdAt TEXT,errorMessage TEXT);").unwrap();
     let (prompt, response) = rejected(sources);
-    db.execute("INSERT INTO LlmCallLog VALUES(10,1,2,3,'AUTHORING_REVIEW','story.authoring_evidence_review',1,'AUTHORING_REVIEW_REJECTED',?1,?2,'2026-10-14')",
+    db.execute("INSERT INTO LlmCallLog VALUES(10,1,2,3,'AUTHORING_REVIEW','story.authoring_evidence_review',1,'AUTHORING_REVIEW_REJECTED',?1,?2,'2026-10-14',NULL)",
         params![prompt,response]).unwrap();
     db
 }
@@ -258,10 +258,253 @@ fn revision_injection_uses_the_shared_skill_context_without_exposing_private_sou
         worldbook_version_id: Some(2),
         source_node_id: 45,
         can_revise: true,
+        candidate_kind: "AUTHORING_REVIEW_REJECTED".into(),
         issue_codes: vec!["OTHER_UNSUPPORTED".into()],
         created_at: "now".into(),
     };
     let public = serde_json::to_value(dto).unwrap();
     assert!(public.get("originalPlan").is_none() && public.get("issues").is_none());
     assert!(!public.to_string().contains("残缺索引页"));
+}
+
+fn structural_prompt(sources: &Value) -> String {
+    let mut context = sources.clone();
+    context.as_object_mut().unwrap().remove("origin");
+    context["world"] = json!({"name":"public world"});
+    let mut prepared = crate::services::world_runtime::PreparedWorldRuntimeSkill {
+        world_skill_pack_id: 1,
+        world_skill_module_key: "STORY_CONTINUATION".into(),
+        world_skill_module_version_id: 1,
+        skill_key: "published.custom.continuation".into(),
+        skill_version: 2,
+        rendered_system_prompt: "Host continuation instructions".into(),
+        rendered_user_prompt: format!(
+            "Published prefix remains intact\n{}",
+            json!({
+            "continuationContext":context,"direction":"原样方向\n不补人物知识"})
+        ),
+        params: None,
+        selected_model: None,
+        generated_from_meta_skill_key: None,
+        generated_from_meta_skill_version: None,
+    };
+    bind_writer_basis(&mut prepared, sources).unwrap();
+    assert!(prepared
+        .rendered_user_prompt
+        .starts_with("Published prefix remains intact\n"));
+    let sent: Value =
+        serde_json::from_str(prepared.rendered_user_prompt.rsplit_once('\n').unwrap().1).unwrap();
+    assert_eq!(sent["continuationContext"], context);
+    assert_eq!(sent["direction"], "原样方向\n不补人物知识");
+    assert_eq!(basis_sources(&sent).unwrap(), *sources);
+    format!(
+        "{}\n\n{}",
+        prepared.rendered_system_prompt, prepared.rendered_user_prompt
+    )
+}
+
+fn insert_structural(db: &Connection, sources: &Value, response: &Value) {
+    db.execute("INSERT INTO LlmCallLog VALUES(11,1,2,3,'STORY_CONTINUATION','published.custom.continuation',2,'CONTINUATION_STRUCTURE_REJECTED',?1,?2,'2026-10-14',?3)",
+        params![structural_prompt(sources),response.to_string(),ContinuationStructureIssue::Invalid.message()]).unwrap();
+}
+
+#[test]
+fn structural_revision_keeps_invalid_original_and_requires_exact_host_scope_sources_and_raw_audit()
+{
+    let saved = sources();
+    let db = database(saved.clone());
+    let mut plan = crate::services::story_continuation::tests::response();
+    plan["answer"] = json!({"misplaced":"must remain in the revision, not silently repaired"});
+    assert!(
+        crate::services::story_continuation::validate_story_continuation(
+            &crate::services::story_continuation::tests::context(),
+            45,
+            &plan
+        )
+        .is_err()
+    );
+    insert_structural(&db, &saved, &plan);
+    let raw = raw_candidate(&db, 11, 1, 3).unwrap();
+    let before = db.total_changes();
+    let revision = prepare_revision(&db, 11, 1, 3, Some(2), &saved, true).unwrap();
+    assert_eq!(revision["originalPlan"], plan);
+    assert_eq!(revision["issues"][0]["code"], "CHAPTER_STRUCTURE_INVALID");
+    assert_eq!(raw_candidate(&db, 11, 1, 3).unwrap(), raw);
+    assert_eq!(db.total_changes(), before);
+    for (pointer, value) in [
+        ("/origin/headNodeId", json!(46)),
+        ("/origin/worldbookVersionId", json!(9)),
+        ("/npcs/0/knownFacts", json!(["changed knowledge"])),
+    ] {
+        let mut current = saved.clone();
+        *current.pointer_mut(pointer).unwrap() = value;
+        assert!(prepare_revision(&db, 11, 1, 3, Some(2), &current, true).is_err());
+    }
+    assert!(prepare_revision(&db, 11, 1, 3, Some(2), &saved, false).is_err());
+    assert!(prepare_revision(&db, 11, 1, 4, Some(2), &saved, true).is_err());
+    assert!(prepare_revision(&db, 11, 1, 3, Some(9), &saved, true).is_err());
+    // Even semantically identical JSON must not pass the transaction's raw CAS.
+    db.execute(
+        "UPDATE LlmCallLog SET response=?1 WHERE id=11",
+        [format!(" {}", plan)],
+    )
+    .unwrap();
+    assert_ne!(raw_candidate(&db, 11, 1, 3).unwrap(), raw);
+}
+
+#[test]
+fn structural_recovery_rejects_old_output_errors_and_untrusted_or_incomplete_basis() {
+    let saved = sources();
+    let prompt = structural_prompt(&saved);
+    let plan = crate::services::story_continuation::tests::response();
+    let response = plan.to_string();
+    let (prefix, last) = prompt.rsplit_once('\n').unwrap();
+    let original: Value = serde_json::from_str(last).unwrap();
+    for mutate in 0..7 {
+        let mut input = original.clone();
+        match mutate {
+            0 => {
+                input
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("continuationRevisionBasis");
+            }
+            1 => input["continuationRevisionBasis"]["sourceKeys"] = json!(["npcs"]),
+            2 => input["continuationRevisionBasis"]["sourceKeys"][0] = json!("world"),
+            3 => input["continuationRevisionBasis"]["origin"]["purpose"] = json!("REPAIR_TASK"),
+            4 => input["continuationContext"]["npcs"] = Value::Null,
+            5 => input["continuationRevisionBasis"]["extra"] = json!(true),
+            _ => input["continuationRevisionBasis"]["origin"]
+                .as_object_mut()
+                .unwrap()
+                .remove("worldbookVersionId")
+                .map(|_| ())
+                .unwrap(),
+        }
+        assert!(
+            recover_structure(
+                &format!("{prefix}\n{input}"),
+                &response,
+                ContinuationStructureIssue::Invalid
+            )
+            .is_err(),
+            "case {mutate}"
+        );
+    }
+    for bad in [
+        "null".to_string(),
+        "{}".into(),
+        "{\"prose\":".into(),
+        format!("{response}\n[审计内容已截断]"),
+        format!("```json\n{response}\n```"),
+    ] {
+        assert!(recover_structure(&prompt, &bad, ContinuationStructureIssue::Invalid).is_err());
+    }
+    assert!(recover_structure(
+        &format!("{prompt}\n[审计内容已截断]"),
+        &response,
+        ContinuationStructureIssue::Invalid
+    )
+    .is_err());
+    let db = database(saved.clone());
+    insert_structural(&db, &saved, &plan);
+    db.execute(
+        "UPDATE LlmCallLog SET errorType='NARRATIVE_OUTPUT_REJECTED' WHERE id=11",
+        [],
+    )
+    .unwrap();
+    assert!(
+        candidate(&db, 11, 1, 3).is_err(),
+        "old 504-like failures never gain an origin"
+    );
+    db.execute("UPDATE LlmCallLog SET errorType='CONTINUATION_STRUCTURE_REJECTED',skill='old prompt without host basis' WHERE id=11",[]).unwrap();
+    assert!(
+        read_preview(&db, 1, 3).unwrap().is_none(),
+        "do not revive the older valid review"
+    );
+    let fake_output =
+        json!({"continuationRevisionBasis":original["continuationRevisionBasis"],"prose":"claim"});
+    assert!(recover_structure(
+        "old system\n{}",
+        &fake_output.to_string(),
+        ContinuationStructureIssue::Invalid
+    )
+    .is_err());
+}
+
+#[test]
+fn structural_basis_matches_the_real_writer_and_review_source_projections() {
+    let context = crate::services::story_continuation::tests::context();
+    let mut writer =
+        crate::services::story_continuation::prepare_story_continuation_context(&context).unwrap();
+    super::super::story_continuation::append_location_visit_context(&mut writer, &context).unwrap();
+    let saved = sources();
+    for key in SOURCE_KEYS {
+        assert_eq!(writer.get(*key), saved.get(*key), "{key}");
+    }
+    let mut with_private = saved.clone();
+    with_private["authorPrivateAnswerPlan"] = json!({"questions":[{"id":"private-future-answer"}]});
+    let raw = structural_prompt(&with_private);
+    let recovered = recover_structure(
+        &raw,
+        &json!({"title":"unpublished"}).to_string(),
+        ContinuationStructureIssue::Invalid,
+    )
+    .unwrap();
+    assert_eq!(recovered.sources, with_private);
+    let candidate = Candidate {
+        id: 11,
+        version: Some(2),
+        head: 45,
+        created_at: "now".into(),
+        review: recovered,
+        structural: true,
+    };
+    assert!(
+        !candidate.same_sources(&saved),
+        "private plan cannot disappear"
+    );
+    let mut changed = with_private;
+    changed["heardNpcStatements"]["records"] = json!([{"text":"modified"}]);
+    assert!(!candidate.same_sources(&changed));
+}
+
+#[test]
+fn only_exact_host_local_errors_gain_a_specific_safe_revision_reason() {
+    let repeat = "该人物的这条完整信息已通过交谈取得，不能再次设为续章目标";
+    assert_eq!(
+        structure_issue(repeat).code(),
+        "CHAPTER_REPEATS_EARNED_INFORMATION"
+    );
+    assert_eq!(
+        structure_issue(&format!("{repeat}:hidden-finding")).code(),
+        "CHAPTER_STRUCTURE_INVALID"
+    );
+    let saved = sources();
+    let db = database(saved.clone());
+    insert_structural(
+        &db,
+        &saved,
+        &crate::services::story_continuation::tests::response(),
+    );
+    db.execute(
+        "UPDATE LlmCallLog SET errorMessage=?1 WHERE id=11",
+        [ContinuationStructureIssue::RepeatsEarnedInformation.message()],
+    )
+    .unwrap();
+    let revision = prepare_revision(&db, 11, 1, 3, Some(2), &saved, true).unwrap();
+    assert_eq!(
+        revision["issues"][0]["code"],
+        "CHAPTER_REPEATS_EARNED_INFORMATION"
+    );
+    assert!(revision["issues"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("已经取得"));
+    db.execute(
+        "UPDATE LlmCallLog SET errorMessage='untrusted raw future finding' WHERE id=11",
+        [],
+    )
+    .unwrap();
+    assert!(candidate(&db, 11, 1, 3).is_err());
 }

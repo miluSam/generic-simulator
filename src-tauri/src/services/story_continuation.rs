@@ -12,8 +12,8 @@ use super::{
     },
     story_progression::{
         authored_chapter, authored_finding, authored_tool_action, completed_story_resolution,
-        confirmed_story_findings, matches_authored_tool_action, owned_npc_facts,
-        public_objective_evidence,
+        confirmed_story_findings, matches_authored_tool_action, npc_reply_matches_evidence,
+        owned_npc_facts, public_objective_evidence, NpcClueRequest,
     },
     world_properties::read_property_value,
 };
@@ -485,7 +485,39 @@ pub fn prepare_story_continuation_context(
     context: &RuntimeActionResolverContext,
 ) -> Result<Value, String> {
     continuation_baseline(context)?;
-    prepare_task_authoring_context(context)
+    let mut result = prepare_task_authoring_context(context)?;
+    let player = key_entity(context, &context.player_entity_key).ok_or("续章缺少当前玩家")?;
+    let mut records = Vec::new();
+    let mut selected_chars = 0;
+    let mut eligible = 0;
+    for fact in earned_talk_facts(context, player) {
+        if !result["npcs"]
+            .as_array()
+            .is_some_and(|npcs| npcs.iter().any(|npc| npc["key"] == fact.npc_key))
+        {
+            continue;
+        }
+        eligible += 1;
+        let mut record = json!({"npcKey":fact.npc_key,"knownFactIndex":fact.known_fact_index,
+            "taskKey":fact.task_key,"objectiveId":fact.objective_id,"sourceNodeId":fact.source_node_id,
+            "basis":"SEMANTIC_RECEIPT","claimScope":"NPC_SAID"});
+        if let Some(recheck) = fact.recheck {
+            record["recheck"] = recheck;
+        }
+        let chars = record.to_string().chars().count();
+        if records.len() < HEARD_NPC_MAX_RECORDS && selected_chars + chars <= HEARD_NPC_MAX_CHARS {
+            selected_chars += chars;
+            records.push(record);
+        }
+    }
+    // Author-only derived hints. The general sources used by review/repair keep
+    // their exact historical shape, including all knowledge and heard excerpts.
+    result["earnedTalkFacts"] = json!({"records":records,
+        "boundary":"knownFactIndex 从0开始，指向同 npcKey 的 npcs[].knownFacts 整条命题。这里只列本支已完成 TALK 的成功语义收据明确核验过的信息（原门槛至少0.90），不再设为新目标；不是世界真相。短标签出现不代表整条知识已听，未列出也不表示未听过；完整原话仍见 heardNpcStatements，可向同一人物询问确实不同的信息。",
+        "retrieval":{"maxRecords":HEARD_NPC_MAX_RECORDS,"maxChars":HEARD_NPC_MAX_CHARS,
+            "eligibleRecords":eligible,"omittedRecords":eligible-records.len(),
+            "selectedChars":selected_chars,"omittedRecordsAreNotAbsenceEvidence":true}});
+    Ok(result)
 }
 
 /// Project only fields touched by the real settlement plan. The baseline values
@@ -560,6 +592,116 @@ fn publicly_recorded(entity: &InteractiveEntitySummaryDto) -> bool {
     !private_marker(&entity.status)
         && entity.payload["isVisible"].as_bool() != Some(false)
         && !private_marker(&text(&entity.payload, "visibility"))
+}
+
+struct EarnedTalkFact {
+    npc_key: String,
+    known_fact_index: usize,
+    information: String,
+    task_key: String,
+    objective_id: String,
+    source_node_id: i64,
+    recheck: Option<Value>,
+}
+
+/// A completed short anchor does not establish every fact containing it. Only
+/// the exact full proposition bound to a successful stored receipt is reusable.
+/// No private memory, live ancestor node, or model-supplied new proof is read.
+fn earned_talk_facts(
+    context: &RuntimeActionResolverContext,
+    player: &InteractiveEntitySummaryDto,
+) -> Vec<EarnedTalkFact> {
+    let in_scope = |entity: &&InteractiveEntitySummaryDto| {
+        entity.worldbook_id == player.worldbook_id && entity.branch_id == player.branch_id
+    };
+    let mut facts = Vec::new();
+    for task in context.entities.iter().filter(in_scope).filter(|entity| {
+        entity.entity_type == "TASK"
+            && publicly_recorded(entity)
+            && check_completed_task(entity).is_ok()
+    }) {
+        for (objective_id, public) in public_objective_evidence(&task.payload) {
+            if public["kind"] != "TALK" {
+                continue;
+            }
+            let matching_npcs = context
+                .entities
+                .iter()
+                .filter(in_scope)
+                .filter(|npc| {
+                    npc.entity_type == "ACTOR"
+                        && npc.id != player.id
+                        && public["targetKey"] == npc.entity_key
+                        && publicly_recorded(npc)
+                })
+                .collect::<Vec<_>>();
+            if matching_npcs.len() != 1 {
+                continue;
+            }
+            let npc = matching_npcs[0];
+            let source =
+                &task.payload["progression"]["objectiveEvidence"][&objective_id]["evidence"];
+            let receipt = &source["anchorMatch"];
+            if receipt["mode"] != "SEMANTIC_RECEIPT"
+                || !receipt["probability"]
+                    .as_f64()
+                    .is_some_and(|p| p.is_finite() && (0.90..=1.0).contains(&p))
+                || text(receipt, "model").is_empty()
+            {
+                continue;
+            }
+            let Ok(request) = serde_json::from_value::<NpcClueRequest>(receipt["request"].clone())
+            else {
+                continue;
+            };
+            let objective = task.payload["progression"]["objectives"]
+                .as_array()
+                .and_then(|objectives| objectives.iter().find(|o| o["id"] == objective_id));
+            if request.task_key != task.entity_key
+                || request.objective_id != objective_id
+                || request.target_key != npc.entity_key
+                || request.required_reply_text.trim().is_empty()
+                || objective.and_then(|o| o["requiredReplyText"].as_str())
+                    != Some(request.required_reply_text.as_str())
+                || !npc_reply_matches_evidence(&request.npc_reply, source)
+            {
+                continue;
+            }
+            // Match the same first owned fact that pending_npc_clue_request
+            // selects at runtime. A shared short anchor cannot earn later facts.
+            let known = owned_npc_facts(&npc.payload);
+            let Some((index, information)) = known
+                .iter()
+                .enumerate()
+                .find(|(_, fact)| fact.contains(request.required_reply_text.trim()))
+            else {
+                continue;
+            };
+            if request.required_information.as_deref() != Some(information.as_str()) {
+                continue;
+            }
+            facts.push(EarnedTalkFact {
+                npc_key: npc.entity_key.clone(),
+                known_fact_index: index,
+                information: information.clone(),
+                task_key: task.entity_key.clone(),
+                objective_id,
+                source_node_id: public["sourceNodeId"]
+                    .as_i64()
+                    .expect("validated public source"),
+                recheck: public.get("recheck").cloned(),
+            });
+        }
+    }
+    facts.sort_by(|a, b| {
+        b.source_node_id
+            .cmp(&a.source_node_id)
+            .then_with(|| a.task_key.cmp(&b.task_key))
+            .then_with(|| a.objective_id.cmp(&b.objective_id))
+    });
+    let mut seen = HashSet::new();
+    facts.retain(|fact| seen.insert((fact.npc_key.clone(), fact.information.clone())));
+    facts
 }
 
 /// Read only the current branch's saved, completed objective excerpts. Restored
@@ -832,10 +974,20 @@ pub(crate) fn validate_task_authoring(
     }
     let prose = required_text(response, "prose", 12000)?;
     let summary = required_text(response, "summary", 1000)?;
+    let minimum_objectives = if existing_task_key.is_some() { 2 } else { 1 };
     let objectives = response["objectives"]
         .as_array()
-        .filter(|items| (2..=4).contains(&items.len()))
-        .ok_or("续章必须包含 2 至 4 个有序目标")?;
+        .filter(|items| (minimum_objectives..=4).contains(&items.len()))
+        .ok_or(if existing_task_key.is_some() {
+            "补充玩法必须包含 2 至 4 个有序目标"
+        } else {
+            "续章必须包含 1 至 4 个有序目标"
+        })?;
+    let earned_talk = if existing_task_key.is_none() {
+        earned_talk_facts(context, player)
+    } else {
+        Vec::new()
+    };
     let mut seen_ids = HashSet::new();
     let mut seen_targets = HashSet::new();
     let normalize = |value: &str| {
@@ -933,11 +1085,14 @@ pub(crate) fn validate_task_authoring(
                 if target.entity_type != "ACTOR" || target.id == player.id {
                     return Err("续章交谈目标尚未到达、不可见或当前不可交谈".into());
                 }
-                if !owned_npc_facts(&target.payload)
-                    .iter()
-                    .any(|fact| fact.contains(&anchor))
-                {
-                    return Err("续章线索不属于该 NPC 已有的平铺知识".into());
+                let information = owned_npc_facts(&target.payload)
+                    .into_iter()
+                    .find(|fact| fact.contains(&anchor))
+                    .ok_or("续章线索不属于该 NPC 已有的平铺知识")?;
+                if earned_talk.iter().any(|fact| {
+                    fact.npc_key == target.entity_key && fact.information == information
+                }) {
+                    return Err("该人物的这条完整信息已通过交谈取得，不能再次设为续章目标".into());
                 }
                 entry["requiredReplyText"] = json!(anchor);
             }
@@ -1048,6 +1203,10 @@ pub(crate) fn validate_task_authoring(
 #[cfg(test)]
 #[path = "story_continuation_format_tests.rs"]
 mod format_tests;
+
+#[cfg(test)]
+#[path = "story_continuation_talk_tests.rs"]
+mod talk_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -2171,9 +2330,9 @@ pub(crate) mod tests {
         let mut invented = response();
         invented["objectives"][2]["requiredReplyText"] = json!("无人知道的秘密");
         bad.push(invented);
-        let mut one = response();
-        one["objectives"].as_array_mut().unwrap().truncate(1);
-        bad.push(one);
+        let mut empty = response();
+        empty["objectives"] = json!([]);
+        bad.push(empty);
         let mut five = response();
         let first = five["objectives"][0].clone();
         five["objectives"]

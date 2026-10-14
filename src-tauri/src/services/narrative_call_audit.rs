@@ -84,8 +84,30 @@ pub(crate) enum TurnAuditStage {
     Preparation,
     Output,
     Patch,
+    ContinuationStructure(ContinuationStructureIssue),
     Cas,
     Commit,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ContinuationStructureIssue {
+    Invalid,
+    RepeatsEarnedInformation,
+}
+
+impl ContinuationStructureIssue {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Invalid => "CHAPTER_STRUCTURE_INVALID",
+            Self::RepeatsEarnedInformation => "CHAPTER_REPEATS_EARNED_INFORMATION",
+        }
+    }
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Invalid => "[CHAPTER_STRUCTURE_INVALID] 目标、完成条件或章节解答未通过本地玩法检查；尚未进入作者审核，剧情未提交。",
+            Self::RepeatsEarnedInformation => "[CHAPTER_REPEATS_EARNED_INFORMATION] 预案将已经取得的人物完整信息再次设为目标；尚未进入作者审核，剧情未提交。",
+        }
+    }
 }
 
 struct CallReceipt {
@@ -445,6 +467,10 @@ impl NarrativeCallAudit {
                     TurnAuditStage::Output => (
                         "NARRATIVE_OUTPUT_REJECTED",
                         "本次模型调用已返回；本轮输出未通过结构或剧情合同校验，剧情未提交。",
+                    ),
+                    TurnAuditStage::ContinuationStructure(issue) => (
+                        "CONTINUATION_STRUCTURE_REJECTED",
+                        issue.message(),
                     ),
                     _ => (
                         "NARRATIVE_PREPARATION_FAILED",
@@ -994,6 +1020,16 @@ mod tests {
         for (stage, expected) in [
             (TurnAuditStage::Patch, "NARRATIVE_PATCH_REJECTED"),
             (TurnAuditStage::Output, "NARRATIVE_OUTPUT_REJECTED"),
+            (
+                TurnAuditStage::ContinuationStructure(ContinuationStructureIssue::Invalid),
+                "CONTINUATION_STRUCTURE_REJECTED",
+            ),
+            (
+                TurnAuditStage::ContinuationStructure(
+                    ContinuationStructureIssue::RepeatsEarnedInformation,
+                ),
+                "CONTINUATION_STRUCTURE_REJECTED",
+            ),
             (TurnAuditStage::Commit, "NARRATIVE_COMMIT_FAILED"),
         ] {
             let mut audit = NarrativeCallAudit::default();

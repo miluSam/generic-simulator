@@ -7,6 +7,7 @@ import { authoringReviewFeedback, authoringReviewMessage } from "./authoring-rev
 /** Match only host-authored error envelopes; never infer a verdict from model text. */
 export function narrativeFailureKind(error: unknown): NarrativeGenerationFailureKind {
   const message = error instanceof Error ? error.message : error;
+  if (message === "CONTINUATION_STRUCTURE_REJECTED") return "CONTINUATION_STRUCTURE_REJECTED";
   const authoring = authoringReviewFeedback(error);
   if (authoring) return authoring.kind === "revision" ? "AUTHORING_REVIEW_REJECTED" : "AUTHORING_REVIEW_UNAVAILABLE";
   if (typeof message === "string" && /^世界技能(?:流式)?返回无效 JSON(?:[：:，。]|$)/u.test(message)) return "MODEL_OUTPUT_INVALID";
@@ -19,6 +20,8 @@ export function narrativeFailureKind(error: unknown): NarrativeGenerationFailure
 /** A Noul probability does not identify a particular false claim or its cause. */
 export function narrativeFailureMessage(kind: NarrativeGenerationFailureKind | null | undefined): string {
   switch (kind) {
+    case "CONTINUATION_STRUCTURE_REJECTED":
+      return "作者预案未通过本地玩法检查，尚未进入内容审核，剧情没有推进。方向输入已保留；完整原稿可用时，可在续章区域明确修订，不会自动重试。";
     case "AUTHORING_REVIEW_REJECTED":
       return "作者预案尚未通过审核，原进度没有变化，方向输入已保留。可查看续章区域的修订入口，明确修订后重新审核；不会自动重试。";
     case "AUTHORING_REVIEW_UNAVAILABLE":

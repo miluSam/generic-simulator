@@ -695,12 +695,13 @@ export type StoryContinuationRevisionDto = {
   worldbookVersionId: number | null;
   sourceNodeId: number;
   canRevise: boolean;
+  candidateKind?: "AUTHORING_REVIEW_REJECTED" | "STRUCTURE_REJECTED";
   issueCodes: string[];
   createdAt: string;
 };
 
 export type NarrativeGenerationFailureKind = "MODEL_OUTPUT_INVALID" | "FACT_REVIEW_REJECTED" | "FACT_REVIEW_LOW_CONFIDENCE" | "FACT_REVIEW_UNAVAILABLE"
-  | "AUTHORING_REVIEW_REJECTED" | "AUTHORING_REVIEW_UNAVAILABLE" | "UNKNOWN";
+  | "AUTHORING_REVIEW_REJECTED" | "AUTHORING_REVIEW_UNAVAILABLE" | "CONTINUATION_STRUCTURE_REJECTED" | "UNKNOWN";
 
 export type NarrativeGenerationStatus = {
   worldbookId: number;

@@ -9,14 +9,14 @@ export function StoryContinuationRevisionCard({ candidate, disabled, onRevise }:
 }) {
   return <section aria-label="待修订续章" className="mt-2 rounded-lg border-l-2 border-[var(--play-warning)] bg-[var(--play-warning-soft)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="font-medium text-[var(--text-primary)]">上一份续章预案尚未通过审核</p>
+      <p className="font-medium text-[var(--text-primary)]">{candidate.candidateKind === "STRUCTURE_REJECTED" ? "上一份续章预案未通过玩法检查" : "上一份续章预案尚未通过审核"}</p>
       {candidate.canRevise ? <button type="button" className="play-action" disabled={disabled} onClick={onRevise}>修订这份预案</button> : null}
     </div>
     <p className="mt-1 text-[var(--text-muted)]">{candidate.canRevise
       ? "原稿已保留，可补充方向后修订。会调用模型，不会自动重试。"
       : "当前进度或创作依据已变化，旧预案不能直接修订。原稿与失败记录保留，不会自动重试。"}</p>
     <details className="mt-1">
-      <summary className="play-link w-fit cursor-pointer">审核原因与说明</summary>
+      <summary className="play-link w-fit cursor-pointer">{candidate.candidateKind === "STRUCTURE_REJECTED" ? "检查原因与说明" : "审核原因与说明"}</summary>
       <div className="mt-2 space-y-1">
         <ul className="list-inside list-disc">{continuationRevisionIssues(candidate).map(issue => <li key={issue}>{issue}</li>)}</ul>
         {candidate.canRevise ? <p>可在上方补充方向，修订原稿后重新审核，可能产生费用；未通过前不发布剧情。</p> : null}

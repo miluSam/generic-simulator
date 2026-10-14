@@ -120,17 +120,27 @@ fn final_json_example_places_the_complete_answer_inside_its_chapter() {
         ).unwrap();
         let line = prepared.rendered_system_prompt.lines()
             .find(|line| line.starts_with("只输出一个 JSON 对象")).unwrap();
-        let example: Value = serde_json::from_str(
+        let mut example: Value = serde_json::from_str(
             &line[line.find('{').unwrap()..=line.rfind('}').unwrap()],
         ).unwrap();
         assert!(example.get("answer").is_none());
         let answer = &example["chapter"]["answer"];
         assert_eq!(answer["status"], "ANSWERED");
         let value = &answer["values"][0];
-        let finding = &example["objectives"][1]["authoredFinding"];
+        let finding = &example["objectives"][0]["authoredFinding"];
         assert_eq!(value["findingId"], finding["id"]);
         assert!(finding["content"].as_str().unwrap().contains(value["quote"].as_str().unwrap()));
         assert!(value["quote"].as_str().unwrap().contains(value["value"].as_str().unwrap()));
+        // At the current location one genuinely new investigation is enough;
+        // the complete example must pass the same validator as a real draft.
+        assert_eq!(example["objectives"].as_array().unwrap().len(), 1);
+        assert_eq!(example["objectives"][0]["kind"], "INSPECT");
+        example["objectives"][0]["targetKey"] = json!("square");
+        let runtime = crate::services::story_continuation::tests::context();
+        let validated = crate::services::story_continuation::validate_story_continuation(
+            &runtime, 45, &example,
+        ).unwrap();
+        assert_eq!(review_plan_value(&validated)["chapter"], example["chapter"]);
     }
 }
 
@@ -194,8 +204,9 @@ fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically(
     for published in [false, true] {
         let db = connection(published);
         let changes = db.total_changes();
-        let prepared =
+        let mut prepared =
             prepare_continuation_skill(&db, published.then_some(1), &sources, None).unwrap();
+        super::super::continuation_revision::bind_writer_basis(&mut prepared, &sources).unwrap();
         let sent = serde_json::Deserializer::from_str(&prepared.rendered_user_prompt)
             .into_iter::<Value>()
             .collect::<Result<Vec<_>, _>>()
@@ -204,6 +215,7 @@ fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically(
             sent.last().unwrap()["continuationContext"],
             review["sources"]
         );
+        assert_eq!(sent.last().unwrap()["continuationRevisionBasis"]["origin"], origin);
         if published {
             assert_eq!(sent[0], sources);
         }
