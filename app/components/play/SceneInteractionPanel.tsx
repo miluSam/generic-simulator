@@ -40,16 +40,16 @@ export function SceneInteractionPanel({
   const currentEvents = events.filter((entity) => !pastEvents.includes(entity));
 
   return (
-    <aside id="scene-interactions" aria-label="人物与地点" className={`play-scene-panel ${expanded ? "absolute inset-y-0 right-0 z-30 flex" : "hidden"} h-full w-[min(320px,100%)] shrink-0 flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[-12px_0_40px_rgba(0,0,0,0.035)] backdrop-blur-xl xl:static xl:z-auto xl:flex xl:w-[300px]`}>
+    <aside id="scene-interactions" aria-label="人物与地点" hidden={!expanded} className={`play-scene-panel ${expanded ? "absolute inset-y-0 right-0 z-30 flex" : "hidden"} h-full w-[min(360px,100%)] shrink-0 flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-[-12px_0_40px_rgba(0,0,0,0.08)]`}>
       <div className="play-scene-heading shrink-0 border-b border-[var(--glass-border)] px-4 py-4">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[11px] font-medium text-[var(--text-muted)]">此时此地</div>
+            <div className="text-[11px] font-medium text-[var(--text-muted)]">人物与地点</div>
             <div className="mt-1 break-words text-base font-semibold text-[var(--text-primary)]">
               {model?.location?.name ?? "地点未同步"}
             </div>
           </div>
-          <button type="button" onClick={onClose} className="play-link shrink-0 xl:hidden" aria-label="关闭人物与地点">收起</button>
+          <button type="button" onClick={onClose} className="play-link shrink-0" aria-label="关闭人物与地点">收起</button>
         </div>
         {model ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -232,16 +232,18 @@ function InteractionTargetCard({
           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
             <span>{statusLabel}</span>
           </div>
-          {entity.summary ? (
+          {entity.summary && !taskProgress ? (
             <details className="play-scene-description"><summary>查看简介</summary><p>{entity.summary}</p></details>
           ) : null}
-          {taskProgress ? <div className="mt-2 space-y-1 text-xs leading-5 text-[var(--text-muted)]">
+          {taskProgress ? <details className="play-scene-task-details">
+            <summary>进度与详情 · {taskProgress.completed} / {taskProgress.total}</summary>
+            {entity.summary ? <p>{entity.summary}</p> : null}
             <p>已完成 {taskProgress.completed} / {taskProgress.total} 个目标</p>
             {taskProgress.currentObjective ? <p>当前：{taskProgress.currentObjective}</p> : null}
-          </div> : null}
+          </details> : null}
         </div>
       </div>
-      <div className="mt-3 grid gap-1.5">
+      {actions.length > 0 || entity.entityType !== "TASK" ? <div className="mt-3 grid gap-1.5">
         {actions.length === 0 ? (
           <span className="text-[11px] text-[var(--text-faint)]">暂无行动</span>
         ) : actions.map(({ group: actionGroup, action }) => <div key={interactionKey({ group: actionGroup, action })} className="play-scene-action-row">
@@ -257,7 +259,7 @@ function InteractionTargetCard({
           </button>
           {!action.available ? <p className="play-scene-action-reason">{action.reasons.join("；") || "当前条件尚未满足"}</p> : null}
         </div>)}
-      </div>
+      </div> : null}
       {onEditNpc && canEditVisibleNpc(entity) ? <details className="mt-3 border-t border-[var(--glass-border)] pt-2 text-[11px] text-[var(--text-muted)]">
         <summary className="cursor-pointer">创作设置</summary>
         <p className="mt-2 leading-5">调整本时间线的角色设定，不是对角色采取行动。</p>

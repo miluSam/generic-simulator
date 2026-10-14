@@ -21,12 +21,12 @@ function scene(): SceneInteractionModel {
   };
 }
 
-function render(model: SceneInteractionModel | null, options: { disabled?: boolean; editorDisabled?: boolean; message?: string } = {}) {
+function render(model: SceneInteractionModel | null, options: { disabled?: boolean; editorDisabled?: boolean; message?: string; expanded?: boolean } = {}) {
   const onAction = vi.fn();
   const onEditNpc = vi.fn();
   const html = renderToStaticMarkup(createElement(SceneInteractionPanel, {
     model, message: options.message ?? "", disabled: options.disabled ?? false,
-    editorDisabled: options.editorDisabled ?? false, expanded: true, onClose: vi.fn(), onAction, onEditNpc,
+    editorDisabled: options.editorDisabled ?? false, expanded: options.expanded ?? true, onClose: vi.fn(), onAction, onEditNpc,
   }));
   return { html, onAction, onEditNpc };
 }
@@ -52,11 +52,45 @@ describe("scene interaction presentation", () => {
     expect(onAction).not.toHaveBeenCalled();
   });
 
+  it("keeps the optional scene drawer hidden until opened without dispatching actions", () => {
+    const closed = render(scene(), { expanded: false });
+    expect(closed.html).toMatch(/<aside\b[^>]*\bhidden=""/u);
+    expect(closed.onAction).not.toHaveBeenCalled();
+    const opened = render(scene(), { expanded: true });
+    expect(opened.html).not.toMatch(/<aside\b[^>]*\bhidden=""/u);
+    expect(opened.html).toContain('aria-label="关闭人物与地点"');
+    expect(opened.html).toContain("电量不足，至少需要 2 点");
+    expect(opened.onAction).not.toHaveBeenCalled();
+  });
+
   it("keeps the real tool cost and unavailable reason visible without enabling it", () => {
     const { html, onAction } = render(scene());
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*class="play-scene-action"[^>]*><span[^>]*>使用紫外灯检查（电量 −2）/u);
     expect(html).toContain('<p class="play-scene-action-reason">电量不足，至少需要 2 点</p>');
     expect(html).toContain("询问来件");
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("folds repeated task detail while keeping its real actions and restrictions outside the disclosure", () => {
+    const model = scene();
+    const task = entity("TASK", "登记核对");
+    task.summary = "完整的公开任务简介";
+    task.payload = { progression: { version: 1, completedObjectiveIds: [], objectives: [
+      { id: "read", description: "核对七月十二日这一栏，不取走材料" },
+    ] } };
+    model.activeEvents = [task];
+    model.actionGroups.push({ targetType: "TASK", targetKey: task.entityKey, targetName: task.name, actions: [
+      { id: "inspect-task", label: "查看任务记录", kind: "INTERACT", intent: "inspect_task", difficulty: "低", available: false, reasons: ["须先完成交接"] },
+    ] });
+    const { html, onAction } = render(model);
+    const start = html.indexOf('<details class="play-scene-task-details">');
+    const end = html.indexOf("</details>", start);
+    const detail = html.slice(start, end);
+    expect(start).toBeGreaterThan(-1);
+    expect(detail).toContain(task.summary); expect(detail).toContain("不取走材料");
+    expect(detail).not.toContain("<button"); expect(detail).not.toContain("open=");
+    expect(html.indexOf("查看任务记录", end)).toBeGreaterThan(end);
+    expect(html.indexOf("须先完成交接", end)).toBeGreaterThan(end);
     expect(onAction).not.toHaveBeenCalled();
   });
 

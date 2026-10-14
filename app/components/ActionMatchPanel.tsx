@@ -17,9 +17,9 @@ export function ActionMatchPanel({ busy, disabled, preview, error, optionsReques
   onMatch: () => void; onConfirm: () => void; onDismiss: () => void;
 }) {
   const candidate = preview?.result.status === "MATCHED" ? preview.result.candidate : null;
-  return <section ref={panelRef} tabIndex={-1} aria-label="匹配当前行动" className="min-w-0 rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-3 py-3 text-xs leading-5 text-[var(--text-secondary)] focus:outline-2 focus:outline-offset-2 focus:outline-[var(--play-accent)]">
+  return <section ref={panelRef} tabIndex={-1} aria-label="匹配当前行动" className="play-match-panel min-w-0 text-[var(--text-secondary)] focus:outline-2 focus:outline-offset-2 focus:outline-[var(--play-accent)]">
     {busy ? <p role="status">正在为这段输入匹配已有行动…尚未执行。修改输入会使这次结果失效，不会自动重试。</p> : <>
-      {optionsRequested && !preview && !error ? <p role="status" className="mb-2 font-medium text-[var(--text-primary)]">输入尚未发送，也未调用模型。请先点击 AI 匹配获取候选，再确认行动。</p> : null}
+      {optionsRequested && !preview && !error ? <p role="status" className="mb-2 font-medium text-[var(--text-primary)]">输入尚未发送，也未调用模型。</p> : null}
       {error ? <p role="alert" className="mb-3 rounded-md bg-[var(--play-warning-soft)] px-3 py-2 text-[var(--play-warning)]">{error} 输入已保留；不会自动重试。</p> : null}
       {preview ? <div className="space-y-3" aria-live="polite">
         <p>{preview.result.message}</p>
@@ -36,9 +36,12 @@ export function ActionMatchPanel({ busy, disabled, preview, error, optionsReques
         </> : <p className="text-[var(--text-muted)]">尚未找到能完整承接这段输入的确定行动，没有执行行动。可以调整表述，或直接选择已有行动。</p>}
         <button type="button" disabled={disabled} onClick={onDismiss} className="ml-2 min-h-9 rounded-lg px-3 py-2 text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--play-accent)] disabled:cursor-not-allowed disabled:opacity-50">收起建议，保留输入</button>
       </div> : <>
-        <button type="button" disabled={disabled} onClick={onMatch}
+        <div className="play-match-request"><button type="button" disabled={disabled} onClick={onMatch}
           className="min-h-9 rounded-lg border border-[var(--glass-border)] bg-[var(--play-soft)] px-3 py-2 font-medium text-[var(--play-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--play-accent)] disabled:cursor-not-allowed disabled:opacity-50">{error ? "重新匹配这段输入（AI）" : "匹配这段输入（AI）"}</button>
-        <p className="mt-2 text-[var(--text-muted)]">点击会调用一次 AI，结合完整输入及其中的限制，从当前已有行动中提出建议；可能产生模型费用，需另行确认才会执行。</p>
+        <p>调用一次 AI，可能产生模型费用；需另行确认才会执行。</p></div>
+        <details className="play-match-details"><summary>匹配范围与限制</summary>
+          <p>结合完整输入及其中的限制，只从当前已有行动中提出建议；不会自动重试。先获取候选，再确认行动。</p>
+        </details>
       </>}
     </>}
   </section>;

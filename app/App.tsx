@@ -28,6 +28,7 @@ import { actionMatchPreviewCurrent, canOfferActionMatching, ordinarySendNeedsAct
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
 import { updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
 import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
+import { revealInScrollRegion, scrollReadingToEnd } from "@core/ui/local-scroll";
 import { actorStatusDisplay, type ActorStatusScope } from "@core/state-machine/actor-status-view";
 import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc-profile-editor";
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
@@ -538,13 +539,7 @@ export function App() {
       {/* ─── Sidebar ─── */}
       <aside className="app-sidebar flex h-full shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)]">
         <div className="app-brand flex shrink-0 items-center gap-3 px-4">
-          <div className="app-brand-mark flex shrink-0 items-center justify-center bg-[var(--play-accent)] text-[var(--app-bg)]">
-            <NavigationIcon kind="brand" />
-          </div>
-          <div className="min-w-0">
-            <div className="app-brand-name truncate text-[var(--text-primary)]">伊甸</div>
-            <div className="mt-0.5 text-[10px] tracking-[0.18em] text-[var(--text-muted)]">故事由此生长</div>
-          </div>
+          <div className="app-brand-name truncate text-[var(--text-primary)]">工作区</div>
         </div>
 
         <nav aria-label="主导航" className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
@@ -552,11 +547,7 @@ export function App() {
             onClick={() => { resetWorldCreation(); setActiveWorldbookId(null); setActiveSection("worldPlay"); }}>
             <span aria-hidden="true">＋</span><span>新建世界</span>
           </button>
-          <NavGroup label="" items={[...mainGroup, ...navSections.filter((section) => section.key === "models")]} active={activeSection} onSelect={setActiveSection} />
-          <details className="app-advanced-nav" open={["skills", "worldSkills", "runtime", "evals"].includes(activeSection) || undefined}>
-            <summary className="cursor-pointer px-3 py-2 text-xs text-[var(--text-muted)]">高级工作台</summary>
-            <NavGroup label="" items={navSections.filter((section) => ["skills", "worldSkills", "runtime", "evals"].includes(section.key))} active={activeSection} onSelect={setActiveSection} />
-          </details>
+          <NavGroup label="" items={mainGroup} active={activeSection} onSelect={setActiveSection} />
           {/* 世界子菜单：已创建的世界显示为子项（按 worldbookId 去重） */}
           {(() => {
             const seen = new Set<number>();
@@ -588,7 +579,7 @@ export function App() {
                           }`}
                         >
                           <NavigationIcon kind="world" />
-                          <span className="min-w-0 flex-1 truncate pr-3">{wb.worldbookName}</span>
+                          <span className="app-world-name">{wb.worldbookName}</span>
                         </button>
                         <button
                           type="button"
@@ -628,7 +619,12 @@ export function App() {
           })()}
         </nav>
 
-        <div className="shrink-0 border-t border-[var(--glass-border)] px-3 py-2">
+        <div className="app-sidebar-settings shrink-0 px-3 py-2">
+          <details className="app-advanced-nav" open={["skills", "worldSkills", "runtime", "evals"].includes(activeSection) || undefined}>
+            <summary className="cursor-pointer px-3 py-2 text-xs text-[var(--text-muted)]">高级设置</summary>
+            <NavGroup label="" items={navSections.filter((section) => ["skills", "worldSkills", "runtime", "evals"].includes(section.key))} active={activeSection} onSelect={setActiveSection} />
+          </details>
+          <NavGroup label="" items={navSections.filter((section) => section.key === "models")} active={activeSection} onSelect={setActiveSection} />
           <button
             type="button"
             onClick={() => setActiveSection("settings")}
@@ -806,12 +802,12 @@ function DesktopTitleBar({
   };
 
   return (
-    <div className="flex h-11 shrink-0 items-center border-b border-[var(--glass-border)] bg-[var(--topbar-bg)] backdrop-blur-xl">
+    <div className="desktop-titlebar flex h-8 shrink-0 items-center bg-[var(--topbar-bg)]">
       <div
         className="flex h-full flex-1 cursor-default select-none items-center px-4 text-xs font-medium text-[var(--text-muted)]"
         onPointerDown={handleStartDragging}
       >
-        <span>伊甸</span>
+        <span className="sr-only">伊甸</span>
       </div>
       <div className="relative z-10 flex h-full items-center gap-2 px-3">
         <ThemeCoin themeMode={themeMode} resolvedTheme={resolvedTheme} onThemeModeChange={onThemeModeChange} />
@@ -1086,6 +1082,7 @@ function ChatPanel({
   const [olderError, setOlderError] = useState<string | null>(null);
   const olderRequestRef = useRef(0);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const composerContextRef = useRef<HTMLDivElement>(null);
   const prependAnchor = useRef<{ scope: PlayScope; scrollHeight: number; scrollTop: number } | null>(null);
   const [localSubmitting, setIsSubmitting] = useState(false);
   const [clueRecheckBusy, setClueRecheckBusy] = useState(false);
@@ -1110,7 +1107,6 @@ function ChatPanel({
   const [chapterDirection, setChapterDirection] = useState("");
   const [isContinuingStory, setIsContinuingStory] = useState(false);
   const [continuationRevisionReload, setContinuationRevisionReload] = useState(0);
-  const chatEndRef = useRef<HTMLDivElement>(null);
   const [historyLoad, setHistoryLoad] = useState<NarrativeHistoryLoad | null>(null);
   const autoStartedRef = useRef(false);
   const [actorStatus, setActorStatus] = useState<PlayableActorStatus | null>(null);
@@ -1443,7 +1439,7 @@ function ChatPanel({
   }, [branches, narrativeDraft.worldbookId, narrativeNodes[0]?.id]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    scrollReadingToEnd(chatScrollRef.current);
   }, [narrativeNodes[0]?.id, isSubmitting]);
 
   const selectedWorldbook = useMemo(
@@ -1523,7 +1519,7 @@ function ChatPanel({
     if (!currentActionOptions || !actionOptionsFocusRef.current) return;
     actionOptionsFocusRef.current = false;
     actionMatchPanelRef.current?.focus({ preventScroll: true });
-    actionMatchPanelRef.current?.scrollIntoView({ block: "nearest" });
+    revealInScrollRegion(composerContextRef.current, actionMatchPanelRef.current);
   }, [currentActionOptions, actionOptionsView]);
   const confirmedTaskDiagnostics = readiness === "ready" && taskDiagnosticsMatch(taskDiagnostics, playScopeRef.current) ? taskDiagnostics : null;
   const canContinueStory = Boolean(confirmedTaskDiagnostics?.continuation.allowed);
@@ -1884,7 +1880,7 @@ function ChatPanel({
     if (isNpcDialogueInteraction(interaction) && interaction.action.available && !freeInputLocked) {
       selectDialogueTarget(interaction);
       setMessage(null);
-      chatInputRef.current?.focus();
+      chatInputRef.current?.focus({ preventScroll: true });
     } else {
       void handleSendAction(undefined, interaction);
     }
@@ -2008,7 +2004,7 @@ function ChatPanel({
             onClick={() => { setJournalOpen((open) => !open); setSavePanelMode(null); }}>剧情与任务</button>
           <ArchiveHeaderButton onClick={() => setSavePanelMode("status")}>角色与背包</ArchiveHeaderButton>
           <button type="button" aria-controls="scene-interactions" aria-expanded={scenePanelOpen}
-            className="play-link rounded-lg px-2.5 py-1.5 text-xs xl:hidden"
+            className="play-link rounded-lg px-2.5 py-1.5 text-xs"
             onClick={() => setScenePanelOpen((open) => !open)}>人物与地点</button>
           <details className="relative text-xs text-[var(--text-secondary)]">
             <summary className="play-link cursor-pointer rounded-lg px-2.5 py-1.5">更多</summary>
@@ -2024,11 +2020,12 @@ function ChatPanel({
         </div>
         <div className="play-context mt-3 flex flex-wrap items-start gap-x-5 gap-y-1 text-xs leading-5 text-[var(--text-muted)]">
           <span className="min-w-0"><span className="mr-2 text-[var(--text-faint)]">地点</span><span className="play-location-name font-medium text-[var(--text-primary)]">{actionsRefreshing ? "加载中…" : sceneInteractions?.location?.name ?? narrativeResult?.currentScene ?? latestNode?.currentScene ?? "等待开场"}</span></span>
-          <span className="min-w-[12rem] flex-1">
+          <div className="min-w-0 flex-1">
             {canContinueStory && !actionsRefreshing ? <span className="font-medium text-[var(--text-secondary)]">这一段已完成</span>
-              : <><span className="mr-2 text-[var(--text-faint)]">当前目标</span><span className="play-goal-name font-medium text-[var(--text-primary)]">{currentObjective}</span>
-                {!actionsRefreshing && chapterFeedback.activeProgress ? <span className="ml-2 whitespace-nowrap text-[var(--text-faint)]">{chapterFeedback.activeProgress.completed} / {chapterFeedback.activeProgress.total} 已完成</span> : null}</>}
-          </span>
+              : <details className="play-goal-details"><summary>当前目标
+                {!actionsRefreshing && chapterFeedback.activeProgress ? <span className="whitespace-nowrap">{chapterFeedback.activeProgress.completed} / {chapterFeedback.activeProgress.total} 已完成</span> : null}
+              </summary><p className="play-goal-name">{currentObjective}</p></details>}
+          </div>
         </div>
       </div>
 
@@ -2084,8 +2081,7 @@ function ChatPanel({
                 </div> : null}
                 {timelineNodes.length === 0 && !isSubmitting && !actionsRefreshing ? (
                   <div className="play-opening">
-                    <span className="play-opening-eyebrow">故事的第一页</span>
-                    <h3>从这里，走进你的世界</h3>
+                    <h3>准备好开始了吗？</h3>
                     <p>点击下方「开始剧情」，也可以先写下你想做的事。</p>
                   </div>
                 ) : null}
@@ -2104,7 +2100,7 @@ function ChatPanel({
                     {node.inputText?.trim() || node.selectedChoice ? (
                       <div className="flex justify-end pb-1">
                         <div className="play-player-action max-w-[92%] rounded-xl bg-[var(--play-soft)] px-4 py-2.5 text-sm leading-6 text-[var(--text-secondary)] sm:max-w-[80%]">
-                          <span className="mb-0.5 block text-[10px] font-medium tracking-wide text-[var(--text-faint)]">你的输入</span>
+                          <span className="sr-only">你的输入</span>
                           <span className="whitespace-pre-wrap break-words">{node.inputText?.trim() ? node.inputText : node.selectedChoice}</span>
                         </div>
                       </div>
@@ -2155,7 +2151,7 @@ function ChatPanel({
                   canMatch={canMatchAction && !currentActionMatchPreview}
                   disabled={isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                   onAction={chooseSceneAction} onMatch={() => void handleMatchAction()} onBrowse={() => setScenePanelOpen(true)}
-                  onEdit={() => { chatInputRef.current?.scrollIntoView({ block: "nearest" }); chatInputRef.current?.focus(); }} /> : null}
+                  onEdit={() => chatInputRef.current?.focus({ preventScroll: true })} /> : null}
 
                 {clueRecheckView && clueRecheckSources.length > 0 ? <NpcClueRecheckPanel
                   key={`${clueRecheckView.worldbookId}:${clueRecheckView.branchId}:${clueRecheckView.headNodeId}:${clueRecheckView.sceneVersion}:${clueRecheckView.taskKey}:${clueRecheckView.objectiveId}`}
@@ -2195,13 +2191,12 @@ function ChatPanel({
                   </details>
                 ) : null}
 
-                <div ref={chatEndRef} />
               </div>
             </div>
 
             {/* Current objective stays beside the input; long confirmations scroll within their own region. */}
-            <div className="play-composer shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 sm:px-7">
-              <div className="play-composer-context mx-auto mb-2 w-full max-w-[56rem] space-y-1.5 text-xs"
+            <div className="play-composer shrink-0 px-4 py-3 sm:px-7">
+              <div ref={composerContextRef} className="play-composer-context mx-auto mb-2 w-full max-w-[56rem] space-y-1.5 text-xs"
                 data-confirmation={Boolean(recordInputOption || inspectionOptions.length > 0 || currentActionMatchPreview || isMatchingAction || currentActionOptions)}>
                 {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
                   <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
@@ -2231,8 +2226,8 @@ function ChatPanel({
                   <div className="mt-3 flex flex-wrap items-end gap-2">{objectiveActions.map((interaction) => <div key={interactionKey(interaction)} className="min-w-0 max-w-full">
                     {interaction.guidance ? <p className="mb-1 text-xs text-[var(--text-muted)]">{interaction.guidance}</p> : null}
                     <button type="button" disabled={!interaction.action.available} onClick={() => chooseSceneAction(interaction)}
-                      className={`play-action ${objectiveActions.length === 1 ? "play-primary" : ""} max-w-full rounded-lg px-4 py-2.5 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50`}>
-                      {interaction.group.targetName} · {interaction.action.label}
+                      className="play-action max-w-full rounded-lg px-4 py-2.5 text-left text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50">
+                      {interaction.action.label.includes(interaction.group.targetName) ? interaction.action.label : `${interaction.group.targetName} · ${interaction.action.label}`}
                     </button>
                     {!interaction.action.available ? <p className="mt-1 text-xs text-[var(--play-warning)]">{interaction.action.reasons.join("；") || "当前工具行动不可用"}</p> : null}
                   </div>)}</div>
@@ -2244,13 +2239,13 @@ function ChatPanel({
                   {objectiveActions.some((interaction) => interaction.guidance) ? <p className="mt-2 text-xs text-[var(--text-faint)]">抵达后会根据当时的状态更新下一步行动。</p> : null}
                 </section> : null}
 
-                <label className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
-                  <span className="font-medium text-[var(--text-secondary)]">输入方式</span>
+                <label className="play-input-mode flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
+                  <span className="sr-only">输入方式</span>
                   <select aria-label="本次输入的对话对象" disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || freeInputLocked || Boolean(worldKnowledgeScope || taskRepairScope)}
                     className="min-w-0 max-w-full rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-2.5 py-1.5 text-[var(--text-secondary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--play-accent)]"
                     value={dialogueTarget ? interactionKey(dialogueTarget) : ""}
                     onChange={(event) => selectDialogueTarget(dialogueTargets.find((item) => interactionKey(item) === event.target.value) ?? null)}>
-                    <option value="">自由输入 · 描述想做的事</option>
+                    <option value="">自由输入</option>
                     {dialogueTargets.map((item) => <option key={interactionKey(item)} value={interactionKey(item)}>对 {item.group.targetName} 说话 · {item.action.label}</option>)}
                   </select>
                   {actionsRefreshing ? <span role="status">{readiness === "error" ? "进度加载失败，请重试" : "正在加载当前进度…"}</span> : null}
@@ -2317,7 +2312,7 @@ function ChatPanel({
             <p id="play-input-help" className="play-input-help mx-auto mt-2 w-full max-w-[56rem] text-[11px] text-[var(--text-faint)]">{currentActionMatchPreview?.result.status === "MATCHED" ? "请在上方确认匹配的行动" : primaryInspectionOption ? "Enter 确认调查" : recordInputOption ? "Enter 确认查看" : needsActionOptions ? "Enter 查看选项，不调用模型" : "Enter 发送"} · Shift + Enter 换行<span>与人物交谈时，可先选择对话对象</span></p>
           </div>
           </div>
-          {scenePanelOpen ? <button type="button" aria-label="收起人物与地点" className="absolute inset-0 z-20 bg-black/20 xl:hidden" onClick={() => setScenePanelOpen(false)} /> : null}
+          {scenePanelOpen ? <button type="button" aria-label="收起人物与地点" className="absolute inset-0 z-20 bg-black/20" onClick={() => setScenePanelOpen(false)} /> : null}
           <SceneInteractionPanel
             model={sceneInteractions}
             message={sceneInteractionsMessage}
@@ -2480,7 +2475,7 @@ function PlayArchivePanel({
   const panelWidth = mode === "tree"
     ? "max-w-[1120px]"
     : mode === "status"
-      ? "max-w-[860px]"
+      ? "max-w-[480px]"
       : "max-w-[980px]";
 
   return (
@@ -3093,7 +3088,7 @@ function WorldCreationPanel({
   const [isCreating, setIsCreating] = useState(false);
   const isSubmitting = isCreating || session.request?.status === "RUNNING";
   const [message, setMessage] = useState<string | null>(null);
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const worldChatScrollRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
   const requestIsCurrent = () => mountedRef.current && isSessionCurrent(epoch);
@@ -3106,7 +3101,7 @@ function WorldCreationPanel({
   }, []);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    scrollReadingToEnd(worldChatScrollRef.current);
   }, [worldChatMessages, streamingText]);
 
   async function handleSendChat() {
@@ -3181,7 +3176,7 @@ function WorldCreationPanel({
       </div> : null}
 
       {/* 聊天消息区 */}
-      <div className="world-creation-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-6">
+      <div ref={worldChatScrollRef} className="world-creation-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-6">
         <div className="world-creation-column mx-auto space-y-6">
           {visibleMessages.length === 0 ? <section className="world-welcome">
             <p className="world-welcome-eyebrow">一个念头，一整个世界</p>
@@ -3221,7 +3216,6 @@ function WorldCreationPanel({
               </button>
             </div>
           ) : null}
-          <div ref={chatEndRef} />
         </div>
       </div>
 

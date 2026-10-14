@@ -1,38 +1,51 @@
 /* Scoped to model setup; the play and creation surfaces keep their own layout. */
-.model-setup-page { max-width: 58rem; padding-block: 8px 24px; }
-.model-setup-heading { padding-bottom: 8px; }
-.model-setup-heading h1 { font-family: var(--font-reading); font-size: 30px; font-weight: 600; letter-spacing: .04em; }
+.model-setup-page { max-width: 52rem; padding-block: 8px 32px; }
+.model-setup-heading { padding-bottom: 12px; border-bottom: 1px solid var(--glass-border); }
+.model-setup-heading h1 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; }
 .model-setup-page .model-default-summary {
-  position: relative;
-  border: 1px solid var(--brand-soft);
-  border-left: 3px solid var(--play-accent);
-  border-radius: 0 12px 12px 0;
-  padding: 20px 24px;
+  border: 0;
+  border-bottom: 1px solid var(--glass-border);
+  border-radius: 0;
+  padding: 8px 0 20px;
+  background: transparent;
 }
-.model-default-name { font-size: 20px; line-height: 1.5; letter-spacing: -.015em; }
+.model-default-name { font-size: 16px; line-height: 1.5; letter-spacing: 0; }
 .model-setup-page .model-connection-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 0;
 }
 .model-setup-page .model-connection {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(180px, .7fr);
-  gap: 14px 28px;
-  padding: 20px 24px 10px;
-  border-radius: 12px;
-  background: var(--reading-bg);
+  grid-template-columns: minmax(0, 1fr) minmax(180px, .9fr);
+  gap: 10px 20px;
+  padding: 18px 0 12px;
+  border: 0;
+  border-top: 1px solid var(--glass-border);
+  border-radius: 0;
+  background: transparent;
   box-shadow: none;
 }
 .model-connection-info, .model-connection-controls { min-width: 0; }
-.model-connection-info h3 { font-size: 16px; font-weight: 600; }
-.model-connection-controls { padding-left: 20px; border-left: 1px solid var(--glass-border); }
+.model-connection-info h3 { font-size: 14px; font-weight: 600; }
+.model-connection-controls { padding-left: 8px; }
 .model-connection-feedback, .model-connection-management { grid-column: 1 / -1; }
-.model-connection-management > summary { width: fit-content; font-weight: 400; }
+.model-connection-management > summary { width: fit-content; font-weight: 400; padding-block: 6px; }
 .model-setup-page .model-editor {
-  border-color: var(--brand-soft);
-  padding: 24px;
+  border: 0;
+  border-top: 1px solid var(--glass-border);
+  border-bottom: 1px solid var(--glass-border);
+  border-radius: 0;
+  padding: 20px 0;
+  background: transparent;
 }
+.model-editor-heading h2 { font-size: 16px; }
+.model-basics { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; gap: 14px 18px; }
+.model-basics > .model-secret-field { grid-column: 1 / -1; }
+.model-field, .model-secret-field, .model-preset { min-width: 0; }
+.model-editor input, .model-editor select { min-height: 38px; border-radius: 8px; background: var(--control-bg); }
+.model-editor .model-preset { max-width: 640px; margin-bottom: 16px; }
+.model-secret-field > div:first-child > button { min-height: 24px; }
 .model-editor h2[tabindex="-1"] { width: fit-content; max-width: 100%; border-radius: 3px; }
 .model-editor h2[tabindex="-1"]:focus { outline: 2px solid var(--play-accent); outline-offset: 5px; }
 .model-setup-page .model-editor > label,
@@ -54,9 +67,10 @@
 }
 @media (max-width: 700px) {
   .model-setup-page { padding-top: 0; }
-  .model-setup-heading h1 { font-size: 26px; }
-  .model-setup-page .model-default-summary { padding: 16px 18px; }
-  .model-setup-page .model-connection { grid-template-columns: minmax(0, 1fr); padding: 18px 18px 8px; gap: 14px; }
+  .model-setup-heading h1 { font-size: 22px; }
+  .model-setup-page .model-default-summary { padding: 8px 0 20px; }
+  .model-setup-page .model-connection { grid-template-columns: minmax(0, 1fr); padding: 18px 0 12px; gap: 12px; }
   .model-connection-controls { padding-left: 0; border-left: 0; }
-  .model-setup-page .model-editor { padding: 16px; }
+  .model-setup-page .model-editor { padding: 18px 0; }
+  .model-basics { grid-template-columns: minmax(0, 1fr); }
 }

@@ -12,7 +12,7 @@ const summaryClass = "cursor-pointer rounded py-2 text-xs font-medium text-[var(
 function Field({ label, value, onChange, helper, placeholder }: {
   label: string; value: string; onChange: (value: string) => void; helper?: string; placeholder?: string;
 }) {
-  return <label className="block space-y-1.5">
+  return <label className="model-field block space-y-1.5">
     <span className="text-xs font-medium text-[var(--text-secondary)]">{label}</span>
     <input className={inputClass} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} spellCheck={false} />
     {helper ? <span className="block text-[11px] leading-5 text-[var(--text-faint)]">{helper}</span> : null}
@@ -23,7 +23,7 @@ export function SecretInput({ label, value, onChange, helper }: {
   label: string; value: string; onChange: (value: string) => void; helper?: string;
 }) {
   const [visible, setVisible] = useState(false);
-  return <div className="space-y-1.5">
+  return <div className="model-secret-field space-y-1.5">
     <div className="flex items-center justify-between gap-3">
       <span className="text-xs font-medium text-[var(--text-secondary)]">{label}</span>
       <button type="button" aria-label={`${visible ? "隐藏" : "显示"}${label}`} aria-pressed={visible}
@@ -121,7 +121,7 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
   return <div className="model-setup-page mx-auto w-full min-w-0 space-y-5">
     <div className="model-setup-heading flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-2xl font-semibold text-[var(--text-primary)]">模型接入</h1>
-        <p className="mt-1.5 text-sm text-[var(--text-muted)]">连接文字模型，让故事开始。</p></div>
+        <p className="mt-1.5 text-sm text-[var(--text-muted)]">管理默认模型与服务连接。</p></div>
       <div ref={addButtonRef}><Action primary={!inherited} onClick={() => openEditor(!editorOpen && dirty ? { type: "show" } : { type: "new" })} disabled={busy}>
         {!editorOpen && dirty ? "继续未保存的编辑" : "新增接入"}
       </Action></div>
@@ -147,7 +147,7 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
 
     <div className="space-y-6">
       {editorOpen ? <section ref={editorRef} className={`${panelClass} model-editor scroll-mt-5`} aria-label="模型接入表单">
-        <div className="mb-5 flex items-start justify-between gap-3">
+        <div className="model-editor-heading mb-4 flex items-start justify-between gap-3">
           <div className="min-w-0"><h2 ref={editorHeadingRef} tabIndex={-1} className="break-all text-base font-semibold text-[var(--text-primary)]">{draft.id ? "编辑接入" : "添加模型"}</h2>
             <p className="mt-1 break-all text-xs leading-5 text-[var(--text-muted)]">{draft.id ? editing?.name ?? draft.name : "填写地址、模型 ID 和密钥即可。"}</p></div>
           <Action quiet disabled={busy} onClick={hideEditor}>收起{dirty ? " · 保留草稿" : ""}</Action>
@@ -160,24 +160,24 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
             <Action danger onClick={() => openEditor({ type: "discard" })}>放弃修改并切换</Action>
           </div>
         </div> : null}
-        {!draft.id ? <label className="mb-5 block space-y-1.5">
+        {!draft.id ? <label className="model-preset mb-4 block space-y-1.5">
           <span className="text-xs font-medium text-[var(--text-secondary)]">选择服务商</span>
           <select className={inputClass} value={preset} disabled={busy || Boolean(editor.pendingTarget)} onChange={(event) => openEditor({ type: "new", preset: event.target.value as ModelPresetId })}>
             {modelPresets.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
           </select>
-          <span className="block text-[11px] leading-5 text-[var(--text-faint)]">预设会填写地址与协议，密钥由你提供。</span>
+          <span className="block text-[11px] leading-5 text-[var(--text-faint)]">预设填写地址与协议；密钥由你提供。</span>
         </label> : null}
         <fieldset disabled={busy || Boolean(editor.pendingTarget)} className="min-w-0 space-y-4 disabled:opacity-65">
           {draft.modelType === "DECISION" ? <p className="rounded-lg bg-[var(--play-soft)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">可选 NPC 话语与意图判定，不生成台词；启用后替换当前判定接入。</p> : null}
-          <Field label="API 地址" value={draft.apiUrl ?? ""} onChange={(value) => setText("apiUrl", value)}
+          <div className="model-basics"><Field label="API 地址" value={draft.apiUrl ?? ""} onChange={(value) => setText("apiUrl", value)}
             placeholder="https://api.deepseek.com" />
           <Field label="模型 ID" value={draft.name} onChange={(name) => updateDraft((current) => ({ ...current, name }))}
             placeholder={draft.callMethod === "ollama-native" ? "填写本机已安装的模型名称" : "填写服务商提供的模型 ID"}
-            helper={draft.callMethod === "ollama-native" ? "与本机已安装模型的完整名称一致，包含标签。" : "填写服务商提供的模型 ID，而不是昵称。"} />
+            helper={draft.callMethod === "ollama-native" ? "与本机已安装模型的完整名称一致，包含标签。" : "使用模型 ID，不是昵称。"} />
           <SecretInput key={`api-${draft.id ?? "new"}`} label="API 密钥" value={draft.apiKey ?? ""} onChange={(value) => setText("apiKey", value)}
             helper={editing?.hasApiKey ? "已保存密钥。留空保留原值；填写新值后保存可替换。"
               : draft.callMethod === "ollama-native" ? "本地 Ollama 通常不需要密钥，可留空；如经认证网关访问，按网关要求填写。"
-              : "填写服务商提供的密钥。无认证的本地接口可以留空。"} />
+              : "填写服务商提供的密钥。无认证的本地接口可以留空。"} /></div>
           <details className="border-y border-[var(--glass-border)] py-1">
             <summary className={summaryClass}>高级设置 <span className="ml-1 font-normal text-[var(--text-muted)]">协议、网络与认证</span></summary>
             <div className="space-y-4 pb-3 pt-3">

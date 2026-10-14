@@ -1,5 +1,35 @@
 # 桌面 API 测试
 
+## 2026-10-14：Codex 式工作区与局部滚动修复
+
+用户明确否定上一版外观，最新改为灰度聊天工作区：紧凑侧栏/顶栏、48rem正文与输入同轴、全尺寸按需人物地点、480px角色背包、左下模型/高级入口、模型分隔行。展示定向 `frontend-codex-workspace-tests-20261014.log` 4文件51项与typecheck通过；费用/资源/锁定/确认及提交权限保持。
+
+首版隐藏SHA `CE5BB0C94A9B73D2DAACDB3D1B5AFF89CF42ABC5BAF54E9EA68BAE592D72DB99`、PID24768。`ui-codex-workspace-20261014.json` 首图虽无横溢，1440×900时composer.bottom仅523.5，根代理与独立代理判定视觉失败，另存`codex-ui-v1-visual-failure-20261014.json`；原报告保留且最终layoutChecksPassed=false。原因是chatEndRef.scrollIntoView滚动overflow-hidden祖先。主题恢复后按路径/SHA关闭进程，不用纯水平检查追认通过。
+
+修复限App与小型`core/ui/local-scroll.ts`：游玩/共创自动滚动仅指定阅读区；匹配确认只滚自身区域，过高目标先呈现开头；输入编辑和NPC选择focus均preventScroll。`frontend-local-scroll-tests-20261014.log` 4文件30项及typecheck通过，覆盖局部边界、历史保位、匹配和Enter；与51项存在重叠，不直接累加。
+
+新隐藏v2 SHA `78241BE747130CF17869AD6940E6E7F3D4072DE45490A32DA4CAEE762D0BF23B`、PID28308。`ui-codex-workspace-v2-20261014.json` 六张实际图：1440×900暗色游玩、960×720浅色游玩/人物地点/角色背包/模型列表、960暗色高级设置。新断言核composer底与窗口底一致、正文正高度且不侵入输入、中心轴差≤6px、所有外壳祖先scrollTop=0；侧面板开关与480px宽度通过。主题恢复、26表/旧报告/密钥保持。根代理逐张查看；独立目视结论另记录，不修改原报告。
+
+`codex-input-options-ui-v2-20261014.json` 在960暗色将原句输入空稿后真实Enter：既有行动卡获焦点，未发送/费用/AI按钮与输入可见，composer贴底且祖先不滚动。没有点匹配或执行、0模型调用，空稿恢复，26表/审计470不变。此场景不是原接收簿目标现场，不能宣称该句已实际执行；也未覆盖全部长确认、错误、输入法或共创页面原生滚动。
+
+只读收尾核对26表与启动前一致、active64/head364/pending0、源码与截图构建一致，主题和配置保持，自建进程按路径/SHA关闭。正常Debug构建 `codex-workspace-final-normal-build-20261014.log` 通过，SHA `A2DB974023945A74363331A8CFA58EB98A2FD8AFA5D39D6586C3E3B807AEB1B2`，正常标识存在、隔离标识排除，未启动正式应用；13项已有编译warning。UI测试没有再次调用模型，下面共创470失败与完整文字体验待验收状态保持。
+
+## 2026-10-14：中性阅读界面、初始累计与共创470失败
+
+本轮前端限六个展示文件：中性明暗主题、系统无衬线正文、侧栏世界名两行、目标和长匹配说明展开、紧凑模型基础表单。费用/成本/锁定/确认/高级设置与handler保持。`frontend-neutral-reading-tests-20261014.log` 4文件50项通过，`frontend-neutral-reading-typecheck-20261014.log`通过。
+
+初始链累计修改world_seed/story_answers/story_progression/initial_story_source：前序定义只用于顺序预检，首次真实目标命中才冻结同支同版本已完成链的调查证明，固定原稿逐项复核。`initial-cumulative-*-20261014.log`中最终initial_story_source5、story_answers3、story_progression34、world_seed22、authored_turn18、world_answer_plan5，共87项通过。原初始测试夹具误用NarrativeNode.content，修为真实NarrativeSegment后5项通过；原失败文件保留。SQLite创建/克隆/持久化测试不是原生存档API。
+
+隐藏构建SHA `431C9322EC0B5A68337F19DCADC24B72F663E2063314F23DCE78541886793F40`，自建PID30392。启动前后26张逻辑表哈希相同。`ui-refined-v1-20261014.json`含五张真实截图：960浅色游玩、1440深色游玩、960模型列表/基础表单/深色高级表单，无横溢，主题恢复、旧报告/数据/日志保持，0调用/0提交。根代理和独立代理逐张查看无可见阻断；独立结论另存`refined-ui-visual-review-20261014.json`，不改原报告。`refined-input-options-ui-20261014.json`另在960暗色原句输入后真实Enter，选项获焦点、费用/AI按钮/完整输入可见，未匹配/确认、0调用、空稿恢复、26表不变。六图不覆盖所有失败、长成本与输入法状态，也不证明原句在此场景可执行。
+
+随后仅在隔离实例临时把模型1改DIRECT，唯一共创470生成“海风磁带档案室”草案；`concrete-answers-native-20261014.json`保留完整结果。宿主拒绝将final-answer总结绑定任务自身的INSPECT；没有审核、世界创建、叙事动作或存读档。草案还缺chapter.answer、公开后目标泄露编号、给全体ACTOR设置玩家电量默认值。实际输入6353/输出3963 token，费用未知，未补稿或重发。脚本最终`passed=false,cleanupPassed=true`，不能把准备好的完整验收脚本当执行通过。
+
+原22世界、active64/head364、配置和密钥保护；`concrete-answers-routing-20261014.json`确认临时网络恢复DEFAULT，其余模型字段与密钥哈希保持；pending0。进程按路径/SHA核对关闭，记录为`refined-ui-process-cleanup-20261014.json`。收尾第一次只读断言遗漏sqlite_sequence；`refined-ui-native-cleanup-20261014.json`以独立内存哈希确认只有LlmCallLog序列469→470，其余23表保持，另两表是实际新审计与明确网络配置更新时间，没有回写数据。
+
+失败后修改worldbook作者合同与完整JSON示例：前章PARTIAL-A、后章引用原A并新增B后ANSWERED，归纳不造TASK调查，公开目标不泄露值，玩家资源仅初始化给玩家。`cumulative-author-example-rust-20261014.log`实际34项worldbuilding_dialogue_tests通过，含真实创建、原材料引用、无预赚及资源归属；与先前87项不重叠，本轮Rust合计121项。最后一处同义文字补充后未重复整组测试，最终编译另验。未再次调用模型或篡改470原稿，尚无新合同真实成功证明。
+
+完整目标继续。后续需对470显式修订、以精确审核收据原样创建，再做真实调查/存读档验证；特别观察作者审核是否按前序材料索引理解初始累计。最终正常构建记录以本节追加说明为准，正式应用未启动；前端源文件哈希另核与实际截图构建一致。
+
 ## 2026-10-14：具体解答合同与累计来源
 
 新增可选章节answer与版本私有world.answerPlan。计划不复制到globalState/WORLD/NPC；严格绑定world+version并在提交前核对完整rawDefinition。新答案审核AUTHORING_ANSWERS_V1覆盖value/label/quote/status/remainingUnknowns全部字段，旧无字段prompt和恢复保持。普通图谱隐藏新未来答案与证明，高级图谱显式请求原始作者内容。

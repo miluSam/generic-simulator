@@ -92,6 +92,10 @@ describe("explicit AI action confirmation", () => {
     expect(html).toContain('tabindex="-1"'); expect(html).toContain("输入尚未发送，也未调用模型");
     expect(html).toContain("匹配这段输入（AI）"); expect(html).toContain("可能产生模型费用");
     expect(html).toContain("需另行确认才会执行"); expect(html).not.toContain("确认执行此行动");
+    const detailsIndex = html.indexOf('<details class="play-match-details">');
+    expect(detailsIndex).toBeGreaterThan(html.indexOf("可能产生模型费用"));
+    expect(detailsIndex).toBeGreaterThan(html.indexOf("需另行确认才会执行"));
+    expect(html.slice(detailsIndex)).toContain("完整输入及其中的限制");
     expect(onMatch).not.toHaveBeenCalled(); expect(onConfirm).not.toHaveBeenCalled();
     for (const patch of [{ busy: true }, { error: "请求未完成" }, { preview: fixture().preview }]) {
       const afterRequest = renderToStaticMarkup(createElement(ActionMatchPanel, { busy: false, disabled: false, preview: null,
