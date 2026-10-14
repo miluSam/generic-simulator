@@ -697,7 +697,7 @@ export type StoryContinuationRevisionDto = {
   createdAt: string;
 };
 
-export type NarrativeGenerationFailureKind = "MODEL_OUTPUT_INVALID" | "FACT_REVIEW_REJECTED" | "FACT_REVIEW_UNAVAILABLE"
+export type NarrativeGenerationFailureKind = "MODEL_OUTPUT_INVALID" | "FACT_REVIEW_REJECTED" | "FACT_REVIEW_LOW_CONFIDENCE" | "FACT_REVIEW_UNAVAILABLE"
   | "AUTHORING_REVIEW_REJECTED" | "AUTHORING_REVIEW_UNAVAILABLE" | "UNKNOWN";
 
 export type NarrativeGenerationStatus = {

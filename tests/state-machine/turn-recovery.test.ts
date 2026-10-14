@@ -8,6 +8,7 @@ import { currentInputActionFeedback, narrativeNoExecutionFeedback, narrativeOutc
 
 const rejected = "AI 旁白未通过事实验收，已采用本地结果；没有执行未确认的行动，也未推进任务。";
 const unavailable = "AI 旁白的事实验收未能完成，已采用本地结果；没有执行未确认的行动，也未推进任务。";
+const lowConfidence = "AI 旁白的事实核验信心不足，已采用本地结果；没有执行未确认的行动，也未推进任务。";
 const progress = (label: string, kind = "MECHANICAL_REVIEW"): NarrativeProgress => ({ summary: "未确认行动", changes: [{ kind, label }], currentObjective: "核对接收册" });
 const action: ObjectiveInteraction = { group: { targetType: "LOCATION", targetKey: "desk", targetName: "接收台", actions: [] },
   action: { id: "inspect_desk", label: "调查接收台", intent: "inspect_location", kind: "INTERACT", difficulty: "低", available: true, reasons: [] } };
@@ -15,7 +16,8 @@ const action: ObjectiveInteraction = { group: { targetType: "LOCATION", targetKe
 describe("no-execution recovery", () => {
   it("shows distinct host-confirmed rejection and incomplete-review reasons in live, recovery and history", () => {
     for (const [notice, reason, text] of [[rejected, "FACT_REVIEW_REJECTED", "正文核验未通过"],
-      [unavailable, "FACT_REVIEW_UNAVAILABLE", "正文核验未完成"]] as const) {
+      [unavailable, "FACT_REVIEW_UNAVAILABLE", "正文核验未完成"],
+      [lowConfidence, "FACT_REVIEW_LOW_CONFIDENCE", "核验信心不足"]] as const) {
       const details = progress(notice);
       expect(narrativeNoExecutionFeedback("NOT_EXECUTED", details)?.reason).toBe(reason);
       expect(narrativeOutcomeMessage("NOT_EXECUTED", false, details)).toBe(narrativeOutcomeMessage("NOT_EXECUTED", true, details));
@@ -25,10 +27,12 @@ describe("no-execution recovery", () => {
     }
     expect(narrativeNoExecutionFeedback("NOT_EXECUTED", progress(rejected))?.explanation).toContain("不表示你的目标一定不可行");
     expect(narrativeNoExecutionFeedback("NOT_EXECUTED", progress(unavailable))?.explanation).toContain("不是行动规则已拒绝");
+    expect(narrativeNoExecutionFeedback("NOT_EXECUTED", progress(lowConfidence))?.explanation).toContain("不表示已发现具体违规");
   });
 
   it("does not guess causes from old records, arbitrary model labels, raw details or normal completed turns", () => {
-    for (const details of [null, progress("概率 0.84"), progress(rejected, "MODEL_TEXT"), progress(`${rejected} secret-token`),
+    for (const details of [null, progress("概率 0.84"), progress("consistent=true confidence=0.86"),
+      progress(lowConfidence, "MODEL_TEXT"), progress(`${lowConfidence} secret-token`), progress(rejected, "MODEL_TEXT"), progress(`${rejected} secret-token`),
       { ...progress("其他信息"), summary: rejected }]) {
       const feedback = narrativeNoExecutionFeedback("NOT_EXECUTED", details);
       expect(feedback?.reason).toBe("UNKNOWN");
@@ -36,6 +40,9 @@ describe("no-execution recovery", () => {
     }
     expect(narrativeNoExecutionFeedback("COMPLETED", progress(rejected))).toBeNull();
     expect(narrativeNoExecutionFeedback(undefined, progress(rejected))).toBeNull();
+    // Legacy host rejection remains generic even when an old node also has a
+    // probability; the absent decision kind cannot be reconstructed from it.
+    expect(narrativeNoExecutionFeedback("NOT_EXECUTED", { ...progress(rejected), summary: "probability=0.86" })?.reason).toBe("FACT_REVIEW_REJECTED");
   });
 
   it("separates present rule gates from unbound language and from the previous turn's review result", () => {

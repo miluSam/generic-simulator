@@ -124,6 +124,7 @@ fn accepted_chat_verdict(
     accepted_chat_verdict_with_grounding(data, prose, summary, proposed_time, false)
 }
 
+#[cfg(test)]
 pub(crate) fn accepted_chat_verdict_with_grounding(
     data: &Value,
     prose: &str,
@@ -131,6 +132,26 @@ pub(crate) fn accepted_chat_verdict_with_grounding(
     proposed_time: Option<&str>,
     grounding_enabled: bool,
 ) -> Result<(bool, f64), String> {
+    let verdict =
+        parse_chat_verdict_with_grounding(data, prose, summary, proposed_time, grounding_enabled)?;
+    Ok((verdict.accepted, verdict.confidence))
+}
+
+pub(crate) struct ChatReviewVerdict {
+    pub accepted: bool,
+    pub confidence: f64,
+    pub decision_kind: &'static str,
+}
+
+/// Diagnostic categories follow the fully validated CHAT verdict, not its score
+/// alone. They describe the review result and never authorize an action.
+pub(crate) fn parse_chat_verdict_with_grounding(
+    data: &Value,
+    prose: &str,
+    summary: &str,
+    proposed_time: Option<&str>,
+    grounding_enabled: bool,
+) -> Result<ChatReviewVerdict, String> {
     let consistent = data
         .get("consistent")
         .and_then(Value::as_bool)
@@ -163,7 +184,18 @@ pub(crate) fn accepted_chat_verdict_with_grounding(
             return Err("正文机械验收证据不在本轮原文中".into());
         }
     }
-    Ok((consistent && confidence >= ACCEPTANCE_THRESHOLD, confidence))
+    let accepted = consistent && confidence >= ACCEPTANCE_THRESHOLD;
+    Ok(ChatReviewVerdict {
+        accepted,
+        confidence,
+        decision_kind: if accepted {
+            "ACCEPTED"
+        } else if consistent {
+            "LOW_CONFIDENCE"
+        } else {
+            "REPORTED_VIOLATION"
+        },
+    })
 }
 
 /// A rejected prose is not evidence of action success. The fallback deliberately

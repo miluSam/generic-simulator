@@ -36,6 +36,9 @@ fn failure_kind(error: &str) -> NarrativeGenerationFailureKind {
         }
     }
     match error {
+        "AI 旁白的事实核验信心不足，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型" => {
+            NarrativeGenerationFailureKind::FactReviewLowConfidence
+        }
         "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型" => {
             NarrativeGenerationFailureKind::FactReviewRejected
         }
@@ -508,6 +511,16 @@ mod tests {
                 "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型",
                 NarrativeGenerationFailureKind::FactReviewRejected,
                 "FACT_REVIEW_REJECTED",
+            ),
+            (
+                "AI 旁白的事实核验信心不足，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型",
+                NarrativeGenerationFailureKind::FactReviewLowConfidence,
+                "FACT_REVIEW_LOW_CONFIDENCE",
+            ),
+            (
+                "provider body: AI 旁白的事实核验信心不足 secret-token",
+                NarrativeGenerationFailureKind::Unknown,
+                "UNKNOWN",
             ),
             (
                 "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型",

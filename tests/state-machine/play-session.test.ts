@@ -108,7 +108,7 @@ describe("play session drafts and background receipts", () => {
     expect(session.pending(main)).toBeNull();
   });
 
-  it.each(["MODEL_OUTPUT_INVALID", "FACT_REVIEW_REJECTED", "FACT_REVIEW_UNAVAILABLE", "UNKNOWN"] as const)("preserves input and dialogue target for %s, then allows a new explicit request", (failureKind) => {
+  it.each(["MODEL_OUTPUT_INVALID", "FACT_REVIEW_REJECTED", "FACT_REVIEW_LOW_CONFIDENCE", "FACT_REVIEW_UNAVAILABLE", "UNKNOWN"] as const)("preserves input and dialogue target for %s, then allows a new explicit request", (failureKind) => {
     const session = createPlaySessionStore();
     session.update(main, "chatInput", "  我再仔细看看\n");
     session.update(main, "chapterDirection", "还未提交的续章方向");

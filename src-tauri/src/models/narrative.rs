@@ -24,6 +24,7 @@ pub enum NarrativeGenerationStage {
 pub enum NarrativeGenerationFailureKind {
     ModelOutputInvalid,
     FactReviewRejected,
+    FactReviewLowConfidence,
     FactReviewUnavailable,
     AuthoringReviewRejected,
     AuthoringReviewUnavailable,

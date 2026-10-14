@@ -82,12 +82,16 @@ describe("play feedback", () => {
   it("uses the same safe factual-review explanation for immediate errors and recovered receipts", () => {
     const rejected = "AI 旁白未通过事实验收，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";
     const unavailable = "AI 旁白的事实验收未能完成，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";
+    const lowConfidence = "AI 旁白的事实核验信心不足，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型";
     expect(narrativeFailureKind(rejected)).toBe("FACT_REVIEW_REJECTED");
     expect(narrativeFailureKind(new Error(unavailable))).toBe("FACT_REVIEW_UNAVAILABLE");
+    expect(narrativeFailureKind(new Error(lowConfidence))).toBe("FACT_REVIEW_LOW_CONFIDENCE");
+    expect(narrativeErrorMessage(lowConfidence)).toBe(narrativeFailureMessage("FACT_REVIEW_LOW_CONFIDENCE"));
+    expect(narrativeErrorMessage(lowConfidence)).toContain("不表示已发现具体违规");
     expect(narrativeFailureMessage(narrativeFailureKind(rejected))).toBe(narrativeFailureMessage("FACT_REVIEW_REJECTED"));
     expect(narrativeFailureMessage("FACT_REVIEW_REJECTED")).toContain("无法确认");
     expect(narrativeFailureMessage("FACT_REVIEW_UNAVAILABLE")).toContain("未能完成");
-    for (const kind of ["FACT_REVIEW_REJECTED", "FACT_REVIEW_UNAVAILABLE"] as const) {
+    for (const kind of ["FACT_REVIEW_REJECTED", "FACT_REVIEW_LOW_CONFIDENCE", "FACT_REVIEW_UNAVAILABLE"] as const) {
       const message = narrativeFailureMessage(kind);
       expect(message).toContain("输入已保留");
       expect(message).toContain("其他可用行动");

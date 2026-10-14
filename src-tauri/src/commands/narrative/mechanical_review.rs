@@ -19,7 +19,7 @@ use crate::{
         action_effects::ActionEffectPlan,
         narrative_call_audit::{CallFailure, CallMetadata, NarrativeCallAudit},
         narrative_mechanics::{
-            accepted_chat_verdict_with_grounding, accepted_probability,
+            accepted_probability, parse_chat_verdict_with_grounding,
             review_question_with_grounding, review_state, safe_local_fallback,
         },
         state_machine::{RuntimeActionResolverContext, RuntimeResolvedAction},
@@ -448,11 +448,11 @@ async fn call_review(
             result.completion_tokens,
             None,
         );
-        let data = extract_json_payload(&result.content).map_err(|error| {
+        let mut data = extract_json_payload(&result.content).map_err(|error| {
             audit.fail(attempt, CallFailure::Json);
             error
         })?;
-        let verdict = accepted_chat_verdict_with_grounding(
+        let verdict = parse_chat_verdict_with_grounding(
             &data,
             state["prose"].as_str().unwrap_or(""),
             state["summary"].as_str().unwrap_or(""),
@@ -463,9 +463,12 @@ async fn call_review(
             audit.fail(attempt, CallFailure::Output);
             error
         })?;
+        // Overwrite any model-supplied namesake only after strict validation.
+        // The original response remains unchanged in the call audit.
+        data["hostDecisionKind"] = json!(verdict.decision_kind);
         Ok((
-            verdict.0,
-            verdict.1,
+            verdict.accepted,
+            verdict.confidence,
             review_audit(
                 &plan.model,
                 data,
@@ -514,11 +517,36 @@ pub(super) async fn verify_prose(
         }
     }
     .await;
-    let (accepted, probability, review, reason) = match checked {
-        Ok((accepted, p, result)) => (accepted, Some(p), Some(result), "AI 旁白未通过事实验收"),
-        Err(_) => (false, None, None, "AI 旁白的事实验收未能完成"),
+    let (accepted, probability, review, decision_kind, reason) = match checked {
+        Ok((accepted, p, result)) => {
+            let kind = if accepted {
+                "ACCEPTED"
+            } else if !plan.uses_jev {
+                match result.data["hostDecisionKind"].as_str() {
+                    Some("LOW_CONFIDENCE") => "LOW_CONFIDENCE",
+                    Some("REPORTED_VIOLATION") => "REPORTED_VIOLATION",
+                    _ => "REJECTED",
+                }
+            } else {
+                "REJECTED"
+            };
+            let reason = if kind == "LOW_CONFIDENCE" {
+                "AI 旁白的事实核验信心不足"
+            } else {
+                "AI 旁白未通过事实验收"
+            };
+            (accepted, Some(p), Some(result), kind, reason)
+        }
+        Err(_) => (
+            false,
+            None,
+            None,
+            "UNAVAILABLE",
+            "AI 旁白的事实验收未能完成",
+        ),
     };
     let receipt = json!({"accepted":accepted,"probability":probability,
+        "decisionKind":decision_kind,
         "contract":"MECHANICAL_REVIEW",
         "provider":if plan.uses_jev {"JEV"} else {"CHAT"},
         "model":review.as_ref().map(|r|r.model_name.as_str()),"fallback":!accepted && plan.fallback.is_some()});
@@ -1299,6 +1327,83 @@ mod tests {
     }
 
     #[test]
+    fn chat_review_preserves_low_confidence_without_claiming_a_violation() {
+        for (consistent, confidence, kind, local_fallback) in [
+            (true, 0.86, "LOW_CONFIDENCE", true),
+            (true, 0.90, "ACCEPTED", true),
+            (false, 0.98, "REPORTED_VIOLATION", true),
+            (true, 0.86, "LOW_CONFIDENCE", false),
+        ] {
+            let prose = if consistent {
+                "风穿过窗边。"
+            } else {
+                "电量减少了两点。"
+            };
+            let verdict = json!({"consistent":consistent,"confidence":confidence,
+                "violations":if consistent { json!([]) } else {
+                    json!([{"kind":"RESOURCE","evidence":prose}])
+                }, "hostDecisionKind":"MODEL_CANNOT_CHOOSE_THIS"});
+            let raw = verdict.to_string();
+            let (mut model, server) = mock(
+                "200 OK",
+                json!({"choices":[{
+                "message":{"content":raw},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":18,"completion_tokens":8}}),
+            );
+            model.protocol = Some("openai-chat".into());
+            let plan = MechanicalReviewPlan {
+                authority: json!({}),
+                public_observation_context: json!({}),
+                grounding_context: None,
+                fact_packet: None,
+                source_bound: false,
+                model,
+                uses_jev: false,
+                fallback: local_fallback.then(fallback),
+            };
+            let mut original = writer();
+            original.data = json!({"prose":prose,"summary":"本轮观察"});
+            let before = original.data.clone();
+            let mut audit = NarrativeCallAudit::default();
+            let reviewed =
+                tauri::async_runtime::block_on(verify_prose(&paths(), plan, &original, &mut audit));
+            server.join().unwrap(); // The mock also rejects a second request.
+            assert_eq!(original.data, before);
+            let calls = audit.observed_calls();
+            assert_eq!(calls.as_array().unwrap().len(), 1);
+            assert_eq!(calls[0]["response"], raw);
+            if !local_fallback {
+                assert_eq!(reviewed.err().unwrap(), "AI 旁白的事实核验信心不足，当前行动无法安全采用本地结果，本轮未保存；未自动重试模型");
+                continue;
+            }
+            let result = reviewed.unwrap();
+            assert_eq!(result.receipt["decisionKind"], kind);
+            assert_eq!(result.receipt["probability"], confidence);
+            assert_eq!(result.receipt["accepted"], kind == "ACCEPTED");
+            if kind == "ACCEPTED" {
+                assert!(result.fallback.is_none() && result.notice.is_none());
+            } else {
+                let local = result.fallback.unwrap();
+                assert_eq!(local.data["mechanicalFallback"]["actionCompleted"], false);
+                assert_eq!(local.data["mechanicalFallback"]["review"], result.receipt);
+                assert_eq!(local.data["stateProposal"], fallback()["stateProposal"]);
+                if kind == "LOW_CONFIDENCE" {
+                    assert_eq!(result.notice.as_deref(), Some("AI 旁白的事实核验信心不足，已采用本地结果；没有执行未确认的行动，也未推进任务。"));
+                } else {
+                    assert!(result.notice.unwrap().starts_with("AI 旁白未通过事实验收"));
+                }
+                // Generation stores this same receipt in planning and carries
+                // the host notice in progress; neither contains the raw verdict.
+                let saved: Value =
+                    serde_json::from_str(&json!({"mechanicalReview":result.receipt}).to_string())
+                        .unwrap();
+                assert_eq!(saved["mechanicalReview"]["decisionKind"], kind);
+                assert!(saved["mechanicalReview"].get("violations").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn accepted_review_does_not_replace_writer_or_claim_local_result() {
         let (model, server) = mock(
             "200 OK",
@@ -1327,6 +1432,7 @@ mod tests {
         server.join().unwrap();
         assert_eq!(original.data, before);
         assert_eq!(result.receipt["accepted"], true);
+        assert_eq!(result.receipt["decisionKind"], "ACCEPTED");
         assert!(result.fallback.is_none());
         assert!(result.notice.is_none());
         assert!(result.audit.is_some());
@@ -1362,6 +1468,7 @@ mod tests {
         server.join().unwrap();
         assert!(result.audit.is_none() && result.fallback.is_some());
         assert_eq!(result.receipt["accepted"], false);
+        assert_eq!(result.receipt["decisionKind"], "UNAVAILABLE");
         assert!(result.receipt["probability"].is_null());
         let observed = audit.observed_calls();
         assert_eq!(observed.as_array().unwrap().len(), 1);

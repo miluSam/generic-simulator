@@ -1,5 +1,23 @@
 # 桌面 API 测试
 
+## 2026-10-14：原稿明确修订、开场未执行与恢复后累计答案
+
+**有限结论：两章与存读档链路通过，开场和整体验收仍失败。** `cumulative-revision-native-20261014.json`保存原470完整草案及明确修订要求；唯一作者471保留问题、固定值和材料，472按AUTHORING_ANSWERS_V1审核批准。根代理和独立代理审读后凭同稿收据创建世界23/版本23/分支71，没有手补JSON、重新随机生成或自动生成运行模块。
+
+创建实际成功、无新模型调用，但原脚本把ITEM状态误要求为ACTIVE而报CHECK_FAILED；正式播种的正数量ITEM是AVAILABLE，唯一所有权关系才是ACTIVE。原终态报告passed=false保持。新`cumulative-revision-play-native-20261014.json`逐值核对原稿、作者471与审核472、版本rawDefinition、完整创建状态及原报告哈希后采用已有世界，零新建预算，没有重复draft/create。
+
+开场383真实返回NOT_EXECUTED，原writer475与核验473均保存；核验为consistent=true、confidence=0.86、violations=[]，低于0.90门槛而采用本地未执行记录474。不能写成核验找到了具体违规。实体、关系、任务进度和资源保持。显式recovery仅允许后续不同的可用行动，保留原正文、审计、CHECK_FAILED与stopReason，禁止重试开场；新失败另记，不借恢复许可继续闯关。
+
+随后384与阿葵交谈、385移动、386用灯取得标签；首章PARTIAL显示完整编号HF-1998-047，姓名仍未知。真实快照26冻结386，恢复分支72/头387；388移动、389询问老周、390查登记页后两章四目标全部完成。ANSWERED累计原编号和登记姓名林素芬，分别指向调查386/390，旧来源经冻结存档读取；不将登记姓名等同真实身份。检验灯数量1及归属不变，唯一玩家lampPower从20降至18一次，NPC无此属性，其余行动不扣电。各段原文经根代理审读，阿葵回答另经独立审读接受；空间指示有轻微歧义，不据此改动物件位置或世界事实。
+
+最终`passed=false, postOpeningRecoveryPassed=true, saveRestoreTested=true`，原创建误报和开场失败均保留。作者/审核输入17,897、输出4,934 token；玩法前台已知输入18,686、输出995，另1条writer用量未知；后台压缩482/487输入1,392、输出2,657，无失败或显式重试。费用字段均未返回，不能将已知求和0写成免费。原22世界及旧报告保护，世界22 active64/head364；路由报告确认DEFAULT恢复、其它配置与密钥不变，pending0，清理报告核路径/SHA后关闭52944。实际实玩隐藏SHA为`D4031BF8EC5B5E0C63CFBD90CC7F7CE003A0B6D98F562331ED30422AA8FE9BBE`，没有本轮GUI或通用自然输入验收。
+
+生产NEW_WORLD前序依赖说明定向`new-world-answer-dependencies-rust-20261014.log`为37通过、1忽略。实玩后新增decisionKind与安全提示，区分LOW_CONFIDENCE、REPORTED_VIOLATION和UNAVAILABLE；保留原门槛、保稿和不自动重试。相关`low-confidence-*`三个Rust筛选合计51通过、5忽略，前端3文件92通过、typecheck通过，**不属于上述隐藏构建的真实再次复验**。
+
+最终正常Debug构建`cumulative-revision-v2-final-normal-build-20261014.log`通过（13项既有warning），SHA为`ECDBB43374EC0BD8D75A08D7A5936EA6558CB6A13F38DD1FBEBC3E7806993D7B`，同名前缀proof确认正常标识存在、隔离标识排除、未启动。`cumulative-revision-final-cleanup-20261014.json`只读复核通过：原22世界、≤470旧审计、旧报告保持（单列已记录的路由恢复），模型其它字段与密钥不变、DEFAULT、pending0、最后审计487、52944关闭。世界23当前活动71/头386保留中点，完整成果在恢复分支72/头390，快照26保持；没有为核验回写数据库或改旧失败记录。
+
+仍需解决开场公开taskContext缺投影和初始来源时点、低信心时的连续游玩体验、NPC位置指代，以及通用自由输入和长确认状态。不得将恢复路径通过、审核批准或任务计数完成概括成完整文字体验已完成。
+
 ## 2026-10-14：Codex 式工作区与局部滚动修复
 
 用户明确否定上一版外观，最新改为灰度聊天工作区：紧凑侧栏/顶栏、48rem正文与输入同轴、全尺寸按需人物地点、480px角色背包、左下模型/高级入口、模型分隔行。展示定向 `frontend-codex-workspace-tests-20261014.log` 4文件51项与typecheck通过；费用/资源/锁定/确认及提交权限保持。
