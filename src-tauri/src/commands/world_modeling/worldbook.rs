@@ -1947,6 +1947,9 @@ fn world_seed_prompt_contract() -> &'static str {
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
 - 整条初始任务链至少安排一处真正有产出的地点 INSPECT。需要得到具体材料的每项调查，必须在该目标上写 authoredFinding:{id,title,content}，完整给出届时能观察到的材料/痕迹（id≤100字、title≤120字、content≤1200字）。含发现的任务必须有 chapter:{question,resolution,nextHook}（分别≤300/1200/500字），有 chapter 的任务也必须有真实 finding，最后一个目标须为调查或交谈。chapter 只归纳本任务材料，不能把原材料只写在结局里。只有实际完成该调查才揭示发现，完成整项任务才给出阶段结局；不要提前写进 assistantReply、开场、地点描述或公开目标。
 - 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只总结该任务能够验证的结果，nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
+- 章节调查承诺得到编号、姓名、书名、数量等具体内容时，给 chapter 增加 answer:{version:1,status:"ANSWERED"|"PARTIAL",values:[{key,label,value,findingId,quote}],remainingUnknowns:[文字]}。values 1至8项，value必须是实际具体值并逐字位于quote，quote必须逐字属于本章对应INSPECT authoredFinding.content；不是“编号写全了”“可以看见书名”等承诺。ANSWERED无剩余未知；PARTIAL明确列出还缺什么。回答范围是观察材料所载内容，不等于材料讲的事真实发生；TALK不能代替调查材料。下一章只能使用已实际赚取的答案。
+- 对围绕固定谜底、编号或归属展开的世界，在 world.answerPlan 保存有界私有计划：{version:1,questions:[{id,question,values:[{key,label,value}],materials:[{id,title,content,locationName}]}]}。问题最多8个、每个答案字段最多8个、揭示材料最多12份；id/key最多80字，label最多100字，value最多500字，question最多300字，材料title/content最多120/1200字。locationName引用已有地点，每个具体值必须逐字出现在至少一份材料中。创作时固定实际答案与全文材料，后续不能临时改号或补造对应关系。它不进入NPC知识、开场或公开描述，也不是玩家已知事实。
+- 章节回答某个计划问题时，在answer加questionId引用它，并原样使用该question；value/label及被引用材料的id/title/content/地点必须与固定计划完全一致。ANSWERED必须覆盖该问题全部字段，PARTIAL只陈述取得的部分及未知。每项值仍要有本章可执行INSPECT及逐字quote；私有答案本身不能直接当公开证据。无关旁支允许不关联questionId；不得借此改写或绕过已有固定答案。
 - 若调查需要使用已有工具，给该地点 INSPECT 增加 toolAction:{actionId,itemKey}，并定义它实际产生的 authoredFinding 和所在任务的 chapter。itemKey 必须是玩家真实初始物品 key，actionId 必须是合法 ITEM/use_item 动作的具体展开 ID（如模板 scan_{itemKey} 对 scanner 的 ID 为 scan_scanner），不能保留占位符或使用宿主资料查看 ID。仅绑定低/中难度、没有独立事件门槛的确定性工具调查；不能用预设发现跳过风险或事件。目标地点仍由 targetName 指定，使用地点与成本均参与初始可达性及累计预算预检。普通观察、查看工具资料或其他物品使用不能完成该目标。
 - 工具发现可以是明确预设的纸面/屏幕/样本观察结果，应说明读数或材料的局限；它不会自动修改设备状态，也不是连续物理模拟。若要玩家实际取物、修理或使供水恢复，不能仅写一句发现/结局替代未定义的效果。任务名称及描述只承诺已定义目标确实能完成的事。
 - actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION，实际绑定该地点。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
@@ -2842,6 +2845,47 @@ mod worldbuilding_dialogue_tests {
         )
         .unwrap();
         assert_eq!(rules["actionTemplates"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn private_answer_plan_is_version_saved_without_becoming_runtime_or_npc_knowledge() {
+        let mut draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+        let location = draft["locations"][0]["name"].clone();
+        draft["world"]["answerPlan"] = json!({"version":1,"questions":[{
+            "id":"private-register","question":"登记页的编号是什么？",
+            "values":[{"key":"number","label":"编号","value":"PRIVATE-024"}],
+            "materials":[{"id":"private-record","title":"待调查登记页","content":"登记页编号PRIVATE-024。","locationName":location}]
+        }]});
+        let prepared = prepare_template_worldbook(Some(draft.to_string())).unwrap();
+        let mut db = crate::db::open_ephemeral_database().unwrap();
+        let version = create_worldbook_in_connection(&mut db, prepared, "日常记录").unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT rawDefinition FROM WorldbookVersion WHERE id=?1",
+                [version],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap()["world"]["answerPlan"],
+            draft["world"]["answerPlan"]
+        );
+        for (table, column) in [
+            ("SimulationState", "globalState"),
+            ("SimulationEntity", "payload"),
+            ("Actor", "profile"),
+        ] {
+            let rows = db
+                .prepare(&format!("SELECT {column} FROM {table}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(rows
+                .iter()
+                .all(|row| !row.contains("PRIVATE-024") && !row.contains("answerPlan")));
+        }
     }
 
     #[test]

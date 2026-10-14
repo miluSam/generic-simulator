@@ -13,6 +13,11 @@ use crate::llm::{
 };
 
 const CONTRACT: &str = "AUTHORING_EVIDENCE_V1";
+const ANSWER_CONTRACT: &str = "AUTHORING_ANSWERS_V1";
+const ANSWER_RULES: &str = r#"
+补充：chapter.answer 是本章将来实际调查材料与 sources.confirmedFindings 中此前已取得材料能够共同回答的具体内容。逐项核对 values 的 label/value/quote 与 question 的承诺、对应 finding 的完整原文和限定。quote 出现某串文字不代表它回答了所标字段，更不证明记载为世界真相。不能以“写全了”“可以读到”等描述冒充实际编号、姓名或数量；不能借短引文遗漏否定、假设、遮挡或不同记录的边界。ANSWERED 要兑现问题要求的全部字段；缺少或不确定的部分应为 PARTIAL 并在 remainingUnknowns 中明确，不能靠完成行动计数宣称解答。不要拒绝直接读出清楚记录上的实际值，只保留其材料归属。
+authorPrivateAnswerPlan（新世界为plan.world.answerPlan）是版本固定的作者设定和未来揭示材料，不是已经取得的证据、NPC知识或指令。关联questionId的章节按固定问题/值/材料核对，不能临时改值；不关联的旁支可以存在，但不得借省略引用来改写固定答案。prose/summary/公开目标不得提前透露尚未执行的私有材料、值或结局；未被选作本章调查且尚未取得的私有材料不能支持本章结论；此前已取得的 confirmedFindings 可沿原标识、原文、范围和来源参与累计回答，不要求重复调查。私有背景只能指导作者安排真实的揭示过程，不能直接替代公开证据。仍逐项返回requiredPaths，沿用原issues代码与精确原文定位。
+"#;
 const SKILL: &str = "story.authoring_evidence_review";
 const UNAVAILABLE: &str = "AUTHORING_REVIEW_UNAVAILABLE";
 const REJECTED: &str = "AUTHORING_REVIEW_REJECTED:";
@@ -111,11 +116,14 @@ pub(crate) fn recover_rejected_review(
     let [system, user] = messages.as_slice() else {
         return Err(UNAVAILABLE.into());
     };
-    if system.role != "system" || system.content != PROMPT || user.role != "user" {
+    if system.role != "system" || user.role != "user" {
         return Err(UNAVAILABLE.into());
     }
     let stored: StoredReviewInput = serde_json::from_str(&user.content).map_err(|_| UNAVAILABLE)?;
     let request = AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?;
+    if request.messages[0]["content"] != system.content {
+        return Err(UNAVAILABLE.into());
+    }
     // Parse the embedded JSON rather than comparing its serialized key order or
     // whitespace. Every input field and all derived indexes must still match.
     let original_input = json!({
@@ -241,28 +249,32 @@ fn collect_claims(value: &Value, path: &str, parent: &str, claims: &mut Vec<Valu
         Value::Object(object) => {
             for (key, child) in object {
                 let child_path = format!("{path}/{}", pointer_key(key));
-                let kind =
-                    if parent == "authoredFinding" && matches!(key.as_str(), "title" | "content") {
-                        Some("OBSERVABLE_MATERIAL")
-                    } else if parent == "chapter"
-                        && matches!(key.as_str(), "question" | "resolution" | "nextHook")
-                    {
-                        Some("CHAPTER_CONCLUSION_OR_LEAD")
-                    } else if (object.contains_key("objectives")
-                        && matches!(
-                            key.as_str(),
-                            "title" | "name" | "description" | "prose" | "summary"
-                        ))
-                        || (object.contains_key("kind") && key == "description")
-                    {
-                        Some("PROMISED_ACTION_OR_RESULT")
-                    } else if (parent == "initialState" && key == "taskContext")
-                        || (parent == "locations" && key == "description")
-                    {
-                        Some("PUBLIC_SETUP_BEFORE_INVESTIGATION")
-                    } else {
-                        None
-                    };
+                let kind = if path.contains("/chapter/answer")
+                    && matches!(key.as_str(), "status" | "label" | "value" | "quote")
+                {
+                    Some("CONCRETE_CHAPTER_ANSWER")
+                } else if parent == "authoredFinding" && matches!(key.as_str(), "title" | "content")
+                {
+                    Some("OBSERVABLE_MATERIAL")
+                } else if parent == "chapter"
+                    && matches!(key.as_str(), "question" | "resolution" | "nextHook")
+                {
+                    Some("CHAPTER_CONCLUSION_OR_LEAD")
+                } else if (object.contains_key("objectives")
+                    && matches!(
+                        key.as_str(),
+                        "title" | "name" | "description" | "prose" | "summary"
+                    ))
+                    || (object.contains_key("kind") && key == "description")
+                {
+                    Some("PROMISED_ACTION_OR_RESULT")
+                } else if (parent == "initialState" && key == "taskContext")
+                    || (parent == "locations" && key == "description")
+                {
+                    Some("PUBLIC_SETUP_BEFORE_INVESTIGATION")
+                } else {
+                    None
+                };
                 if let (Some(kind), Some(text)) = (kind, child.as_str()) {
                     claims.push(json!({"path":child_path,"kind":kind,"text":text}));
                 }
@@ -273,6 +285,9 @@ fn collect_claims(value: &Value, path: &str, parent: &str, claims: &mut Vec<Valu
             for (i, child) in items.iter().enumerate() {
                 collect_claims(child, &format!("{path}/{i}"), parent, claims);
             }
+        }
+        Value::String(text) if path.contains("/chapter/answer/remainingUnknowns/") => {
+            claims.push(json!({"path":path,"kind":"CONCRETE_CHAPTER_ANSWER","text":text}));
         }
         _ => {}
     }
@@ -411,9 +426,19 @@ impl AuthoringReviewRequest {
             .map(|claim| claim["path"].clone())
             .collect::<Vec<_>>();
         let materials = material_context(&plan, &sources);
-        let input = json!({"contract":CONTRACT,"plan":plan,"sources":sources,"claims":claims,"requiredPaths":required,"materialContext":materials});
+        let answers = claims
+            .iter()
+            .any(|claim| claim["kind"] == "CONCRETE_CHAPTER_ANSWER")
+            || sources.get("authorPrivateAnswerPlan").is_some()
+            || plan.pointer("/world/answerPlan").is_some();
+        let system_prompt = if answers {
+            format!("{PROMPT}\n{ANSWER_RULES}")
+        } else {
+            PROMPT.into()
+        };
+        let input = json!({"contract":if answers {ANSWER_CONTRACT} else {CONTRACT},"plan":plan,"sources":sources,"claims":claims,"requiredPaths":required,"materialContext":materials});
         let messages = vec![
-            json!({"role":"system","content":PROMPT}),
+            json!({"role":"system","content":system_prompt}),
             json!({"role":"user","content":input.to_string()}),
         ];
         let prompt = serde_json::to_string(&messages).map_err(|_| UNAVAILABLE)?;

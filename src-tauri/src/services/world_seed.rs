@@ -599,6 +599,7 @@ pub(crate) fn prepare_world_seed(
             }
         }
     }
+    let answer_plan = super::world_answer_plan::parse_answer_plan(draft)?;
     let mut quests = Vec::new();
     let mut next = draft.get("initialQuest");
     let mut quest_names = HashSet::new();
@@ -745,6 +746,19 @@ pub(crate) fn prepare_world_seed(
             .any(|name| !location_names.contains(name))
         {
             return Err("任务解锁地点必须引用场景表".into());
+        }
+        if let Some(chapter) = &chapter {
+            let normalized = objectives.iter().map(|objective| {
+                let mut value = json!({"id":objective.id,"kind":objective.kind,"targetName":objective.target_name});
+                if let Some(finding) = &objective.authored_finding { value["authoredFinding"] = finding.clone(); }
+                value
+            }).collect::<Vec<_>>();
+            super::world_answer_plan::validate_plan_chapter(
+                answer_plan.as_ref(),
+                chapter,
+                &normalized,
+                &[],
+            )?;
         }
         quests.push(QuestSeed {
             name,

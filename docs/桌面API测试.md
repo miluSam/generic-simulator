@@ -1,5 +1,19 @@
 # 桌面 API 测试
 
+## 2026-10-14：具体解答合同与累计来源
+
+新增可选章节answer与版本私有world.answerPlan。计划不复制到globalState/WORLD/NPC；严格绑定world+version并在提交前核对完整rawDefinition。新答案审核AUTHORING_ANSWERS_V1覆盖value/label/quote/status/remainingUnknowns全部字段，旧无字段prompt和恢复保持。普通图谱隐藏新未来答案与证明，高级图谱显式请求原始作者内容。
+
+Rust定向206项去重通过，汇总为 `.codex-tmp/concrete-answers-test-summary-20261014.json`。story_89、authoring_review34（另1付费测试忽略）、world_seed22、worldbook45、chapter_answer_source3、continuation_revision8、图谱1、world_answer_plan5，部分filter重叠不直接累加。最初worldbook::tests过滤0项，纠正后45项通过；通用作者提示补充无计划也交实际值后，3项builtin/published/review提示检查再过。
+
+累计回归实际调用纯服务：PARTIAL-A(node51)完成→宿主冻结原调查证据→新B(node62)→ANSWERED保留两来源；序列化换branch仍可读，缺证据/NPC说法/重复证明/错误scope或作者节点拒绝。这不是新的桌面存档命令验收。初始nextQuest多任务链累计尚未支持；只有已完成PARTIAL后续章累计已接通。引文包含检查不证明自然语言归纳一定正确。
+
+前端4文件247项通过，日志 `ordinary-input-options-tests-20261014.log`；类型检查 `concrete-answers-typecheck-v2-20261014.log` 通过。先由环境wrapper执行tsc报ENOENT，改项目pnpm成功，原日志保留。普通按钮/Enter对soft blocked或ambiguous只打开已有卡片，不调用模型；确定规则阻止不导向AI，匹配及执行仍独立确认。
+
+隐藏构建SHA `4DD257560ACC24D5B020AE8D297FFDDA372D2E9E67892E87A5C00ED87B2140F7`、自建PID30016。`ordinary-input-options-ui-20261014.json` 在960×720暗色真实WebView输入原句并按Enter：零费用打开/聚焦既有卡片，尚未发送提示、AI按钮及完整输入均可见，无横溢；根代理与子代理查看同一PNG接受有限效果。没有点匹配或执行，当前64/head364不是原接收簿调查现场，不能称原句在此可执行。空稿恢复、26表和审计469保持，主题未改，核路径/SHA后关闭进程。图和复核另存忽略目录，不改旧报告。
+
+最终正常Debug构建通过，SHA `A500D48D65B343A0247C58D234817E1060BF286508E6CEA17C905809EA4FCF8A`，普通标识存在、隔离标识排除，未启动正式应用。13项编译warning（原12项及一个仅测试使用的答案绑定便捷函数）。`concrete-answers-final-verification-20261014.json` 只读确认26表仍与前轮最终启动基线一致、报告/截图保持、自建进程已关闭。以上未调用付费模型，不等同于新AI合同的完整真实游玩验收，完整体验目标继续。
+
 ## 2026-10-14：启动回填幂等修复与实际全表核验
 
 跨启动保护首次失败保留：`startup-main-timestamp-reconciliation-20261014.json` 逐项只在内存替换main.updatedAt后，21个其它世界及分支64完整原哈希唯一匹配，分支65–69本已一致。修复主分支回填后的首次实际启动，业务表均保持，但全表检查仍因SkillTemplate/SkillVersion时间刷新失败；`startup-skill-timestamp-reconciliation-20261014.json` 证明仅内置1–14的updatedAt替回基线时间即可完整匹配，自定义15及其余表不变。这两次失败不改写为通过，没有修改真实数据库来恢复旧时间戳。

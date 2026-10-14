@@ -130,7 +130,7 @@ fn continuation_review_is_independently_audited_without_publishing_or_mutating_t
         .unwrap();
         let before = plan.state_proposal.clone();
         let origin = json!({"worldbookId":1,"worldbookVersionId":1,"branchId":3,"headNodeId":45});
-        let request = prepare_authoring_review(&context, &plan, origin.clone()).unwrap();
+        let request = prepare_authoring_review(&context, &plan, origin.clone(), None).unwrap();
         let (model, worker) = review_server(approved);
         let result = runtime.block_on(review_before_commit(
             &paths,

@@ -5,8 +5,32 @@ fn sources() -> Value {
     super::super::story_continuation::authoring_sources(
         &crate::services::story_continuation::tests::context(),
         origin(1, Some(2), 3, Some(45), None),
+        None,
     )
     .unwrap()
+}
+
+#[test]
+fn revision_cannot_silently_add_remove_or_change_private_answer_sources() {
+    let old = sources();
+    let mut now = old.clone();
+    now["authorPrivateAnswerPlan"] = json!({"version":1,"questions":[{"id":"fixed"}]});
+    assert!(!same_sources(&old, &now));
+    assert!(!same_sources(&now, &old));
+    assert!(same_sources(&now, &now));
+    let mut altered = now.clone();
+    altered["authorPrivateAnswerPlan"]["questions"][0]["id"] = json!("other");
+    assert!(!same_sources(&now, &altered));
+    let mut legacy = old;
+    legacy["origin"].as_object_mut().unwrap().remove("purpose");
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("locationVisitContext");
+    assert!(
+        !same_sources(&legacy, &now),
+        "legacy visit compatibility cannot grant new private facts"
+    );
 }
 
 fn rejected(sources: Value) -> (String, String) {

@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SceneInteractionModel } from "@app/tauri/types";
 import { ActionInputFeedback, ActionMatchPanel } from "@app/components/ActionMatchPanel";
-import { actionMatchPreviewCurrent, prepareMatchedActionSubmission, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
+import { actionMatchPreviewCurrent, canOfferActionMatching, ordinarySendNeedsActionOptions, prepareMatchedActionSubmission, routeUnboundInputSend, sameActionMatchView, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { createPlayRequestGuard, createPlaySessionStore } from "@core/state-machine/play-session";
-import { prepareSceneSubmission } from "@core/state-machine/interaction-inference";
+import { inferSceneInteraction, prepareSceneSubmission, type InteractionInference } from "@core/state-machine/interaction-inference";
+import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
 
 function fixture() {
   const input = "  我把材料扫描器对准样片，读取一份仪器记录。不要取走物品。\n";
@@ -23,6 +24,82 @@ function fixture() {
 }
 
 describe("explicit AI action confirmation", () => {
+  it("routes the real unbound register request to free options for both the primary button and Enter", () => {
+    const { model, view } = fixture();
+    const input = "翻到接收簿七月十二日那一行，看看日期、收件编号、书名、件数和送件人分别写了什么。";
+    const inference = inferSceneInteraction(input, model);
+    expect(inference).toEqual({ status: "blocked", message: "这句话是否现在执行尚不明确；否定、询问或假设不会直接触发行动。" });
+    expect(ordinarySendNeedsActionOptions(inference, true)).toBe(true);
+    const session = createPlaySessionStore(); session.update(view, "chatInput", input);
+    const showOptions = vi.fn(), sendTurn = vi.fn();
+    const send = () => {
+      if (routeUnboundInputSend(inference, true, showOptions)) return;
+      const prepared = prepareSceneSubmission({ input: session.read(view).chatInput, model });
+      if (prepared.status === "ready") sendTurn(prepared.submission);
+    };
+    send(); // Primary click.
+    if (shouldSubmitTextOnEnter({ key: "Enter", shiftKey: false, isComposing: false })) send();
+    expect(showOptions).toHaveBeenCalledTimes(2);
+    expect(sendTurn).not.toHaveBeenCalled();
+    expect(session.read(view).chatInput).toBe(input); expect(session.pending(view)).toBeNull();
+    // Composition confirmation/newlines still cannot even open options.
+    for (const event of [{ key: "Enter", shiftKey: true }, { key: "Enter", shiftKey: false, isComposing: true }]) {
+      if (shouldSubmitTextOnEnter(event)) send();
+    }
+    expect(showOptions).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers clarification for ambiguity but never offers matching to remove known action or scene gates", () => {
+    const showOptions = vi.fn();
+    const ambiguity: InteractionInference = { status: "ambiguous", message: "两处都有接收簿。" };
+    expect(routeUnboundInputSend(ambiguity, true, showOptions)).toBe(true);
+    for (const reasonCode of ["SCENE_LOCKED", "ACTION_UNAVAILABLE"] as const) {
+      const blocked: InteractionInference = { status: "blocked", reasonCode, message: "本地条件尚未满足。" };
+      expect(canOfferActionMatching(blocked)).toBe(false);
+      expect(routeUnboundInputSend(blocked, true, showOptions)).toBe(false);
+    }
+    expect(routeUnboundInputSend(ambiguity, false, showOptions)).toBe(false); // Unloaded or changed scope.
+    expect(showOptions).toHaveBeenCalledTimes(1);
+    const { model } = fixture(); model.freeInputAllowed = false; model.lockedReason = "当前事件未结束";
+    expect(prepareSceneSubmission({ input: "检查记录", model })).toEqual({ status: "blocked", message: "当前事件未结束" });
+  });
+
+  it("keeps ordinary unmatched narration on its original send path instead of forcing AI action matching", () => {
+    const { model } = fixture(), input = "风从窗缝吹过，我安静地听着。";
+    const inference = inferSceneInteraction(input, model), showOptions = vi.fn();
+    expect(inference).toEqual({ status: "no-match" });
+    expect(canOfferActionMatching(inference)).toBe(true); // Remains optional.
+    expect(routeUnboundInputSend(inference, true, showOptions)).toBe(false);
+    expect(showOptions).not.toHaveBeenCalled();
+    expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready", submission: { mode: "DIALOGUE", customInput: input, actionId: null } });
+  });
+
+  it("binds the opened options to the exact draft, head and view while giving existing bound actions priority", () => {
+    const { view, model } = fixture();
+    expect(sameActionMatchView({ ...view }, view)).toBe(true);
+    for (const changed of [{ ...view, branchId: 9 }, { ...view, worldbookId: 4 }, { ...view, headNodeId: 43 },
+      { ...view, sceneVersion: 7 }, { ...view, inputText: view.inputText.trim() }, null])
+      expect(sameActionMatchView(view, changed)).toBe(false);
+    const bound: InteractionInference = { status: "matched", group: model.actionGroups[0], action: model.actionGroups[0].actions[0] };
+    expect(canOfferActionMatching(bound)).toBe(false);
+    expect(ordinarySendNeedsActionOptions(bound, true)).toBe(false);
+  });
+
+  it("marks options as unsent and free to view, keeping the paid match button and separate confirmation", () => {
+    const onMatch = vi.fn(), onConfirm = vi.fn();
+    const html = renderToStaticMarkup(createElement(ActionMatchPanel, { busy: false, disabled: false, preview: null, error: null,
+      optionsRequested: true, onMatch, onConfirm, onDismiss: vi.fn() }));
+    expect(html).toContain('tabindex="-1"'); expect(html).toContain("输入尚未发送，也未调用模型");
+    expect(html).toContain("匹配这段输入（AI）"); expect(html).toContain("可能产生模型费用");
+    expect(html).toContain("需另行确认才会执行"); expect(html).not.toContain("确认执行此行动");
+    expect(onMatch).not.toHaveBeenCalled(); expect(onConfirm).not.toHaveBeenCalled();
+    for (const patch of [{ busy: true }, { error: "请求未完成" }, { preview: fixture().preview }]) {
+      const afterRequest = renderToStaticMarkup(createElement(ActionMatchPanel, { busy: false, disabled: false, preview: null,
+        error: null, optionsRequested: true, onMatch, onConfirm, onDismiss: vi.fn(), ...patch }));
+      expect(afterRequest).not.toContain("也未调用模型");
+    }
+  });
+
   it("preserves the entire original request and binds the receipt only on explicit confirmation", () => {
     const f = fixture();
     expect(prepareMatchedActionSubmission(f)).toEqual({ status: "ready", submission: { mode: "CHOICE", selectedChoice: f.preview.result.candidate!.label,

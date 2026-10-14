@@ -240,6 +240,13 @@ fn current_sources(db: &Connection, world: i64, branch: i64) -> Result<(Value, b
     let sources = super::story_continuation::authoring_sources(
         &action_context,
         origin(world, state.worldbook_version_id, branch, head, None),
+        crate::commands::narrative::chapter_answer_source::load(
+            db,
+            world,
+            state.worldbook_version_id,
+        )?
+        .as_ref()
+        .and_then(|source| source.plan()),
     )?;
     Ok((sources, active == Some(branch)))
 }

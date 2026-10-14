@@ -977,12 +977,25 @@ pub(crate) fn validate_task_authoring(
             objective["description"] = json!(format!("前往{}", target.name));
         }
     }
+    let prior_proof =
+        super::story_answers::freeze_prior_evidence(context, &chapter, source_node_id)?;
+    let prior_payload = json!({"source":if existing_task_key.is_some() {"AUTHOR_PLAN"} else {"STORY_CONTINUATION"},
+        "sourceNodeId":source_node_id,"progression":prior_proof.as_ref().map(|proof|json!({"answerPriorEvidence":proof})).unwrap_or_else(||json!({}))});
+    let prior_findings = super::story_answers::frozen_prior_findings(&prior_payload)?;
+    super::story_answers::validate_answer_bindings_with_prior(
+        &chapter,
+        &normalized,
+        &prior_findings,
+    )?;
     let current_objective = text(&normalized[0], "description");
-    let state_proposal = json!({"entities":[{"entityType":"TASK","entityKey":task_key,"name":task_name,"summary":summary,"status":"ACTIVE",
+    let mut state_proposal = json!({"entities":[{"entityType":"TASK","entityKey":task_key,"name":task_name,"summary":summary,"status":"ACTIVE",
         "payload":{"description":summary,"source":if existing_task_key.is_some() {"AUTHOR_PLAN"} else {"STORY_CONTINUATION"},"sourceNodeId":source_node_id,
             "progression":{"version":1,"objectives":normalized,"completedObjectiveIds":[],"objectiveEvidence":{},"unlockLocationKeys":[],
                 "chapter":chapter,"confirmedFindings":[]},
             "eventStatus":"ACTIVE","eventLifecycle":{"status":"ACTIVE","lockedActionIds":[]}}}],"relations":[]});
+    if let Some(proof) = prior_proof {
+        state_proposal["entities"][0]["payload"]["progression"]["answerPriorEvidence"] = proof;
+    }
     Ok(StoryContinuationPlan {
         task_name,
         prose,

@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import type { ActionMatchPreview } from "@core/state-machine/action-match";
 
 export function ActionInputFeedback({ status, message }: { status: "blocked" | "ambiguous"; message: string }) {
@@ -10,13 +11,15 @@ export function ActionInputFeedback({ status, message }: { status: "blocked" | "
     : uncertain ? "系统尚不能确定这段输入的执行意图，尚未执行。为避免误操作，否定、询问或假设不会直接触发行动。" : message}</p>;
 }
 
-export function ActionMatchPanel({ busy, disabled, preview, error, onMatch, onConfirm, onDismiss }: {
+export function ActionMatchPanel({ busy, disabled, preview, error, optionsRequested = false, panelRef, onMatch, onConfirm, onDismiss }: {
   busy: boolean; disabled: boolean; preview: ActionMatchPreview | null; error: string | null;
+  optionsRequested?: boolean; panelRef?: Ref<HTMLElement>;
   onMatch: () => void; onConfirm: () => void; onDismiss: () => void;
 }) {
   const candidate = preview?.result.status === "MATCHED" ? preview.result.candidate : null;
-  return <section aria-label="匹配当前行动" className="min-w-0 rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-3 py-3 text-xs leading-5 text-[var(--text-secondary)]">
+  return <section ref={panelRef} tabIndex={-1} aria-label="匹配当前行动" className="min-w-0 rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-3 py-3 text-xs leading-5 text-[var(--text-secondary)] focus:outline-2 focus:outline-offset-2 focus:outline-[var(--play-accent)]">
     {busy ? <p role="status">正在为这段输入匹配已有行动…尚未执行。修改输入会使这次结果失效，不会自动重试。</p> : <>
+      {optionsRequested && !preview && !error ? <p role="status" className="mb-2 font-medium text-[var(--text-primary)]">输入尚未发送，也未调用模型。请先点击 AI 匹配获取候选，再确认行动。</p> : null}
       {error ? <p role="alert" className="mb-3 rounded-md bg-[var(--play-warning-soft)] px-3 py-2 text-[var(--play-warning)]">{error} 输入已保留；不会自动重试。</p> : null}
       {preview ? <div className="space-y-3" aria-live="polite">
         <p>{preview.result.message}</p>

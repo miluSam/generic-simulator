@@ -157,6 +157,8 @@ export const desktopApi = {
     desktopInvoke<BranchSummary>("switch_active_branch", { worldbookId, branchId }),
   getSimulationStateGraph: (worldbookId: number, branchId?: number | null) =>
     desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { worldbookId, branchId }),
+  getAuthoringStateGraph: (worldbookId: number, branchId?: number | null) =>
+    desktopInvoke<SimulationStateGraph>("get_simulation_state_graph", { worldbookId, branchId, includeAuthoringDetails: true }),
   getBranchNpcProfile: (worldbookId: number, branchId: number, entityKey: string) =>
     desktopInvoke<BranchNpcProfileDto>("get_branch_npc_profile", { worldbookId, branchId, entityKey }),
   saveBranchNpcProfile: (input: SaveBranchNpcProfileInput) =>

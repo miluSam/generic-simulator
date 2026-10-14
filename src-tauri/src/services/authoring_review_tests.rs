@@ -4,6 +4,63 @@ fn request() -> AuthoringReviewRequest {
     AuthoringReviewRequest::new(json!({"chapter":{"question":"签名是谁写的？","resolution":"笔迹形状相似，作者身份仍待核实。","nextHook":"向登记人询问。"},"objectives":[{"kind":"INSPECT","description":"查看纸片","authoredFinding":{"id":"ink","title":"签名形状","content":"两处签名的末笔都向上弯。"}}]}),json!({"kind":"NEW_WORLD"})).unwrap()
 }
 
+#[test]
+fn concrete_answers_use_a_separate_complete_review_contract_and_exact_recovery() {
+    let mut plan = request().input["plan"].clone();
+    plan["chapter"]["answer"] = json!({"version":1,"status":"PARTIAL","values":[{
+        "key":"number","label":"收件编号","value":"2024-0712-06","findingId":"ink","quote":"编号2024-0712-06"}],
+        "remainingUnknowns":["页片原属哪本书尚未确认"]});
+    let review = AuthoringReviewRequest::new(plan.clone(), json!({})).unwrap();
+    assert_eq!(review.input["contract"], ANSWER_CONTRACT);
+    for path in [
+        "/plan/chapter/answer/status",
+        "/plan/chapter/answer/values/0/label",
+        "/plan/chapter/answer/values/0/value",
+        "/plan/chapter/answer/values/0/quote",
+        "/plan/chapter/answer/remainingUnknowns/0",
+    ] {
+        assert!(review.input["requiredPaths"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(path)));
+    }
+    let response = verdict(
+        &review,
+        json!([{"path":"/plan/chapter/answer/values/0/value","code":"OTHER_UNSUPPORTED","quote":"2024-0712-06","reason":"对应材料没有该号码"}]),
+    );
+    let recovered = recover_rejected_review(&review.prompt, &response.to_string()).unwrap();
+    assert_eq!(recovered.plan, plan);
+    let mut downgraded = review.messages.clone();
+    downgraded[0]["content"] = json!(PROMPT);
+    assert!(recover_rejected_review(
+        &serde_json::to_string(&downgraded).unwrap(),
+        &response.to_string()
+    )
+    .is_err());
+    let legacy = request();
+    assert_eq!(legacy.input["contract"], CONTRACT);
+    assert_eq!(legacy.messages[0]["content"], PROMPT);
+}
+
+#[test]
+fn private_answer_sources_also_require_new_contract_without_becoming_observed_materials() {
+    let legacy = request();
+    let private = json!({"version":1,"questions":[{"id":"secret","materials":[{"content":"PRIVATE-UNREVEALED"}]}]});
+    let review = AuthoringReviewRequest::new(
+        legacy.input["plan"].clone(),
+        json!({"authorPrivateAnswerPlan":private}),
+    )
+    .unwrap();
+    assert_eq!(review.input["contract"], ANSWER_CONTRACT);
+    assert_eq!(review.input["sources"]["authorPrivateAnswerPlan"], private);
+    assert!(!review.input["materialContext"]
+        .to_string()
+        .contains("PRIVATE-UNREVEALED"));
+    assert!(!review.input["claims"]
+        .to_string()
+        .contains("PRIVATE-UNREVEALED"));
+}
+
 fn verdict(request: &AuthoringReviewRequest, issues: Value) -> Value {
     json!({"approved":issues.as_array().unwrap().is_empty(),"reviewedPaths":request.input["requiredPaths"],"issues":issues})
 }

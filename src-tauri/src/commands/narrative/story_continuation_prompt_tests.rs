@@ -79,6 +79,8 @@ fn assert_history_survives(published: bool) {
     // One unchanged context per pre-existing rendering location, not another
     // invented history bundle, inferred route chronology, or corrected old plan.
     let system = &prepared.rendered_system_prompt;
+    assert!(system.contains("## 交付具体解答"));
+    assert!(system.contains("无私有计划时省略questionId"));
     let sections = [
         "## 当前已知历史",
         "## 未来调查",
@@ -104,4 +106,65 @@ fn builtin_author_keeps_uncertain_history_and_rejected_candidate_separate_withou
 #[test]
 fn published_author_receives_same_whole_history_in_template_and_final_json_with_params_unchanged() {
     assert_history_survives(true);
+}
+
+#[test]
+fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically() {
+    let runtime = crate::services::story_continuation::tests::context();
+    let origin = json!({"worldbookId":1,"worldbookVersionId":1,"branchId":3,"headNodeId":45});
+    let private = json!({"version":1,"questions":[{"id":"receipt","question":"完整编号？",
+        "values":[{"key":"number","label":"编号","value":"PRIVATE-0712"}],
+        "materials":[{"id":"row","title":"记录","content":"编号PRIVATE-0712。","locationName":"广场"}]}]});
+    let old = authoring_sources(&runtime, origin.clone(), None).unwrap();
+    assert!(old.get("authorPrivateAnswerPlan").is_none());
+    let sources = authoring_sources(&runtime, origin.clone(), Some(&private)).unwrap();
+    let response = crate::services::story_continuation::tests::response();
+    let plan =
+        crate::services::story_continuation::validate_story_continuation(&runtime, 45, &response)
+            .unwrap();
+    let request =
+        prepare_authoring_review(&runtime, &plan, origin.clone(), Some(&private)).unwrap();
+    let messages: Value = serde_json::from_str(request.saved_prompt()).unwrap();
+    let review: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(review["sources"], sources);
+    let mut without_private = sources.clone();
+    without_private
+        .as_object_mut()
+        .unwrap()
+        .remove("authorPrivateAnswerPlan");
+    assert_eq!(
+        without_private, old,
+        "legacy source keys and values are unchanged"
+    );
+    for published in [false, true] {
+        let db = connection(published);
+        let changes = db.total_changes();
+        let prepared =
+            prepare_continuation_skill(&db, published.then_some(1), &sources, None).unwrap();
+        let sent = serde_json::Deserializer::from_str(&prepared.rendered_user_prompt)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            sent.last().unwrap()["continuationContext"],
+            review["sources"]
+        );
+        if published {
+            assert_eq!(sent[0], sources);
+        }
+        assert_eq!(
+            prepared.params,
+            Some(if published {
+                json!({"temperature":0.31,"max_tokens":2048})
+            } else {
+                json!({"temperature":0.7})
+            })
+        );
+        assert_eq!(
+            db.total_changes(),
+            changes,
+            "prompt construction has no business writes"
+        );
+        assert_eq!(sources["authorPrivateAnswerPlan"], private);
+    }
 }

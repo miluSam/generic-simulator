@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use tauri::State;
 
 use tauri::{AppHandle, Emitter};
+use super::chapter_answer_source;
 
 #[path = "generation_context.rs"]
 mod generation_context;
@@ -362,6 +363,10 @@ where
     )?
     .ok_or_else(|| "缺少初始状态，无法推进剧情".to_string())?;
     audit.worldbook_version_id = latest_state.worldbook_version_id;
+    let chapter_answer_source = if continuing_story {
+        chapter_answer_source::load(&connection, input.worldbook_id, latest_state.worldbook_version_id)?
+    } else { None };
+    let private_answer_plan = chapter_answer_source.as_ref().and_then(|source| source.plan());
     let latest_node = load_latest_node(&connection, input.worldbook_id, branch.id)?;
     crate::services::state_machine::validate_item_record_opening(
         input.action_id.as_deref(),
@@ -456,6 +461,7 @@ where
         }
         let mut public_context = prepare_story_continuation_context(&action_context)?;
         story_continuation::append_location_visit_context(&mut public_context, &action_context)?;
+        chapter_answer_source::append_private_plan(&mut public_context, private_answer_plan)?;
         public_context["world"] = json!({
             "name":context.world_name, "genre":context.genre, "tone":context.world_tone,
         });
@@ -479,6 +485,7 @@ where
                 &action_context,
                 continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id,
                     branch.id, head, None),
+                private_answer_plan,
             )?;
             public_context["revision"] = continuation_revision::prepare_revision(
                 &connection, review_call_id, input.worldbook_id, branch.id,
@@ -951,17 +958,24 @@ where
     // Validate the complete authoring result before any write. The actual source
     // node id is attached by the same pure validator inside the transaction.
     let continuation_plan = if continuing_story {
-        Some(validate_story_continuation(
+        let plan = validate_story_continuation(
             &action_context,
             latest_node.as_ref().ok_or("续章缺少已完成的来源节点")?.id,
             &runtime_result.data,
-        )?)
+        )?;
+        let progression = &plan.state_proposal["entities"][0]["payload"]["progression"];
+        let locations = action_context.entities.iter().filter(|entity| entity.entity_type == "LOCATION")
+            .map(|entity| (entity.entity_key.clone(), entity.name.clone())).collect::<Vec<_>>();
+        let prior_findings = crate::services::story_answers::plan_answer_prior_findings(&plan.state_proposal)?;
+        crate::services::world_answer_plan::validate_plan_chapter_with_prior(private_answer_plan,
+            &progression["chapter"], progression["objectives"].as_array().ok_or("续章缺少目标")?, &locations, &prior_findings)?;
+        Some(plan)
     } else {
         None
     };
     let continuation_review_call_id = if let Some(plan) = &continuation_plan {
         let request = story_continuation::prepare_authoring_review(
-            &action_context, plan, continuation_origin,
+            &action_context, plan, continuation_origin, private_answer_plan,
         )?;
         Some(story_continuation::review_before_commit(
             &paths, continuation_review_model.as_ref().ok_or("AUTHORING_REVIEW_UNAVAILABLE")?,
@@ -1290,6 +1304,9 @@ where
             .map_err(|error| format!("开启剧情推进事务失败：{error}"))?;
         audit.stage(TurnAuditStage::Cas);
         validate_baseline(&transaction, input.worldbook_id, &npc_baseline)?;
+        if let Some(source) = &chapter_answer_source {
+            source.validate_baseline(&transaction)?;
+        }
         if let Some(author) = &initial_story_author {
             author.validate_baseline(&transaction)?;
         }
@@ -1311,7 +1328,7 @@ where
         if let Some(review_call_id) = input.continuation_revision_call_id {
             let (head, active) = continuation_revision::branch_scope(&transaction, input.worldbook_id, branch.id)?;
             let sources = story_continuation::authoring_sources(&action_context,
-                continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id, branch.id, head, None))?;
+                continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id, branch.id, head, None), private_answer_plan)?;
             let revision = continuation_revision::prepare_revision(&transaction, review_call_id,
                 input.worldbook_id, branch.id, latest_state.worldbook_version_id, &sources, active == Some(branch.id))?;
             if continuation_context.as_ref().and_then(|value| value.get("revision")) != Some(&revision) {

@@ -17,6 +17,7 @@ pub fn get_simulation_state_graph(
     state: State<'_, AppState>,
     worldbook_id: i64,
     branch_id: Option<i64>,
+    include_authoring_details: Option<bool>,
 ) -> Result<SimulationStateGraphDto, String> {
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
@@ -26,9 +27,68 @@ pub fn get_simulation_state_graph(
     Ok(SimulationStateGraphDto {
         worldbook_id,
         branch_id: resolved_branch_id,
-        entities: load_entities(&connection, worldbook_id, resolved_branch_id)?,
+        entities: load_entities(&connection, worldbook_id, resolved_branch_id)?
+            .into_iter()
+            .map(|mut entity| {
+                if include_authoring_details != Some(true) {
+                    entity.payload = player_answer_projection(&entity.payload);
+                }
+                entity
+            })
+            .collect(),
         relations: load_relations(&connection, worldbook_id, resolved_branch_id)?,
     })
+}
+
+/// Preserve legacy graph fields used by the journal, while keeping new future
+/// answers and frozen author proofs out of the ordinary player response. The
+/// explicit advanced graph inspector may request the stored authoring detail.
+fn player_answer_projection(payload: &Value) -> Value {
+    let mut safe = payload.clone();
+    let earned = crate::services::story_progression::completed_story_resolution(payload)
+        .and_then(|resolution| resolution.get("answer").cloned());
+    if let Some(progression) = safe.get_mut("progression").and_then(Value::as_object_mut) {
+        progression.remove("answerPriorEvidence");
+        if let Some(chapter) = progression
+            .get_mut("chapter")
+            .and_then(Value::as_object_mut)
+        {
+            chapter.remove("answer");
+        }
+        if let Some(resolution) = progression
+            .get_mut("chapterResolution")
+            .and_then(Value::as_object_mut)
+        {
+            resolution.remove("answer");
+            if let Some(answer) = earned {
+                resolution.insert("answer".into(), answer);
+            }
+        }
+    }
+    safe
+}
+
+#[cfg(test)]
+#[test]
+fn player_graph_hides_future_answers_and_unverified_frozen_proofs() {
+    let original = json!({"description":"公开任务", "progression":{
+        "chapter":{"question":"编号是什么？","resolution":"旧归纳字段","nextHook":"旧线索",
+            "answer":{"version":1,"status":"ANSWERED","values":[{"value":"PRIVATE-NUMBER"}]}},
+        "answerPriorEvidence":[{"payload":"PRIVATE-PROOF"}],
+        "chapterResolution":{"summary":"保留旧摘要","answer":{"value":"UNVERIFIED-ANSWER"}}
+    }});
+    let safe = player_answer_projection(&original);
+    assert!(safe["progression"]["chapter"].get("answer").is_none());
+    assert!(safe["progression"].get("answerPriorEvidence").is_none());
+    assert!(safe["progression"]["chapterResolution"]
+        .get("answer")
+        .is_none());
+    assert_eq!(safe["progression"]["chapter"]["resolution"], "旧归纳字段");
+    assert_eq!(
+        safe["progression"]["chapterResolution"]["summary"],
+        "保留旧摘要"
+    );
+    assert!(original.to_string().contains("PRIVATE-PROOF"));
 }
 
 pub(crate) fn sync_world_state_entities(

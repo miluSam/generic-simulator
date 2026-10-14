@@ -32,18 +32,27 @@ pub(super) fn prepare_authoring_review(
     context: &RuntimeActionResolverContext,
     plan: &StoryContinuationPlan,
     origin: Value,
+    private_answer_plan: Option<&Value>,
 ) -> Result<AuthoringReviewRequest, String> {
-    AuthoringReviewRequest::new(review_plan_value(plan), authoring_sources(context, origin)?)
-        .map_err(|_| "AUTHORING_REVIEW_UNAVAILABLE".into())
+    AuthoringReviewRequest::new(
+        review_plan_value(plan),
+        authoring_sources(context, origin, private_answer_plan)?,
+    )
+    .map_err(|_| "AUTHORING_REVIEW_UNAVAILABLE".into())
 }
 
 pub(super) fn authoring_sources(
     context: &RuntimeActionResolverContext,
     origin: Value,
+    private_answer_plan: Option<&Value>,
 ) -> Result<Value, String> {
     let mut sources = prepare_task_authoring_context(context)?;
     append_location_visit_context(&mut sources, context)?;
     sources["origin"] = origin;
+    crate::commands::narrative::chapter_answer_source::append_private_plan(
+        &mut sources,
+        private_answer_plan,
+    )?;
     Ok(sources)
 }
 
@@ -259,6 +268,20 @@ direction 是玩家的续章方向。若有 revision，则 originalPlan 是未�
         .rendered_system_prompt
         .push_str(crate::services::world_knowledge::WORLD_KNOWLEDGE_PROMPT_GUARD);
     prepared.rendered_system_prompt.push_str("续章只使用 worldKnowledge 中的 PUBLIC 条目作为背景，不能将其转成 NPC 本人 knownFacts、TALK 的 requiredReplyText 或已确认发现；交谈目标仍只引用上下文中该 NPC 本人既有事实。");
+    prepared.rendered_system_prompt.push_str(r#"
+
+## 交付具体解答
+本轮章节在chapter增加answer:{version:1,status:"ANSWERED"|"PARTIAL",values:[{key,label,value,findingId,quote}],remainingUnknowns:[文字]}。用1至8项具体值回答chapter.question所承诺的内容；例如实际编号、实际书名、可见笔画，不写“编号写全了”“可以读到书名”。value必须逐字位于quote，quote逐字来自本章INSPECT authoredFinding.content或confirmedFindings中的既有调查材料。引用旧材料沿原findingId，不重复调查或输出自报来源证明；不能引用人物说法、旧结局或未来其它材料来填答案。ANSWERED表示已回答问题所要求的材料内容，仍不保证记载事件为真；缺少部分则PARTIAL且remainingUnknowns明确说明缺什么。不要为了凑完整值猜测旧材料中没有的数字或身份；新观察材料依照原有创作范围安排。无私有计划时省略questionId，也不凭空补造过去的世界答案。
+"#);
+    if context.get("authorPrivateAnswerPlan").is_some() {
+        prepared.rendered_system_prompt.push_str(r#"
+
+## 版本固定的私有解答计划
+authorPrivateAnswerPlan 只供作者安排未来揭示，不是玩家已知、当前观察或任何NPC本人的知识。开场、摘要、公开目标及nextHook不能提前泄露其中尚未取得的答案；没有行动合同的秘密不能靠叙述变成已发生。
+若本章推进计划中的中心问题，chapter.answer 使用对应 questionId，chapter.question 保持该问题原文。answer 格式为 {"version":1,"questionId":"计划问题id","status":"ANSWERED或PARTIAL","values":[{"key":"答案槽key","label":"计划标签","value":"具体答案值","findingId":"调查材料id","quote":"材料中的完整原文片段"}],"remainingUnknowns":[]}。value和label逐字使用固定计划，quote逐字来自本章INSPECT的authoredFinding或上下文confirmedFindings中已取得的调查材料，且完整包含value；不能把未来其他章节材料或NPC说法当作已取得来源。已有材料沿用原findingId与限定，不重复安排同一调查来伪造新证据；历史来源快照由宿主校验，不输出自报来源证明。ANSWERED覆盖全部答案槽、无剩余未知，PARTIAL如实说明尚未解决的部分。不要用“编号写全了”“可以读到”等空泛结论替代实际数字或名称。
+引用计划材料时，authoredFinding 的id/title/content和调查地点须与固定材料对应；未关联中心问题的旁支调查仍可创作，但不得借省略questionId或挪用材料id改写固定答案。人物说法不单独证明世界真相；完成全部步骤也不自动等于问题已解。保持旧有行动、成本及来源约束，不输出额外状态提案。
+"#);
+    }
     prepared.rendered_user_prompt.push_str(&format!(
         "\n{}",
         json!({
@@ -542,7 +565,8 @@ mod tests {
         assert!(prepare_authoring_review(
             &context,
             &plan,
-            json!({"worldbookId":1,"worldbookVersionId":1,"branchId":3,"headNodeId":45})
+            json!({"worldbookId":1,"worldbookVersionId":1,"branchId":3,"headNodeId":45}),
+            None,
         )
         .is_ok());
         let public = prepare_task_authoring_context(&context)

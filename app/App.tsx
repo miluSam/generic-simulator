@@ -24,7 +24,7 @@ import { WorldKnowledgeEditor } from "@app/components/WorldKnowledgeEditor";
 import { ActorStatusView, type ItemRecordControls } from "@app/components/play/ActorStatusView";
 import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConfirmation";
 import { ActionInputFeedback, ActionMatchPanel } from "@app/components/ActionMatchPanel";
-import { actionMatchPreviewCurrent, prepareMatchedActionSubmission, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
+import { actionMatchPreviewCurrent, canOfferActionMatching, ordinarySendNeedsActionOptions, prepareMatchedActionSubmission, routeUnboundInputSend, sameActionMatchView, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
 import { updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
 import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
@@ -1102,6 +1102,9 @@ function ChatPanel({
   const [isMatchingAction, setIsMatchingAction] = useState(false);
   const [actionMatchPreview, setActionMatchPreview] = useState<ActionMatchPreview | null>(null);
   const [actionMatchError, setActionMatchError] = useState<string | null>(null);
+  const [actionOptionsView, setActionOptionsView] = useState<ActionMatchView | null>(null);
+  const actionMatchPanelRef = useRef<HTMLElement>(null);
+  const actionOptionsFocusRef = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
   const [chapterDirection, setChapterDirection] = useState("");
@@ -1513,7 +1516,15 @@ function ChatPanel({
       sceneVersion: inspectionSceneVersion, inputText: chatInput } : null;
   const currentActionMatchPreview = actionMatchPreviewCurrent(actionMatchPreview, actionMatchView) ? actionMatchPreview : null;
   const canMatchAction = Boolean(actionMatchView && chatInput.trim() && !dialogueTarget && !recordInputOption && inspectionOptions.length === 0
-    && sceneInteractions?.mode === "FREE_ROAM" && !sceneFreeInputBlockReason(sceneInteractions) && inputInference?.status !== "matched");
+    && sceneInteractions?.mode === "FREE_ROAM" && !sceneFreeInputBlockReason(sceneInteractions) && canOfferActionMatching(inputInference));
+  const needsActionOptions = ordinarySendNeedsActionOptions(inputInference, canMatchAction);
+  const currentActionOptions = needsActionOptions && sameActionMatchView(actionOptionsView, actionMatchView);
+  useEffect(() => {
+    if (!currentActionOptions || !actionOptionsFocusRef.current) return;
+    actionOptionsFocusRef.current = false;
+    actionMatchPanelRef.current?.focus({ preventScroll: true });
+    actionMatchPanelRef.current?.scrollIntoView({ block: "nearest" });
+  }, [currentActionOptions, actionOptionsView]);
   const confirmedTaskDiagnostics = readiness === "ready" && taskDiagnosticsMatch(taskDiagnostics, playScopeRef.current) ? taskDiagnostics : null;
   const canContinueStory = Boolean(confirmedTaskDiagnostics?.continuation.allowed);
   const continuationRevisionView = useMemo<ContinuationRevisionView | null>(() =>
@@ -1629,6 +1640,12 @@ function ChatPanel({
       else setMessage("有多个可用调查，请在上方明确选择本次要执行的一个。");
       return;
     }
+    if (!choice && !interaction && routeUnboundInputSend(inputInference, canMatchAction, () => {
+      if (!actionMatchView || actionMatchView.sceneVersion !== sceneLoadIdRef.current) return;
+      actionOptionsFocusRef.current = true;
+      setActionOptionsView({ ...actionMatchView });
+      setMessage(null);
+    })) return;
     const prepared = prepareSceneSubmission({
       input: chatInput,
       model: sceneInteractions,
@@ -1648,6 +1665,8 @@ function ChatPanel({
     actionMatchGuard.invalidate();
     setActionMatchPreview(null);
     setActionMatchError(null);
+    setActionOptionsView(null);
+    actionOptionsFocusRef.current = false;
   }
 
   async function handleMatchAction() {
@@ -2183,7 +2202,7 @@ function ChatPanel({
             {/* Current objective stays beside the input; long confirmations scroll within their own region. */}
             <div className="play-composer shrink-0 border-t border-[var(--glass-border)] bg-[var(--topbar-bg)] px-4 py-3 sm:px-7">
               <div className="play-composer-context mx-auto mb-2 w-full max-w-[56rem] space-y-1.5 text-xs"
-                data-confirmation={Boolean(recordInputOption || inspectionOptions.length > 0 || currentActionMatchPreview || isMatchingAction)}>
+                data-confirmation={Boolean(recordInputOption || inspectionOptions.length > 0 || currentActionMatchPreview || isMatchingAction || currentActionOptions)}>
                 {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
                   <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2237,13 +2256,14 @@ function ChatPanel({
                   {actionsRefreshing ? <span role="status">{readiness === "error" ? "进度加载失败，请重试" : "正在加载当前进度…"}</span> : null}
                 </label>
                 {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由输入。</p>
-                  : recordInputOption || primaryInspectionOption || currentActionMatchPreview || isMatchingAction ? null
+                  : recordInputOption || primaryInspectionOption || currentActionMatchPreview || isMatchingAction || currentActionOptions ? null
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
                   : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <ActionInputFeedback status={inputInference.status} message={inputInference.message} />
                   : null}
                 {recordInputOption ? <ItemRecordInputConfirmation option={recordInputOption} /> : null}
                 {canMatchAction || isMatchingAction || currentActionMatchPreview || actionMatchError ? <ActionMatchPanel
                   busy={isMatchingAction} preview={currentActionMatchPreview} error={actionMatchError}
+                  optionsRequested={currentActionOptions} panelRef={actionMatchPanelRef}
                   disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || (!canMatchAction && !currentActionMatchPreview)
                     || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                   onMatch={() => void handleMatchAction()} onConfirm={() => void handleConfirmMatchedAction()} onDismiss={invalidateActionMatch} /> : null}
@@ -2291,10 +2311,10 @@ function ChatPanel({
                   disabled={isSubmitting || isMatchingAction || currentActionMatchPreview?.result.status === "MATCHED" || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                   onClick={() => void handleSendAction()}
                 >
-                {isSubmitting ? clueRecheckBusy ? "复核中…" : backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : isMatchingAction ? "匹配中…" : currentActionMatchPreview?.result.status === "MATCHED" ? "待确认" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : "发送"}
+                {isSubmitting ? clueRecheckBusy ? "复核中…" : backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : isMatchingAction ? "匹配中…" : currentActionMatchPreview?.result.status === "MATCHED" ? "待确认" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : needsActionOptions ? "查看行动选项" : "发送"}
               </button>
             </div>
-            <p id="play-input-help" className="play-input-help mx-auto mt-2 w-full max-w-[56rem] text-[11px] text-[var(--text-faint)]">{currentActionMatchPreview?.result.status === "MATCHED" ? "请在上方确认匹配的行动" : primaryInspectionOption ? "Enter 确认调查" : recordInputOption ? "Enter 确认查看" : "Enter 发送"} · Shift + Enter 换行<span>与人物交谈时，可先选择对话对象</span></p>
+            <p id="play-input-help" className="play-input-help mx-auto mt-2 w-full max-w-[56rem] text-[11px] text-[var(--text-faint)]">{currentActionMatchPreview?.result.status === "MATCHED" ? "请在上方确认匹配的行动" : primaryInspectionOption ? "Enter 确认调查" : recordInputOption ? "Enter 确认查看" : needsActionOptions ? "Enter 查看选项，不调用模型" : "Enter 发送"} · Shift + Enter 换行<span>与人物交谈时，可先选择对话对象</span></p>
           </div>
           </div>
           {scenePanelOpen ? <button type="button" aria-label="收起人物与地点" className="absolute inset-0 z-20 bg-black/20 xl:hidden" onClick={() => setScenePanelOpen(false)} /> : null}
@@ -3675,7 +3695,7 @@ function StateMachinePanel({
     setIsFetching(true);
     setMessage(null);
     try {
-      const nextGraph = await desktopApi.getSimulationStateGraph(worldbookId, branchId);
+      const nextGraph = await desktopApi.getAuthoringStateGraph(worldbookId, branchId);
       setGraph(nextGraph);
     } catch (error) {
       setMessage(formatError("加载状态机图谱失败", error));

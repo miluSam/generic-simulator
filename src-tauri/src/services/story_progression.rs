@@ -228,13 +228,17 @@ pub(crate) fn authored_chapter(value: &Value) -> Result<Value, String> {
         .ok_or("续章缺少阶段问题、结局和后续线索")?;
     if object
         .keys()
-        .any(|key| !["question", "resolution", "nextHook"].contains(&key.as_str()))
+        .any(|key| !["question", "resolution", "nextHook", "answer"].contains(&key.as_str()))
     {
-        return Err("章节结果只能包含 question、resolution 和 nextHook".into());
+        return Err("章节结果只能包含 question、resolution、nextHook 和可选 answer".into());
     }
-    Ok(json!({"question":bounded_story_text(value,"question",300)?,
+    let mut chapter = json!({"question":bounded_story_text(value,"question",300)?,
         "resolution":bounded_story_text(value,"resolution",1200)?,
-        "nextHook":bounded_story_text(value,"nextHook",500)?}))
+        "nextHook":bounded_story_text(value,"nextHook",500)?});
+    if let Some(answer) = value.get("answer") {
+        chapter["answer"] = super::story_answers::parse_answer(answer)?;
+    }
+    Ok(chapter)
 }
 
 /// Only committed observations enter public contexts. In particular, the
@@ -301,6 +305,8 @@ pub(crate) fn completed_story_resolution(payload: &Value) -> Option<Value> {
     let resolution = progression.get("chapterResolution")?;
     let chapter = authored_chapter(&progression["chapter"]).ok()?;
     let objectives = progression["objectives"].as_array()?;
+    let prior = super::story_answers::frozen_prior_findings(payload).ok()?;
+    super::story_answers::validate_answer_bindings_with_prior(&chapter, objectives, &prior).ok()?;
     let completed = progression["completedObjectiveIds"].as_array()?;
     let findings = confirmed_story_findings(payload);
     let finding_ids = findings
@@ -348,6 +354,17 @@ pub(crate) fn completed_story_resolution(payload: &Value) -> Option<Value> {
             .iter()
             .any(|finding| finding["taskKey"] != resolution["taskKey"])
     {
+        return None;
+    }
+    let all_findings = findings
+        .iter()
+        .chain(prior.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    let answer = super::story_answers::earned_answer(&chapter, &all_findings).ok()?;
+    if resolution.get("answer") != answer.as_ref() {
+        // Neither an unearned reference nor an unexpected answer on a legacy
+        // chapter is made public by a self-declared completion marker.
         return None;
     }
     // The checks above establish that this is the committed author's conclusion,
@@ -490,6 +507,7 @@ pub fn sanitize_story_payload(payload: &Value) -> Value {
         return safe;
     };
     progression.remove("chapter");
+    progression.remove("answerPriorEvidence");
     if let Some(objectives) = progression
         .get_mut("objectives")
         .and_then(Value::as_array_mut)
@@ -1220,6 +1238,45 @@ pub fn finalize_story_progression_source(
             patch["payload"]["progression"]["chapterResolution"]["sourceNodeId"] = json!(node_id);
         }
     }
+    // This must follow all source stamps: the final objective may itself be the
+    // investigation that earns the last material. Re-derive from the same strict
+    // public observation reader used after storage, never from authored text alone.
+    for change in outcome
+        .changes
+        .iter_mut()
+        .filter(|change| change.kind == "CHAPTER_RESOLVED")
+    {
+        let patch = outcome.state_proposal["entities"]
+            .as_array_mut()
+            .and_then(|patches| {
+                patches
+                    .iter_mut()
+                    .find(|patch| patch["entityKey"] == change.entity_key)
+            })
+            .ok_or("章节结果缺少任务状态提交")?;
+        let payload = &mut patch["payload"];
+        let chapter = authored_chapter(&payload["progression"]["chapter"])?;
+        if chapter.get("answer").is_none() {
+            continue;
+        }
+        let objectives = payload["progression"]["objectives"]
+            .as_array()
+            .ok_or("章节缺少目标")?;
+        let prior = super::story_answers::frozen_prior_findings(payload)?;
+        super::story_answers::validate_answer_bindings_with_prior(&chapter, objectives, &prior)?;
+        let findings = confirmed_story_findings(payload);
+        if findings
+            .iter()
+            .any(|finding| finding["taskKey"] != change.entity_key)
+        {
+            return Err("章节解答材料不属于当前任务".into());
+        }
+        let all_findings = findings.into_iter().chain(prior).collect::<Vec<_>>();
+        if let Some(answer) = super::story_answers::earned_answer(&chapter, &all_findings)? {
+            payload["progression"]["chapterResolution"]["answer"] = answer.clone();
+            change.evidence.as_mut().ok_or("章节结果缺少来源审计")?["answer"] = answer;
+        }
+    }
     Ok(())
 }
 
@@ -1452,6 +1509,10 @@ pub fn prepare_story_progression(
         return Ok(outcome);
     }
     let objectives = objectives(progression)?;
+    if let Some(chapter) = &chapter {
+        let prior = super::story_answers::frozen_prior_findings(&task.payload)?;
+        super::story_answers::validate_answer_bindings_with_prior(chapter, objectives, &prior)?;
+    }
     if progression
         .get("completedObjectiveIds")
         .is_some_and(|value| !value.is_array())
@@ -1577,6 +1638,9 @@ pub fn prepare_story_progression(
                 text(&chapter, "resolution"),
                 text(&chapter, "nextHook")
             ));
+            if let Some(answer) = super::story_answers::answer_text(&chapter)? {
+                narrative_addenda.push(answer);
+            }
             outcome.changes.push(StoryProgressionChange {
                 kind: "CHAPTER_RESOLVED".into(),
                 entity_key: task.entity_key.clone(),
@@ -1811,6 +1875,349 @@ mod tests {
                 {"id":"ask","kind":"TALK","targetKey":"witness","description":"询问账册存放地","requiredReplyText":"旧仓库"}],
             "completedObjectiveIds":[],"objectiveEvidence":{},"confirmedFindings":[]}});
         context
+    }
+
+    fn answer_context(partial: bool) -> RuntimeActionResolverContext {
+        let mut context = chapter_context();
+        context.entities[4].payload["progression"]["chapter"]["answer"] = json!({
+            "version":1,"questionId":"record-index","status":if partial {"PARTIAL"} else {"ANSWERED"},
+            "values":[{"key":"index","label":"纸页记载的索引","value":"七号账册第九行",
+                "findingId":"index-page","quote":"夹缝中的纸页写着：七号账册第九行，签名栏空白。"}],
+            "remainingUnknowns":if partial {vec!["纸页作者身份仍不明。"]} else {vec![]}
+        });
+        context
+    }
+
+    fn inspect_answer_material(context: &mut RuntimeActionResolverContext) {
+        let inspect = action(context, "inspect_location_square");
+        let mut outcome = prepare_story_progression(context, &turn(&inspect, None, None)).unwrap();
+        finalize_story_progression_source(&mut outcome, 51).unwrap();
+        apply(context, &outcome);
+    }
+
+    #[test]
+    fn chapter_answer_only_publishes_after_earned_completion_and_survives_roundtrip() {
+        let mut context = answer_context(false);
+        let original = context.entities[4].payload.clone();
+        let safe = sanitize_story_payload(&original);
+        assert!(safe["progression"].get("chapter").is_none());
+        assert!(safe["progression"].get("chapterResolution").is_none());
+        inspect_answer_material(&mut context);
+        assert!(completed_story_resolution(&context.entities[4].payload).is_none());
+        assert!(
+            sanitize_story_payload(&context.entities[4].payload)["progression"]
+                .get("chapterResolution")
+                .is_none()
+        );
+        let talk = action(&context, "talk_witness");
+        let mut outcome =
+            prepare_story_progression(&context, &turn(&talk, Some("账册放在旧仓库。"), None))
+                .unwrap();
+        assert!(outcome
+            .narrative_addendum
+            .as_ref()
+            .unwrap()
+            .contains("纸页记载的索引：七号账册第九行"));
+        assert!(
+            completed_story_resolution(&outcome.state_proposal["entities"][0]["payload"]).is_none()
+        );
+        finalize_story_progression_source(&mut outcome, 52).unwrap();
+        let payload = &outcome.state_proposal["entities"][0]["payload"];
+        let resolution = completed_story_resolution(payload).unwrap();
+        let answer = &resolution["answer"];
+        assert_eq!(answer["claimScope"], "OBSERVED_MATERIAL_ANSWER");
+        assert_eq!(
+            answer["values"][0]["evidence"],
+            json!({"taskKey":context.entities[4].entity_key,
+            "objectiveId":"look","sourceNodeId":51,"claimScope":"OBSERVED_ARTIFACT"})
+        );
+        assert_eq!(
+            resolution["sourceNodeId"], 52,
+            "completion differs from material execution source"
+        );
+        let persisted: Value =
+            serde_json::from_str(&serde_json::to_string(payload).unwrap()).unwrap();
+        assert_eq!(
+            completed_story_resolution(&persisted),
+            Some(resolution.clone())
+        );
+        assert_eq!(
+            sanitize_story_payload(&persisted)["progression"]["chapterResolution"],
+            resolution
+        );
+        let public_change = outcome
+            .changes
+            .iter()
+            .find(|c| c.kind == "CHAPTER_RESOLVED")
+            .unwrap();
+        assert_eq!(public_change.evidence.as_ref().unwrap()["answer"], *answer);
+        assert_eq!(original["progression"]["completedObjectiveIds"], json!([]));
+    }
+
+    #[test]
+    fn final_inspection_stamps_answer_after_material_and_preserves_partial_unknowns() {
+        let mut context = answer_context(true);
+        context.entities[4].payload["progression"]["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        let inspect = action(&context, "inspect_location_square");
+        let mut outcome = prepare_story_progression(&context, &turn(&inspect, None, None)).unwrap();
+        assert!(outcome
+            .narrative_addendum
+            .as_ref()
+            .unwrap()
+            .contains("仍待确认：纸页作者身份仍不明。"));
+        finalize_story_progression_source(&mut outcome, 55).unwrap();
+        let payload = &outcome.state_proposal["entities"][0]["payload"];
+        let resolution = completed_story_resolution(payload).unwrap();
+        assert_eq!(resolution["answer"]["status"], "PARTIAL");
+        assert_eq!(
+            resolution["answer"]["values"][0]["evidence"]["sourceNodeId"],
+            55
+        );
+        assert_eq!(
+            resolution["answer"]["remainingUnknowns"],
+            json!(["纸页作者身份仍不明。"])
+        );
+        assert_eq!(resolution["sourceNodeId"], 55);
+    }
+
+    #[test]
+    fn answer_reader_rejects_forged_earned_source_and_talk_cannot_replace_inspection() {
+        let mut context = answer_context(false);
+        inspect_answer_material(&mut context);
+        let talk = action(&context, "talk_witness");
+        let mut outcome =
+            prepare_story_progression(&context, &turn(&talk, Some("账册放在旧仓库。"), None))
+                .unwrap();
+        let mut forged = outcome.clone();
+        forged.state_proposal["entities"][0]["payload"]["progression"]["confirmedFindings"][0]
+            ["sourceNodeId"] = json!(999);
+        assert!(finalize_story_progression_source(&mut forged, 52).is_err());
+        finalize_story_progression_source(&mut outcome, 52).unwrap();
+        let good = &outcome.state_proposal["entities"][0]["payload"];
+        for field in ["sourceNodeId", "taskKey", "objectiveId", "claimScope"] {
+            let mut bad = good.clone();
+            bad["progression"]["chapterResolution"]["answer"]["values"][0]["evidence"][field] =
+                Value::Null;
+            assert!(completed_story_resolution(&bad).is_none(), "{field}");
+            assert!(sanitize_story_payload(&bad)["progression"]
+                .get("chapterResolution")
+                .is_none());
+        }
+        let mut only_talk = answer_context(false);
+        only_talk.entities[4].payload["progression"]["chapter"]["answer"]["values"][0]
+            ["findingId"] = json!("npc-claim");
+        only_talk.entities[4].payload["progression"]["objectives"][1]["authoredFinding"] = json!({
+            "id":"npc-claim","title":"NPC说法","content":"夹缝中的纸页写着：七号账册第九行，签名栏空白。"});
+        let inspect = action(&only_talk, "inspect_location_square");
+        assert!(prepare_story_progression(&only_talk, &turn(&inspect, None, None)).is_err());
+    }
+
+    #[test]
+    fn final_talk_recheck_keeps_answer_at_original_inspection_source() {
+        let mut context = answer_context(false);
+        inspect_answer_material(&mut context);
+        let talk = action(&context, "talk_witness");
+        let request = pending_npc_clue_request(&context, Some(&talk), "账册放在旧仓库。").unwrap();
+        let decision = NpcClueDecision {
+            request,
+            probability: 0.96,
+            model: "test".into(),
+        };
+        let outcome =
+            prepare_npc_clue_recheck_progression(&context, &talk, &decision, 52, 53, 100).unwrap();
+        let payload = &outcome.state_proposal["entities"][0]["payload"];
+        let resolution = completed_story_resolution(payload).unwrap();
+        assert_eq!(
+            resolution["answer"]["values"][0]["evidence"]["sourceNodeId"],
+            51
+        );
+        assert_eq!(resolution["sourceNodeId"], 53);
+        assert_eq!(
+            payload["progression"]["objectiveEvidence"]["ask"]["sourceNodeId"],
+            52
+        );
+        assert_eq!(
+            payload["progression"]["objectiveEvidence"]["ask"]["evidence"]["claimScope"],
+            "NPC_SAID"
+        );
+    }
+
+    #[test]
+    fn legacy_chapter_never_acquires_an_answer_by_reading_or_injected_resolution() {
+        let mut context = chapter_context();
+        inspect_answer_material(&mut context);
+        let talk = action(&context, "talk_witness");
+        let mut outcome =
+            prepare_story_progression(&context, &turn(&talk, Some("账册放在旧仓库。"), None))
+                .unwrap();
+        finalize_story_progression_source(&mut outcome, 52).unwrap();
+        let payload = &outcome.state_proposal["entities"][0]["payload"];
+        let before = payload.clone();
+        assert!(completed_story_resolution(payload)
+            .unwrap()
+            .get("answer")
+            .is_none());
+        assert!(
+            sanitize_story_payload(payload)["progression"]["chapterResolution"]
+                .get("answer")
+                .is_none()
+        );
+        assert_eq!(*payload, before);
+        let mut bad = payload.clone();
+        bad["progression"]["chapterResolution"]["answer"] =
+            answer_context(false).entities[4].payload["progression"]["chapter"]["answer"].clone();
+        assert!(completed_story_resolution(&bad).is_none());
+    }
+
+    #[test]
+    fn partial_then_new_material_completes_cumulative_answer_with_frozen_prior_proof() {
+        let mut context = answer_context(true);
+        context
+            .entities
+            .retain(|entity| entity.entity_key != "arrive");
+        context.entities[1].payload = json!({"knownFacts":["账册放在旧仓库。"]});
+        inspect_answer_material(&mut context);
+        let talk = action(&context, "talk_witness");
+        let mut first =
+            prepare_story_progression(&context, &turn(&talk, Some("账册放在旧仓库。"), None))
+                .unwrap();
+        finalize_story_progression_source(&mut first, 52).unwrap();
+        apply(&mut context, &first);
+        let first_resolution = completed_story_resolution(&context.entities[4].payload).unwrap();
+        assert_eq!(first_resolution["answer"]["status"], "PARTIAL");
+        let old_value =
+            context.entities[4].payload["progression"]["chapter"]["answer"]["values"][0].clone();
+        let response = json!({"title":"补足柜号","prose":"已有索引还缺柜号，继续核对材料。","summary":"沿已有索引检查另一张纸页。",
+            "chapter":{"question":"索引与柜号是什么？","resolution":"两份材料分别记载了索引与柜号。","nextHook":"这些记录对应的作者尚待调查。",
+                "answer":{"version":1,"questionId":"record-index","status":"ANSWERED","values":[old_value,
+                    {"key":"cabinet","label":"柜号","value":"九号","findingId":"cabinet-page","quote":"补充纸页写明柜号为九号。"}],"remainingUnknowns":[]}},
+            "objectives":[{"id":"ask-again","kind":"TALK","targetKey":"witness","description":"确认账册存放位置","requiredReplyText":"旧仓库"},
+                {"id":"look-b","kind":"INSPECT","targetKey":"square","description":"检查补充纸页",
+                    "authoredFinding":{"id":"cabinet-page","title":"柜号纸页","content":"补充纸页写明柜号为九号。"}}]});
+        let plan = crate::services::story_continuation::validate_story_continuation(
+            &context, 60, &response,
+        )
+        .unwrap();
+        let prior =
+            super::super::story_answers::plan_answer_prior_findings(&plan.state_proposal).unwrap();
+        assert_eq!(prior.len(), 1);
+        assert_eq!(prior[0]["sourceNodeId"], 51);
+        let planned_payload = &plan.state_proposal["entities"][0]["payload"];
+        assert!(completed_story_resolution(planned_payload).is_none());
+        assert!(sanitize_story_payload(planned_payload)["progression"]
+            .get("answerPriorEvidence")
+            .is_none());
+        let mut injected = response.clone();
+        injected["answerPriorEvidence"] =
+            planned_payload["progression"]["answerPriorEvidence"].clone();
+        assert!(
+            crate::services::story_continuation::validate_story_continuation(
+                &context, 60, &injected
+            )
+            .is_err()
+        );
+        let mut invalid_source = context.clone();
+        invalid_source.entities[4].payload["progression"]["confirmedFindings"][0]["sourceNodeId"] =
+            Value::Null;
+        assert!(
+            crate::services::story_continuation::validate_story_continuation(
+                &invalid_source,
+                60,
+                &response
+            )
+            .is_err()
+        );
+        let mut foreign = context.clone();
+        foreign.entities[4].branch_id = 2;
+        assert!(super::super::story_answers::freeze_prior_evidence(
+            &foreign,
+            &response["chapter"],
+            60
+        )
+        .unwrap()
+        .is_none());
+        context.entities.push(entity(
+            7,
+            "TASK",
+            "chapter-node-60",
+            &plan.task_name,
+            "ACTIVE",
+            planned_payload.clone(),
+        ));
+        context.current_task = plan.task_name;
+        context
+            .relations
+            .iter_mut()
+            .find(|relation| relation.relation_type == "ACTOR_FOCUS_ON")
+            .unwrap()
+            .to_entity_id = 7;
+        let talk = action(&context, "talk_witness");
+        let mut spoke =
+            prepare_story_progression(&context, &turn(&talk, Some("账册放在旧仓库。"), None))
+                .unwrap();
+        finalize_story_progression_source(&mut spoke, 61).unwrap();
+        apply(&mut context, &spoke);
+        let inspect = action(&context, "inspect_location_square");
+        let mut finished =
+            prepare_story_progression(&context, &turn(&inspect, None, None)).unwrap();
+        finalize_story_progression_source(&mut finished, 62).unwrap();
+        apply(&mut context, &finished);
+        let payload = &context.entities.last().unwrap().payload;
+        let resolution = completed_story_resolution(payload).unwrap();
+        assert_eq!(resolution["answer"]["status"], "ANSWERED");
+        assert_eq!(
+            resolution["answer"]["values"][0]["evidence"]["sourceNodeId"],
+            51
+        );
+        assert_eq!(
+            resolution["answer"]["values"][0]["evidence"]["taskKey"],
+            "clue"
+        );
+        assert_eq!(
+            resolution["answer"]["values"][1]["evidence"]["sourceNodeId"],
+            62
+        );
+        assert_eq!(
+            resolution["findingIds"],
+            json!(["cabinet-page"]),
+            "old material is not earned twice"
+        );
+        let serialized = serde_json::to_string(&context.entities).unwrap();
+        let mut restored: Value = serde_json::from_str(&serialized).unwrap();
+        for entity in restored.as_array_mut().unwrap() {
+            entity["branchId"] = json!(2);
+        }
+        let restored_payload = &restored.as_array().unwrap().last().unwrap()["payload"];
+        assert_eq!(
+            completed_story_resolution(restored_payload),
+            Some(resolution.clone())
+        );
+        assert_eq!(
+            restored_payload["progression"]["answerPriorEvidence"]["scope"]["branchId"],
+            1
+        );
+        for pointer in [
+            "/scope/branchId",
+            "/authorNodeId",
+            "/tasks/0/payload/progression/objectiveEvidence/look/sourceNodeId",
+            "/tasks/0/payload/progression/confirmedFindings/0/claimScope",
+        ] {
+            let mut bad = restored_payload.clone();
+            *bad["progression"]["answerPriorEvidence"]
+                .pointer_mut(pointer)
+                .unwrap() = Value::Null;
+            assert!(completed_story_resolution(&bad).is_none(), "{pointer}");
+        }
+        let mut duplicate = restored_payload.clone();
+        let task = duplicate["progression"]["answerPriorEvidence"]["tasks"][0].clone();
+        duplicate["progression"]["answerPriorEvidence"]["tasks"]
+            .as_array_mut()
+            .unwrap()
+            .push(task);
+        assert!(completed_story_resolution(&duplicate).is_none());
     }
 
     fn tool_chapter_context() -> RuntimeActionResolverContext {

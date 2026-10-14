@@ -1,14 +1,36 @@
 import type { MatchCurrentActionResult, SceneInteractionModel } from "../../app/tauri/types";
-import { prepareSceneSubmission, sceneFreeInputBlockReason, type PreparedSceneSubmission } from "./interaction-inference";
+import { prepareSceneSubmission, sceneFreeInputBlockReason, type InteractionInference, type PreparedSceneSubmission } from "./interaction-inference";
 
 export type ActionMatchView = { worldbookId: number; branchId: number; headNodeId: number; sceneVersion: number; inputText: string };
 export type ActionMatchPreview = { view: ActionMatchView; result: MatchCurrentActionResult };
 
+export function sameActionMatchView(captured: ActionMatchView | null, current: ActionMatchView | null): boolean {
+  return Boolean(captured && current && captured.worldbookId === current.worldbookId && captured.branchId === current.branchId
+    && captured.headNodeId === current.headNodeId && captured.sceneVersion === current.sceneVersion && captured.inputText === current.inputText);
+}
+
+/** Matching may clarify an unbound request; it cannot remove a known local gate. */
+export function canOfferActionMatching(inference: InteractionInference | null): boolean {
+  return inference?.status !== "matched" && !(inference?.status === "blocked" && inference.reasonCode);
+}
+
+export function ordinarySendNeedsActionOptions(inference: InteractionInference | null, canMatch: boolean): boolean {
+  return canMatch && canOfferActionMatching(inference)
+    && (inference?.status === "blocked" || inference?.status === "ambiguous");
+}
+
+/** Shared by the primary button and committed Enter. Opening options makes no
+ * submission and invokes no matcher; its separate AI button remains explicit. */
+export function routeUnboundInputSend(inference: InteractionInference | null, canMatch: boolean, showOptions: () => void): boolean {
+  if (!ordinarySendNeedsActionOptions(inference, canMatch)) return false;
+  showOptions();
+  return true;
+}
+
 export function actionMatchPreviewCurrent(preview: ActionMatchPreview | null, current: ActionMatchView | null): boolean {
   if (!preview || !current) return false;
   const { view, result } = preview;
-  return view.worldbookId === current.worldbookId && view.branchId === current.branchId
-    && view.headNodeId === current.headNodeId && view.sceneVersion === current.sceneVersion && view.inputText === current.inputText
+  return sameActionMatchView(view, current)
     && result.worldbookId === current.worldbookId && result.branchId === current.branchId
     && result.expectedHeadNodeId === current.headNodeId && result.inputText === current.inputText;
 }
