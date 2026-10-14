@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Instant,
+};
 
 use super::narrative_call_audit::{CallFailure, CallMetadata, NarrativeCallAudit};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -167,6 +170,12 @@ pub fn prepare_world_runtime_skill(
     variables: &HashMap<String, Value>,
 ) -> Result<Option<PreparedWorldRuntimeSkill>, String> {
     let module_key = module_key.trim().to_uppercase();
+    let pinned_version = match pinned_runtime_module(connection, worldbook_version_id, &module_key)?
+    {
+        Some(None) => return Ok(None),
+        Some(Some(version)) => Some(version),
+        None => None,
+    };
     let mut row = connection
         .query_row(
             r#"
@@ -195,10 +204,11 @@ pub fn prepare_world_runtime_skill(
       WHERE wsp.worldbookVersionId = ?1
         AND wsp.status = 'PUBLISHED'
         AND wsm.moduleKey = ?2
+        AND (?3 IS NULL OR wsmv.id = ?3)
       ORDER BY wsm.updatedAt DESC, wsm.id DESC, wsmv.version DESC
       LIMIT 1
       "#,
-            params![worldbook_version_id, module_key.as_str()],
+            params![worldbook_version_id, module_key.as_str(), pinned_version],
             |row| {
                 let system_prompt = row.get::<_, Option<String>>(4)?.unwrap_or_default();
                 let user_prompt = row.get::<_, String>(5)?;
@@ -260,6 +270,9 @@ pub fn prepare_world_runtime_skill(
         .optional()
         .map_err(|error| format!("读取世界运行技能失败：{error}"))?;
 
+    if pinned_version.is_some() && row.is_none() {
+        return Err("阶段固定的世界技能版本缺失或不属于当前运行版本".into());
+    }
     if let Some(prepared) = row.as_mut() {
         if prepared.selected_model.is_none() {
             prepared.selected_model = load_default_chat_model(connection)?;
@@ -267,6 +280,104 @@ pub fn prepare_world_runtime_skill(
     }
 
     Ok(row)
+}
+
+/// Legacy versions keep their existing publication lookup. Host-created stage
+/// revisions select an exact copied version or an explicit builtin route.
+fn pinned_runtime_module(
+    connection: &Connection,
+    version: i64,
+    module_key: &str,
+) -> Result<Option<Option<i64>>, String> {
+    let owner = connection
+        .query_row(
+            "SELECT worldbookId,sourceType,rawDefinition FROM WorldbookVersion WHERE id=?1",
+            [version],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| format!("读取阶段运行版本失败：{error}"))?;
+    let Some((world, source_type, raw)) = owner else {
+        return Ok(None);
+    };
+    if source_type != "RUNTIME_DRAFT" {
+        return Ok(None);
+    }
+    let definition: Value = serde_json::from_str(&raw).map_err(|_| "阶段运行版本原稿无效")?;
+    let manifest = &definition["runtimeRevision"];
+    if manifest["version"] != 1
+        || manifest["worldbookId"] != world
+        || manifest["worldbookVersionId"] != version
+        || manifest["unlistedModulePolicy"] != "BUILTIN"
+    {
+        return Err("阶段运行版本映射无效".into());
+    }
+    let parent = manifest["sourceWorldbookVersionId"]
+        .as_i64()
+        .filter(|parent| *parent > 0 && *parent != version)
+        .ok_or("阶段运行版本来源无效")?;
+    let parent_owned = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM WorldbookVersion WHERE id=?1 AND worldbookId=?2)",
+            params![parent, world],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| format!("读取阶段运行来源失败：{error}"))?;
+    if !parent_owned {
+        return Err("阶段运行版本来源不属于当前世界".into());
+    }
+    let bindings = manifest["modules"]
+        .as_array()
+        .ok_or("阶段运行模块映射无效")?;
+    let mut seen = BTreeSet::new();
+    let mut selected = None;
+    for binding in bindings {
+        let key = binding["moduleKey"]
+            .as_str()
+            .filter(|key| !key.is_empty() && key.trim().to_uppercase() == *key)
+            .ok_or("阶段运行模块名称无效")?;
+        if !seen.insert(key) {
+            return Err("阶段运行模块映射重复".into());
+        }
+        let mapped = match binding["mode"].as_str() {
+            Some("BUILTIN") => None,
+            Some("WORLD_MODULE") => {
+                let module_id = binding["moduleId"]
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or("阶段运行模块标识无效")?;
+                let module_version_id = binding["moduleVersionId"]
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or("阶段运行模块版本无效")?;
+                let owned = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM WorldSkillModuleVersion v JOIN WorldSkillModule m ON m.id=v.moduleId JOIN WorldSkillPack p ON p.id=m.packId WHERE v.id=?1 AND m.id=?2 AND m.moduleKey=?3 AND p.worldbookVersionId=?4 AND v.isPublished=1 AND p.status='PUBLISHED')",
+                    params![module_version_id,module_id,key,version], |row| row.get::<_,bool>(0),
+                ).map_err(|error| format!("读取固定阶段技能失败：{error}"))?;
+                if !owned {
+                    return Err("阶段固定的世界技能版本缺失或归属不一致".into());
+                }
+                Some(module_version_id)
+            }
+            _ => return Err("阶段运行模块模式无效".into()),
+        };
+        if key == module_key {
+            selected = Some(mapped);
+        }
+    }
+    if !super::world_runtime_versions::MODULE_KEYS
+        .iter()
+        .all(|key| seen.contains(key))
+    {
+        return Err("阶段运行模块映射不完整".into());
+    }
+    Ok(Some(selected.flatten()))
 }
 
 pub fn load_default_chat_model(

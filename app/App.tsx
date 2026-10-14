@@ -27,6 +27,9 @@ import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConf
 import { ActionInputFeedback, ActionMatchPanel } from "@app/components/ActionMatchPanel";
 import { actionMatchPreviewCurrent, canOfferActionMatching, ordinarySendNeedsActionOptions, prepareMatchedActionSubmission, routeUnboundInputSend, sameActionMatchView, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
+import { WorldRuntimeDraftEditor } from "@app/components/WorldRuntimeDraftEditor";
+import { ContinuationStageChoice } from "@app/components/ContinuationStageChoice";
+import { confirmedRuntimeVersion, displayedWorldVersion, resolveStageSelection, type StageDraftReadSnapshot } from "@core/skill/world-runtime-draft";
 import { updateRuntimeBusyLease, type RuntimeBusyChange, type RuntimeBusyLease } from "@core/skill/world-runtime-bootstrap";
 import { shouldSubmitTextOnEnter } from "@core/ui/text-submit";
 import { revealInScrollRegion, scrollReadingToEnd } from "@core/ui/local-scroll";
@@ -85,6 +88,8 @@ import type {
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
+  WorldRuntimeDraftDetail,
+  WorldSkillBlueprint,
 } from "@app/tauri/types";
 
 // ─── Helpers ───
@@ -448,7 +453,7 @@ export function App() {
           systemState,
           overview,
           settings,
-          worldbooks: worldbookVersions,
+          worldbooks: worldbookVersions.filter(version => version.sourceType !== "RUNTIME_DRAFT"),
           worldbookVersions,
           models,
           skills,
@@ -576,7 +581,7 @@ export function App() {
           {/* 世界子菜单：已创建的世界显示为子项（按 worldbookId 去重） */}
           {(() => {
             const seen = new Set<number>();
-            const uniqueWorlds = data.worldbookVersions.filter((wb) => {
+            const uniqueWorlds = data.worldbooks.filter((wb) => {
               if (seen.has(wb.worldbookId)) return false;
               seen.add(wb.worldbookId);
               return true;
@@ -684,7 +689,7 @@ export function App() {
           {isDialogueSection ? <div className="min-h-0 flex-1">
           {activeSection === "worldPlay" && activeWorldbookId ? (
             <ChatPanel
-              key={activeWorldbookId}
+              key={`${data.systemState?.databasePath}:${activeWorldbookId}`}
               worldbooks={data.worldbooks}
               worldbookVersions={data.worldbookVersions}
               branches={data.branches}
@@ -747,6 +752,9 @@ export function App() {
           ) : null}
           {activeSection === "worldSkills" ? (
             <WorldSkillsPanel
+              key={data.systemState?.databasePath ?? "no-database"}
+              databaseKey={data.systemState?.databasePath ?? ""}
+              isDatabaseCurrent={(key) => !databaseSwitchRef.current && worldCreationDatabaseRef.current === key}
               worldSkills={data.worldSkills}
               worldbookVersions={data.worldbookVersions}
               models={data.models}
@@ -1130,6 +1138,8 @@ function ChatPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState("");
   const [chapterDirection, setChapterDirection] = useState("");
+  const [stageSelection, setStageSelection] = useState<{ scope: string; draft: WorldRuntimeDraftDetail } | null>(null);
+  const [stageDraftRead, setStageDraftRead] = useState<StageDraftReadSnapshot | null>(null);
   const [isContinuingStory, setIsContinuingStory] = useState(false);
   const [continuationRevisionReload, setContinuationRevisionReload] = useState(0);
   const [historyLoad, setHistoryLoad] = useState<NarrativeHistoryLoad | null>(null);
@@ -1235,6 +1245,7 @@ function ChatPanel({
 
   async function refreshPlayContext(worldbookId: number, branchId: number | null) {
     invalidateActionMatch();
+    setStageDraftRead(null);
     const loadId = ++sceneLoadIdRef.current;
     olderRequestRef.current += 1;
     setOlderLoading(false);
@@ -1467,13 +1478,12 @@ function ChatPanel({
     scrollReadingToEnd(chatScrollRef.current);
   }, [narrativeNodes[0]?.id, isSubmitting]);
 
-  const selectedWorldbook = useMemo(
-    () => worldbookVersions.find((worldbook) => worldbook.worldbookId === narrativeDraft.worldbookId) ?? null,
-    [narrativeDraft.worldbookId, worldbookVersions],
-  );
   const requestedBranchId = narrativeResult?.branchId ?? narrativeDraft.branchId;
   const readiness = narrativeReadiness({ worldbookId: narrativeDraft.worldbookId, activeWorldbookId, branchId: requestedBranchId,
     history: historyLoad, scene: sceneInteractions, graph: stateGraph, refreshing: isSceneRefreshing });
+  const currentWorldVersionId = confirmedRuntimeVersion(actorStatus, readiness === "ready" && sceneInteractions
+    ? { worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId } : null);
+  const selectedWorldbook = displayedWorldVersion(worldbookVersions, narrativeDraft.worldbookId, currentWorldVersionId);
   const historyMatchesScope = narrativeDraft.worldbookId === activeWorldbookId && historyLoad?.worldbookId === narrativeDraft.worldbookId
     && historyLoad.branchId === requestedBranchId && (historyLoad.status === "ready"
       || (historyLoad.status === "loading" && narrativeNodes.length > 0 && narrativeNodes.every((node) =>
@@ -1481,6 +1491,11 @@ function ChatPanel({
   const timelineNodes = useMemo(() => historyMatchesScope ? [...narrativeNodes].reverse() : [], [historyMatchesScope, narrativeNodes]);
   const canEnterNarrative = worldbooks.length > 0 && narrativeDraft.worldbookId !== 0 && selectedWorldbook !== null;
   const latestNode = historyMatchesScope ? narrativeNodes[0] ?? null : null;
+  const stageScope = `${narrativeDraft.worldbookId}:${requestedBranchId ?? sceneInteractions?.branchId}:${latestNode?.id}`;
+  const requestedStage = stageSelection?.scope === stageScope ? stageSelection.draft : null;
+  const stageChoice = resolveStageSelection(requestedStage, stageDraftRead, stageScope, worldbookVersions, narrativeDraft.worldbookId, currentWorldVersionId);
+  const selectedStage = stageChoice.draft;
+  const stageChoiceBlocked = stageChoice.status === "checking" || stageChoice.status === "invalid";
   const latestNoExecution = narrativeNoExecutionFeedback(latestNode?.outcome
     ?? (latestNode?.id === narrativeResult?.nodeId ? narrativeResult?.outcome : undefined),
   latestNode?.progress ?? (latestNode?.id === narrativeResult?.nodeId ? narrativeResult?.progress : undefined));
@@ -1748,7 +1763,9 @@ function ChatPanel({
       setMessage(confirmedTaskDiagnostics?.continuation.blockers.join("；") || "请先核对章节状态，并完成当前任务后再开启下一段。");
       return;
     }
-    await submitNarrativeTurn(buildStoryContinuationSubmission(chapterDirection));
+    if (stageChoiceBlocked) { setMessage("所选阶段草稿需要重新确认。请重新选择阶段，或明确选择沿用当前玩法；尚未发送续章。"); return; }
+    await submitNarrativeTurn({ ...buildStoryContinuationSubmission(chapterDirection),
+      ...(selectedStage ? { continuationWorldbookVersionId: selectedStage.worldbookVersionId } : {}) });
   }
 
   async function handleReviseContinuation(candidate: StoryContinuationRevisionDto, captured: ContinuationRevisionView) {
@@ -1757,7 +1774,7 @@ function ChatPanel({
       || actionsRefreshing || !canContinueStory || !continuationRevisionView
       || captured.worldbookId !== activeWorldbookId || !samePlayScope(captured, playScopeRef.current)) return;
     const submission = prepareContinuationRevision(candidate, captured,
-      { ...continuationRevisionView, sceneVersion: sceneLoadIdRef.current }, chapterDirection);
+      { ...continuationRevisionView, sceneVersion: sceneLoadIdRef.current }, chapterDirection, currentWorldVersionId);
     if (!submission) {
       setMessage("当前进度已变化，请重新读取续章预案。方向输入已保留，没有发送修订请求。");
       setContinuationRevisionReload(value => value + 1);
@@ -2256,7 +2273,7 @@ function ChatPanel({
                   <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div><p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">继续故事，或留在这里自由探索。</p></div>
-                      <button type="button" className="play-action play-primary rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
+                      <button type="button" className="play-action play-primary rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={stageChoiceBlocked || isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
                         {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
                       </button>
                     </div>
@@ -2267,9 +2284,15 @@ function ChatPanel({
                           placeholder="留空即可继续，也可以写下想探索的方向。"
                           className="play-direction-input mt-2 w-full resize-none rounded-lg border border-[var(--glass-border)] bg-[var(--control-bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--play-accent)]" />
                       </details>
+                      <ContinuationStageChoice key={stageScope} worldbookId={narrativeDraft.worldbookId}
+                        currentVersionId={currentWorldVersionId} scopeKey={stageScope} versions={worldbookVersions} selected={requestedStage}
+                        onRead={setStageDraftRead}
+                        disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
+                        onSelect={draft => setStageSelection(draft ? { scope: stageScope, draft } : null)} />
                       {continuationRevisionView ? <StoryContinuationRevisionPanel
                         key={`${continuationRevisionView.worldbookId}:${continuationRevisionView.branchId}:${continuationRevisionView.headNodeId}:${continuationRevisionView.sceneVersion}:${continuationRevisionReload}`}
                         view={continuationRevisionView}
+                        currentWorldbookVersionId={currentWorldVersionId}
                         disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                         onRevise={handleReviseContinuation} /> : null}
                   </section>
@@ -4045,12 +4068,16 @@ function SkillsPanel({
 // ─── World Skills Panel ───
 
 function WorldSkillsPanel({
+  databaseKey,
+  isDatabaseCurrent,
   worldSkills,
   worldbookVersions,
   models,
   isLoading,
   reloadDashboard,
 }: {
+  databaseKey: string;
+  isDatabaseCurrent: (key: string) => boolean;
   worldSkills: WorldSkillSummary[];
   worldbookVersions: WorldbookVersionSummary[];
   models: ModelSummary[];
@@ -4062,6 +4089,10 @@ function WorldSkillsPanel({
   const [versionDraft, setVersionDraft] = useState<CreateWorldSkillVersionInput>(emptyWorldSkillVersionDraft);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRuntimeBusy, setIsRuntimeBusy] = useState(false);
+  const [runtimeDraft, setRuntimeDraft] = useState<WorldRuntimeDraftDetail | null>(null);
+  const [runtimeDraftError, setRuntimeDraftError] = useState<string | null>(null);
+  const [runtimeDraftReload, setRuntimeDraftReload] = useState(0);
+  const draftReadEpoch = useRef(0);
   const runtimeBusyRef = useRef<RuntimeBusyLease | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -4069,24 +4100,42 @@ function WorldSkillsPanel({
   const submittingRef = useRef(false);
   const scopeRef = useRef(generateDraft.worldbookVersionId);
   scopeRef.current = generateDraft.worldbookVersionId;
+  const databaseCurrentRef = useRef(isDatabaseCurrent);
+  databaseCurrentRef.current = isDatabaseCurrent;
+  const selectedWorldVersion = worldbookVersions.find((world) => world.id === generateDraft.worldbookVersionId);
+  const scopeIsCurrent = () => mountedRef.current && databaseCurrentRef.current(databaseKey);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; requestEpoch.current += 1; };
   }, []);
+  useEffect(() => {
+    const token = ++draftReadEpoch.current;
+    setRuntimeDraft(null); setRuntimeDraftError(null);
+    if (!selectedWorldVersion || !scopeIsCurrent()) return;
+    const { id, worldbookId } = selectedWorldVersion;
+    const current = () => scopeIsCurrent() && token === draftReadEpoch.current && scopeRef.current === id;
+    void desktopApi.getWorldRuntimeDraft({ worldbookId, worldbookVersionId: id }).then(result => {
+      if (!current()) return;
+      if (result.worldbookId !== worldbookId || result.worldbookVersionId !== id) throw new Error("阶段资料与所选世界版本不一致。");
+      setRuntimeDraft(result);
+    }).catch(error => { if (current()) setRuntimeDraftError(formatError("未能检查版本是否可编辑", error)); });
+    return () => { draftReadEpoch.current += 1; };
+  }, [selectedWorldVersion?.id, selectedWorldVersion?.worldbookId, databaseKey, runtimeDraftReload]);
 
   function selectWorldVersion(worldbookVersionId: number) {
     requestEpoch.current += 1;
+    draftReadEpoch.current += 1;
     scopeRef.current = worldbookVersionId;
     submittingRef.current = false;
     runtimeBusyRef.current = null;
     setIsRuntimeBusy(false);
-    setIsSubmitting(false); setSelectedModule(null); setMessage(null);
+    setIsSubmitting(false); setSelectedModule(null); setMessage(null); setRuntimeDraft(null); setRuntimeDraftError(null);
     setVersionDraft(emptyWorldSkillVersionDraft);
     setGenerateDraft((current) => ({ ...current, worldbookVersionId, force: false }));
   }
 
   function handleRuntimeBusyChange(change: RuntimeBusyChange) {
-    if (!mountedRef.current || change.worldbookVersionId !== scopeRef.current) return false;
+    if (!scopeIsCurrent() || change.worldbookVersionId !== scopeRef.current) return false;
     if (change.busy && (submittingRef.current || runtimeBusyRef.current)) return false;
     const next = updateRuntimeBusyLease(runtimeBusyRef.current, change, `settings:${scopeRef.current}`, scopeRef.current);
     if (next === runtimeBusyRef.current) return true;
@@ -4097,15 +4146,16 @@ function WorldSkillsPanel({
   }
 
   async function mutateModule(run: () => Promise<WorldSkillModuleDetail>, failure: string, success: string, updateDraft = true) {
-    if (submittingRef.current || runtimeBusyRef.current || !generateDraft.worldbookVersionId) return;
+    if (submittingRef.current || runtimeBusyRef.current || !generateDraft.worldbookVersionId || !scopeIsCurrent() || !runtimeDraft?.isMutable) return;
     const versionId = generateDraft.worldbookVersionId;
     const token = ++requestEpoch.current;
-    const current = () => mountedRef.current && requestEpoch.current === token && scopeRef.current === versionId;
+    const current = () => scopeIsCurrent() && requestEpoch.current === token && scopeRef.current === versionId;
     submittingRef.current = true;
     setIsSubmitting(true);
     setMessage(null);
     try {
       const detail = await run();
+      if (!current()) return;
       await reloadDashboard();
       if (!current()) return;
       if (detail.worldbookVersionId !== versionId) throw new Error("返回模块与所选世界版本不一致，请重新检查。");
@@ -4129,20 +4179,20 @@ function WorldSkillsPanel({
     if (!selectedModule || selectedModule.worldbookVersionId !== generateDraft.worldbookVersionId) return;
     const input = { ...versionDraft, moduleId: selectedModule.id };
     await mutateModule(() => desktopApi.createWorldSkillVersion(input), "创建版本失败",
-      "新版本已创建，点击下方「发布」后生效；当前运行版本保持不变。", false);
+      "模块新版本已创建。发布仅更新所选世界版本的模块，不会切换当前分支；阶段草稿需在续章时明确采用。", false);
   }
 
   async function handlePublishVersion(versionId: number) {
     if (!selectedModule || selectedModule.worldbookVersionId !== generateDraft.worldbookVersionId) return;
     const moduleId = selectedModule.id;
-    await mutateModule(() => desktopApi.publishWorldSkillVersion(moduleId, versionId), "发布失败", "版本已发布。");
+    await mutateModule(() => desktopApi.publishWorldSkillVersion(moduleId, versionId), "发布失败", "模块已发布到所选世界版本，当前分支没有切换。阶段草稿仍需在续章时明确采用。");
   }
 
   async function handleLoadModuleDetail(moduleId: number) {
-    if (submittingRef.current || runtimeBusyRef.current) return;
+    if (submittingRef.current || runtimeBusyRef.current || !scopeIsCurrent()) return;
     const versionId = generateDraft.worldbookVersionId;
     const token = ++requestEpoch.current;
-    const current = () => mountedRef.current && requestEpoch.current === token && scopeRef.current === versionId;
+    const current = () => scopeIsCurrent() && requestEpoch.current === token && scopeRef.current === versionId;
     try {
       const detail = await desktopApi.getWorldSkillModuleDetail(moduleId);
       if (!current()) return;
@@ -4155,36 +4205,95 @@ function WorldSkillsPanel({
   }
 
   const visibleModules = worldSkills.filter((module) => module.worldbookVersionId === generateDraft.worldbookVersionId);
-  const selectedWorldVersion = worldbookVersions.find((world) => world.id === generateDraft.worldbookVersionId);
   const controlsBusy = isSubmitting || isRuntimeBusy;
+  const mutationsDisabled = controlsBusy || !runtimeDraft?.isMutable;
+
+  async function handleCopyRuntimeDraft() {
+    if (!selectedWorldVersion || !runtimeDraft || submittingRef.current || runtimeBusyRef.current || !scopeIsCurrent()) return;
+    const source = selectedWorldVersion;
+    const token = ++requestEpoch.current;
+    const current = () => scopeIsCurrent() && requestEpoch.current === token && scopeRef.current === source.id;
+    submittingRef.current = true; setIsSubmitting(true); setMessage(null);
+    try {
+      const draft = await desktopApi.createWorldRuntimeDraft({ worldbookId: source.worldbookId, sourceVersionId: source.id });
+      if (!current()) return;
+      if (draft.worldbookId !== source.worldbookId || draft.sourceVersionId !== source.id || !draft.isRuntimeDraft || !draft.isMutable) throw new Error("新草稿与复制来源不一致。");
+      await reloadDashboard();
+      if (!current()) return;
+      selectWorldVersion(draft.worldbookVersionId);
+      setRuntimeDraft(draft);
+      setMessage(`已复制为阶段草稿 v${draft.versionNumber}，未调用模型。当前进度没有切换；编辑保存后，可在续章时明确采用。`);
+    } catch (error) { if (current()) setMessage(formatError("复制阶段草稿失败", error)); }
+    finally { if (current()) { submittingRef.current = false; setIsSubmitting(false); } }
+  }
+
+  async function handleSaveRuntimeBlueprint(blueprint: WorldSkillBlueprint) {
+    if (!selectedWorldVersion || !runtimeDraft?.isRuntimeDraft || !runtimeDraft.isMutable
+      || submittingRef.current || runtimeBusyRef.current || !scopeIsCurrent()) throw new Error("当前版本暂不可编辑，请重新检查。");
+    const selected = selectedWorldVersion;
+    const token = ++requestEpoch.current;
+    const current = () => scopeIsCurrent() && requestEpoch.current === token && scopeRef.current === selected.id;
+    submittingRef.current = true; setIsSubmitting(true); setMessage(null);
+    try {
+      const draft = await desktopApi.saveWorldRuntimeBlueprint({ worldbookId: selected.worldbookId, worldbookVersionId: selected.id, blueprint });
+      if (!current()) throw new Error("页面或数据库已变化，请在原世界核对保存结果。");
+      if (draft.worldbookId !== selected.worldbookId || draft.worldbookVersionId !== selected.id) throw new Error("保存结果与当前草稿不一致。");
+      setRuntimeDraft(draft);
+      await reloadDashboard();
+    } finally { if (current()) { submittingRef.current = false; setIsSubmitting(false); } }
+  }
+
+  async function handleGenerateRuntimeBlueprint(blueprint: WorldSkillBlueprint, direction: string) {
+    if (!selectedWorldVersion || !runtimeDraft?.isRuntimeDraft || !runtimeDraft.isMutable
+      || submittingRef.current || runtimeBusyRef.current || !scopeIsCurrent()) throw new Error("当前版本暂不可设计，请重新检查。");
+    const selected = selectedWorldVersion;
+    const token = ++requestEpoch.current;
+    const current = () => scopeIsCurrent() && requestEpoch.current === token && scopeRef.current === selected.id;
+    submittingRef.current = true; setIsSubmitting(true); setMessage(null);
+    try {
+      const result = await desktopApi.generateWorldRuntimeBlueprint({ worldbookId: selected.worldbookId, worldbookVersionId: selected.id, direction, currentBlueprint: blueprint });
+      if (!current()) throw new Error("页面或数据库已变化，设计结果未填入当前页面，也未保存。");
+      return result;
+    } finally { if (current()) { submittingRef.current = false; setIsSubmitting(false); } }
+  }
 
   return (
     <div>
-      <PageHeader title="世界技能" description="管理世界版本运行模块。生成、编辑、发布世界技能版本。" />
+      <PageHeader title="世界技能" description="查看本世界玩法，复制阶段草稿，为下一段剧情准备变化。" />
       {message ? <div className="mt-4"><Notice text={message} /></div> : null}
 
       <div className="mt-6 grid gap-6 xl:grid-cols-[400px_minmax(0,1fr)]">
         <div className="space-y-4">
           <Card>
-            <CardLabel>世界运行准备</CardLabel>
+            <CardLabel>世界与阶段</CardLabel>
             <div className="mt-3 space-y-3">
               <FormSelect
                 label="世界版本"
                 value={generateDraft.worldbookVersionId ? generateDraft.worldbookVersionId.toString() : ""}
                 options={[{ value: "", label: "选择一个世界版本" }, ...worldbookVersions.map((wb) => ({
                   value: wb.id.toString(),
-                  label: `${wb.worldbookName} v${wb.versionNumber}`,
+                  label: `${wb.worldbookName} v${wb.versionNumber}${wb.sourceType === "RUNTIME_DRAFT" ? " · 阶段版本" : ""}`,
                 }))]}
                 onChange={(value) => selectWorldVersion(Number(value) || 0)}
               />
+              {runtimeDraft ? <div className="space-y-2 text-xs leading-5 text-[var(--text-muted)]">
+                <p>{runtimeDraft.isMutable
+                  ? runtimeDraft.isRuntimeDraft ? "阶段草稿 · 尚未采用。编辑和发布不会改变当前进度。" : "此版本尚未用于进度，可配置模块。修改玩法请先复制阶段草稿。"
+                  : "此版本的玩法与模块只读。可复制为阶段草稿，为之后的剧情调整，已有剧情与存档会保留。"}</p>
+                <SecondaryButton disabled={controlsBusy} onClick={() => void handleCopyRuntimeDraft()}>复制为阶段草稿（不调用模型）</SecondaryButton>
+              </div> : selectedWorldVersion ? <p role="status" className="text-xs leading-5 text-[var(--text-muted)]">{runtimeDraftError ?? "正在检查世界版本…"}</p> : null}
+              {runtimeDraftError ? <SecondaryButton disabled={controlsBusy} onClick={() => setRuntimeDraftReload(value => value + 1)}>重新检查版本</SecondaryButton> : null}
+              <details>
+              <summary className="cursor-pointer py-2 text-xs text-[var(--text-muted)]">高级 · 自定义运行模块</summary>
               {selectedWorldVersion ? <WorldRuntimeSetup key={selectedWorldVersion.id}
                 worldbookVersionId={selectedWorldVersion.id} scopeKey={`settings:${selectedWorldVersion.id}`}
-                worldName={selectedWorldVersion.worldbookName} disabled={isSubmitting} onCompleted={reloadDashboard}
+                worldName={selectedWorldVersion.worldbookName} disabled={isSubmitting} readOnly={!runtimeDraft?.isMutable} onCompleted={reloadDashboard}
+                isScopeCurrent={scopeIsCurrent}
                 onBusyChange={handleRuntimeBusyChange} />
                 : <p className="text-xs leading-5 text-[var(--text-muted)]">选择后会检查已有准备项，不会自动调用模型。</p>}
               <details>
               <summary className="cursor-pointer py-2 text-xs text-[var(--text-muted)]">高级 · 单独生成模块</summary>
-              <fieldset disabled={controlsBusy} className="mt-2 space-y-3 disabled:opacity-60">
+              <fieldset disabled={mutationsDisabled} className="mt-2 space-y-3 disabled:opacity-60">
               <FormSelect
                 label="模块 Key"
                 value={generateDraft.moduleKey}
@@ -4196,10 +4305,11 @@ function WorldSkillsPanel({
                 checked={generateDraft.force}
                 onChange={(checked) => setGenerateDraft((c) => ({ ...c, force: checked }))}
               />
-              <PrimaryButton disabled={controlsBusy || generateDraft.worldbookVersionId === 0} onClick={() => void handleGenerateModule()}>
+              <PrimaryButton disabled={mutationsDisabled || generateDraft.worldbookVersionId === 0} onClick={() => void handleGenerateModule()}>
                 {isSubmitting ? "生成中..." : "生成并发布"}
               </PrimaryButton>
               </fieldset>
+              </details>
               </details>
             </div>
           </Card>
@@ -4234,14 +4344,19 @@ function WorldSkillsPanel({
         </div>
 
         <div className="space-y-4">
+          {runtimeDraft ? <Card>
+            <CardLabel>{runtimeDraft.isRuntimeDraft ? "阶段玩法" : "世界玩法"} · v{runtimeDraft.versionNumber}</CardLabel>
+            <div className="mt-3"><WorldRuntimeDraftEditor key={runtimeDraft.worldbookVersionId} draft={runtimeDraft}
+              disabled={controlsBusy} onSave={handleSaveRuntimeBlueprint} onGenerate={handleGenerateRuntimeBlueprint} /></div>
+          </Card> : null}
           {selectedModule ? (
             <>
               <Card>
                 <CardLabel>模型与版本 — {selectedModule.moduleKey}</CardLabel>
-                <fieldset disabled={controlsBusy} className="mt-3 space-y-3 disabled:opacity-60">
+                <fieldset disabled={mutationsDisabled} className="mt-3 space-y-3 disabled:opacity-60">
                   <ModelBindingSelect models={models} value={versionDraft.selectedModelId}
                     onChange={(selectedModelId) => setVersionDraft((current) => ({ ...current, selectedModelId }))} />
-                  <p className="text-[11px] leading-5 text-[var(--text-faint)]">已载入当前版本的提示词与参数。只改模型时，其余内容会保留；创建新版本并发布后生效。</p>
+                  <p className="text-[11px] leading-5 text-[var(--text-faint)]">已载入此模块的提示词与参数。发布仅更新所选世界版本的模块，不会切换当前分支。</p>
                   <details>
                   <summary className="cursor-pointer py-2 text-xs text-[var(--text-muted)]">高级 · 提示词与输出格式</summary>
                   <div className="mt-2 space-y-3">
@@ -4250,7 +4365,7 @@ function WorldSkillsPanel({
                   <FormTextArea label="Output Schema" rows={3} value={versionDraft.outputSchema ?? ""} onChange={(value) => setVersionDraft((c) => ({ ...c, outputSchema: emptyToNull(value) }))} />
                   </div>
                   </details>
-                  <PrimaryButton disabled={controlsBusy} onClick={() => void handleCreateVersion()}>
+                  <PrimaryButton disabled={mutationsDisabled} onClick={() => void handleCreateVersion()}>
                     创建版本
                   </PrimaryButton>
                 </fieldset>
@@ -4267,9 +4382,9 @@ function WorldSkillsPanel({
                           <span className="ml-2 text-xs text-[var(--text-faint)]">{ver.updatedAt ?? ""}</span>
                         </div>
                         {ver.isPublished && selectedModule.packStatus === "PUBLISHED" ? (
-                          <Tag tone="success">活动</Tag>
+                          <Tag tone="success">此世界版本已发布</Tag>
                         ) : (
-                          <SecondaryButton disabled={controlsBusy} onClick={() => void handlePublishVersion(ver.id)}>{ver.isPublished ? "发布并启用" : "发布"}</SecondaryButton>
+                          <SecondaryButton disabled={mutationsDisabled} onClick={() => void handlePublishVersion(ver.id)}>{ver.isPublished ? "发布到此版本" : "发布"}</SecondaryButton>
                         )}
                       </div>
                     ))}

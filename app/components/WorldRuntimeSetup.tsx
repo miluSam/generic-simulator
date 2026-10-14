@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { fillMissingWorldRuntime, inspectWorldRuntime, type RuntimeBusyChange, type WorldRuntimeReadiness } from "@core/skill/world-runtime-bootstrap";
 
-export function WorldRuntimeSetup({ worldbookVersionId, scopeKey, worldName, disabled = false, hideWhenReady = false, onCompleted, onOpenSettings, onBusyChange }: {
+export function WorldRuntimeSetup({ worldbookVersionId, scopeKey, worldName, disabled = false, readOnly = false, hideWhenReady = false, isScopeCurrent, onCompleted, onOpenSettings, onBusyChange }: {
   worldbookVersionId: number;
   scopeKey: string;
   worldName: string;
   disabled?: boolean;
+  readOnly?: boolean;
   hideWhenReady?: boolean;
+  isScopeCurrent?: () => boolean;
   onCompleted?: () => void | Promise<void>;
   onOpenSettings?: () => void;
   onBusyChange?: (change: RuntimeBusyChange) => boolean | void;
@@ -22,11 +24,13 @@ export function WorldRuntimeSetup({ worldbookVersionId, scopeKey, worldName, dis
   const scope = `${scopeKey}:${worldbookVersionId}`;
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
+  const scopeCurrentRef = useRef(isScopeCurrent);
+  scopeCurrentRef.current = isScopeCurrent;
   useEffect(() => {
     const token = ++epoch.current;
     busyRef.current = false;
     setBusy(false); setChecking(true); setReport(null); setMessage(null);
-    const current = () => epoch.current === token && scopeRef.current === scope;
+    const current = () => epoch.current === token && scopeRef.current === scope && scopeCurrentRef.current?.() !== false;
     void inspectWorldRuntime(desktopApi, worldbookVersionId, current).then((result) => {
       if (current()) { setReport(result); setChecking(false); }
     });
@@ -38,12 +42,12 @@ export function WorldRuntimeSetup({ worldbookVersionId, scopeKey, worldName, dis
   }, [worldbookVersionId, scope]);
 
   async function run(generate: boolean) {
-    if (busyRef.current || disabled) return;
+    if (busyRef.current || disabled || generate && readOnly || scopeCurrentRef.current?.() === false) return;
     const lease = { scopeKey, worldbookVersionId, owner: Symbol("runtime-preparation") };
     if (onBusyChange?.({ ...lease, busy: true }) === false) return;
     busyRef.current = true; setBusy(true); setChecking(!generate); setMessage(null);
     const token = ++epoch.current;
-    const current = () => epoch.current === token && scopeRef.current === scope;
+    const current = () => epoch.current === token && scopeRef.current === scope && scopeCurrentRef.current?.() !== false;
     const release = () => onBusyChange?.({ ...lease, busy: false });
     releaseBusyRef.current = release;
     try {
@@ -71,11 +75,11 @@ export function WorldRuntimeSetup({ worldbookVersionId, scopeKey, worldName, dis
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div role="status" aria-live="polite" aria-atomic="true" className="min-w-0">
         <p className="font-medium text-[var(--text-secondary)]">{busy && !checking ? "正在生成自定义模块" : "自定义世界技能（高级，可选）"}{report ? ` · ${ready}/${report.modules.length} 项已发布` : ""}</p>
-        <p className="mt-1 leading-5 text-[var(--text-muted)]">默认文字运行已提供内置流程，无需生成这些模块。需要调整本世界的写作或生成规则时再配置。</p>
+        <p className="mt-1 leading-5 text-[var(--text-muted)]">{readOnly ? "此版本仅供查看。需要调整时，请先复制为阶段草稿。" : "默认文字运行已提供内置流程，无需生成这些模块。需要调整本世界的写作或生成规则时再配置。"}</p>
         <p className="mt-1 break-words text-[var(--text-muted)]">{checking ? "正在检查已有记录…" : busy ? `正在为「${worldName}」准备，每项只请求一次。` : missing > 0 ? "只补齐尚未发布的准备项；已有版本会保留。" : ready === report?.modules.length ? "已准备就绪。" : "部分准备项尚未确认，可重新检查。"}</p>
       </div>
       <div className="flex flex-wrap gap-2">
-        {missing > 0 ? <button type="button" disabled={busy || checking || disabled} onClick={() => void run(true)}
+        {missing > 0 && !readOnly ? <button type="button" disabled={busy || checking || disabled} onClick={() => void run(true)}
           className="rounded-lg bg-[var(--control-active-bg)] px-3 py-2 font-medium text-[var(--control-active-text)] disabled:opacity-50">{busy && !checking ? "生成中…" : `生成 ${missing} 项（调用模型）`}</button> : null}
         <button type="button" disabled={busy || checking || disabled} onClick={() => void run(false)}
           className="rounded-lg border border-[var(--glass-border)] px-3 py-2 text-[var(--text-secondary)] disabled:opacity-50">重新检查</button>

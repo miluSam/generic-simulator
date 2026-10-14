@@ -175,6 +175,9 @@ pub struct GenerateNarrativeTurnInput {
     pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
     #[serde(default)]
     pub continuation_revision_call_id: Option<i64>,
+    /// Explicitly adopt this prepared runtime draft only with a saved new chapter.
+    #[serde(default)]
+    pub continuation_worldbook_version_id: Option<i64>,
     /// An explicit AI opening request; omission uses the saved author's setup.
     #[serde(default)]
     pub opening_mode: Option<String>,
@@ -196,6 +199,8 @@ pub struct StreamNarrativeTurnInput {
     pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
     #[serde(default)]
     pub continuation_revision_call_id: Option<i64>,
+    #[serde(default)]
+    pub continuation_worldbook_version_id: Option<i64>,
     #[serde(default)]
     pub opening_mode: Option<String>,
     pub request_id: String,

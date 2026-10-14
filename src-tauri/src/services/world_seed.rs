@@ -870,7 +870,7 @@ pub(crate) fn prepare_world_seed(
 
 /// Only explicit authoring sources create runtime values or inventory. This is
 /// never called when loading a running branch or restoring a snapshot.
-fn prepare_property_seeds(
+pub(crate) fn prepare_property_seeds(
     draft: &Value,
 ) -> Result<(HashMap<String, Value>, Vec<ItemSeed>), String> {
     if draft

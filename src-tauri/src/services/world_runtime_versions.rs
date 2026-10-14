@@ -1,4 +1,4 @@
-//! Version-copy primitives for an explicit future phase transition.
+//! Host-owned runtime drafts and their immutable activation baselines.
 //!
 //! These do not change the current branch, publish an author draft, or replace
 //! any public editing command. A caller must hold a write transaction, validate
@@ -13,7 +13,7 @@ use crate::models::{EntityTypeDefinition, RelationTypeDefinition, TransitionRule
 // Also record absent overrides. They must not later become "use the newest
 // publication". This selects the host builtin route, not a frozen executable
 // or a frozen default model/provider configuration.
-const MODULE_KEYS: [&str; 15] = [
+pub(crate) const MODULE_KEYS: [&str; 15] = [
     "WORLD_CONTEXT_NORMALIZER",
     "DIALOGUE_INTENT_PARSER",
     "NARRATIVE_PLANNER",
@@ -173,7 +173,7 @@ pub(crate) fn assert_mutable(db: &Connection, world: i64, version: i64) -> Resul
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct EffectiveModule {
     pack_id: i64,
     module_id: i64,
@@ -268,6 +268,436 @@ fn schema_copy(db: &Connection, version: i64) -> Result<([String; 3], &'static s
     ))
 }
 
+fn schema_manifest(schema: &[String; 3]) -> Value {
+    json!({"entityTypes":schema[0],"relationTypes":schema[1],"transitionRules":schema[2]})
+}
+
+fn definition(db: &Connection, world: i64, version: i64) -> Result<(Value, String), String> {
+    check_owner(db, world, version)?;
+    let (raw, source): (String, String) = db
+        .query_row(
+            "SELECT rawDefinition,sourceType FROM WorldbookVersion WHERE id=?1",
+            [version],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| "读取运行草稿失败")?;
+    let raw: Value = serde_json::from_str(&raw).map_err(|_| "运行原稿格式无效")?;
+    if !raw.is_object() {
+        return Err("运行原稿必须是完整对象".into());
+    }
+    Ok((raw, source))
+}
+
+fn unchanged_authored_content(raw: &Value) -> Value {
+    let mut content = raw.clone();
+    if let Some(object) = content.as_object_mut() {
+        for field in [
+            "runtimeRevision",
+            "worldSkillBlueprint",
+            "actionTemplates",
+            "payloadSchema",
+        ] {
+            object.remove(field);
+        }
+    }
+    content
+}
+
+/// Only the original authored inventory supplies stable item references. Never
+/// re-seed old initial values under a later stage's property ranges or defaults.
+fn original_author_definition(db: &Connection, world: i64, version: i64) -> Result<Value, String> {
+    let mut current = version;
+    let mut visited = BTreeSet::new();
+    for _ in 0..64 {
+        if !visited.insert(current) {
+            return Err("运行草稿来源链循环".into());
+        }
+        let (raw, source) = definition(db, world, current)?;
+        if source != "RUNTIME_DRAFT" {
+            if raw.get("runtimeRevision").is_some() {
+                return Err("作者原稿不能声明宿主运行映射".into());
+            }
+            return Ok(raw);
+        }
+        let parent = raw
+            .pointer("/runtimeRevision/sourceWorldbookVersionId")
+            .and_then(Value::as_i64)
+            .filter(|id| *id > 0)
+            .ok_or("运行草稿来源缺失")?;
+        let (parent_raw, _) = definition(db, world, parent)?;
+        if unchanged_authored_content(&raw) != unchanged_authored_content(&parent_raw) {
+            return Err("运行草稿不能修改已有世界事实、人物或任务原稿".into());
+        }
+        current = parent;
+    }
+    Err("运行草稿来源链过长".into())
+}
+
+pub(crate) fn validated_blueprint_rules(
+    db: &Connection,
+    world: i64,
+    version: i64,
+    raw: &Value,
+) -> Result<TransitionRules, String> {
+    crate::services::world_blueprint::validate_world_binding(raw)?;
+    let original = original_author_definition(db, world, version)?;
+    let (_, items) = crate::services::world_seed::prepare_property_seeds(&original)?;
+    let seed = crate::services::world_seed::WorldSeed {
+        items,
+        ..Default::default()
+    };
+    crate::commands::world_modeling::worldbook::extract_transition_rules_from_draft(raw, &seed)
+}
+
+fn validate_blueprint_schema(
+    db: &Connection,
+    world: i64,
+    version: i64,
+    raw: &Value,
+) -> Result<(), String> {
+    if raw.get("worldSkillBlueprint").is_none() {
+        return Ok(());
+    }
+    let rules = validated_blueprint_rules(db, world, version, raw)?;
+    let (schema, _) = schema_copy(db, version)?;
+    let types: Vec<EntityTypeDefinition> =
+        serde_json::from_str(&schema[0]).map_err(|_| "实体规则无效")?;
+    let saved_rules: TransitionRules =
+        serde_json::from_str(&schema[2]).map_err(|_| "动作规则无效")?;
+    if json!(saved_rules) != json!(rules) {
+        return Err("玩法蓝图与实际动作规则不一致".into());
+    }
+    for key in ["ACTOR", "ITEM"] {
+        let expected = raw["payloadSchema"]
+            .get(key)
+            .map(|value| {
+                crate::commands::state_machine::schema::normalize_declared_payload_schema(
+                    key, value,
+                )
+            })
+            .transpose()?;
+        let actual = types
+            .iter()
+            .find(|entry| entry.key == key)
+            .ok_or("运行规则缺少人物或物品类型")?;
+        let actual = actual
+            .payload_schema
+            .as_ref()
+            .map(|value| {
+                crate::commands::state_machine::schema::normalize_declared_payload_schema(
+                    key, value,
+                )
+            })
+            .transpose()?;
+        if actual != expected {
+            return Err("玩法蓝图与实际属性规则不一致".into());
+        }
+    }
+    Ok(())
+}
+
+/// Checks host provenance and the whole current mapping before a draft edit.
+/// This deliberately does not require unused status so read-only inspection and
+/// later cloning can inspect a version already used by historical progress.
+pub(crate) fn validate_runtime_draft(
+    db: &Connection,
+    world: i64,
+    version: i64,
+) -> Result<(), String> {
+    let (raw, source) = definition(db, world, version)?;
+    if source != "RUNTIME_DRAFT" {
+        return Err("只能编辑宿主创建的运行草稿".into());
+    }
+    if !db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM WorldStateSchema WHERE worldbookVersionId=?1)",
+            [version],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|_| "读取运行规则失败")?
+    {
+        return Err("运行草稿缺少固定规则".into());
+    }
+    validate_parent_manifest(
+        db,
+        world,
+        version,
+        &source,
+        &raw,
+        &effective_modules(db, version)?,
+    )?;
+    original_author_definition(db, world, version)?;
+    validate_blueprint_schema(db, world, version, &raw)
+}
+
+/// Call only after a validated edit in the same immediate transaction. Existing
+/// source bindings are retained as provenance; current bindings are refreshed.
+pub(crate) fn refresh_runtime_draft_manifest(
+    tx: &Transaction<'_>,
+    world: i64,
+    version: i64,
+) -> Result<(), String> {
+    let (mut raw, source) = definition(tx, world, version)?;
+    if source != "RUNTIME_DRAFT" {
+        if raw.get("runtimeRevision").is_some() {
+            return Err("作者原稿不能声明宿主运行映射".into());
+        }
+        return Ok(());
+    }
+    assert_mutable(tx, world, version)?;
+    let manifest = &raw["runtimeRevision"];
+    if manifest["version"] != 1
+        || manifest["worldbookId"] != world
+        || manifest["worldbookVersionId"] != version
+        || manifest["unlistedModulePolicy"] != "BUILTIN"
+    {
+        return Err("运行草稿宿主映射无效".into());
+    }
+    original_author_definition(tx, world, version)?;
+    let old = manifest["modules"]
+        .as_array()
+        .ok_or("运行草稿模块映射无效")?
+        .clone();
+    let modules = effective_modules(tx, version)?;
+    let keys: BTreeSet<&str> = MODULE_KEYS
+        .into_iter()
+        .chain(modules.keys().map(String::as_str))
+        .collect();
+    let mut bindings = Vec::new();
+    for key in keys {
+        let mut binding = old
+            .iter()
+            .find(|item| item["moduleKey"] == key)
+            .cloned()
+            .unwrap_or_else(|| json!({"moduleKey":key}));
+        let object = binding.as_object_mut().ok_or("运行草稿模块映射无效")?;
+        if let Some(module) = modules.get(key) {
+            object.insert("mode".into(), json!("WORLD_MODULE"));
+            object.insert("moduleId".into(), json!(module.module_id));
+            object.insert("moduleVersionId".into(), json!(module.version_id));
+        } else {
+            object.insert("mode".into(), json!("BUILTIN"));
+            object.remove("moduleId");
+            object.remove("moduleVersionId");
+        }
+        bindings.push(binding);
+    }
+    let (schema, _) = schema_copy(tx, version)?;
+    if raw["runtimeRevision"]["schema"] != schema_manifest(&schema) {
+        raw["runtimeRevision"]["schemaMode"] = json!("EDITED_SAVED_SCHEMA");
+    }
+    raw["runtimeRevision"]["schema"] = schema_manifest(&schema);
+    raw["runtimeRevision"]["modules"] = json!(bindings);
+    validate_blueprint_schema(tx, world, version, &raw)?;
+    tx.execute(
+        "UPDATE WorldbookVersion SET rawDefinition=?2 WHERE id=?1",
+        params![version, raw.to_string()],
+    )
+    .map_err(|_| "保存运行草稿映射失败")?;
+    validate_runtime_draft(tx, world, version)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuntimeVersionBaseline {
+    row: String,
+    schema: [String; 3],
+    has_saved_schema: bool,
+    modules: BTreeMap<String, EffectiveModule>,
+}
+
+fn version_baseline(
+    db: &Connection,
+    world: i64,
+    version: i64,
+) -> Result<RuntimeVersionBaseline, String> {
+    check_owner(db, world, version)?;
+    let row = db.query_row("SELECT json_object('id',id,'worldbookId',worldbookId,'version',version,'isPublished',isPublished,'name',name,'sourceType',sourceType,'sourceTemplateId',sourceTemplateId,'summary',summary,'rules',rules,'regions',regions,'factions',factions,'economy',economy,'rawDefinition',rawDefinition) FROM WorldbookVersion WHERE id=?1",
+        [version], |row| row.get(0)).map_err(|_| "读取运行版本基线失败")?;
+    Ok(RuntimeVersionBaseline {
+        row,
+        schema: schema_copy(db, version)?.0,
+        has_saved_schema: db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM WorldStateSchema WHERE worldbookVersionId=?1)",
+                [version],
+                |row| row.get(0),
+            )
+            .map_err(|_| "读取规则基线失败")?,
+        modules: effective_modules(db, version)?,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuntimeActivationBaseline {
+    pub target_version_id: i64,
+    world: i64,
+    source_version_id: i64,
+    source: RuntimeVersionBaseline,
+    target: RuntimeVersionBaseline,
+}
+
+impl RuntimeActivationBaseline {
+    pub(crate) fn validate_baseline(&self, db: &Connection) -> Result<(), String> {
+        if capture_activation(
+            db,
+            self.world,
+            self.source_version_id,
+            self.target_version_id,
+        )? != *self
+        {
+            return Err("运行阶段草稿或原版本已变化，请重新发起续章".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn capture_activation(
+    db: &Connection,
+    world: i64,
+    source_version: i64,
+    target_version: i64,
+) -> Result<RuntimeActivationBaseline, String> {
+    let (source_raw, source_type) = definition(db, world, source_version)?;
+    if source_type == "RUNTIME_DRAFT" {
+        validate_runtime_draft(db, world, source_version)?;
+    } else if source_raw.get("runtimeRevision").is_some() {
+        return Err("作者原稿不能声明宿主运行映射".into());
+    }
+    validate_runtime_draft(db, world, target_version)?;
+    assert_mutable(db, world, target_version)?;
+    let (raw, _) = definition(db, world, target_version)?;
+    if raw["runtimeRevision"]["sourceWorldbookVersionId"] != source_version
+        || target_version == source_version
+    {
+        return Err("阶段草稿必须直接复制自当前进度使用的运行版本".into());
+    }
+    Ok(RuntimeActivationBaseline {
+        target_version_id: target_version,
+        world,
+        source_version_id: source_version,
+        source: version_baseline(db, world, source_version)?,
+        target: version_baseline(db, world, target_version)?,
+    })
+}
+
+/// Compatibility is read-only: defaults never initialize missing live values,
+/// and removed/reranged properties cannot hide or rewrite current attributes.
+pub(crate) fn validate_graph_compatibility(
+    db: &Connection,
+    world: i64,
+    branch: i64,
+    version: i64,
+) -> Result<(), String> {
+    check_owner(db, world, version)?;
+    let (saved, _) = schema_copy(db, version)?;
+    let types: Vec<EntityTypeDefinition> =
+        serde_json::from_str(&saved[0]).map_err(|_| "实体规则无效")?;
+    let relations: Vec<RelationTypeDefinition> =
+        serde_json::from_str(&saved[1]).map_err(|_| "关系规则无效")?;
+    let schemas = crate::services::world_properties::schema_map(&types)?;
+    let (raw, _) = definition(db, world, version)?;
+    let source = raw
+        .pointer("/runtimeRevision/sourceWorldbookVersionId")
+        .and_then(Value::as_i64)
+        .unwrap_or(version);
+    check_owner(db, world, source)?;
+    let source_types: Vec<EntityTypeDefinition> =
+        serde_json::from_str(&schema_copy(db, source)?.0[0]).map_err(|_| "原实体规则无效")?;
+    let source_schemas = crate::services::world_properties::schema_map(&source_types)?;
+    let mut statement = db.prepare("SELECT id,entityType,status,payload FROM SimulationEntity WHERE worldbookId=?1 AND branchId=?2")
+        .map_err(|_| "读取当前实体失败")?;
+    let rows = statement
+        .query_map(params![world, branch], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|_| "读取当前实体失败")?;
+    let mut entity_types = BTreeMap::new();
+    for row in rows {
+        let (id, kind, status, payload) = row.map_err(|_| "读取当前实体失败")?;
+        let declared = types
+            .iter()
+            .find(|item| item.key == kind)
+            .ok_or("阶段规则不支持已有实体类型")?;
+        if !declared.statuses.contains(&status) {
+            return Err("阶段规则不支持已有实体状态".into());
+        }
+        let payload: Value = serde_json::from_str(&payload).map_err(|_| "当前实体属性无效")?;
+        if let Some(attributes) = payload.get("attributes") {
+            let empty = crate::models::PayloadSchema {
+                attributes: Vec::new(),
+                tags: Vec::new(),
+                inventory_enabled: false,
+                inventory_slots: None,
+            };
+            crate::services::world_properties::validate_attributes_patch(
+                schemas.get(&kind).unwrap_or(&empty),
+                attributes,
+            )
+            .map_err(|error| format!("阶段规则与当前实体属性不兼容：{error}"))?;
+        } else if matches!(kind.as_str(), "ACTOR" | "ITEM") {
+            let empty = crate::models::PayloadSchema {
+                attributes: Vec::new(),
+                tags: Vec::new(),
+                inventory_enabled: false,
+                inventory_slots: None,
+            };
+            let current = crate::services::world_properties::project_current_attributes(
+                source_schemas.get(&kind).unwrap_or(&empty),
+                &payload,
+            );
+            let target_schema = schemas.get(&kind).unwrap_or(&empty);
+            crate::services::world_properties::validate_attributes_patch(target_schema, &current)?;
+            let target_current = crate::services::world_properties::project_current_attributes(
+                target_schema,
+                &payload,
+            );
+            if current != target_current {
+                return Err(
+                    "阶段规则会改变旧版当前属性的读取含义；请保留现有属性名称和映射".into(),
+                );
+            }
+        }
+        entity_types.insert(id, kind);
+    }
+    let mut statement = db.prepare("SELECT fromEntityId,toEntityId,relationType FROM SimulationRelation WHERE worldbookId=?1 AND branchId=?2")
+        .map_err(|_| "读取当前关系失败")?;
+    let rows = statement
+        .query_map(params![world, branch], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|_| "读取当前关系失败")?;
+    for row in rows {
+        let (from, to, kind) = row.map_err(|_| "读取当前关系失败")?;
+        let declared = relations
+            .iter()
+            .find(|item| item.key == kind)
+            .ok_or("阶段规则不支持已有关系类型")?;
+        let from = entity_types.get(&from).ok_or("当前关系来源不在本分支")?;
+        let to = entity_types.get(&to).ok_or("当前关系目标不在本分支")?;
+        if declared
+            .from_entity_type
+            .as_ref()
+            .is_some_and(|kind| kind != from)
+            || declared
+                .to_entity_type
+                .as_ref()
+                .is_some_and(|kind| kind != to)
+        {
+            return Err("阶段规则与当前关系两端类型不兼容".into());
+        }
+    }
+    Ok(())
+}
+
 fn validate_parent_manifest(
     db: &Connection,
     world: i64,
@@ -296,6 +726,10 @@ fn validate_parent_manifest(
         .filter(|id| *id != version)
         .ok_or("运行草稿父版本无效")?;
     check_owner(db, world, parent)?;
+    let (schema, _) = schema_copy(db, version)?;
+    if manifest["schema"] != schema_manifest(&schema) {
+        return Err("运行草稿属性或动作规则与宿主映射不一致".into());
+    }
     let bindings = manifest["modules"]
         .as_array()
         .ok_or("运行草稿模块映射无效")?;
@@ -407,7 +841,7 @@ pub(crate) fn clone_runtime_draft(
         );
     }
     let manifest = json!({"version":1,"worldbookId":world,"worldbookVersionId":version_id,
-        "sourceWorldbookVersionId":source_version,"schemaMode":schema_mode,"modules":bindings,
+        "sourceWorldbookVersionId":source_version,"schemaMode":schema_mode,"schema":schema_manifest(&schema),"modules":bindings,
         "unlistedModulePolicy":"BUILTIN"});
     // Only the child's host metadata changes. The complete parent rawDefinition
     // (including its own host manifest, if any) remains at source_version.

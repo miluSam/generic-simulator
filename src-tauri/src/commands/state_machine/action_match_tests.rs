@@ -255,6 +255,7 @@ fn confirmation(revision: String, candidate: &ActionMatchCandidate) -> GenerateN
         intent_match_confirmation: Some(IntentMatchConfirmation { revision }),
         continuation_revision_call_id: None,
         opening_mode: None,
+        continuation_worldbook_version_id: None,
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
         CreateWorldSkillVersionInput, GenerateWorldSkillInput, WorldSkillModuleDetailDto,
         WorldSkillSummaryDto, WorldSkillVersionDetailDto,
     },
-    services::support::validate_optional_json_text,
+    services::{support::validate_optional_json_text, world_runtime_versions},
 };
 
 struct WorldContext {
@@ -213,22 +213,30 @@ pub fn generate_world_skill_module(
     state: State<'_, AppState>,
     input: GenerateWorldSkillInput,
 ) -> Result<WorldSkillModuleDetailDto, String> {
+    let paths = state.current_paths()?;
+    let mut connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+    generate_world_skill_module_in_database(&mut connection, input, &paths.encryption_key_path)
+}
+
+fn generate_world_skill_module_in_database(
+    connection: &mut Connection,
+    input: GenerateWorldSkillInput,
+    encryption_key_path: &std::path::Path,
+) -> Result<WorldSkillModuleDetailDto, String> {
     let module_key = input.module_key.trim().to_uppercase();
     if !WORLD_SKILL_MODULE_KEYS.contains(&module_key.as_str()) {
         return Err("世界技能模块 Key 无效".to_string());
     }
 
-    let paths = state.current_paths()?;
     let _generation_guard =
         WorldSkillGenerationGuard::acquire(input.worldbook_version_id, &module_key)?;
-    let mut connection = Connection::open(&paths.database_path)
-        .map_err(|error| format!("打开数据库失败：{error}"))?;
 
-    let context = load_world_context(&connection, input.worldbook_version_id)?;
-    let pack_id = ensure_world_skill_pack(&connection, input.worldbook_version_id)?;
+    let context = load_world_context(connection, input.worldbook_version_id)?;
     // Saving a draft may leave an older published version running.
+    // This path is read-only, including when the version is already sealed.
     if let Some(detail) =
-        load_reusable_published_module(&connection, pack_id, &module_key, input.force)?
+        prepare_world_skill_generation(connection, &context, &module_key, input.force)?
     {
         return Ok(detail);
     }
@@ -240,7 +248,7 @@ pub fn generate_world_skill_module(
         None
     };
     let draft = build_world_skill_draft(
-        &paths.encryption_key_path,
+        encryption_key_path,
         &generated_meta,
         &module_key,
         &context,
@@ -267,10 +275,11 @@ pub fn generate_world_skill_module(
     // Reserve the write transaction before re-reading, so a non-forced fill
     // never supersedes that new publication or uses a stale module identity.
     if let Some(detail) =
-        load_reusable_published_module(&transaction, pack_id, &module_key, input.force)?
+        prepare_world_skill_generation(&transaction, &context, &module_key, input.force)?
     {
         return Ok(detail);
     }
+    let pack_id = ensure_world_skill_pack(&transaction, input.worldbook_version_id)?;
     let existing_module = load_existing_world_skill_module(&transaction, pack_id, &module_key)?;
 
     let runtime_model_id = runtime_model_id_for_generated_version(
@@ -381,11 +390,16 @@ pub fn generate_world_skill_module(
     )
     .map_err(|error| format!("写入世界技能生成日志失败：{error}"))?;
 
+    world_runtime_versions::refresh_runtime_draft_manifest(
+        &transaction,
+        context.worldbook_id,
+        context.worldbook_version_id,
+    )?;
     transaction
         .commit()
         .map_err(|error| format!("提交世界技能生成事务失败：{error}"))?;
 
-    load_world_skill_module_detail(&connection, module_id)
+    load_world_skill_module_detail(connection, module_id)
 }
 
 #[tauri::command]
@@ -393,29 +407,27 @@ pub fn create_world_skill_version(
     state: State<'_, AppState>,
     input: CreateWorldSkillVersionInput,
 ) -> Result<WorldSkillModuleDetailDto, String> {
+    let paths = state.current_paths()?;
+    let mut connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+    create_world_skill_version_in_database(&mut connection, input)
+}
+
+fn create_world_skill_version_in_database(
+    connection: &mut Connection,
+    input: CreateWorldSkillVersionInput,
+) -> Result<WorldSkillModuleDetailDto, String> {
     let user_prompt = input.user_prompt.trim().to_string();
     if user_prompt.is_empty() {
         return Err("用户提示词不能为空".to_string());
     }
 
-    let paths = state.current_paths()?;
-    let connection = Connection::open(&paths.database_path)
-        .map_err(|error| format!("打开数据库失败：{error}"))?;
-
-    let module_exists = connection
-        .query_row(
-            r#"SELECT 1 FROM WorldSkillModule WHERE id = ?1 LIMIT 1"#,
-            [input.module_id],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(|error| format!("检查世界技能模块失败：{error}"))?;
-
-    if module_exists.is_none() {
-        return Err("世界技能模块不存在".to_string());
-    }
-
-    let next_version = connection
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| format!("开启世界技能编辑事务失败：{error}"))?;
+    let (world, version) = world_skill_module_owner(&transaction, input.module_id)?;
+    assert_world_skill_editable(&transaction, world, version)?;
+    let next_version = transaction
     .query_row(
       r#"SELECT COALESCE(MAX(version), 0) + 1 FROM WorldSkillModuleVersion WHERE moduleId = ?1"#,
       [input.module_id],
@@ -428,7 +440,7 @@ pub fn create_world_skill_version(
     let params_json = validate_optional_json_text(input.params, "模型参数 JSON")?;
     let output_schema = validate_optional_json_text(input.output_schema, "输出结构 JSON")?;
 
-    connection
+    transaction
     .execute(
       r#"
       INSERT INTO WorldSkillModuleVersion (
@@ -451,14 +463,19 @@ pub fn create_world_skill_version(
     )
     .map_err(|error| format!("创建世界技能版本失败：{error}"))?;
 
-    connection
+    transaction
     .execute(
       r#"UPDATE WorldSkillModule SET status = 'DRAFT', updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
       [input.module_id],
     )
     .map_err(|error| format!("更新世界技能模块状态失败：{error}"))?;
 
-    load_world_skill_module_detail(&connection, input.module_id)
+    world_runtime_versions::refresh_runtime_draft_manifest(&transaction, world, version)?;
+    let detail = load_world_skill_module_detail(&transaction, input.module_id)?;
+    transaction
+        .commit()
+        .map_err(|error| format!("提交世界技能编辑事务失败：{error}"))?;
+    Ok(detail)
 }
 
 #[tauri::command]
@@ -470,8 +487,20 @@ pub fn publish_world_skill_version(
     let paths = state.current_paths()?;
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
+    publish_world_skill_version_in_database(&mut connection, module_id, version_id)
+}
 
-    let version_number = connection
+fn publish_world_skill_version_in_database(
+    connection: &mut Connection,
+    module_id: i64,
+    version_id: i64,
+) -> Result<WorldSkillModuleDetailDto, String> {
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| format!("开启世界技能发布事务失败：{error}"))?;
+    let (world, version) = world_skill_module_owner(&transaction, module_id)?;
+    assert_world_skill_editable(&transaction, world, version)?;
+    let version_number = transaction
         .query_row(
             r#"SELECT version FROM WorldSkillModuleVersion WHERE id = ?1 AND moduleId = ?2"#,
             params![version_id, module_id],
@@ -481,7 +510,7 @@ pub fn publish_world_skill_version(
         .map_err(|error| format!("读取世界技能版本失败：{error}"))?
         .ok_or_else(|| "世界技能版本不存在".to_string())?;
 
-    let pack_id = connection
+    let pack_id = transaction
         .query_row(
             r#"SELECT packId FROM WorldSkillModule WHERE id = ?1 LIMIT 1"#,
             [module_id],
@@ -490,10 +519,6 @@ pub fn publish_world_skill_version(
         .optional()
         .map_err(|error| format!("读取世界技能模块失败：{error}"))?
         .ok_or_else(|| "世界技能模块不存在".to_string())?;
-
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("开启世界技能发布事务失败：{error}"))?;
 
     transaction
         .execute(
@@ -527,11 +552,63 @@ pub fn publish_world_skill_version(
     )
     .map_err(|error| format!("更新世界技能包状态失败：{error}"))?;
 
+    world_runtime_versions::refresh_runtime_draft_manifest(&transaction, world, version)?;
+    let detail = load_world_skill_module_detail(&transaction, module_id)?;
     transaction
         .commit()
         .map_err(|error| format!("提交世界技能发布事务失败：{error}"))?;
 
-    load_world_skill_module_detail(&connection, module_id)
+    Ok(detail)
+}
+
+fn world_skill_module_owner(connection: &Connection, module_id: i64) -> Result<(i64, i64), String> {
+    connection.query_row(
+        "SELECT v.worldbookId,v.id FROM WorldSkillModule m JOIN WorldSkillPack p ON p.id=m.packId JOIN WorldbookVersion v ON v.id=p.worldbookVersionId WHERE m.id=?1",
+        [module_id], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).optional().map_err(|error| format!("读取世界技能归属失败：{error}"))?
+        .ok_or_else(|| "世界技能模块或所属世界版本不存在".into())
+}
+
+fn assert_world_skill_editable(
+    connection: &Connection,
+    world: i64,
+    version: i64,
+) -> Result<(), String> {
+    world_runtime_versions::assert_mutable(connection, world, version)?;
+    let source_type: String = connection
+        .query_row(
+            "SELECT sourceType FROM WorldbookVersion WHERE id=?1",
+            [version],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("读取运行版本类型失败：{error}"))?;
+    if source_type == "RUNTIME_DRAFT" {
+        world_runtime_versions::validate_runtime_draft(connection, world, version)?;
+    }
+    Ok(())
+}
+
+// Shared before the authoring call and after acquiring its commit transaction.
+// Neither the reusable path nor a rejected edit creates a pack or changes its date.
+fn prepare_world_skill_generation(
+    connection: &Connection,
+    context: &WorldContext,
+    module_key: &str,
+    force: bool,
+) -> Result<Option<WorldSkillModuleDetailDto>, String> {
+    if let Some(pack_id) = load_world_skill_pack(connection, context.worldbook_version_id)? {
+        if let Some(detail) =
+            load_reusable_published_module(connection, pack_id, module_key, force)?
+        {
+            return Ok(Some(detail));
+        }
+    }
+    assert_world_skill_editable(
+        connection,
+        context.worldbook_id,
+        context.worldbook_version_id,
+    )?;
+    Ok(None)
 }
 
 fn load_world_context(
@@ -585,21 +662,7 @@ fn ensure_world_skill_pack(
     connection: &Connection,
     worldbook_version_id: i64,
 ) -> Result<i64, String> {
-    if let Some(pack_id) = connection
-        .query_row(
-            r#"
-      SELECT id
-      FROM WorldSkillPack
-      WHERE worldbookVersionId = ?1
-      ORDER BY updatedAt DESC, id DESC
-      LIMIT 1
-      "#,
-            [worldbook_version_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(|error| format!("读取世界技能包失败：{error}"))?
-    {
+    if let Some(pack_id) = load_world_skill_pack(connection, worldbook_version_id)? {
         return Ok(pack_id);
     }
 
@@ -626,6 +689,26 @@ fn ensure_world_skill_pack(
     .map_err(|error| format!("创建世界技能包失败：{error}"))?;
 
     Ok(connection.last_insert_rowid())
+}
+
+fn load_world_skill_pack(
+    connection: &Connection,
+    worldbook_version_id: i64,
+) -> Result<Option<i64>, String> {
+    connection
+        .query_row(
+            r#"
+      SELECT id
+      FROM WorldSkillPack
+      WHERE worldbookVersionId = ?1
+      ORDER BY updatedAt DESC, id DESC
+      LIMIT 1
+      "#,
+            [worldbook_version_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|error| format!("读取世界技能包失败：{error}"))
 }
 
 fn load_meta_skill_binding(
@@ -1561,6 +1644,10 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     })
 }
+
+#[cfg(test)]
+#[path = "world_skill_write_tests.rs"]
+mod write_tests;
 
 #[cfg(test)]
 mod tests {

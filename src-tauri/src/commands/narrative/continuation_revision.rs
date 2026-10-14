@@ -398,27 +398,45 @@ pub(super) fn prepare_revision(
 
 // Same readers and source projection as generation, in a read snapshot. This
 // small preview does not allocate a generation lease or alter branch selection.
-fn current_sources(db: &Connection, world: i64, branch: i64) -> Result<(Value, bool), String> {
+fn current_sources_for_version(
+    db: &Connection,
+    world: i64,
+    branch: i64,
+    requested_version: Option<i64>,
+) -> Result<(Value, bool), String> {
     let branch_context = super::load_branch_context(db, world, Some(branch))?;
     let actor = super::load_playable_actor(db, world)?;
     let state = super::load_latest_state(db, world, branch, branch_context.include_legacy)?
         .ok_or("缺少当前剧情状态")?;
-    let world_context = super::load_world_context(db, world, state.worldbook_version_id)?;
+    let version = requested_version.or(state.worldbook_version_id);
+    if version != state.worldbook_version_id {
+        crate::services::world_runtime_versions::capture_activation(
+            db,
+            world,
+            state.worldbook_version_id.ok_or(STALE)?,
+            version.ok_or(STALE)?,
+        )?;
+        crate::services::world_runtime_versions::validate_graph_compatibility(
+            db,
+            world,
+            branch,
+            version.ok_or(STALE)?,
+        )?;
+    }
+    let world_context = super::load_world_context(db, world, version)?;
     let wb = super::WorldbookContext {
         name: world_context.name.clone(),
         genre: world_context.genre.clone(),
         default_mode: "MIXED".to_string(),
     };
     let context = super::build_narrative_context(&wb, &world_context, &actor, &state);
-    super::load_turn_schema_baseline(db, state.worldbook_version_id)?;
-    let schema = state
-        .worldbook_version_id
-        .and_then(|id| super::get_world_state_schema(db, id).ok());
+    super::load_turn_schema_baseline(db, version)?;
+    let schema = version.and_then(|id| super::get_world_state_schema(db, id).ok());
     let transition_rules = schema
         .as_ref()
         .map(|s| s.transition_rules.clone())
         .unwrap_or_else(super::default_transition_rules);
-    super::validate_turn_transition_rules(db, state.worldbook_version_id, &transition_rules)?;
+    super::validate_turn_transition_rules(db, version, &transition_rules)?;
     let action_context = super::RuntimeActionResolverContext {
         property_schemas: schema
             .as_ref()
@@ -435,14 +453,10 @@ fn current_sources(db: &Connection, world: i64, branch: i64) -> Result<(Value, b
     let (head, active) = branch_scope(db, world, branch)?;
     let sources = super::story_continuation::authoring_sources(
         &action_context,
-        origin(world, state.worldbook_version_id, branch, head, None),
-        crate::commands::narrative::chapter_answer_source::load(
-            db,
-            world,
-            state.worldbook_version_id,
-        )?
-        .as_ref()
-        .and_then(|source| source.plan()),
+        origin(world, version, branch, head, None),
+        crate::commands::narrative::chapter_answer_source::load(db, world, version)?
+            .as_ref()
+            .and_then(|source| source.plan()),
     )?;
     Ok((sources, active == Some(branch)))
 }
@@ -471,14 +485,18 @@ fn read_preview(
     let Ok(saved) = candidate(db, id, world, branch) else {
         return Ok(None);
     };
-    let (sources, active) = current_sources(db, world, branch)?;
+    // A rejected chapter may have used an unapplied stage. Rebuild sources
+    // under that exact valid child version, never silently revise it using
+    // the currently running parent's rules. Stale drafts remain non-revisable.
+    let current = current_sources_for_version(db, world, branch, saved.version);
+    let can_revise = current.is_ok_and(|(sources, active)| active && saved.same_sources(&sources));
     Ok(Some(StoryContinuationRevisionDto {
         review_call_id: id,
         worldbook_id: world,
         branch_id: branch,
         worldbook_version_id: saved.version,
         source_node_id: saved.head,
-        can_revise: active && saved.same_sources(&sources),
+        can_revise,
         candidate_kind: if saved.structural {
             "STRUCTURE_REJECTED"
         } else {
@@ -488,6 +506,15 @@ fn read_preview(
         issue_codes: saved.review.issue_codes,
         created_at: saved.created_at,
     }))
+}
+
+#[cfg(test)]
+pub(super) fn preview_for_test(
+    db: &Connection,
+    world: i64,
+    branch: i64,
+) -> Result<Option<StoryContinuationRevisionDto>, String> {
+    read_preview(db, world, branch)
 }
 
 #[tauri::command]

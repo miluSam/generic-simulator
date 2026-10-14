@@ -247,6 +247,7 @@ pub async fn stream_narrative_turn(
             interaction_mode: input.interaction_mode,
             intent_match_confirmation: input.intent_match_confirmation,
             continuation_revision_call_id: input.continuation_revision_call_id,
+            continuation_worldbook_version_id: input.continuation_worldbook_version_id,
             opening_mode: input.opening_mode,
         };
 
@@ -350,6 +351,9 @@ where
     F: FnMut(String) + Send,
 {
     let continuing_story = story_continuation::is_continuation(&input);
+    if input.continuation_worldbook_version_id.is_some() && !continuing_story {
+        return Err("阶段玩法只能在明确开启下一章时应用".into());
+    }
     continuation_revision::validate_input(&input)?;
     if continuing_story {
         story_continuation::validate_input(&input)?;
@@ -372,19 +376,30 @@ where
         branch.include_legacy,
     )?
     .ok_or_else(|| "缺少初始状态，无法推进剧情".to_string())?;
+    // Preparing a stage does not adopt it. All authoring uses the explicitly
+    // selected candidate, while the old state remains the branch CAS baseline.
+    let runtime_version_id = input.continuation_worldbook_version_id
+        .or(latest_state.worldbook_version_id);
+    let runtime_activation = input.continuation_worldbook_version_id.map(|target| {
+        let source = latest_state.worldbook_version_id
+            .ok_or("当前进度没有固定世界版本，不能应用阶段草稿")?;
+        crate::services::world_runtime_versions::capture_activation(
+            &connection, input.worldbook_id, source, target,
+        )
+    }).transpose()?;
     let world = load_world_context(
         &connection,
         input.worldbook_id,
-        latest_state.worldbook_version_id,
+        runtime_version_id,
     )?;
     let wb_ctx = WorldbookContext {
         name: world.name.clone(),
         genre: world.genre.clone(),
         default_mode: "MIXED".to_string(),
     };
-    audit.worldbook_version_id = latest_state.worldbook_version_id;
+    audit.worldbook_version_id = runtime_version_id;
     let chapter_answer_source = if continuing_story {
-        chapter_answer_source::load(&connection, input.worldbook_id, latest_state.worldbook_version_id)?
+        chapter_answer_source::load(&connection, input.worldbook_id, runtime_version_id)?
     } else { None };
     let private_answer_plan = chapter_answer_source.as_ref().and_then(|source| source.plan());
     let latest_node = load_latest_node(&connection, input.worldbook_id, branch.id)?;
@@ -425,12 +440,12 @@ where
     let mut initial_public_setup = if opening_requested {
         if opening_expansion {
             Some(initial_public_setup::load_for_expansion(
-                &connection,input.worldbook_id,branch.id,latest_state.worldbook_version_id,
+                &connection,input.worldbook_id,branch.id,runtime_version_id,
                 &context.current_scene,&context.current_task,
             )?.ok_or("只能扩写当前唯一、尚未行动的本地作者开场；读档或已行动后不可再扩写开场")?)
         } else {
             initial_public_setup::load(&connection,input.worldbook_id,branch.id,
-                latest_state.worldbook_version_id,&context.current_scene,&context.current_task)?
+                runtime_version_id,&context.current_scene,&context.current_task)?
         }
     } else { None };
     let local_initial_setup_turn = opening_requested && !ai_opening;
@@ -452,12 +467,16 @@ where
     };
     let state_entities = load_entities(&connection, input.worldbook_id, branch.id)?;
     let state_relations = load_relations(&connection, input.worldbook_id, branch.id)?;
+    if let Some(activation) = &runtime_activation {
+        crate::services::world_runtime_versions::validate_graph_compatibility(
+            &connection, input.worldbook_id, branch.id, activation.target_version_id,
+        )?;
+    }
     let schema_baseline =
-        load_turn_schema_baseline(&connection, latest_state.worldbook_version_id)?;
-    let world_schema = latest_state
-        .worldbook_version_id
+        load_turn_schema_baseline(&connection, runtime_version_id)?;
+    let world_schema = runtime_version_id
         .and_then(|vid| get_world_state_schema(&connection, vid).ok());
-    if load_turn_schema_baseline(&connection, latest_state.worldbook_version_id)? != schema_baseline
+    if load_turn_schema_baseline(&connection, runtime_version_id)? != schema_baseline
     {
         return Err("读取期间世界属性或行动规则已变化，请重新选择行动".into());
     }
@@ -474,7 +493,7 @@ where
         .unwrap_or_else(default_transition_rules);
     validate_turn_transition_rules(
         &connection,
-        latest_state.worldbook_version_id,
+        runtime_version_id,
         &transition_rules,
     )?;
     let action_context = RuntimeActionResolverContext {
@@ -539,13 +558,13 @@ where
             let (head, active) = continuation_revision::branch_scope(&connection, input.worldbook_id, branch.id)?;
             let sources = story_continuation::authoring_sources(
                 &action_context,
-                continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id,
+                continuation_revision::origin(input.worldbook_id, runtime_version_id,
                     branch.id, head, None),
                 private_answer_plan,
             )?;
             public_context["revision"] = continuation_revision::prepare_revision(
                 &connection, review_call_id, input.worldbook_id, branch.id,
-                latest_state.worldbook_version_id, &sources,
+                runtime_version_id, &sources,
                 active == Some(branch.id),
             )?;
         }
@@ -628,7 +647,7 @@ where
         None
     };
     let initial_story_author = initial_story_source::load_initial_story_author(
-        &connection, &action_context, selected_action.as_ref(), latest_state.worldbook_version_id,
+        &connection, &action_context, selected_action.as_ref(), runtime_version_id,
     )?;
     let authored_result = if local_item_record_turn { None } else { authored_turn::prepare_authored_turn(
         &action_context,
@@ -696,7 +715,7 @@ where
     let world_rules = if local_result.is_none() && !continuing_story
         && !is_targeted_npc_dialogue(selected_action.as_ref()) {
         authored_rules::load_world_rules(
-            &connection, input.worldbook_id, latest_state.worldbook_version_id,
+            &connection, input.worldbook_id, runtime_version_id,
         )?
     } else { json!([]) };
     let mut writer_context_receipt = None;
@@ -712,7 +731,7 @@ where
                 story_continuation::prepare_continuation_skill(
                     &connection,
                     input.worldbook_id,
-                    latest_state.worldbook_version_id,
+                    runtime_version_id,
                     continuation_context,
                     input.custom_input.as_deref(),
                 )?,
@@ -750,7 +769,7 @@ where
                 resolve_style_guide(
                     &paths,
                     &connection,
-                    latest_state.worldbook_version_id,
+                    runtime_version_id,
                     &world_rules,
                     &context,
                     audit,
@@ -765,7 +784,7 @@ where
                     input.worldbook_id,
                     branch.id,
                     branch.include_legacy,
-                    latest_state.worldbook_version_id,
+                    runtime_version_id,
                     &context,
                     latest_state.current_scene.as_deref(),
                     latest_state.current_task.as_deref(),
@@ -816,7 +835,7 @@ where
             narrative_variables.insert("worldRules".into(), world_rules.clone());
             narrative_variables.insert("worldbookId".into(), json!(input.worldbook_id));
             if !is_targeted_npc_dialogue(selected_action.as_ref()) {
-                narrative_variables.insert("worldbookVersionId".into(), json!(latest_state.worldbook_version_id));
+                narrative_variables.insert("worldbookVersionId".into(), json!(runtime_version_id));
                 if let Some(blueprint) = world.raw_definition.get("worldSkillBlueprint") {
                     narrative_variables.insert("worldSkillBlueprint".into(), blueprint.clone());
                 }
@@ -891,8 +910,7 @@ where
             "currentTask": current_task_entity.map(narrator_context::task_reference),
         }),
     );
-            let prepared = latest_state
-                .worldbook_version_id
+            let prepared = runtime_version_id
                 .map(|worldbook_version_id| {
                     prepare_world_runtime_skill(
                         &connection,
@@ -924,7 +942,7 @@ where
 
             let npc_plan = prepare_npc_dialogue_plan(
                 &connection,
-                latest_state.worldbook_version_id,
+                runtime_version_id,
                 input.worldbook_id,
                 branch.id,
                 &format!("actor-{}", actor.id),
@@ -966,7 +984,7 @@ where
             }
             let mut public_authored_context = json!({"worldName":context.world_name,"worldSummary":context.world_summary,
                 "worldBackground":context.world_background,
-                "worldbookVersionId":latest_state.worldbook_version_id,"worldRules":world_rules,
+                "worldbookVersionId":runtime_version_id,"worldRules":world_rules,
                 "playerName":context.playable_actor_name,"playerRole":context.playable_actor_role,
                 "playerBiography":context.playable_actor_biography});
             if let Some(setup) = &initial_public_setup {
@@ -1002,7 +1020,7 @@ where
             "SELECT headNodeId FROM NarrativeBranch WHERE id=?1 AND worldbookId=?2",
             params![branch.id,input.worldbook_id], |row| row.get(0),
         ).map_err(|_| "读取续章作者来源失败")?;
-        continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id,
+        continuation_revision::origin(input.worldbook_id, runtime_version_id,
             branch.id, head, input.continuation_revision_call_id)
     } else { Value::Null };
     if continuing_story {
@@ -1093,7 +1111,7 @@ where
         )?;
         Some(story_continuation::review_before_commit(
             &paths, continuation_review_model.as_ref().ok_or("AUTHORING_REVIEW_UNAVAILABLE")?,
-            &request, input.worldbook_id, latest_state.worldbook_version_id, branch.id,
+            &request, input.worldbook_id, runtime_version_id, branch.id,
         ).await?)
     } else { None };
     let npc_source_receipt = validate_npc_reply(
@@ -1442,6 +1460,12 @@ where
             .map_err(|error| format!("开启剧情推进事务失败：{error}"))?;
         audit.stage(TurnAuditStage::Cas);
         validate_baseline(&transaction, input.worldbook_id, &npc_baseline)?;
+        if let Some(activation) = &runtime_activation {
+            activation.validate_baseline(&transaction)?;
+            crate::services::world_runtime_versions::validate_graph_compatibility(
+                &transaction, input.worldbook_id, branch.id, activation.target_version_id,
+            )?;
+        }
         if let Some(setup) = &initial_public_setup {
             setup.validate_baseline(&transaction)?;
         }
@@ -1451,14 +1475,14 @@ where
         if let Some(author) = &initial_story_author {
             author.validate_baseline(&transaction)?;
         }
-        if load_turn_schema_baseline(&transaction, latest_state.worldbook_version_id)?
+        if load_turn_schema_baseline(&transaction, runtime_version_id)?
             != schema_baseline
         {
             return Err("剧情生成期间世界属性或行动规则已变化，本轮未保存".into());
         }
         validate_turn_transition_rules(
             &transaction,
-            latest_state.worldbook_version_id,
+            runtime_version_id,
             &transition_rules,
         )?;
         story_continuation::validate_graph_baseline(
@@ -1479,9 +1503,9 @@ where
             }
             let (head, active) = continuation_revision::branch_scope(&transaction, input.worldbook_id, branch.id)?;
             let sources = story_continuation::authoring_sources(&action_context,
-                continuation_revision::origin(input.worldbook_id, latest_state.worldbook_version_id, branch.id, head, None), private_answer_plan)?;
+                continuation_revision::origin(input.worldbook_id, runtime_version_id, branch.id, head, None), private_answer_plan)?;
             let revision = continuation_revision::prepare_revision(&transaction, review_call_id,
-                input.worldbook_id, branch.id, latest_state.worldbook_version_id, &sources, active == Some(branch.id))?;
+                input.worldbook_id, branch.id, runtime_version_id, &sources, active == Some(branch.id))?;
             if continuation_context.as_ref().and_then(|value| value.get("revision")) != Some(&revision) {
                 return Err("修订期间原预案已变化，本轮未保存".into());
             }
@@ -1508,7 +1532,7 @@ where
       "#,
       params![
         input.worldbook_id,
-        latest_state.worldbook_version_id,
+        runtime_version_id,
         latest_node.as_ref().map(|node| node.id),
         actor.id,
         branch.id,
@@ -1592,7 +1616,7 @@ where
       "#,
       params![
         input.worldbook_id,
-        latest_state.worldbook_version_id,
+        runtime_version_id,
         branch.id,
         draft.current_scene.as_str(),
         draft.current_task.as_str(),
@@ -1674,7 +1698,7 @@ where
                 input.worldbook_id,
                 branch.id,
                 node_id,
-                latest_state.worldbook_version_id,
+                runtime_version_id,
                 &plan.state_proposal,
             )?;
             if !applied.rejected.is_empty() {
@@ -1728,7 +1752,7 @@ where
                 input.worldbook_id,
                 branch.id,
                 node_id,
-                latest_state.worldbook_version_id,
+                runtime_version_id,
                 &effect_plan.state_proposal,
             )?;
             let expected_count = effect_plan.state_proposal["entities"]
@@ -1757,7 +1781,7 @@ where
                     input.worldbook_id,
                     branch.id,
                     node_id,
-                    latest_state.worldbook_version_id,
+                    runtime_version_id,
                     &state_proposal.proposal,
                 ) {
                     Ok(result) => patch_apply_errors.extend(result.rejected),
@@ -1777,7 +1801,7 @@ where
             input.worldbook_id,
             branch.id,
             node_id,
-            latest_state.worldbook_version_id,
+            runtime_version_id,
             &story_outcome.state_proposal,
         )?;
         if !story_applied.rejected.is_empty() {
@@ -1795,7 +1819,7 @@ where
                 original_npc_reply
                     .as_deref()
                     .ok_or("NPC 交谈缺少原始回复")?,
-                latest_state.worldbook_version_id,
+                runtime_version_id,
             )?;
         }
         if let Some(result) = &npc_clue_audit {
@@ -1803,13 +1827,13 @@ where
                 &transaction,
                 input.worldbook_id,
                 branch.id,
-                latest_state.worldbook_version_id,
+                runtime_version_id,
                 result,
             )?;
         }
         if let Some(result) = &mechanical_review_audit {
             persist_npc_decision_audit(&transaction,input.worldbook_id,branch.id,
-                latest_state.worldbook_version_id,result)?;
+                runtime_version_id,result)?;
         }
 
         // Rebuild choices from the graph AFTER all state changes, including newly opened exits.
@@ -1896,6 +1920,17 @@ where
                 "taskKey":format!("chapter-node-{node_id}"),
                 "authoringReviewCallId":continuation_review_call_id,
             });
+        }
+        if let Some(activation) = &runtime_activation {
+            planning["runtimeTransition"] = json!({"version":1,
+                "kind":"CONTINUATION_RUNTIME_ADOPTION",
+                "sourceWorldbookVersionId":latest_state.worldbook_version_id,
+                "worldbookVersionId":activation.target_version_id,
+                "branchId":branch.id,"sourceNodeId":node_id});
+            transaction.execute(
+                "UPDATE WorldbookVersion SET isPublished=1 WHERE id=?1 AND worldbookId=?2",
+                params![activation.target_version_id,input.worldbook_id],
+            ).map_err(|_| "保存阶段版本启用记录失败，本轮未保存")?;
         }
         if local_authored_turn {
             planning["authoredResult"] = runtime_result.data["authoredResult"].clone();
@@ -1986,7 +2021,7 @@ where
       "#,
       params![
         input.worldbook_id,
-        latest_state.worldbook_version_id,
+        runtime_version_id,
         runtime_result.world_skill_pack_id,
         runtime_result.world_skill_module_key.as_deref(),
         runtime_result.world_skill_module_version_id,
@@ -3780,6 +3815,10 @@ mod narrative_action_authority_tests;
 #[cfg(test)]
 #[path = "pinned_world_context_tests.rs"]
 mod pinned_world_context_tests;
+
+#[cfg(test)]
+#[path = "runtime_stage_tests.rs"]
+mod runtime_stage_tests;
 
 pub(super) fn value_to_string_array(value: &Value) -> Vec<String> {
     match value {

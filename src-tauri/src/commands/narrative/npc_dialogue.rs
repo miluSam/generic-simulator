@@ -910,7 +910,9 @@ mod tests {
         let connection = Connection::open_in_memory().unwrap();
         connection
             .execute_batch(
-                "CREATE TABLE WorldSkillPack(id INTEGER,worldbookVersionId INTEGER,status TEXT);
+                "CREATE TABLE WorldbookVersion(id INTEGER,worldbookId INTEGER,name TEXT,summary TEXT,regions TEXT,factions TEXT,rawDefinition TEXT,sourceType TEXT);
+             INSERT INTO WorldbookVersion VALUES(1,1,'固定NPC世界',NULL,NULL,NULL,'{}','CUSTOM');
+             CREATE TABLE WorldSkillPack(id INTEGER,worldbookVersionId INTEGER,status TEXT);
              CREATE TABLE WorldSkillModule(id INTEGER,packId INTEGER,moduleKey TEXT,updatedAt TEXT);
              CREATE TABLE WorldSkillModuleVersion(id INTEGER,moduleId INTEGER,version INTEGER,
                systemPrompt TEXT,userPrompt TEXT,params TEXT,generatedFromMetaSkillKey TEXT,
@@ -970,9 +972,7 @@ mod tests {
                 }
             }
         }
-        connection.execute_batch("CREATE TABLE WorldbookVersion(id INTEGER,worldbookId INTEGER,name TEXT,summary TEXT,regions TEXT,factions TEXT,rawDefinition TEXT);
-            INSERT INTO WorldbookVersion VALUES(1,1,'固定NPC世界',NULL,NULL,NULL,'{}');
-            CREATE TABLE Worldbook(id INTEGER,activeBranchId INTEGER);
+        connection.execute_batch("CREATE TABLE Worldbook(id INTEGER,activeBranchId INTEGER);
             CREATE TABLE NarrativeBranch(id INTEGER,worldbookId INTEGER,key TEXT,headNodeId INTEGER);
             CREATE TABLE SimulationState(id INTEGER,worldbookId INTEGER,branchId INTEGER);
             CREATE TABLE MemoryEntry(id INTEGER,worldbookId INTEGER,branchId INTEGER,type TEXT,content TEXT,createdAt TEXT);

@@ -25,10 +25,14 @@ function candidateMatchesScope(candidate: StoryContinuationRevisionDto, view: Co
 }
 
 export function prepareContinuationRevision(candidate: StoryContinuationRevisionDto, captured: ContinuationRevisionView,
-  current: ContinuationRevisionView | null, direction: string): Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId"> | null {
+  current: ContinuationRevisionView | null, direction: string, currentWorldbookVersionId?: number | null): Omit<GenerateNarrativeTurnInput, "worldbookId" | "branchId"> | null {
   if (!sameContinuationRevisionView(captured, current) || !candidateMatchesScope(candidate, captured)
     || !candidate.canRevise || candidate.sourceNodeId !== captured.headNodeId) return null;
-  return { ...buildStoryContinuationSubmission(direction), continuationRevisionCallId: candidate.reviewCallId };
+  if (currentWorldbookVersionId === null && candidate.worldbookVersionId !== null) return null;
+  const stageVersionId = currentWorldbookVersionId !== undefined && candidate.worldbookVersionId !== currentWorldbookVersionId
+    ? candidate.worldbookVersionId : null;
+  return { ...buildStoryContinuationSubmission(direction), continuationRevisionCallId: candidate.reviewCallId,
+    ...(stageVersionId !== null ? { continuationWorldbookVersionId: stageVersionId } : {}) };
 }
 
 /** Only fixed host issue codes become visible. No raw draft, quote, reason or source ID is rendered. */

@@ -4,8 +4,9 @@ import type { StoryContinuationRevisionDto } from "@app/tauri/types";
 import { continuationRevisionIssues, createContinuationRevisionReader, sameContinuationRevisionView,
   type ContinuationRevisionState, type ContinuationRevisionView } from "@core/state-machine/story-continuation-revision";
 
-export function StoryContinuationRevisionCard({ candidate, disabled, onRevise }: {
+export function StoryContinuationRevisionCard({ candidate, disabled, currentWorldbookVersionId, onRevise }: {
   candidate: StoryContinuationRevisionDto; disabled: boolean; onRevise: () => void;
+  currentWorldbookVersionId?: number | null;
 }) {
   return <section aria-label="待修订续章" className="mt-2 rounded-lg border-l-2 border-[var(--play-warning)] bg-[var(--play-warning-soft)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -15,6 +16,8 @@ export function StoryContinuationRevisionCard({ candidate, disabled, onRevise }:
     <p className="mt-1 text-[var(--text-muted)]">{candidate.canRevise
       ? "原稿已保留，可补充方向后修订。会调用模型，不会自动重试。"
       : "当前进度或创作依据已变化，旧预案不能直接修订。原稿与失败记录保留，不会自动重试。"}</p>
+    {currentWorldbookVersionId != null && candidate.worldbookVersionId != null && candidate.worldbookVersionId !== currentWorldbookVersionId
+      ? <p className="mt-1">修订将沿用这份预案的阶段玩法，成功保存后才切换。上方新预案的阶段选择不影响此次修订。</p> : null}
     <details className="mt-1">
       <summary className="play-link w-fit cursor-pointer">{candidate.candidateKind === "STRUCTURE_REJECTED" ? "检查原因与说明" : "审核原因与说明"}</summary>
       <div className="mt-2 space-y-1">
@@ -26,8 +29,9 @@ export function StoryContinuationRevisionCard({ candidate, disabled, onRevise }:
   </section>;
 }
 
-export function StoryContinuationRevisionPanel({ view, disabled, onRevise }: {
+export function StoryContinuationRevisionPanel({ view, disabled, currentWorldbookVersionId, onRevise }: {
   view: ContinuationRevisionView; disabled: boolean;
+  currentWorldbookVersionId?: number | null;
   onRevise: (candidate: StoryContinuationRevisionDto, view: ContinuationRevisionView) => Promise<void>;
 }) {
   const [state, setState] = useState<ContinuationRevisionState>({ status: "hidden" });
@@ -47,5 +51,5 @@ export function StoryContinuationRevisionPanel({ view, disabled, onRevise }: {
     <button type="button" className="play-link" disabled={disabled} onClick={() => void reader.load(view)}>重新读取预案</button>
   </div>;
   if (state.status !== "ready" || !sameContinuationRevisionView(state.view, view)) return null;
-  return <StoryContinuationRevisionCard candidate={state.candidate} disabled={disabled} onRevise={() => void revise()} />;
+  return <StoryContinuationRevisionCard candidate={state.candidate} disabled={disabled} currentWorldbookVersionId={currentWorldbookVersionId} onRevise={() => void revise()} />;
 }

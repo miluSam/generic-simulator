@@ -384,12 +384,46 @@ pub(crate) fn normalize_declared_payload_schema(
 #[tauri::command]
 pub fn save_world_state_schema(
     state: State<'_, AppState>,
-    mut input: WorldStateSchemaInput,
+    input: WorldStateSchemaInput,
 ) -> Result<WorldStateSchemaDto, String> {
     let paths = state.current_paths()?;
-    let connection = Connection::open(&paths.database_path)
+    let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
+    save_world_state_schema_in_database(&mut connection, input)
+}
 
+fn save_world_state_schema_in_database(
+    connection: &mut Connection,
+    mut input: WorldStateSchemaInput,
+) -> Result<WorldStateSchemaDto, String> {
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| format!("开启运行规则保存事务失败：{error}"))?;
+    let (world, source_type, raw): (i64, String, String) = transaction
+        .query_row(
+            "SELECT worldbookId,sourceType,rawDefinition FROM WorldbookVersion WHERE id=?1",
+            [input.worldbook_version_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| format!("读取运行规则归属失败：{error}"))?
+        .ok_or("世界版本不存在")?;
+    crate::services::world_runtime_versions::assert_mutable(
+        &transaction,
+        world,
+        input.worldbook_version_id,
+    )?;
+    if source_type == "RUNTIME_DRAFT" {
+        let definition: Value = serde_json::from_str(&raw).map_err(|_| "运行草稿原稿格式无效")?;
+        if definition.get("worldSkillBlueprint").is_some() {
+            return Err("此阶段草稿使用玩法蓝图；请在阶段玩法蓝图中保存修改，以同时更新行动、属性与运行规则。".into());
+        }
+        crate::services::world_runtime_versions::validate_runtime_draft(
+            &transaction,
+            world,
+            input.worldbook_version_id,
+        )?;
+    }
     for entity_type in &mut input.entity_types {
         if let Some(value) = &entity_type.payload_schema {
             entity_type.payload_schema =
@@ -404,7 +438,7 @@ pub fn save_world_state_schema(
     let transition_rules_json = serde_json::to_string_pretty(&input.transition_rules)
         .map_err(|error| format!("序列化转换规则失败：{error}"))?;
 
-    connection
+    transaction
         .execute(
             r#"
             INSERT INTO WorldStateSchema (worldbookVersionId, entityTypes, relationTypes, transitionRules, createdAt, updatedAt)
@@ -424,7 +458,16 @@ pub fn save_world_state_schema(
         )
         .map_err(|error| format!("写入世界状态 schema 失败：{error}"))?;
 
-    get_world_state_schema(&connection, input.worldbook_version_id)
+    crate::services::world_runtime_versions::refresh_runtime_draft_manifest(
+        &transaction,
+        world,
+        input.worldbook_version_id,
+    )?;
+    let schema = get_world_state_schema(&transaction, input.worldbook_version_id)?;
+    transaction
+        .commit()
+        .map_err(|error| format!("提交运行规则保存事务失败：{error}"))?;
+    Ok(schema)
 }
 
 #[tauri::command]
@@ -602,6 +645,89 @@ pub(crate) fn validate_entity_status(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn guarded_schema_database() -> Connection {
+        let db = crate::db::open_ephemeral_database().unwrap();
+        db.execute_batch("INSERT INTO Worldbook(id,name,sourceType,rawDefinition) VALUES(1,'世界','CUSTOM','{}');
+            INSERT INTO WorldbookVersion(id,worldbookId,version,name,sourceType,rawDefinition) VALUES(10,1,1,'原版','CUSTOM','{}');").unwrap();
+        db
+    }
+
+    fn schema_input(db: &Connection, version: i64) -> WorldStateSchemaInput {
+        let schema = get_world_state_schema(db, version).unwrap();
+        WorldStateSchemaInput {
+            worldbook_version_id: version,
+            entity_types: schema.entity_types,
+            relation_types: schema.relation_types,
+            transition_rules: schema.transition_rules,
+        }
+    }
+
+    #[test]
+    fn schema_save_rejects_all_historical_usage_without_any_write() {
+        for reference in [
+            "INSERT INTO SimulationState(worldbookId,worldbookVersionId,branchId) VALUES(1,10,99)",
+            "INSERT INTO NarrativeNode(worldbookId,worldbookVersionId,branchId,nodeType,mode,status) VALUES(1,10,99,'START','CHOICE','FAILED')",
+            "INSERT INTO WorldbookSnapshot(worldbookId,branchId,title,stateSnapshot) VALUES(1,99,'旧存档','{\"worldbookVersionId\":10}')",
+        ] {
+            let mut db = guarded_schema_database();
+            db.execute(reference, []).unwrap();
+            let input = schema_input(&db, 10);
+            let before = db.total_changes();
+            let error = save_world_state_schema_in_database(&mut db, input).unwrap_err();
+            assert!(error.contains("新的运行草稿"), "{error}");
+            assert_eq!(db.total_changes(), before);
+            assert_eq!(db.query_row("SELECT COUNT(*) FROM WorldStateSchema", [], |row| row.get::<_,i64>(0)).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn schema_save_keeps_unused_legacy_and_cloned_draft_editable_then_seals_draft() {
+        let mut db = guarded_schema_database();
+        let input = schema_input(&db, 10);
+        save_world_state_schema_in_database(&mut db, input).unwrap();
+        db.execute(
+            "INSERT INTO SimulationState(worldbookId,worldbookVersionId,branchId) VALUES(1,10,99)",
+            [],
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        let draft =
+            crate::services::world_runtime_versions::clone_runtime_draft(&tx, 1, 10).unwrap();
+        tx.commit().unwrap();
+        let mut input = schema_input(&db, draft.version_id);
+        input.entity_types[0].name = "新阶段世界".into();
+        let saved = save_world_state_schema_in_database(&mut db, input).unwrap();
+        assert_eq!(saved.entity_types[0].name, "新阶段世界");
+        assert_eq!(
+            get_world_state_schema(&db, 10).unwrap().entity_types[0].name,
+            "世界"
+        );
+        db.execute(
+            "INSERT INTO SimulationState(worldbookId,worldbookVersionId,branchId) VALUES(1,?1,99)",
+            [draft.version_id],
+        )
+        .unwrap();
+        let input = schema_input(&db, draft.version_id);
+        let before = db.total_changes();
+        assert!(save_world_state_schema_in_database(&mut db, input).is_err());
+        assert_eq!(db.total_changes(), before);
+    }
+
+    #[test]
+    fn schema_save_directs_blueprint_drafts_to_atomic_blueprint_editor() {
+        let mut db = guarded_schema_database();
+        let tx = db.transaction().unwrap();
+        let draft =
+            crate::services::world_runtime_versions::clone_runtime_draft(&tx, 1, 10).unwrap();
+        tx.commit().unwrap();
+        db.execute("UPDATE WorldbookVersion SET rawDefinition=json_set(rawDefinition,'$.worldSkillBlueprint',json('{}')) WHERE id=?1",[draft.version_id]).unwrap();
+        let input = schema_input(&db, draft.version_id);
+        let before = db.total_changes();
+        let error = save_world_state_schema_in_database(&mut db, input).unwrap_err();
+        assert!(error.contains("玩法蓝图"), "{error}");
+        assert_eq!(db.total_changes(), before);
+    }
 
     #[test]
     fn declared_properties_preserve_inventory_metadata_and_normalize_builtin_quantity() {

@@ -1759,19 +1759,19 @@ fn required_string_at(value: &Value, path: &[&str], label: &str) -> Result<Strin
     optional_string_at(value, path).ok_or_else(|| format!("{label}不能为空"))
 }
 
-struct LoadedSkill {
-    version: i64,
-    system_prompt: Option<String>,
-    user_prompt: String,
-    params: Option<Value>,
-    model: Option<ResolvedModelConfig>,
+pub(super) struct LoadedSkill {
+    pub(super) version: i64,
+    pub(super) system_prompt: Option<String>,
+    pub(super) user_prompt: String,
+    pub(super) params: Option<Value>,
+    pub(super) model: Option<ResolvedModelConfig>,
 }
 
 fn load_world_generation_skill(connection: &Connection) -> Result<Option<LoadedSkill>, String> {
     load_world_author_skill(connection, "world_generation_dialogue")
 }
 
-fn load_world_author_skill(
+pub(super) fn load_world_author_skill(
     connection: &Connection,
     key: &str,
 ) -> Result<Option<LoadedSkill>, String> {
@@ -2470,7 +2470,7 @@ fn chunk_string(content: &str, size: usize) -> Vec<String> {
 
 /// 从 worldDraft rawDefinition 中提取 actionTemplates，构建 TransitionRules。
 /// LLM 输出的 actionTemplates 字段经过 serde 反序列化为强类型结构。
-fn extract_transition_rules_from_draft(
+pub(crate) fn extract_transition_rules_from_draft(
     raw_definition: &Value,
     seed: &WorldSeed,
 ) -> Result<TransitionRules, String> {

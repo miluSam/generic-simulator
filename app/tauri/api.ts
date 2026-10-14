@@ -60,6 +60,8 @@ import type {
   WorldSkillSummary,
   WorldStateSchema,
   WorldStateSchemaInput,
+  WorldRuntimeDraftDetail,
+  WorldSkillBlueprint,
 } from "@app/tauri/types";
 
 async function desktopInvoke<T>(command: string, payload?: Record<string, unknown>) {
@@ -88,6 +90,14 @@ export const desktopApi = {
   getAppSettings: () => desktopInvoke<AppSettings>("get_app_settings"),
   saveAppSettings: (settings: AppSettings) => desktopInvoke<void>("save_app_settings", { settings }),
   listWorldbookVersions: () => desktopInvoke<WorldbookVersionSummary[]>("list_worldbook_versions"),
+  getWorldRuntimeDraft: (input: { worldbookId: number; worldbookVersionId: number }) =>
+    desktopInvoke<WorldRuntimeDraftDetail>("get_world_runtime_draft", input),
+  createWorldRuntimeDraft: (input: { worldbookId: number; sourceVersionId: number }) =>
+    desktopInvoke<WorldRuntimeDraftDetail>("create_world_runtime_draft", input),
+  saveWorldRuntimeBlueprint: (input: { worldbookId: number; worldbookVersionId: number; blueprint: WorldSkillBlueprint }) =>
+    desktopInvoke<WorldRuntimeDraftDetail>("save_world_runtime_blueprint", input),
+  generateWorldRuntimeBlueprint: (input: { worldbookId: number; worldbookVersionId: number; direction: string; currentBlueprint: WorldSkillBlueprint }) =>
+    desktopInvoke<WorldSkillBlueprint>("generate_world_runtime_blueprint", input),
   createWorldbook: (input: CreateWorldbookInput) =>
     desktopInvoke<WorldbookVersionSummary>("create_worldbook", { input }),
   deleteWorldbook: (worldbookId: number) =>

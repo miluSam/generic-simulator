@@ -121,6 +121,16 @@ export type WorldSkillBlueprint = {
   payloadSchema: Record<string, unknown>;
 };
 
+export type WorldRuntimeDraftDetail = {
+  worldbookId: number;
+  worldbookVersionId: number;
+  versionNumber: number;
+  sourceVersionId: number | null;
+  isRuntimeDraft: boolean;
+  isMutable: boolean;
+  blueprint: WorldSkillBlueprint | null;
+};
+
 export type GenerateWorldbuildingDialogueTurnInput = {
   history: WorldbuildingDialogueMessage[];
   userMessage: string;
@@ -652,6 +662,7 @@ export type GenerateNarrativeTurnInput = {
   interactionMode?: InteractionMode | null;
   intentMatchConfirmation?: { revision: string };
   continuationRevisionCallId?: number | null;
+  continuationWorldbookVersionId?: number | null;
 };
 
 export type StreamNarrativeGenerationInput = {
@@ -667,6 +678,7 @@ export type StreamNarrativeGenerationInput = {
   interactionMode?: InteractionMode | null;
   intentMatchConfirmation?: { revision: string };
   continuationRevisionCallId?: number | null;
+  continuationWorldbookVersionId?: number | null;
   requestId: string;
   progressEventName: string;
 };

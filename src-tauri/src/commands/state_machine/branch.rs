@@ -87,14 +87,24 @@ pub fn create_snapshot(
     state: State<'_, AppState>,
     input: CreateSnapshotInput,
 ) -> Result<SnapshotSummaryDto, String> {
-    let title = input.title.trim().to_string();
-    if title.is_empty() {
+    if input.title.trim().is_empty() {
         return Err("快照标题不能为空".to_string());
     }
 
     let paths = state.current_paths()?;
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
+    create_snapshot_with_connection(&mut connection, input)
+}
+
+pub(crate) fn create_snapshot_with_connection(
+    connection: &mut Connection,
+    input: CreateSnapshotInput,
+) -> Result<SnapshotSummaryDto, String> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err("快照标题不能为空".to_string());
+    }
 
     let transaction = connection
         .transaction()
@@ -169,7 +179,7 @@ pub fn create_snapshot(
         .commit()
         .map_err(|error| format!("提交快照事务失败：{error}"))?;
 
-    get_snapshot_summary(&connection, snapshot_id)
+    get_snapshot_summary(connection, snapshot_id)
 }
 
 #[tauri::command]
@@ -177,15 +187,25 @@ pub fn create_branch_from_snapshot(
     state: State<'_, AppState>,
     input: CreateBranchFromSnapshotInput,
 ) -> Result<BranchSummaryDto, String> {
-    let key = input.key.trim().to_string();
-    let name = input.name.trim().to_string();
-    if key.is_empty() || name.is_empty() {
+    if input.key.trim().is_empty() || input.name.trim().is_empty() {
         return Err("分支 Key 和名称不能为空".to_string());
     }
 
     let paths = state.current_paths()?;
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
+    create_branch_from_snapshot_with_connection(&mut connection, input)
+}
+
+pub(crate) fn create_branch_from_snapshot_with_connection(
+    connection: &mut Connection,
+    input: CreateBranchFromSnapshotInput,
+) -> Result<BranchSummaryDto, String> {
+    let key = input.key.trim().to_string();
+    let name = input.name.trim().to_string();
+    if key.is_empty() || name.is_empty() {
+        return Err("分支 Key 和名称不能为空".to_string());
+    }
 
     let snapshot = connection
         .query_row(
@@ -290,7 +310,7 @@ pub fn create_branch_from_snapshot(
         .commit()
         .map_err(|error| format!("提交派生分支事务失败：{error}"))?;
 
-    get_branch_summary(&connection, branch_id)
+    get_branch_summary(connection, branch_id)
 }
 
 #[tauri::command]

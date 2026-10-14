@@ -121,6 +121,12 @@ pub(super) fn is_continuation(input: &GenerateNarrativeTurnInput) -> bool {
 }
 
 pub(super) fn validate_input(input: &GenerateNarrativeTurnInput) -> Result<(), String> {
+    if input
+        .continuation_worldbook_version_id
+        .is_some_and(|id| id <= 0)
+    {
+        return Err("请选择有效的阶段草稿版本".into());
+    }
     if input.selected_choice.is_some()
         || input.action_id.is_some()
         || input.target_entity_type.is_some()
@@ -369,6 +375,7 @@ mod tests {
             interaction_mode: None,
             intent_match_confirmation: None,
             continuation_revision_call_id: None,
+            continuation_worldbook_version_id: None,
             opening_mode: None,
         }
     }
