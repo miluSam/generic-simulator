@@ -13,6 +13,10 @@
 //! REPORT. The three synthetic candidates are not generated-play evidence.
 
 use super::{call_review, chat_review_params, MechanicalReviewPlan};
+
+#[cfg(test)]
+#[path = "item_grounding_live_tests.rs"]
+mod item_grounding_live_tests;
 use crate::{
     app_state::AppPaths,
     llm::{model_protocol, ModelProtocol, ResolvedModelConfig},

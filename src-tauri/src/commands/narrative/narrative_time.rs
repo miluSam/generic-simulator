@@ -14,6 +14,16 @@ pub(super) struct NarrativeTimePolicy {
 }
 
 impl NarrativeTimePolicy {
+    pub(super) fn opening_presentation(current_time: &str, player_request: &str) -> Self {
+        Self {
+            preserve: true,
+            current_time: current_time.into(),
+            player_request: player_request.into(),
+            action_id: None,
+            source: "OPENING_PRESENTATION_WITHOUT_ACTION",
+        }
+    }
+
     pub(super) fn prepare(
         action: Option<&RuntimeResolvedAction>,
         effects: &ActionEffectPlan,
@@ -110,6 +120,20 @@ mod tests {
     use crate::services::{
         action_effects::ActionEffectChange, state_machine::RuntimeActionAvailability,
     };
+
+    #[test]
+    fn optional_opening_expansion_preserves_exact_time_without_an_action() {
+        for time in ["上午", ""] {
+            let policy = NarrativeTimePolicy::opening_presentation(time, "仅扩写开场");
+            assert_eq!(policy.contract()["mode"], "PRESERVE");
+            assert_eq!(policy.contract()["actionId"], Value::Null);
+            let mut output = json!({"prose":"原文","currentTime":"次日"});
+            let receipt = policy.normalize_output(&mut output).unwrap();
+            assert_eq!(output["currentTime"], time);
+            assert_eq!(output["prose"], "原文");
+            assert_eq!(receipt["originalCurrentTime"], "次日");
+        }
+    }
 
     fn free_input() -> RuntimeResolvedAction {
         RuntimeResolvedAction {

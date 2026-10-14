@@ -1,26 +1,24 @@
 # 桌面 API 测试
 
-## 2026-10-14：Codex 工作区长确认、输入与作者开场回退
+## 2026-10-14：默认作者开场、显式 AI 扩写与物品来源边界
 
-本轮沿用已实现的Codex布局，不再另起主题。匹配预览全文与全部费用共用一个可键盘滚动区域，确认/收起在固定页脚；结果局部聚焦不移动外壳。空草稿不显示“输入仍在下方”，精确初始设定标记显示“开场旁白未采用”，重复Enter被拦截。前端 long-confirmation-recovery-target-20261014.log 6文件118项通过，最后空稿细节 long-confirmation-recovery-final-target-20261014.log 7项通过，不将重叠相加；typecheck通过。
+默认开场现直接保存固定版本完整 taskContext，零模型调用；COMPLETED 表示作者处境已呈现，图谱、任务、时间与资源不推进。只有唯一原始作者START可显式选择“AI 扩写开场”，前端展示收费提示，原文/版本/状态CAS与空状态提案约束保持；旧失败开场、快照及已开始行动的历史不能借此重新开场。首次普通发送先载入作者开场并保留草稿，不自动调用AI。
 
-开场既有本地机械no-op回退可展示固定初始版本taskContext，带PUBLIC_AUTHOR_INITIAL_SETUP来源，不产生新行动/目标证据；只装饰原local-mechanical-fallback，NOT_EXECUTED和原模型失败审计保留，前后CAS保持。Rust初始setup7、机械review24+新增1、实际no-op图谱提交1，共33不重复通过/3忽略。首轮新fixture缺Worldbook.rawDefinition失败，补真实必填值后单测通过，原 initial-setup-fallback-review-20261014.log 保留。
+离线验证：author-opening-rust-v2-20261014.log 为9通过，author-opening-time-20261014.log 为7通过，author-opening-expansion-20261014.log 为1通过，共17项。最后一项用真实localhost响应走扩写成功与核验拒绝两条提交路径，原START不变、无任务/资源变化且重复调用被拒。首轮 author-opening-rust-20261014.log 的首尾空白断言8通过/1失败保留，修复后才记录9/9。前端90项定向与typecheck通过；不是全库重新验收。
 
-隐藏构建 opening-npc-hidden-build-20261014.log SHA4701F8456A454E085433F7A14D795E5952A5E7F5CB0A1077CA65B35CC26EDFD6，自建48324；启动前后26逻辑表不变。独立 opening-npc-native-20261014.json 原样复用已批准471/472草案创建25/74，无共创重发或手工补稿。394开场仍CHECK_FAILED/NOT_EXECUTED：495核验consistent=true、confidence=.85、violations=[]，应称LOW_CONFIDENCE，不是模型列出具体违规；497人工另见“潮过又干”经历和将随身灯指为标签台设施。writer/reviewer确实共享公开setup，最终HOST仅OPENING，无旧CHOICE双信号；该输入合同修复并未让这次AI开场通过。
+writer与reviewer共享物品归属、明确位置及痕迹成因边界，item-source-boundary-mechanics-20261014.log 与 item-source-boundary-packet-20261014.log 合计25通过/2忽略，另1项离线来源检查通过。item-source-live-probes-20261014.json 使用原495完整来源，只替换候选正文/摘要，四个合成样例分别为：保守作者处境接受(.99)、凭空受潮再干燥经历拒绝(.95)、同一随身灯被移到标签台拒绝(.90)、普通光影外观接受(.95)。独立审读确认两个拒绝分别引用无源经历和物品位置，第三例正文/摘要没有相互矛盾。合计输入12,619/输出5,237，4条费用未知；没有重发497原剧情，没有业务/配置/审计写入。item-source-probe-cleanup-20261014.json 核26表、旧报告/夹具及密钥保持，审计500、pending0。四例通过不能算真实writer生成质量通过。
 
-496本地结果逐字显示作者起始处境，固定version25/state299的来源保留，模型失败不改写。根与独立审读另行接受localSetup，随后395新问题只向阿葵请教查找顺序。核心回复对应本人两条knownFacts，只完成ask-akui；仍在整理桌，INSPECT/发现/章节结局未预赚，灯电20、数量1保持。玩家完整输入与113字符NPC原话保存，来源为NPC_SAID/NPC_UTTERANCE、isWorldFact=false。498 Jev仅刺激NEUTRAL；499仅判断指定信息已说出(.96)，不作世界真相审核。500为真实NPC生成。人物“我经手过”符合作者工作话语习惯，不能证明具体档案入库史；“标签台那盒”逐字来自作者资料，其与开场的指代张力仍为待办。
+新隐藏包SHA 90D0336D44E3A051A485943009BAC3E3BFBEC52CC427C5F9F1CD95876356CDB5，自建PID12920。default-author-opening-native-20261014.json 原样采用471/472完整草案与收据创建世界26/分支75，396保存完整作者原文，审计501为local、输入/输出均0，无远程或后台调用。原脚本把mode硬断言为MIXED，实际宿主正规化为CHOICE，故原opening CHECK_FAILED与verification.passed=false保持。独立 default-author-opening-reassessment-20261014.json 绑定原报告SHA，只读复核全部剩余合同：来源/原文精确、图谱三表及状态/任务/时间/资源不变、无NPC记忆或目标证据、当前地点仍有可用行动、原25世界受保护、pending0；26表复核前后相同。独立证明通过不改写原失败，不执行重试。
 
-主报告保留 passed=false,aiOpeningAccepted=false,localSetupUsable=true,postFallbackDialoguePassed=true。本轮仅开场与一次独立NPC问答，不重测旧累计章节或快照链，不代表完整文字体验。495–500含一条零token本地回退；已知输入11208/输出4562，另一次writer用量未知，费用未返回，不按0免费计。无后台调用或自动重试。
+本轮 default-author-opening-ui-20261014.json 采用上述独立证明，在真实隐藏WebView核1440浅色与960深色两图，经根代理目视通过：完整作者原文、单一“AI 扩写开场”及收费提示可读，无失败恢复卡；composer贴底、外壳不滚动、无横溢，草稿跨缩放保持。未点击AI、发送或Enter，0模型调用；26表不变，草稿/主题/视口已恢复。此结果不覆盖真实系统输入法或付费AI扩写原生调用。
 
-UI证据均在忽略目录 .codex-tmp/desktop-smoke/，无物理键鼠操作：
+动态续章 dynamic-answer-continuation-native-20261014.json 从真实23/72/head390保存快照27，恢复独立76/397后只调用一次CONTINUE_STORY，生成398。作者503与审核502批准记录原样保留；根与companion双审却拒绝“带子本身和盒子还在整理桌”：唯一相近依据是NPC384曾说过，386只证明标签调查，没有此刻位置或后来搬回记录。不能把NPC_SAID升格为当前事实，也不能反向断言物件一定在标签台。其余旧HF-1998-047/林素芬及386/390来源、灯电18与时间保持；新两目标及纸条answer仅计划，尚未调查或赚取。停止后0行动、无重发；前台输入20,347/输出8,731，2条费用未知，无后台调用。return已CHECKED，最终verify.passed=false、continuationAccepted=false，不能因审核通过宣称本章可玩或具体答案已取得。
 
-- long-confirmation-component-check-v2-20261014.json：真实ActionMatchPanel/生产CSS、合成80行原文18项费用，960明暗与1440三图41检查；Tab/End可达全部费用，确认/收起始终可见，零横溢/祖先滚动。首轮因Vite全仓依赖扫描导致HTML加载超时，无场景执行，旧报告保留；独立扫描配置修正后fresh v2通过。自建Vite/无头Edge均关闭。
-- opening-input-ux-v3-20261014.json：真实WebView960开场空稿恢复文案、合成IME/229/Shift以及CDP重复Enter不触发；普通Enter仅打开零费选项并聚焦，完整原句保留。v1旧列表、v2测试表达式换行错误原报告保留；v3先刷新只读页面并修准确状态断言。此证据不是完整Windows输入法兼容测试。
-- opening-workspace-1440-20261014.json 与 opening-dialogue-workspace-1440-20261014.json：实际作者处境/正常问答截图，后者同屏显示完整问答、下一步、材料入口和输入框；根及独立代理目视通过。各自26表不变，主题/视口/阅读位置恢复，空草稿、0模型调用；正常问答不显示上一回合恢复警告。
+下一项明确P1是续章作者与审核对旧NPC说法的归属、时点及当前位置边界；应保留“谁曾说过”的来源，不将历史对白写成此刻世界事实，不靠追加固定样例替代真实章节审读。原398正文、502批准及所有旧失败状态保持。
 
-opening-npc-final-cleanup-20261014.json 独立只读通过：旧24世界全部哈希/额外行/活动分支、≤494旧审计、旧报告及密钥保持，其它模型字段与技能表不变；DEFAULT、pending0，最终审计500。自建48324按准确路径/SHA关闭；新25/74/head395与最后业务行一致，旧22/64/364、23/71/386及72/390、24/73/393保持。
+最终正常Debug构建 default-author-normal-build-20261014.log 通过，default-author-normal-build-proof-20261014.json 记录SHA 6CBB23AD259843F087AD8449CCAA77230803056FEB8457463C71B034B62D7EC2，正常标识存在、隔离标识排除，未启动正式应用。世界23活动分支已恢复71，26/75/396保持；路由DEFAULT、pending0，自建12920已核路径/SHA关闭。最终独立只读 default-author-final-cleanup-20261014.json 已通过，原世界/旧分支/材料/审计及密钥保持，新快照27与76/head398保留，清理前后26表一致，不据此宣称完整文字体验完成。
 
-最终正常Debug构建 opening-npc-normal-build-20261014.log 通过（13条既有warning），SHA2EEC7C5AFCFEA73211DE29AC64D9E2D21F4201D15F80BDCFB9062A8C5825D747；正常identifier存在，smoke identifier排除，正式应用未启动。Jev接入/需求/实施文档同时纠正：一次选择的分类器失败为UNKNOWN并保持状态，没有自动转LLM付费分类或按中性更新。
+上一轮证据保留：opening-npc-native-20261014.json 的394仍为LOW_CONFIDENCE（495 consistent=true/.85/violations=[]），497的无来源物件经历/灯位置是人工另见问题；395独立阿葵问答后可继续，原整体passed=false、postFallbackDialoguePassed=true。opening-npc-final-cleanup-20261014.json 保留旧24世界/≤494审计/配置密钥保护及DEFAULT/pending0、48324关闭证明。long-confirmation-component-check-v2-20261014.json、opening-input-ux-v3-20261014.json、opening-workspace-1440-20261014.json 与 opening-dialogue-workspace-1440-20261014.json 仍为此前长确认/输入/回退界面的有限证据，不替代本轮作者默认入口验收。
 
 ## 2026-10-14：首次公开处境、自由聆听与明确确认移动
 

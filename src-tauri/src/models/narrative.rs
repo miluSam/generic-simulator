@@ -174,6 +174,9 @@ pub struct GenerateNarrativeTurnInput {
     pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
     #[serde(default)]
     pub continuation_revision_call_id: Option<i64>,
+    /// An explicit AI opening request; omission uses the saved author's setup.
+    #[serde(default)]
+    pub opening_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -192,6 +195,8 @@ pub struct StreamNarrativeTurnInput {
     pub intent_match_confirmation: Option<super::IntentMatchConfirmation>,
     #[serde(default)]
     pub continuation_revision_call_id: Option<i64>,
+    #[serde(default)]
+    pub opening_mode: Option<String>,
     pub request_id: String,
     pub progress_event_name: String,
 }

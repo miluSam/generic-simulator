@@ -4,6 +4,7 @@ import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
 import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeNoExecutionFeedback, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
+import { buildOpeningSubmission, canExpandAuthorOpening, isAuthorOpening } from "@core/state-machine/author-opening";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
 import { ModelSetupPanel as ModelsPanel } from "@app/components/ModelSetupPanel";
@@ -1607,7 +1608,7 @@ function ChatPanel({
     if (readiness === "ready" && canEnterNarrative && narrativeNodes.length === 0 && !isSubmitting && !isSaveActionSubmitting && !npcProfileScope && !worldKnowledgeScope && !taskRepairScope && !autoStartedRef.current
       && generationStatus?.stage === "IDLE" && playScopeRef.current && !playSession.hasAttempted(playScopeRef.current)) {
       autoStartedRef.current = true;
-      void handleSendAction();
+      void handleOpening("AUTHOR");
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readiness, canEnterNarrative, narrativeNodes.length, isSubmitting, isSaveActionSubmitting, narrativeDraft.worldbookId, npcProfileScope, worldKnowledgeScope, taskRepairScope, generationStatus]);
@@ -1628,6 +1629,10 @@ function ChatPanel({
     if (narrativeSubmittingRef.current || isSubmitting || npcProfileScope || worldKnowledgeOpenRef.current || taskRepairOpenRef.current) return;
     if (actionsRefreshing) {
       setMessage("当前时间线尚未加载完成，请等待加载或点击重试。");
+      return;
+    }
+    if (timelineNodes.length === 0) {
+      await handleOpening("AUTHOR");
       return;
     }
     if (!choice && !interaction && currentActionMatchPreview?.result.status === "MATCHED") {
@@ -1662,6 +1667,12 @@ function ChatPanel({
       return;
     }
     await submitNarrativeTurn(prepared.submission);
+  }
+
+  async function handleOpening(openingMode: "AUTHOR" | "AI") {
+    if (readiness !== "ready" || (timelineNodes.length > 0
+      && (openingMode !== "AI" || olderCursor !== null || !canExpandAuthorOpening(timelineNodes)))) return;
+    await submitNarrativeTurn(buildOpeningSubmission(openingMode));
   }
 
   function invalidateActionMatch() {
@@ -2088,8 +2099,11 @@ function ChatPanel({
                 </div> : null}
                 {timelineNodes.length === 0 && !isSubmitting && !actionsRefreshing ? (
                   <div className="play-opening">
-                    <h3>准备好开始了吗？</h3>
-                    <p>点击下方「开始剧情」，也可以先写下你想做的事。</p>
+                    <h3>从作者设定的处境开始</h3>
+                    <p>载入开场即可行动，不调用模型。输入框中的草稿会保留。</p>
+                    <button type="button" className="play-link mt-3" disabled={isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
+                      onClick={() => void handleOpening("AI")}>AI 扩写开场</button>
+                    <p className="mt-1 text-xs text-[var(--text-faint)]">可选 · 调用文字模型，结果经核验，按模型用量计费</p>
                   </div>
                 ) : null}
 
@@ -2117,6 +2131,7 @@ function ChatPanel({
                       <div className="min-w-0 w-full">
                         <div className="play-turn-meta mb-3 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-faint)]">
                           {node.currentScene ? <span className="font-medium">{node.currentScene}</span> : null}
+                          {isAuthorOpening(node) ? <span>作者开场</span> : null}
                           <TurnOutcomeBadge outcome={node.outcome ?? (node.id === narrativeResult?.nodeId ? narrativeResult.outcome : undefined)}
                             progress={node.progress ?? (node.id === narrativeResult?.nodeId ? narrativeResult.progress : undefined)} />
                           <span className="play-turn-time ml-auto">{toLocalTime(node.createdAt)}</span>
@@ -2124,10 +2139,16 @@ function ChatPanel({
                         <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{node.prosePreview}</div>
                       </div>
                     </div>
-                    {node.progress ? node.id === latestNode?.id
+                    {node.id === latestNode?.id && olderCursor === null && canExpandAuthorOpening(timelineNodes) ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-faint)]">
+                      <span>可以直接开始行动</span>
+                      <button type="button" className="play-link" disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
+                        onClick={() => void handleOpening("AI")}>AI 扩写开场</button>
+                      <span>可选 · 调用文字模型并核验，按用量计费</span>
+                    </div> : null}
+                    {node.progress && !isAuthorOpening(node) ? node.id === latestNode?.id
                       ? <TurnProgressCard progress={node.progress} prose={node.prosePreview} onOpenJournal={() => { setJournalOpen(true); setSavePanelMode(null); }} />
                       : <details className="text-xs text-[var(--text-muted)]"><summary className="w-fit cursor-pointer py-1">查看本轮进展</summary><div className="mt-2"><TurnProgressCard progress={node.progress} prose={node.prosePreview} /></div></details>
-                      : node.id === narrativeResult?.nodeId && narrativeResult.progress
+                      : !isAuthorOpening(node) && node.id === narrativeResult?.nodeId && narrativeResult.progress
                         ? <TurnProgressCard progress={narrativeResult.progress} prose={node.prosePreview} onOpenJournal={() => { setJournalOpen(true); setSavePanelMode(null); }} /> : null}
                   </article>
                 ))}
@@ -2298,7 +2319,7 @@ function ChatPanel({
                   aria-describedby="play-input-help"
                   className="min-w-0 flex-1 resize-none rounded-2xl border border-[var(--glass-border)] bg-[var(--control-bg)] px-4 py-3 text-[15px] leading-6 text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none transition focus:border-[var(--play-accent)] focus:ring-1 focus:ring-[var(--play-accent)]"
                   rows={2}
-                  placeholder={actionsRefreshing ? "当前时间线尚未就绪…" : freeInputLocked ? sceneInteractions?.mode === "STORY_LOCKED" ? "剧情锁定中，请选择剧情选项..." : "当前事件锁定中，请使用人物与地点中的行动..." : dialogueTarget ? `你想对${dialogueTarget.group.targetName}说什么？` : timelineNodes.length === 0 ? "输入你想做的事，或直接点击「开始剧情」..." : "描述具体行动，或从人物与地点选择目标…"}
+                  placeholder={actionsRefreshing ? "当前时间线尚未就绪…" : freeInputLocked ? sceneInteractions?.mode === "STORY_LOCKED" ? "剧情锁定中，请选择剧情选项..." : "当前事件锁定中，请使用人物与地点中的行动..." : dialogueTarget ? `你想对${dialogueTarget.group.targetName}说什么？` : timelineNodes.length === 0 ? "可以先写下想做的事，载入开场后再发送…" : "描述具体行动，或从人物与地点选择目标…"}
                   value={chatInput}
                   onChange={(e) => editChatInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -2315,10 +2336,10 @@ function ChatPanel({
                   disabled={isSubmitting || isMatchingAction || currentActionMatchPreview?.result.status === "MATCHED" || isSaveActionSubmitting || freeInputLocked || actionsRefreshing || Boolean(worldKnowledgeScope || taskRepairScope)}
                   onClick={() => void handleSendAction()}
                 >
-                {isSubmitting ? clueRecheckBusy ? "复核中…" : backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "推进中..." : actionsRefreshing ? "等待加载" : isMatchingAction ? "匹配中…" : currentActionMatchPreview?.result.status === "MATCHED" ? "待确认" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "开始剧情" : needsActionOptions ? "查看行动选项" : "发送"}
+                {isSubmitting ? clueRecheckBusy ? "复核中…" : backgroundRunning && !localSubmitting ? "后台生成中" : isContinuingStory ? "续章中…" : "处理中…" : actionsRefreshing ? "等待加载" : isMatchingAction ? "匹配中…" : currentActionMatchPreview?.result.status === "MATCHED" ? "待确认" : recordInputOption ? recordInputOption.wholeInventory ? "查看背包资料" : "查看已有资料" : primaryInspectionOption ? "按当前目标调查" : timelineNodes.length === 0 ? "载入开场" : needsActionOptions ? "查看行动选项" : "发送"}
               </button>
             </div>
-            <p id="play-input-help" className="play-input-help mx-auto mt-2 w-full max-w-[56rem] text-[11px] text-[var(--text-faint)]">{currentActionMatchPreview?.result.status === "MATCHED" ? "请在上方确认匹配的行动" : primaryInspectionOption ? "Enter 确认调查" : recordInputOption ? "Enter 确认查看" : needsActionOptions ? "Enter 查看选项，不调用模型" : "Enter 发送"} · Shift + Enter 换行<span>与人物交谈时，可先选择对话对象</span></p>
+            <p id="play-input-help" className="play-input-help mx-auto mt-2 w-full max-w-[56rem] text-[11px] text-[var(--text-faint)]">{timelineNodes.length === 0 ? "Enter 载入开场，草稿保留" : currentActionMatchPreview?.result.status === "MATCHED" ? "请在上方确认匹配的行动" : primaryInspectionOption ? "Enter 确认调查" : recordInputOption ? "Enter 确认查看" : needsActionOptions ? "Enter 查看选项，不调用模型" : "Enter 发送"} · Shift + Enter 换行<span>与人物交谈时，可先选择对话对象</span></p>
           </div>
           </div>
           {scenePanelOpen ? <button type="button" aria-label="收起人物与地点" className="absolute inset-0 z-20 bg-black/20" onClick={() => setScenePanelOpen(false)} /> : null}

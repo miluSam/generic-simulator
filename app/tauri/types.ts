@@ -629,6 +629,7 @@ export type NarrativeProgress = {
 export type GenerateNarrativeTurnInput = {
   worldbookId: number;
   branchId: number | null;
+  openingMode?: "AUTHOR" | "AI";
   mode: string;
   selectedChoice: string | null;
   customInput: string | null;
@@ -643,6 +644,7 @@ export type GenerateNarrativeTurnInput = {
 export type StreamNarrativeGenerationInput = {
   worldbookId: number;
   branchId: number | null;
+  openingMode?: "AUTHOR" | "AI";
   mode: string;
   selectedChoice: string | null;
   customInput: string | null;

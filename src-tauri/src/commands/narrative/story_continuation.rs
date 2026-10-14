@@ -317,6 +317,7 @@ mod tests {
             interaction_mode: None,
             intent_match_confirmation: None,
             continuation_revision_call_id: None,
+            opening_mode: None,
         }
     }
 

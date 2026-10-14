@@ -247,6 +247,7 @@ pub async fn stream_narrative_turn(
             interaction_mode: input.interaction_mode,
             intent_match_confirmation: input.intent_match_confirmation,
             continuation_revision_call_id: input.continuation_revision_call_id,
+            opening_mode: input.opening_mode,
         };
 
         let result = stream_narrative_turn_inner(&app_state, gen_input, |chunk| {
@@ -314,7 +315,7 @@ where
     let worldbook_id = input.worldbook_id;
     let branch_id = input.branch_id.ok_or("剧情生成必须先解析时间线")?;
     let mut audit = NarrativeCallAudit::default();
-    let result = run_narrative_turn_audited(state, input, streaming, on_chunk, &mut audit).await;
+    let result = run_narrative_turn_audited(&paths, input, streaming, on_chunk, &mut audit).await;
     // The inner future has returned: its Connection and any uncommitted
     // Transaction have dropped before this separate audit-only connection opens.
     if let Err(audit_error) = audit.flush(&paths, worldbook_id, branch_id, result.is_ok()) {
@@ -329,7 +330,7 @@ where
 }
 
 async fn run_narrative_turn_audited<F>(
-    state: &AppState,
+    paths: &crate::app_state::AppPaths,
     input: GenerateNarrativeTurnInput,
     streaming: bool,
     mut on_chunk: F,
@@ -343,7 +344,6 @@ where
     if continuing_story {
         story_continuation::validate_input(&input)?;
     }
-    let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
@@ -385,11 +385,40 @@ where
     .into_iter()
     .flatten()
     .any(|value| !value.trim().is_empty());
-    if latest_node.is_some() && !has_action && !continuing_story {
+    let ai_opening = initial_public_setup::ai_requested(
+        input.opening_mode.as_deref(),
+        has_action || input.interaction_mode.as_deref().is_some_and(|value| !value.trim().is_empty())
+            || input.intent_match_confirmation.is_some(),
+        continuing_story,
+    )?;
+    let opening_requested = !has_action && !continuing_story;
+    if input.opening_mode.as_deref() == Some("AUTHOR") && latest_node.is_some() {
+        return Err("作者开场已经显示，不能重复创建开场".into());
+    }
+    if latest_node.is_some() && opening_requested && !ai_opening {
         return Err("继续推进时至少需要一个选项或一段输入".to_string());
     }
 
     let context = build_narrative_context(&wb_ctx, &world, &actor, &latest_state);
+    let opening_expansion = ai_opening && latest_node.is_some();
+    if opening_requested && !opening_expansion {
+        initial_public_setup::require_first_opening(&connection,input.worldbook_id,branch.id)?;
+    }
+    let mut initial_public_setup = if opening_requested {
+        if opening_expansion {
+            Some(initial_public_setup::load_for_expansion(
+                &connection,input.worldbook_id,branch.id,latest_state.worldbook_version_id,
+                &context.current_scene,&context.current_task,
+            )?.ok_or("只能扩写当前唯一、尚未行动的本地作者开场；读档或已行动后不可再扩写开场")?)
+        } else {
+            initial_public_setup::load(&connection,input.worldbook_id,branch.id,
+                latest_state.worldbook_version_id,&context.current_scene,&context.current_task)?
+        }
+    } else { None };
+    let local_initial_setup_turn = opening_requested && !ai_opening;
+    if local_initial_setup_turn && initial_public_setup.is_none() {
+        return Err("当前没有可直接展示的作者开场资料；可明确选择 AI 扩写开场，或先补充作者设定。".into());
+    }
     let base_mode = if latest_node.is_none() {
         normalize_mode(wb_ctx.default_mode.as_str())
     } else {
@@ -504,7 +533,7 @@ where
     if let Some(node) = latest_node.as_ref() {
         merge_narrative_choice_actions(&mut available_actions, &node.choice_set, &action_context);
     }
-    let selected_action = if continuing_story || (latest_node.is_none() && !has_action) {
+    let selected_action = if continuing_story || opening_requested {
         None
     } else {
         ensure_selected_action_allowed(
@@ -529,7 +558,10 @@ where
         &action_context,
         selected_action.as_ref(),
     )? };
-    let action_text = if continuing_story {
+    let action_text = if opening_requested {
+        if ai_opening { "扩写作者开场；不执行玩家行动".to_string() }
+        else { "显示作者设定的起始处境".to_string() }
+    } else if continuing_story {
         nonempty_original_input(input.custom_input.as_deref())
             .unwrap_or_else(|| "继续剧情".to_string())
     } else {
@@ -630,10 +662,12 @@ where
         None
     };
     let local_travel_turn = travel_result.is_some();
-    let local_result = item_record_result.or(authored_result)
+    let local_result = if local_initial_setup_turn {
+        Some(initial_public_setup.as_ref().ok_or("缺少作者开场资料")?.local_result()?)
+    } else { item_record_result.or(authored_result)
         .or(inspection_result)
         .or(travel_result)
-        .or(action_effect_result);
+        .or(action_effect_result) };
     let world_rules = if local_result.is_none() && !continuing_story
         && !is_targeted_npc_dialogue(selected_action.as_ref()) {
         authored_rules::load_world_rules(
@@ -880,25 +914,23 @@ where
     // saved. NPC speech, authored chapters and all existing local result routes
     // retain their own contracts and do not incur this additional call.
     let mut narrative_time_policy = None;
-    let mut initial_public_setup = None;
     let mechanical_review_plan = if let Some((prepared, npc_plan)) = &mut prepared_turn {
         if !continuing_story && npc_plan.is_none() {
             let scene = crate::commands::state_machine::interaction::build_scene_interactions(
                 &connection, input.worldbook_id, Some(branch.id),
             )?;
-            let time_policy = narrative_time::NarrativeTimePolicy::prepare(
+            let time_policy = if opening_requested {
+                narrative_time::NarrativeTimePolicy::opening_presentation(brief_effect_time, &action_text)
+            } else { narrative_time::NarrativeTimePolicy::prepare(
                 selected_action.as_ref(), &effect_plan,
                 generation_context::has_local_turn_event_gate(&scene),
                 brief_effect_time, &action_text,
-            );
+            ) };
             // Opening is the host's actual first turn (normally mode MIXED),
             // never a client mode label or a return to the initial location.
-            if latest_node.is_none() && !has_action
-                && writer_context_receipt.as_ref().is_some_and(|receipt| receipt["mode"] == "HOST_CONTEXT_V1") {
-                initial_public_setup = initial_public_setup::load(
-                    &connection, input.worldbook_id, branch.id, latest_state.worldbook_version_id,
-                    &context.current_scene, &context.current_task,
-                )?;
+            if !writer_context_receipt.as_ref().is_some_and(|receipt| receipt["mode"] == "HOST_CONTEXT_V1") {
+                // Custom prompts retain their previous source contract.
+                if !opening_expansion { initial_public_setup = None; }
             }
             let mut public_authored_context = json!({"worldName":context.world_name,"worldSummary":context.world_summary,
                 "worldBackground":context.world_background,
@@ -1108,16 +1140,22 @@ where
             parsed_draft,
             &context,
             selected_action.as_ref(),
-            (brief_effect_turn || local_item_record_turn || local_inspection_turn || local_authored_turn)
+            (brief_effect_turn || local_item_record_turn || local_inspection_turn || local_authored_turn || opening_requested)
                 .then_some(brief_effect_time),
         );
+        if local_initial_setup_turn {
+            // The author's whole public leaf is a source record, not model
+            // prose for the generic parser to trim or otherwise normalize.
+            guarded_draft.prose = runtime_result.data["prose"].as_str()
+                .ok_or("作者开场缺少完整原文")?.to_string();
+        }
         writer_context::retain_local_choices(
             writer_context_receipt.as_mut(), &mut guarded_draft.choice_set,
         );
         if let Some(policy) = &narrative_time_policy {
             policy.constrain_draft(&mut guarded_draft);
         }
-        if mechanical_fallback {
+        if mechanical_fallback || opening_requested {
             guarded_draft.current_scene = context.current_scene.clone();
             guarded_draft.current_task = context.current_task.clone();
             guarded_draft.current_time = brief_effect_time.to_string();
@@ -1135,7 +1173,7 @@ where
             guarded_draft.current_task = context.current_task.clone();
             guarded_draft.state_delta.task_changed = false;
         }
-        let mut story_outcome = if local_item_record_turn { local_item_record::unchanged_story() } else { prepare_story_progression(
+        let mut story_outcome = if local_item_record_turn || opening_requested { local_item_record::unchanged_story() } else { prepare_story_progression(
             &action_context,
             &StoryTurnEvidence {
                 selected_action: if mechanical_fallback { None } else { selected_action.as_ref() },
@@ -1237,6 +1275,11 @@ where
                 label: initial_public_setup::FALLBACK_NOTICE.into(),
             });
         }
+        if local_initial_setup_turn {
+            progress.changes.push(NarrativeProgressChangeDto {
+                kind:"INITIAL_PUBLIC_SETUP_READY".into(),label:initial_public_setup::READY_NOTICE.into(),
+            });
+        }
         if let Some(turn) = &npc_turn {
             progress.changes.push(NarrativeProgressChangeDto {
                 kind: "MEMORY".into(),
@@ -1303,7 +1346,9 @@ where
         }
 
         let node_mode = current_mode.to_string();
-        let node_type = if continuing_story {
+        let node_type = if opening_expansion {
+            "OPENING_EXPANSION".to_string()
+        } else if continuing_story {
             "CHAPTER".to_string()
         } else if latest_node.is_none() {
             "START".to_string()
@@ -1459,7 +1504,9 @@ where
 
         let mut next_global_state = latest_state.global_state.clone();
         if let Value::Object(ref mut global_state) = next_global_state {
+            if !opening_requested {
             global_state.insert("lastAction".to_string(), Value::String(action_text.clone()));
+            }
         }
 
         transaction
@@ -1571,7 +1618,7 @@ where
                 return Err("续章写入范围不符合单个新任务合同，已回滚".into());
             }
         }
-        sync_turn_graph(
+        if !opening_requested { sync_turn_graph(
             &transaction,
             input.worldbook_id,
             branch.id,
@@ -1591,7 +1638,7 @@ where
                 npc_interaction: npc_turn.is_some(),
                 continuation: continuing_story,
             }),
-        )?;
+        )?; }
 
         // Local costs are applied once, inside the same transaction as prose and
         // snapshots. The model patch below has overlapping fields removed.
@@ -1787,6 +1834,13 @@ where
             planning["itemRecordResult"] = runtime_result.data["itemRecordResult"].clone();
             planning["itemRecordResult"]["sourceNodeId"] = json!(node_id);
         }
+        if local_initial_setup_turn {
+            planning["initialPublicSetup"] = runtime_result.data["initialPublicSetup"].clone();
+        } else if ai_opening {
+            planning["openingPresentation"] = json!({"mode":"AI","originalOpeningNodeId":
+                if opening_expansion {latest_node.as_ref().map(|node|node.id)} else {None},
+                "source":initial_public_setup.as_ref().map(|setup|setup.projection())});
+        }
         if local_travel_turn {
             planning["travelResult"] = runtime_result.data["travelResult"].clone();
         }
@@ -1889,7 +1943,7 @@ where
             .map_err(|error| format!("提交剧情推进事务失败：{error}"))?;
 
         let mut task_ids = Vec::new();
-        if !continuing_story && !local_item_record_turn {
+        if !continuing_story && !local_item_record_turn && !opening_requested {
             if let Some(task_id) =
                 enqueue_post_turn_memory_task(&connection, input.worldbook_id, branch.id)
             {
