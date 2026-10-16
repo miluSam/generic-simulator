@@ -404,6 +404,9 @@ select {
 .turn-phase-text { display: flex; gap: 10px; margin-top: 8px; color: var(--text-muted); font-size: 13px; line-height: 1.8; }
 .turn-phase-time { color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .turn-phase-hint { margin-top: 2px; color: var(--text-faint); font-size: 12px; line-height: 1.7; }
+/* 章节收尾里尚未核实的后续线索：轻提示，不当作已发生的事实 */
+.play-hook { margin-top: 14px; padding-left: 12px; border-left: 2px solid var(--play-accent); color: var(--text-muted); font-size: 13px; line-height: 1.8; }
+
 /* 已提交正文的打字机呈现，点击显示全文 */
 .play-prose[data-typing] { cursor: pointer; }
 .typewriter-caret { display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em; background: var(--play-accent); animation: typewriter-blink 1s steps(1) infinite; }
@@ -836,7 +839,9 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
 }
 .rail-npc-name { display: flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: 13px; font-weight: 600; }
 .rail-talking { padding: 0 6px; border-radius: 999px; background: var(--control-active-bg); color: var(--control-active-text); font-size: 10px; font-weight: 500; line-height: 16px; letter-spacing: .06em; }
-.rail-npc-mood { display: flex; align-items: center; gap: 5px; margin-top: 1px; color: var(--text-muted); font-size: 11px; }
+.rail-npc-mood { display: flex; flex-wrap: wrap; align-items: center; gap: 0 5px; margin-top: 1px; color: var(--text-muted); font-size: 11px; }
+/* 窄栏时整段换行，不在“初次见面”“态度一般”中间断开 */
+.rail-npc-mood > span:not(.rail-mood-dot) { white-space: nowrap; }
 .rail-sep { color: var(--text-faint); }
 .rail-mood-dot, .play-dialogue-mood > i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex-shrink: 0; }
 [data-tone="warm"] .rail-mood-dot, [data-tone="warm"] .play-dialogue-mood > i { background: #5f9a63; }
@@ -870,7 +875,7 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
 }
 .play-dialogue-strip strong { color: var(--text-primary); }
 .play-dialogue-strip small { display: block; color: var(--text-faint); font-size: 11px; }
-.play-dialogue-mood { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 0 8px; border-radius: 999px; background: var(--control-bg); color: var(--text-secondary); font-size: 11px; }
+.play-dialogue-mood { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 0 8px; border-radius: 999px; background: var(--control-bg); color: var(--text-secondary); font-size: 11px; white-space: nowrap; }
 .play-dialogue-avatar { width: 30px; height: 30px; font-size: 13px; }
 
 /* 世界风格选择 */

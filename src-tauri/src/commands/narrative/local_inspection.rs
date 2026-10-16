@@ -146,7 +146,7 @@ pub(super) fn prepare_local_inspection_turn(
     else {
         return Ok(None);
     };
-    let mut prose = format!("你在{name}完成了本次调查。\n\n{description}");
+    let mut prose = format!("你在{name}仔细查看了一番。\n\n{description}");
     if !effects.changes.is_empty() {
         prose.push_str("\n\n本次调查的资源消耗：");
         for change in &effects.changes {
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(
             result.data["prose"],
             format!(
-                "你在堤岸仓库完成了本次调查。\n\n{}",
+                "你在堤岸仓库仔细查看了一番。\n\n{}",
                 context.entities[1].payload["description"].as_str().unwrap()
             )
         );

@@ -405,7 +405,7 @@ describe("play feedback", () => {
     session.begin(scope, "inspection", "chatInput");
     const result: NarrativeTurnResult = {
       nodeId: 31, branchId: 2, outcome: "COMPLETED", modelName: "local-inspection-result", providerName: "local",
-      prose: "你在堤岸仓库完成了本次调查。\n\n铁皮柜第二层放着一叠交接单，纸边发潮、字迹发淡。",
+      prose: "你在堤岸仓库仔细查看了一番。\n\n铁皮柜第二层放着一叠交接单，纸边发潮、字迹发淡。",
       summary: "调查堤岸仓库，完成当前调查目标。", currentScene: "堤岸仓库", currentTask: "前往码头", currentTime: "午后",
       choiceSet: [], taskIds: [], errorType: null, errorMessage: null,
       progress: { summary: "调查堤岸仓库，完成当前调查目标。", currentObjective: "前往码头",

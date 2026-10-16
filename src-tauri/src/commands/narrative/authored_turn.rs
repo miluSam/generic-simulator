@@ -330,7 +330,7 @@ pub(super) fn prepare_authored_turn(
         .get("toolAction")
         .map(crate::services::story_progression::authored_tool_action)
         .transpose()?;
-    let mut prose = format!("你在{}仔细查看眼前的痕迹。", context.current_scene);
+    let mut prose = format!("你在{}仔细查看了一番。", context.current_scene);
     if let Some(tool_action) = &tool_action {
         let action = selected_action.ok_or("工具调查缺少明确行动")?;
         let fresh = prepare_action_effects(context, Some(action))?;
@@ -347,7 +347,7 @@ pub(super) fn prepare_authored_turn(
             })
             .ok_or("工具调查缺少实际物品")?;
         prose = format!(
-            "你在{}使用{}完成了本次调查。",
+            "你在{}用{}试了试。",
             context.current_scene, item.name
         );
         if !effects.changes.is_empty() {
@@ -723,7 +723,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let transition = local.data["prose"].as_str().unwrap();
-        assert!(transition.contains("仓库使用刻痕探测器"));
+        assert!(transition.contains("仓库用刻痕探测器试了试"));
         assert!(transition.contains(effects.changes[0].label.as_str()));
         assert_eq!(effects.changes[0].before, 3);
         assert_eq!(effects.changes[0].after, 1);

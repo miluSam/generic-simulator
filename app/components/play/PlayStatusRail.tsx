@@ -46,8 +46,8 @@ function NpcCard({ npc, talking, canTalk, onTalk, disabled }: {
         <div className="min-w-0 flex-1">
           <p className="rail-npc-name">{npc.name}{talking ? <span className="rail-talking">交谈中</span> : null}</p>
           <p className="rail-npc-mood">
-            <span className="rail-mood-dot" aria-hidden="true" />{npc.recorded ? npc.mood : "初次见面"}
-            <span className="rail-sep">·</span>{npc.trustLabel}
+            <span className="rail-mood-dot" aria-hidden="true" /><span>{npc.recorded ? npc.mood : "初次见面"}</span>
+            <span className="rail-sep">·</span><span>{npc.trustLabel}</span>
           </p>
         </div>
         {canTalk && !talking ? <button type="button" className="rail-talk" disabled={disabled} onClick={onTalk}>交谈</button> : null}

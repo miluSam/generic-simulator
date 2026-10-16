@@ -29,16 +29,21 @@ export function StoryContinuationRevisionCard({ candidate, disabled, currentWorl
   </section>;
 }
 
-export function StoryContinuationRevisionPanel({ view, disabled, currentWorldbookVersionId, onRevise }: {
+export function StoryContinuationRevisionPanel({ view, disabled, currentWorldbookVersionId, onRevise, onRevisableChange }: {
   view: ContinuationRevisionView; disabled: boolean;
   currentWorldbookVersionId?: number | null;
   onRevise: (candidate: StoryContinuationRevisionDto, view: ContinuationRevisionView) => Promise<void>;
+  /** 是否真的有可修订的被拒预案；外层据此决定“开启下一段”是不是主操作。 */
+  onRevisableChange?: (revisable: boolean) => void;
 }) {
   const [state, setState] = useState<ContinuationRevisionState>({ status: "hidden" });
   const submitRef = useRef(false);
   const reader = useMemo(() => createContinuationRevisionReader(scope =>
     desktopApi.getStoryContinuationRevision(scope.worldbookId, scope.branchId), setState), []);
   useEffect(() => { void reader.load(view); return () => reader.cancel(); }, [reader, view]);
+  const revisable = state.status === "ready" && state.candidate.canRevise && sameContinuationRevisionView(state.view, view);
+  useEffect(() => { onRevisableChange?.(revisable); }, [onRevisableChange, revisable]);
+  useEffect(() => () => onRevisableChange?.(false), [onRevisableChange]);
 
   async function revise() {
     if (disabled || submitRef.current || state.status !== "ready" || !state.candidate.canRevise

@@ -15,6 +15,7 @@ import { PlayStatusRail } from "@app/components/play/PlayStatusRail";
 import { TurnPhaseIndicator } from "@app/components/play/TurnPhaseIndicator";
 import { TypewriterProse } from "@app/components/play/TypewriterProse";
 import { advanceTurnPhase, parseTurnPhase, type TurnPhase } from "@core/state-machine/turn-phase";
+import { proseSections } from "@core/state-machine/prose-sections";
 import { useApplyWorldTheme, useWorldThemeOverride, useWorldThemeOverrideVersion } from "@app/components/play/useWorldTheme";
 import { resolveWorldTheme, WORLD_THEMES, writeWorldThemeOverride } from "@core/ui/world-theme";
 import { worldListView } from "@core/ui/world-list";
@@ -1401,7 +1402,9 @@ function ChatPanel({
         setDialogueTarget(target);
         if (savedTarget && !target) {
           playSession.setDialogueTarget(scope, null);
-          setMessage("之前选择的人物当前不可交谈，输入已保留，请重新选择对象或自由行动。");
+          // 走开后交谈自然结束，不当作错误提示；人物仍在场却不能交谈时才说明
+          const stillHere = scene.value.visibleActors.some((actor) => actor.entityKey === savedTarget.targetKey);
+          if (stillHere) setMessage("这个人物现在不能交谈，输入已保留，可以换个对象或自由行动。");
         }
       }
     } else {
@@ -1659,6 +1662,7 @@ function ChatPanel({
       ? { worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId,
         headNodeId: inspectionHeadNodeId, sceneVersion: inspectionSceneVersion } : null,
   [canContinueStory, sceneInteractions, inspectionHeadNodeId, inspectionSceneVersion, timelineNodes.length]);
+  const [hasRevisableContinuation, setHasRevisableContinuation] = useState(false);
   const repairableTasks = confirmedTaskDiagnostics?.tasks.filter((task) => task.repairable) ?? [];
   const currentObjective = actionsRefreshing ? readiness === "error" ? "当前进度加载失败，请重试" : "正在加载当前进度…"
     : chapterFeedback.currentObjective || (timelineNodes.length === 0 ? "等待开场确认目标" : chapterFeedback.ready ? "暂无进行中的目标" : "当前目标暂未加载");
@@ -1741,8 +1745,16 @@ function ChatPanel({
     const scene = narrativeResult?.currentScene ?? latestNode?.currentScene ?? "当前进度";
     const timeText = new Date().toLocaleString("zh-CN", { hour12: false });
     setSaveTitle(`${scene} / ${timeText}`);
-    setSaveDescription(latestNode?.inputText?.trim() ? latestNode.inputText : latestNode?.selectedChoice || narrativeResult?.summary || "");
-  }, [latestNode, narrativeResult, savePanelMode]);
+    // 用玩家能认出的进度描述存档，而不是最后一次点的按钮
+    // 已完成列表的顺序取决于图谱，按步骤完成所在的节点找出最近完成的一章
+    const lastNode = (task: (typeof journal.completed)[number]) =>
+      Math.max(0, ...task.objectives.map((objective) => objective.source?.sourceNodeId ?? 0));
+    const finishedName = journal.current?.name
+      ?? [...journal.completed].sort((a, b) => lastNode(b) - lastNode(a))[0]?.name;
+    const progress = canContinueStory ? (finishedName ? `「${finishedName}」已完成` : "这一段已完成")
+      : chapterFeedback.currentObjective ? `下一步：${chapterFeedback.currentObjective}` : null;
+    setSaveDescription(progress ?? (latestNode?.inputText?.trim() ? latestNode.inputText : latestNode?.selectedChoice || narrativeResult?.summary || ""));
+  }, [latestNode, narrativeResult, savePanelMode, canContinueStory, journal, chapterFeedback.currentObjective]);
 
   async function handleSendAction(choice?: NarrativeChoice, interaction?: {
     group: InteractionActionGroup;
@@ -2292,10 +2304,18 @@ function ChatPanel({
                             progress={node.progress ?? (node.id === narrativeResult?.nodeId ? narrativeResult.progress : undefined)} />
                           <span className="play-turn-time ml-auto">{toLocalTime(node.createdAt)}</span>
                         </div>
-                        {node.id === typewriterNodeId
-                          ? <TypewriterProse text={node.prosePreview} onDone={() => setTypewriterNodeId(null)}
-                            className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base" />
-                          : <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{node.prosePreview}</div>}
+                        {(() => {
+                          // 本地结算正文的记账段落改由结果卡与「剧情与任务」显示；保存的原文不变
+                          const { story, hook } = proseSections(node.prosePreview);
+                          const typing = node.id === typewriterNodeId;
+                          return <>
+                            {typing
+                              ? <TypewriterProse text={story} onDone={() => setTypewriterNodeId(null)}
+                                className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base" />
+                              : <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{story}</div>}
+                            {hook && !typing ? <p className="play-hook">可以继续：{hook}<span className="sr-only">（尚未核实的线索）</span></p> : null}
+                          </>;
+                        })()}
                       </div>
                     </div>
                     {node.id === latestNode?.id && olderCursor === null && canExpandAuthorOpening(timelineNodes) ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-faint)]">
@@ -2395,8 +2415,9 @@ function ChatPanel({
                   <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div><p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">继续故事，或留在这里自由探索。</p></div>
-                      <button type="button" className="play-action play-primary rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50" disabled={stageChoiceBlocked || isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
-                        {isContinuingStory ? "正在开启下一段…" : "开启下一段剧情"}
+                      {/* 有可修订的被拒预案时，主操作是下方的「修订这份预案」；这里退为重新生成一份 */}
+                      <button type="button" className={`play-action ${hasRevisableContinuation ? "" : "play-primary "}rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50`} disabled={stageChoiceBlocked || isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
+                        {isContinuingStory ? "正在开启下一段…" : hasRevisableContinuation ? "不修订，重新生成一份" : "开启下一段剧情"}
                       </button>
                     </div>
                       <details className="mt-2 text-xs text-[var(--text-muted)]">
@@ -2416,7 +2437,8 @@ function ChatPanel({
                         view={continuationRevisionView}
                         currentWorldbookVersionId={currentWorldVersionId}
                         disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
-                        onRevise={handleReviseContinuation} /> : null}
+                        onRevise={handleReviseContinuation}
+                        onRevisableChange={setHasRevisableContinuation} /> : null}
                   </section>
                 ) : null}
 
@@ -2432,9 +2454,9 @@ function ChatPanel({
                   </div>)}</div>
                   {chatInput.trim() && !dialogueTarget && !recordInputOption && inspectionOptions.length === 0 && inputInference?.status !== "matched"
                     && objectiveActions.some((interaction) => interaction.action.available && !isNpcDialogueInteraction(interaction))
-                    ? <p className="mt-2 text-xs text-[var(--text-muted)]">直接执行上方标准行动时，不会发送输入框草稿或其中的限制；草稿会保留。</p> : null}
+                    ? <p className="mt-2 text-xs text-[var(--text-muted)]">点上方按钮不会发送输入框里的文字，草稿会保留。</p> : null}
                   {journal.current?.objectives.some((objective) => objective.status === "next" && objective.toolAction)
-                    ? <p className="mt-2 text-xs text-[var(--text-faint)]">此目标需要在指定地点实际使用工具，并按行动规则结算资源。查看资料或普通观察不会完成它。</p> : null}
+                    ? <p className="mt-2 text-xs text-[var(--text-faint)]">这一步要到指定地点真正用一次工具（会消耗对应的资源），只是看看不算完成。</p> : null}
                   {objectiveActions.some((interaction) => interaction.guidance) ? <p className="mt-2 text-xs text-[var(--text-faint)]">抵达后会根据当时的状态更新下一步行动。</p> : null}
                 </section> : null}
 
@@ -2808,7 +2830,8 @@ function ArchiveSaveGrid({
   isSubmitting: boolean;
   onCreateSnapshot: () => void;
 }) {
-  const latestNode = timelineNodes[0] ?? null;
+  // timelineNodes 按时间正序，最后一个才是当前进度
+  const latestNode = timelineNodes.at(-1) ?? null;
   const scene = latestNode?.currentScene ?? saveTitle.split("/")[0]?.trim() ?? "当前场景";
   const excerpt = saveDescription || latestNode?.prosePreview || "将当前剧情、状态图谱、记忆和世界线冻结到一个新槽位。";
 
@@ -2938,16 +2961,16 @@ function ArchiveSlotCard({
           <div className="shrink-0 text-[10px] tracking-[0.18em] text-[var(--text-faint)]">第 {slotNumber} 档</div>
         </div>
         <div className="mt-1 text-xs text-[var(--text-faint)]">
-          {toLocalTime(snapshot.createdAt) || "未知时间"} / 节点 {snapshot.sourceNodeId ?? "—"}
+          {toLocalTime(snapshot.createdAt) || "未知时间"}
         </div>
-        {action ? (
+        {/* 旧存档的描述就是最后一次行动，避免同一句显示两遍 */}
+        {action && action !== excerpt ? (
           <div className="mt-2 truncate rounded-full border border-[var(--glass-border)] px-2 py-1 text-[11px] text-[var(--text-muted)]">
             {action}
           </div>
         ) : null}
         <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">{excerpt}</p>
-        <div className="mt-auto flex items-center justify-between gap-3 pt-3">
-          <div className="text-[11px] text-[var(--text-faint)]">分支 {snapshot.branchId}</div>
+        <div className="mt-auto flex items-center justify-end gap-3 pt-3">
           {readOnly ? (
             <span className="rounded-full border border-[var(--glass-border)] px-3 py-1 text-xs text-[var(--text-muted)]">已保存</span>
           ) : (

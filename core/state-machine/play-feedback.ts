@@ -396,6 +396,26 @@ export function storyJournal({ graph, worldbookId, branchId, currentTaskName }: 
 
 export type ObjectiveInteraction = SceneInteraction & { guidance?: string };
 
+/** 只依据已加载的同一时间线图谱：人物的 ACTOR_AT 位置，或调查目标本身就是另一个地点。 */
+function objectiveElsewhere(objective: { kind?: string; targetKey?: string | null }, model: SceneInteractionModel,
+  graph: SimulationStateGraph | null | undefined, visible: Set<string>): { locationKey: string; note: string | null } | null {
+  if (!graph || !model.location || graph.worldbookId !== model.worldbookId || graph.branchId !== model.branchId) return null;
+  const here = model.location.entityKey;
+  if (objective.kind === "TALK" && objective.targetKey && !visible.has(objective.targetKey)) {
+    const actor = graph.entities.find((entity) => entity.entityType === "ACTOR" && entity.entityKey === objective.targetKey);
+    const at = actor && graph.relations.find((relation) => relation.relationType === "ACTOR_AT" && relation.status === "ACTIVE"
+      && relation.fromEntityId === actor.id);
+    const location = at && graph.entities.find((entity) => entity.id === at.toEntityId && entity.entityType === "LOCATION");
+    if (!actor || !location || location.entityKey === here) return null;
+    return { locationKey: location.entityKey, note: `${actor.name}在${location.name}` };
+  }
+  if (objective.kind === "INSPECT" && objective.targetKey && objective.targetKey !== here) {
+    const location = graph.entities.find((entity) => entity.entityType === "LOCATION" && entity.entityKey === objective.targetKey);
+    return location ? { locationKey: location.entityKey, note: null } : null;
+  }
+  return null;
+}
+
 function openRoutePayload(payload: unknown): boolean {
   const value = asRecord(payload);
   const visibility = typeof value.visibility === "string" ? value.visibility.trim().toUpperCase() : "VISIBLE";
@@ -506,6 +526,16 @@ export function currentObjectiveActions(journal: StoryJournal, model: SceneInter
       && group.targetKey === objective.toolAction!.itemKey && action.id === objective.toolAction!.actionId
       && action.kind === "ITEM" && action.intent === "use_item");
     return matches.length === 1 ? matches : [];
+  }
+  // 目标人物不在当前地点、或普通调查在别处时，给出前往路线，而不是让「下一步」整块消失。
+  const elsewhere = objectiveElsewhere(objective, model, graph, visible);
+  if (elsewhere) {
+    const candidates = interactions.filter(({ group, action }) => action.available && action.kind === "LOCATION"
+      && group.targetType === "LOCATION" && group.targetKey && group.targetKey !== model.location?.entityKey
+      && ["travel", "force_travel", "risk"].includes(action.intent.toLowerCase()));
+    const direct = candidates.filter((item) => item.group.targetKey === elsewhere.locationKey);
+    const routes = direct.length ? direct : travelFirstHops(model, graph, elsewhere.locationKey, candidates);
+    return routes.map((route) => elsewhere.note && !("guidance" in route && route.guidance) ? { ...route, guidance: elsewhere.note } : route);
   }
   return interactions.filter((item) => {
     const { group, action } = item;

@@ -23,8 +23,8 @@ export function authoringReviewFeedback(error: unknown): AuthoringReviewFeedback
   if (!match || match[0] !== message) return null;
   const codes = match[1].split(",");
   if (codes.length > 8 || codes.some((code) => !Object.prototype.hasOwnProperty.call(issueMessages, code))) return null;
-  return { kind: "revision", title: "作者预案需要调整",
-    message: "本次作者预案尚未通过审核，原进度没有变化，输入已保留。请根据下面的原因补充或修改方向，再明确发送；再次生成会调用模型，不会自动重试。",
+  return { kind: "revision", title: "这一版还没通过检查",
+    message: "AI 写好的这一版没有通过一致性检查，原进度没有变化，输入已保留。可以让 AI 按下面的问题修订这一版，也可以补充一个方向再试；再次生成会调用模型，不会自动重试。",
     issues: [...new Set(codes)].map((code) => issueMessages[code as keyof typeof issueMessages]),
   };
 }
