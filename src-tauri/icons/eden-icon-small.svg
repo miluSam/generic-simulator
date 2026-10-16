@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- 小尺寸（≤48px）专用：果实放大、果柄加粗，避免任务栏和标题栏图标发虚 -->
+  <rect width="512" height="512" rx="104" fill="#f3ead6"/>
+  <g transform="translate(256 262) scale(1.32) translate(-256 -258)">
+    <path d="M256 196C214 168 140 176 130 266C122 344 182 412 222 412C238 412 246 404 256 404C266 404 274 412 290 412C330 412 390 344 382 266C372 176 298 168 256 196Z" fill="#b8553e"/>
+    <path d="M256 196V150M256 150C256 128 242 112 226 104M256 160C262 132 286 112 314 108" fill="none" stroke="#2f4a36" stroke-width="26" stroke-linecap="round"/>
+  </g>
+</svg>

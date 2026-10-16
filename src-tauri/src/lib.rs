@@ -24,6 +24,11 @@ pub fn run() {
                     .build(),
             )?;
 
+            #[cfg(windows)]
+            for window in app.webview_windows().values() {
+                apply_native_window_icons(window);
+            }
+
             let state = AppState::bootstrap(app.handle())?;
             spawn_async_task_worker(state.clone());
             app.manage(state);
@@ -135,6 +140,33 @@ fn spawn_async_task_worker(state: AppState) {
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
+}
+
+/// Tauri 只取 icon.ico 的第一帧作为窗口图标，任务栏和标题栏会把它拉伸显示而发虚。
+/// 这里从 exe 内嵌的图标资源（tauri-build 写入的 ID 32512）按当前 DPI 取出最合适的尺寸。
+#[cfg(windows)]
+fn apply_native_window_icons(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON,
+        SM_CXSMICON, WM_SETICON,
+    };
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    let hwnd = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            // MAKEINTRESOURCEW(32512)
+            let icon = LoadImageW(module, 32512 as *const u16, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+            }
+        }
+    }
 }
 
 pub fn write_crash_log(msg: &str) {
