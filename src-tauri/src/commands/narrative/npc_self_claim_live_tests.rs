@@ -136,3 +136,34 @@ fn live_npc_self_claim_scoring_20261016() -> Result<(), String> {
     persist_report(&mut file, &report)?;
     Ok(())
 }
+
+/// 2026-10-16 完整游玩中漏过的一句：阿葵说“我头一回也是先扑登记柜，什么也没对上”，
+/// 资料只有说话习惯“习惯先说自己经手过的事”。用现行核验重放该次真实输入（审计560）。
+#[test]
+#[ignore = "explicit paid replay of audit 560 self-claim input; read-only, no retries"]
+fn live_npc_self_claim_habit_is_not_evidence_20261016() -> Result<(), String> {
+    if required_env("YIDIAN_NPC_SELF_CLAIM_LIVE")? != ACTIVATION || env::var_os("ENCRYPTION_KEY").is_some() {
+        return Err("须明确启用打分，且只能使用指定密钥文件".into());
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.codex-tmp/desktop-smoke")
+        .canonicalize().map_err(|_| "隔离目录不存在")?;
+    let database = existing_absolute_file(&required_env("YIDIAN_NPC_SELF_CLAIM_DATABASE")?)?;
+    ensure_isolated(&database, &root)?;
+    let key = existing_absolute_file(&required_env("YIDIAN_NPC_SELF_CLAIM_ENCRYPTION_KEY_PATH")?)?;
+    let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| "无法只读打开数据库副本")?;
+    let model = connection.query_row(
+        "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",
+        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?}),
+    ).map_err(|_| "模型1不是已启用的文本模型")?;
+    let prompt: String = connection.query_row("SELECT skill FROM LlmCallLog WHERE id=560 AND skillKey='npc.self_claim_review'", [], |row| row.get(0))
+        .map_err(|_| "读取审计560失败")?;
+    let input: Value = serde_json::from_str(prompt.rsplit_once("\n\n").ok_or("审计提示缺少用户资料")?.1)
+        .map_err(|_| "审计560用户资料不是JSON")?;
+    let reply = input["npcReply"].as_str().unwrap_or_default().to_string();
+    let mut audit = NarrativeCallAudit::default();
+    let (quotes, _) = tauri::async_runtime::block_on(review_npc_self_claims(&paths(database, key), &model, input, &mut audit))?;
+    println!("QUOTES {quotes:?}");
+    println!("CLEANED {:?}", remove_unsupported(&reply, &quotes));
+    if quotes.iter().any(|quote| quote.contains("头一回")) { Ok(()) } else { Err(format!("未拦下具体往事：{quotes:?}")) }
+}
