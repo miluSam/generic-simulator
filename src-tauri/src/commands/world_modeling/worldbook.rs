@@ -2041,11 +2041,17 @@ fn world_property_prompt_contract() -> &'static str {
 
 // Prompt-only reference. Never merge this example into an authored draft or runtime world.
 const WORLDBUILDING_EXAMPLE: &str = include_str!("worldbuilding_example.json");
+/// 第二个示例题材、行动、工具和答案类型都与第一个完全不同（找回走失的小羊，靠声音与蹄印，
+/// 答案是去向与地点而非编号）。只有一个“记录站”示例时，生成的世界反复落到档案、登记、编号与检验灯上。
+/// 两个示例都是固定文本，位于系统提示前部，可被前缀缓存，额外开销很小。
+const WORLDBUILDING_EXAMPLE_PASTURE: &str = include_str!("worldbuilding_example_pasture.json");
 
 fn worldbuilding_example_prompt() -> String {
     format!(
-        "## 完整可执行结构示例（只借鉴字段与关联，不复制题材）\n\
-下面是一个完整 worldDraft，展示人物原文锚点、固定答案计划、前章 PARTIAL 与后章累积 ANSWERED、通用动作和单一资源归属。后章直接引用前章材料，不重复调查；公开目标不含未取得的值，玩家电源仅在自己的 stats 初始化，不设全体 ACTOR 的 default。它通过本地创建预检，但仍是虚构创作示例，不是用户世界的默认值或事实。根据用户题材重新设计名字、人物知识、属性、工具、材料与任务；不要把 E3、记录站等示例内容带进无关世界。没有工具玩法时不用照搬工具。\n{WORLDBUILDING_EXAMPLE}"
+        "## 两个完整可执行结构示例（只借鉴字段与关联，不复制题材）\n\
+下面两个完整 worldDraft 都展示人物原文锚点、固定答案计划、前章 PARTIAL 与后章累积 ANSWERED、通用动作和单一资源归属。后章直接引用前章材料，不重复调查；公开目标不含未取得的值，玩家资源仅在自己的 stats 初始化，不设全体 ACTOR 的 default。它们通过本地创建预检，但只是虚构创作示例，不是用户世界的默认值或事实。\n\
+两个示例的题材、地点、职业、工具、调查方式和答案类型完全不同（一个核对纸签编号，一个循声找走失的小羊），说明同一结构可以承载任何题材。按用户的想法从头设计题材、名字、人物知识、属性、工具、材料与任务：不要沿用任一示例的记录站、牧场、编号、登记、纸签、检验灯、铜哨等内容；答案也不必是编号或日期，可以是方向、地点、人物、物品、气味、颜色、原因等用户题材里自然会追问的东西。没有工具玩法时不用照搬工具。\n\
+示例一：\n{WORLDBUILDING_EXAMPLE}\n\n示例二：\n{WORLDBUILDING_EXAMPLE_PASTURE}"
     )
 }
 
@@ -2142,8 +2148,9 @@ fn finalize_worldbuilding_dialogue_with_audit(
         Ok(payload) => {
             let has_draft = authored_dialogue_draft(&payload).is_some();
             let claims_ready = payload.get("readyToCreate").and_then(Value::as_bool) == Some(true);
+            let clarifying = !has_draft && is_clarifying_turn(&payload);
             let turn = parse_worldbuilding_dialogue_response(payload, working_draft, current_draft);
-            let failure = (!has_draft || (claims_ready && !turn.ready_to_create))
+            let failure = ((!has_draft && !clarifying) || (claims_ready && !turn.ready_to_create))
                 .then_some(WorldbuildingCallFailure::Output);
             (turn, failure)
         }
@@ -2208,6 +2215,30 @@ fn close_unbalanced_json_tail(content: &str) -> Option<(String, usize)> {
     Some((closed, added))
 }
 
+/// 输入很模糊时，共创助手先追问一句是正常的共创步骤（真实调用546/550：「来一个有点神秘的小故事」
+/// 后反问主角身份或神秘方向）。没有草案、没有声称可创建、且回复以问句结尾时按追问处理：
+/// 只显示问题，不追加“未形成草案”的致歉，不列待调整项，也不记为失败。
+fn is_clarifying_turn(payload: &Value) -> bool {
+    if payload.get("readyToCreate").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    let Some(reply) = payload.get("assistantReply").and_then(Value::as_str) else {
+        return false;
+    };
+    let tail = reply.trim_end().trim_end_matches(|c: char| matches!(c, '”' | '"' | '」' | '）' | ')' | '…'));
+    tail.ends_with('？') || tail.ends_with('?')
+}
+
+fn clarifying_worldbuilding_turn(question: &str, current_draft: Option<&Value>) -> WorldbuildingDialogueTurnDto {
+    WorldbuildingDialogueTurnDto {
+        assistant_reply: question.to_string(),
+        ready_to_create: false,
+        missing_fields: Vec::new(),
+        world_draft: current_draft.cloned().unwrap_or_else(|| json!({})),
+        authoring_review_id: None,
+    }
+}
+
 fn incomplete_worldbuilding_turn(
     reply: &str,
     current_draft: Option<&Value>,
@@ -2259,6 +2290,9 @@ fn parse_worldbuilding_dialogue_response(
         .map(str::trim)
         .filter(|text| !text.is_empty());
     let Some(model_draft) = authored_dialogue_draft(&payload) else {
+        if let Some(question) = reply.filter(|_| is_clarifying_turn(&payload)) {
+            return clarifying_worldbuilding_turn(question, current_draft);
+        }
         return incomplete_worldbuilding_turn(reply.unwrap_or_default(), current_draft);
     };
 
@@ -2956,6 +2990,26 @@ mod worldbuilding_dialogue_tests {
         assert!(contract.contains("省略全局 default"));
         assert!(contract.contains("TARGET_ITEM_IS"));
         assert!(contract.contains("不限制本次选中的目标"));
+    }
+
+    #[test]
+    fn second_prompt_example_also_passes_real_creation_with_a_different_genre() {
+        let draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE_PASTURE).unwrap();
+        let turn =
+            finalize_worldbuilding_dialogue_response(&response(draft.clone()), template(), None);
+        assert!(turn.ready_to_create, "{:?}", turn.missing_fields);
+        assert_eq!(turn.world_draft, draft);
+        let prepared = prepare_template_worldbook(Some(draft.to_string())).unwrap();
+        let quests = &prepared.world_seed.quests;
+        assert_eq!(quests.len(), 2);
+        assert_eq!(quests[0].chapter.as_ref().unwrap()["answer"]["status"], "PARTIAL");
+        assert_eq!(quests[1].chapter.as_ref().unwrap()["answer"]["status"], "ANSWERED");
+        // 两个示例不能共用题材元素，否则失去“只借鉴结构”的意义
+        for anchor in ["记录站", "纸签", "登记", "检验灯", "编号"] {
+            assert!(!WORLDBUILDING_EXAMPLE_PASTURE.contains(anchor), "{anchor}");
+        }
+        let prompt = worldbuilding_example_prompt();
+        assert!(prompt.contains(WORLDBUILDING_EXAMPLE) && prompt.contains(WORLDBUILDING_EXAMPLE_PASTURE));
     }
 
     #[test]
@@ -3688,6 +3742,27 @@ mod worldbuilding_dialogue_tests {
         assert_eq!(turn.world_draft, json!({}));
         assert!(!turn.assistant_reply.contains("老陈"));
         assert!(turn.assistant_reply.contains("草案格式不完整"));
+    }
+
+    #[test]
+    fn a_clarifying_question_without_draft_is_a_normal_turn() {
+        let current = authored_world();
+        let (turn, failure) = finalize_worldbuilding_dialogue_with_audit(
+            r#"{"assistantReply":"好，那就来一个有点神秘的小镇故事。\n\n你希望主角是个什么身份的人？"}"#,
+            template(),
+            Some(&current),
+        );
+        assert!(failure.is_none());
+        assert!(!turn.ready_to_create);
+        assert!(turn.missing_fields.is_empty());
+        assert!(!turn.assistant_reply.contains("还没有形成可创建的世界草案"));
+        assert_eq!(turn.world_draft, current);
+        // 不是问句、或声称可创建却没有草案：仍按未形成草案处理
+        for raw in [r#"{"assistantReply":"我先想想。"}"#, r#"{"assistantReply":"可以创建了吗？","readyToCreate":true}"#] {
+            let (turn, failure) = finalize_worldbuilding_dialogue_with_audit(raw, template(), Some(&current));
+            assert!(matches!(failure, Some(WorldbuildingCallFailure::Output)), "{raw}");
+            assert_eq!(turn.missing_fields, vec!["可创建的世界草案".to_string()]);
+        }
     }
 
     #[test]

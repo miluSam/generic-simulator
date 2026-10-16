@@ -1,0 +1,72 @@
+{
+  "meta": {"templateVersion":"3.0.0","genre":"高原放牧","language":"zh-CN"},
+  "world": {
+    "name":"风口牧场",
+    "summary":"在高原牧场找回一只受惊走失的小羊。",
+    "tone":"开阔、温和",
+    "background":"一户人家在风口的草场放牧，帐篷前是羊圈，往下是小溪，再往东是一片松林。",
+    "timeScale":"午后，随行动推进",
+    "coreConflict":{"description":"一阵雷声后，一只小羊从羊圈跑丢了。","history":"小羊刚满月，还不认得回圈的路。","stakes":"天黑前要弄清它往哪走、停在了哪里。","keyFactions":["牧户"]},
+    "geography":[{"name":"风口草场","description":"有帐篷前、溪边和松林边三处。"}],
+    "factions":[{"name":"牧户","description":"在草场上放牧的一家人和帮忙的邻居。"}],
+    "rules":[],"keyEvents":[],"worldSecrets":[],
+    "answerPlan":{"version":1,"questions":[{
+      "id":"lamb-trail","question":"走失的小羊往哪个方向去了，最后停在哪里？",
+      "values":[{"key":"direction","label":"去向","value":"东边的松林"},{"key":"place","label":"停留处","value":"倒下的老松树后面"}],
+      "materials":[
+        {"id":"creek-prints","title":"溪边的蹄印","content":"吹响铜哨后，溪对岸传来一声细细的羊叫。泥地上一串小蹄印朝着东边的松林延伸，蹄印旁没有别的动物足迹。","locationName":"溪边"},
+        {"id":"pine-nest","title":"松林边的草窝","content":"松林边缘横着一棵倒下的老松树，倒下的老松树后面的草被压出一个小窝，窝里留着几撮白色羊毛。窝边没有看到小羊本身。","locationName":"松林边"}
+      ]
+    }]}
+  },
+  "payloadSchema": {
+    "ACTOR":{"attributes":[{"key":"stamina","name":"气力","type":"number","min":0,"max":10}]},
+    "ITEM":{"attributes":[{"key":"tone","name":"音色","type":"text"}]}
+  },
+  "playableActor": {
+    "name":"阿远","role":"放羊的孩子","biography":"跟着家里人放了两年羊，认得大部分羊的叫声。",
+    "motivation":"在天黑前把走失的小羊找回来。","species":"人类","bodyForm":"人类","currentForm":"人类","desiredForm":"人类","selfConcept":"耳朵灵、不怕走远路的牧童",
+    "tags":["牧童"],"initialStatus":"着急","stats":{"stamina":10},
+    "initialResources":[{"key":"copper_whistle","name":"铜哨","quantity":1,"description":"放羊用的铜哨，吹响后羊会应声。每次用力吹响都要耗些气力。","tags":["放牧工具"],"attributes":{"tone":"清亮"}}]
+  },
+  "supportingActors": [
+    {"name":"巴叔","role":"老牧人","biography":"在这片草场放了几十年羊，说话慢，只讲自己亲眼见过的事。","agenda":"教孩子自己把羊找回来，不替他跑。","initialLocation":"帐篷前","knownFacts":["受惊的小羊听到熟悉的铜哨会应声；我没有看见它往哪边跑。"],"initialResources":[]},
+    {"name":"青禾","role":"采药人","biography":"常在松林一带采药，熟悉林边的地形，讲话利落。","agenda":"采完今天的药，顺路帮邻居留意走失的牲口。","initialLocation":"松林边","knownFacts":["松林边有一棵老松树前两天被大风刮倒了，树后背风。"],"initialResources":[]}
+  ],
+  "locations": [
+    {"name":"帐篷前","description":"帐篷外是用石块围起的羊圈，圈门开着一道缝。","connections":["溪边","松林边"],"unlocked":true},
+    {"name":"溪边","description":"一条浅浅的小溪，两岸是湿软的泥地。","connections":["帐篷前","松林边"],"unlocked":true},
+    {"name":"松林边","description":"草场尽头的一片松林，林边风小一些。","connections":["帐篷前","溪边"],"unlocked":true}
+  ],
+  "initialState":{"location":"帐篷前","task":"寻找小羊的去向","taskContext":"先问问巴叔怎么找，再到溪边试着唤羊。","resources":[],"flags":[]},
+  "initialQuest": {
+    "name":"寻找小羊的去向","description":"问清唤羊的办法，再到溪边吹响铜哨听回应。","unlockLocations":[],
+    "objectives":[
+      {"id":"ask-whistle","kind":"TALK","targetName":"巴叔","description":"问巴叔该怎么唤回受惊的小羊。","requiredReplyText":"铜哨"},
+      {"id":"call-at-creek","kind":"INSPECT","targetName":"溪边","description":"在溪边吹响铜哨，听回应并查看地面。","toolAction":{"actionId":"use_copper_whistle","itemKey":"copper_whistle"},"authoredFinding":{"id":"creek-prints","title":"溪边的蹄印","content":"吹响铜哨后，溪对岸传来一声细细的羊叫。泥地上一串小蹄印朝着东边的松林延伸，蹄印旁没有别的动物足迹。"}}
+    ],
+    "chapter":{"question":"走失的小羊往哪个方向去了，最后停在哪里？","resolution":"溪边的蹄印朝着东边的松林，小羊最后停在哪里还不知道。羊叫声只说明它听到了哨声，不能说明它是否受伤。","nextHook":"可以沿着蹄印去松林边，问问常在那里采药的人。",
+      "answer":{"version":1,"questionId":"lamb-trail","status":"PARTIAL",
+        "values":[{"key":"direction","label":"去向","value":"东边的松林","findingId":"creek-prints","quote":"小蹄印朝着东边的松林延伸"}],
+        "remainingUnknowns":["小羊最后停留的位置尚未找到。"]}},
+    "nextQuest": {
+      "name":"林边的草窝","description":"向青禾打听林边的情况，再查看背风的地方。","unlockLocations":[],
+      "objectives":[
+        {"id":"ask-herbalist","kind":"TALK","targetName":"青禾","description":"问青禾松林边哪里背风、适合藏身。","requiredReplyText":"老松树"},
+        {"id":"inspect-pine-edge","kind":"INSPECT","targetName":"松林边","description":"查看松林边倒下的树附近。","authoredFinding":{"id":"pine-nest","title":"松林边的草窝","content":"松林边缘横着一棵倒下的老松树，倒下的老松树后面的草被压出一个小窝，窝里留着几撮白色羊毛。窝边没有看到小羊本身。"}}
+      ],
+      "chapter":{"question":"走失的小羊往哪个方向去了，最后停在哪里？","resolution":"前次在溪边看到蹄印朝着东边的松林，这次在倒下的老松树后面找到了压出的草窝和白色羊毛。草窝说明小羊在这里停过，但它现在是否还在附近仍未确定。","nextHook":"天色渐暗，可以在林边再唤一次，或回帐篷前告诉巴叔找到的痕迹。",
+        "answer":{"version":1,"questionId":"lamb-trail","status":"ANSWERED",
+          "values":[{"key":"direction","label":"去向","value":"东边的松林","findingId":"creek-prints","quote":"小蹄印朝着东边的松林延伸"},
+            {"key":"place","label":"停留处","value":"倒下的老松树后面","findingId":"pine-nest","quote":"倒下的老松树后面的草被压出一个小窝"}],
+          "remainingUnknowns":[]}},
+      "nextQuest":null
+    }
+  },
+  "actionTemplates": [
+    {"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
+    {"id":"inspect_{targetKey}","name":"查看地点","intent":"inspect","kind":"INTERACT","targetEntityType":"LOCATION","labelTemplate":"查看{targetName}","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},
+    {"id":"travel_{targetKey}","name":"前往地点","intent":"travel","kind":"LOCATION","targetEntityType":"LOCATION","labelTemplate":"前往{targetName}","isDialogueAction":false,"preconditions":[{"type":"LOCATION_REACHABLE"},{"type":"LOCATION_STATUS_NOT","status":"LOCKED"}],"effects":[]},
+    {"id":"use_{itemKey}","name":"吹响铜哨","intent":"use_item","kind":"ITEM","labelTemplate":"使用{itemName}","isDialogueAction":false,"preconditions":[{"type":"PLAYER_HAS_ITEM","itemKey":"copper_whistle"},{"type":"TARGET_ITEM_IS","itemKey":"copper_whistle"},{"type":"PLAYER_RESOURCE_GTE","resource":"stamina","value":2}],"effects":[{"type":"CONSUME_RESOURCE","resource":"stamina","amount":2}]}
+  ]
+}
