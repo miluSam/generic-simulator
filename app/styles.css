@@ -326,6 +326,71 @@ select {
 .play-opening p { margin-top: 12px; color: var(--text-muted); font-size: 14px; line-height: 1.9; }
 .play-waiting { display: flex; align-items: baseline; gap: 10px; padding: 12px 0; color: var(--text-muted); font-size: 13px; line-height: 1.8; }
 .play-waiting > span { align-self: center; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--play-accent); }
+/* ── 交互弹窗：右侧抽屉共用外观，随当前世界风格变化 ── */
+/* 只压暗不模糊：此前已确认整页模糊会干扰阅读 */
+.eden-scrim-fill, .eden-scrim {
+  background: rgba(38, 30, 18, 0.2);
+  animation: eden-fade .18s ease-out;
+}
+:root[data-theme="dark"] .eden-scrim-fill, :root[data-theme="dark"] .eden-scrim { background: rgba(0, 0, 0, 0.45); }
+.eden-drawer {
+  background: var(--reading-bg) !important;
+  border-left: 1px solid var(--glass-border);
+  box-shadow: -28px 0 64px -36px rgba(0, 0, 0, .45);
+  animation: eden-drawer-in .24s cubic-bezier(.2, .8, .2, 1);
+}
+.eden-drawer-head {
+  position: relative;
+  padding: 22px 24px 16px !important;
+  border-bottom: 1px solid var(--glass-border);
+  background: linear-gradient(180deg, var(--play-soft), transparent 85%);
+}
+.eden-drawer-head::before {
+  content: ""; position: absolute; left: 24px; top: 0; width: 28px; height: 3px;
+  border-radius: 0 0 3px 3px; background: var(--play-accent);
+}
+.eden-drawer-title {
+  font-family: var(--font-display, var(--font-reading));
+  font-size: 20px !important; font-weight: 600; line-height: 1.4; letter-spacing: .02em;
+  color: var(--text-primary);
+}
+.eden-drawer-sub { margin-top: 6px; font-size: 12px; line-height: 1.7; color: var(--text-muted); }
+.eden-drawer-close {
+  flex-shrink: 0; border: 1px solid var(--glass-border) !important; border-radius: 999px !important;
+  padding: 5px 14px !important; background: var(--card-bg) !important;
+  color: var(--text-secondary) !important; font-size: 13px !important; line-height: 1.6;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.eden-drawer-close:hover:not(:disabled) { border-color: var(--play-accent) !important; color: var(--play-accent) !important; }
+.eden-drawer-close:focus { outline: none; }
+.eden-drawer-close:focus-visible { outline: 2px solid var(--play-accent); outline-offset: 2px; }
+.eden-drawer-close:disabled { opacity: .45; }
+/* 抽屉内的说明块与卡片使用同一套柔和底色，避免灰底白卡的“盒中盒” */
+.eden-drawer .eden-note { border-radius: 12px; background: var(--play-soft); color: var(--text-secondary); }
+@keyframes eden-drawer-in { from { transform: translateX(28px); opacity: 0; } }
+@keyframes eden-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .eden-drawer, .eden-scrim-fill, .eden-scrim { animation: none; }
+}
+
+/* 应用内确认对话框（替代浏览器原生 confirm/alert） */
+.eden-dialog-scrim { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; }
+.eden-dialog {
+  width: min(420px, 100%); border: 1px solid var(--glass-border); border-radius: 18px;
+  background: var(--reading-bg); box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .5);
+  padding: 22px 22px 18px; animation: eden-dialog-in .2s cubic-bezier(.2, .8, .2, 1);
+}
+.eden-dialog h2 { font-family: var(--font-display, var(--font-reading)); font-size: 18px; font-weight: 600; color: var(--text-primary); }
+.eden-dialog p { margin-top: 10px; font-size: 13px; line-height: 1.8; color: var(--text-secondary); }
+.eden-dialog-actions { margin-top: 20px; display: flex; justify-content: flex-end; gap: 10px; }
+.eden-dialog-actions button { border-radius: 999px; padding: 7px 16px; font-size: 13px; border: 1px solid var(--glass-border); background: var(--card-bg); color: var(--text-secondary); }
+.eden-dialog-actions button:hover:not(:disabled) { border-color: var(--play-accent); color: var(--play-accent); }
+.eden-dialog-actions .eden-danger { border-color: transparent; background: #b4493b; color: #fff; }
+.eden-dialog-actions .eden-danger:hover:not(:disabled) { background: #9c3c30; color: #fff; border-color: transparent; }
+.eden-dialog-actions button:focus-visible { outline: 2px solid var(--play-accent); outline-offset: 2px; }
+@keyframes eden-dialog-in { from { transform: translateY(8px) scale(.98); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .eden-dialog { animation: none; } }
+
 /* 回合阶段进度：只显示步骤，不显示未审正文 */
 .turn-phase { padding: 14px 0 6px; }
 .turn-phase-steps { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--text-faint); }
@@ -662,8 +727,7 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
 
 /* 遮罩与抽屉面板（剧情与任务、角色与背包等） */
 /* 抽屉不遮挡标题栏的窗口按钮；去掉整页模糊，与其他抽屉保持一致 */
-.fixed.inset-0.bg-black\/20 { top: 32px !important; background: rgba(38, 30, 18, 0.2) !important; backdrop-filter: none !important; }
-:root[data-theme="dark"] .fixed.inset-0.bg-black\/20 { background: rgba(0, 0, 0, 0.45) !important; }
+.fixed.inset-0.eden-scrim-fill { top: 32px !important; }
 
 /* ─── 新建世界欢迎页 ─── */
 .world-welcome { position: relative; max-width: 640px; }
@@ -829,4 +893,13 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
 @media (max-width: 1000px) {
   .play-status-rail-wrap { display: none; }
   .play-rail-toggle { display: none; }
+}
+
+/* 世界树：分支标签吸附在左侧，节点从其下方滑过；不透明背景避免与节点卡片叠影 */
+.world-tree-label {
+  align-self: stretch;
+  height: auto !important;
+  background: var(--card-bg);
+  /* 左右各一圈与地图同色的实边，节点从标签下方滑过时不再露出边角 */
+  box-shadow: 24px 0 0 0 var(--control-bg), -56px 0 0 0 var(--control-bg), 0 10px 28px -18px rgba(0, 0, 0, .35);
 }

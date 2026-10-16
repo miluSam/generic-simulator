@@ -98,11 +98,11 @@ export function StoryJournalPanel({ journal, ready, scope = null, onClose, diagn
     setDescription(objective.description);
     void reader.open({ ...scope, taskKey, objectiveId: objective.id, ...objective.source });
   }
-  return <section ref={panelRef} id="story-journal" role="dialog" aria-modal="true" aria-label="剧情与任务记录" className="play-journal flex h-full min-h-0 flex-col bg-[var(--app-bg)]">
+  return <section ref={panelRef} id="story-journal" role="dialog" aria-modal="true" aria-label="剧情与任务记录" className="eden-drawer play-journal flex h-full min-h-0 flex-col">
     {sourceVisible ? <TaskSourcePanel state={sourceState} description={description} onBack={returnToTasks} onClose={onClose} /> : null}
-    <header hidden={Boolean(sourceVisible)} className={`${sourceVisible ? "hidden" : "flex"} shrink-0 items-center justify-between gap-3 border-b border-[var(--glass-border)] px-5 py-4`}>
-      <div><h3 className="font-semibold text-[var(--text-primary)]">剧情与任务</h3><p className="mt-1 text-xs text-[var(--text-muted)]">当前时间线的步骤与材料记录</p></div>
-      <button ref={closeRef} type="button" onClick={onClose} aria-label="关闭剧情与任务" className="play-link shrink-0">关闭</button>
+    <header hidden={Boolean(sourceVisible)} className={`${sourceVisible ? "hidden" : "flex"} eden-drawer-head shrink-0 items-start justify-between gap-3`}>
+      <div><h3 className="eden-drawer-title">剧情与任务</h3><p className="eden-drawer-sub">当前时间线的步骤与材料记录</p></div>
+      <button ref={closeRef} type="button" onClick={onClose} aria-label="关闭剧情与任务" className="eden-drawer-close">关闭</button>
     </header>
     <div hidden={Boolean(sourceVisible)} className={`${sourceVisible ? "hidden" : ""} min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5`}>
       {!ready ? <p role="status" className="text-sm text-[var(--text-muted)]">当前时间线尚未加载完成，请关闭后查看加载提示。</p> : <>

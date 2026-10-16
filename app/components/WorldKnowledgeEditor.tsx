@@ -156,14 +156,14 @@ export function WorldKnowledgeEditor({ scope, onClose, onSaved }: {
   const selected = visible.find((entry) => entry.id === selectedId) ?? visible[0] ?? null;
   const disabled = saving || value?.readOnly !== false;
   return <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="world-knowledge-title" onKeyDown={(event) => event.stopPropagation()}
-    className="relative flex h-full min-h-0 w-[min(680px,100%)] flex-col border-l border-[var(--glass-border)] bg-[var(--app-bg)] shadow-2xl">
-    <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--glass-border)] px-5 py-4">
-      <div className="min-w-0"><h3 id="world-knowledge-title" className="font-semibold text-[var(--text-primary)]">世界知识（创作）</h3>
-        {value ? <p className="mt-1 break-words text-xs text-[var(--text-muted)]">{value.worldName} · {value.branchName}</p> : null}</div>
-      <button ref={closeRef} type="button" disabled={saving} className={`${buttonClass} shrink-0`} onClick={onClose}>取消</button>
+    className="eden-drawer relative flex h-full min-h-0 w-[min(680px,100%)] flex-col">
+    <header className="eden-drawer-head flex shrink-0 items-start justify-between gap-3">
+      <div className="min-w-0"><h3 id="world-knowledge-title" className="eden-drawer-title">世界知识（创作）</h3>
+        {value ? <p className="eden-drawer-sub break-words">{value.worldName} · {value.branchName}</p> : null}</div>
+      <button ref={closeRef} type="button" disabled={saving} className="eden-drawer-close" onClick={onClose}>取消</button>
     </header>
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-      <p className="rounded-xl bg-[var(--control-bg)] p-3 text-xs leading-6 text-[var(--text-muted)]">这些设定用于本时间线今后的对话，并随存档恢复。“公开”表示所有人物知道。保存不会自动推进任务、改变属性，也不会改写其他时间线。</p>
+      <p className="eden-note p-3 text-xs leading-6">这些设定用于本时间线今后的对话，并随存档恢复。“公开”表示所有人物知道。保存不会自动推进任务、改变属性，也不会改写其他时间线。</p>
       {error ? <div role="alert" className="space-y-2 rounded-xl border border-[var(--glass-border)] bg-[var(--control-bg)] p-3 text-xs leading-5 text-[var(--text-primary)]">
         <p>{error}</p><p className="text-[var(--text-muted)]">修改仍留在此处。{saveFailed ? "保存结果尚未确认或版本已冲突，请先重新载入确认，不会重复发送保存。" : "若时间线或设定已变化，请明确重新载入。"}重新载入会放弃未保存修改。</p>
         <button type="button" className={buttonClass} disabled={saving || loading} onClick={() => setReload((current) => current + 1)}>重新载入（放弃草稿）</button>

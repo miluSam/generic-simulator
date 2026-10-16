@@ -111,10 +111,10 @@ export function TaskRepairPanel({ scope, taskKey, onClose, onApplied }: {
   const unavailable = diagnostics?.readOnly ? diagnostics.readOnlyReason || "当前不能修改章节。"
     : diagnostics && !task?.repairable ? task?.reason || "此任务目前不能补全，已有内容保持不变。" : null;
   return <div ref={panel} role="dialog" aria-modal="true" aria-labelledby="task-repair-title" onKeyDown={(event) => event.stopPropagation()}
-    className="relative flex h-full min-h-0 w-[min(640px,100%)] flex-col border-l border-[var(--glass-border)] bg-[var(--app-bg)] shadow-2xl">
-    <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--glass-border)] px-5 py-4">
-      <div><h3 id="task-repair-title" className="font-semibold text-[var(--text-primary)]">补全本章节玩法 · 创作</h3><p className="mt-1 text-xs text-[var(--text-muted)]">{diagnostics ? `${diagnostics.worldName} / ${diagnostics.branchName}` : "读取当前时间线…"}</p></div>
-      <button ref={close} type="button" disabled={Boolean(busy)} onClick={onClose} className="rounded-lg px-3 py-2 text-sm text-[var(--text-secondary)] disabled:opacity-40">关闭</button>
+    className="eden-drawer relative flex h-full min-h-0 w-[min(640px,100%)] flex-col">
+    <header className="eden-drawer-head flex shrink-0 items-start justify-between gap-3">
+      <div><h3 id="task-repair-title" className="eden-drawer-title">补全本章节玩法 · 创作</h3><p className="eden-drawer-sub">{diagnostics ? `${diagnostics.worldName} / ${diagnostics.branchName}` : "读取当前时间线…"}</p></div>
+      <button ref={close} type="button" disabled={Boolean(busy)} onClick={onClose} className="eden-drawer-close">关闭</button>
     </header>
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5">
       {loading ? <p role="status">正在核对章节、可用人物和地点…</p> : null}

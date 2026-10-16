@@ -123,15 +123,15 @@ export function NpcProfileEditor({ scope, onClose, onSaved }: {
   }
   const prepared = profile && draft ? prepareNpcProfileSave(profile, draft) : null;
   const unchanged = prepared?.ok && JSON.stringify(prepared.input.fields) === JSON.stringify(profile?.fields);
-  return <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="npc-profile-title" className="relative flex h-full min-h-0 w-[min(540px,100%)] flex-col border-l border-[var(--glass-border)] bg-[var(--app-bg)] shadow-2xl">
-    <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--glass-border)] px-5 py-4">
-      <div><h3 id="npc-profile-title" className="font-semibold text-[var(--text-primary)]">编辑本时间线 NPC</h3>
-        {profile ? <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{profile.worldName} · {profile.branchName} · {profile.npcName}</p> : null}
+  return <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="npc-profile-title" className="eden-drawer relative flex h-full min-h-0 w-[min(540px,100%)] flex-col">
+    <header className="eden-drawer-head flex shrink-0 items-start justify-between gap-3">
+      <div><h3 id="npc-profile-title" className="eden-drawer-title">编辑本时间线 NPC</h3>
+        {profile ? <p className="eden-drawer-sub">{profile.worldName} · {profile.branchName} · {profile.npcName}</p> : null}
       </div>
-      <button ref={closeRef} type="button" disabled={saving} className={buttonClass} onClick={onClose}>取消</button>
+      <button ref={closeRef} type="button" disabled={saving} className="eden-drawer-close" onClick={onClose}>取消</button>
     </header>
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-      <p className="rounded-xl bg-[var(--control-bg)] px-3 py-3 text-xs leading-6 text-[var(--text-muted)]">这是创作设定，不是游戏中的行动。保存只影响当前时间线此 NPC 今后的反应与对白，不重置情绪、关系或回忆，也不修改其他时间线。</p>
+      <p className="eden-note px-3 py-3 text-xs leading-6">这是创作设定，不是游戏中的行动。保存只影响当前时间线此 NPC 今后的反应与对白，不重置情绪、关系或回忆，也不修改其他时间线。</p>
       {error ? <div role="alert" className="space-y-2 rounded-xl bg-rose-50 px-3 py-3 text-xs leading-5 text-rose-800"><p>{error}</p>
         <p>若剧情或设定已变化，可重新载入；重新载入会放弃这份未保存修改。</p>
         <button type="button" className={buttonClass} disabled={saving || loading} onClick={() => setReload((value) => value + 1)}>重新载入当前设定</button>

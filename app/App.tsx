@@ -22,6 +22,7 @@ import { npcMoodView } from "@core/state-machine/npc-mood-view";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { TurnRecoveryPanel } from "@app/components/TurnRecoveryPanel";
+import { ConfirmDialog } from "@app/components/ConfirmDialog";
 import { NpcClueRecheckPanel } from "@app/components/NpcClueRecheckPanel";
 import { npcClueRecheckSources, prepareNpcClueRecheck, npcClueRecheckResultMatches, npcClueRecheckMessage, type NpcClueRecheckView } from "@core/state-machine/npc-clue-recheck";
 import { StoryJournalPanel } from "@app/components/StoryJournalPanel";
@@ -353,6 +354,10 @@ export function App() {
   // 侧边栏世界列表：折叠状态跨重启保留，截断与搜索只在本次会话
   const [worldListCollapsed, setWorldListCollapsed] = useState(() => { try { return localStorage.getItem("eden.world-list.collapsed") === "1"; } catch { return false; } });
   const [worldListShowAll, setWorldListShowAll] = useState(false);
+  // 删除世界改用应用内确认框，不再使用浏览器原生 confirm/alert
+  const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [worldListQuery, setWorldListQuery] = useState("");
   const updateWorldListCollapsed = (collapsed: boolean) => {
     setWorldListCollapsed(collapsed);
@@ -586,6 +591,25 @@ export function App() {
 
   return (
     <div className={`theme-${resolvedTheme} flex h-screen overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)] transition-colors duration-300`}>
+      {deleteTarget ? <ConfirmDialog danger busy={deleting} error={deleteError}
+        title={`删除「${deleteTarget.name}」？`}
+        message="这个世界关联的技能、记忆、剧情、存档和时间线都会被删除，无法撤销。"
+        confirmLabel="删除世界"
+        onCancel={() => { if (!deleting) setDeleteTarget(null); }}
+        onConfirm={async () => {
+          setDeleting(true);
+          setDeleteError(null);
+          try {
+            await desktopApi.deleteWorldbook(deleteTarget.id);
+            if (activeWorldbookId === deleteTarget.id) setActiveWorldbookId(null);
+            setDeleteTarget(null);
+            await loadDashboard();
+          } catch (error) {
+            setDeleteError(`删除失败：${error instanceof Error ? error.message : String(error)}`);
+          } finally {
+            setDeleting(false);
+          }
+        }} /> : null}
       {/* ─── Sidebar ─── */}
       <aside className="app-sidebar flex h-full shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)]">
         <div className="app-brand flex shrink-0 items-center gap-3 px-4">
@@ -657,18 +681,11 @@ export function App() {
                         <button
                           type="button"
                           title="删除世界"
-                          onClick={async (e) => {
+                          aria-label={`删除世界「${wb.worldbookName}」`}
+                          onClick={(e) => {
                             e.stopPropagation();
-                            if (!confirm(`确定要删除「${wb.worldbookName}」吗？所有关联的技能、记忆、剧情数据都会被删除，此操作不可撤销。`)) return;
-                            try {
-                              await desktopApi.deleteWorldbook(wb.worldbookId);
-                              if (activeWorldbookId === wb.worldbookId) {
-                                setActiveWorldbookId(null);
-                              }
-                              await loadDashboard();
-                            } catch (error) {
-                              alert(`删除失败：${error instanceof Error ? error.message : String(error)}`);
-                            }
+                            setDeleteError(null);
+                            setDeleteTarget({ id: wb.worldbookId, name: wb.worldbookName });
                           }}
                           className="absolute right-1 rounded p-1 text-[var(--text-faint)] opacity-0 transition hover:bg-rose-50 hover:text-rose-500 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                         >
@@ -2524,7 +2541,7 @@ function ChatPanel({
               onOpenJournal={() => { setJournalOpen(true); setSavePanelMode(null); }}
             />
           </div> : null}
-          {scenePanelOpen ? <button type="button" aria-label="收起人物与地点" className="absolute inset-0 z-20 bg-black/20" onClick={() => setScenePanelOpen(false)} /> : null}
+          {scenePanelOpen ? <button type="button" aria-label="收起人物与地点" className="eden-scrim absolute inset-0 z-20" onClick={() => setScenePanelOpen(false)} /> : null}
           <SceneInteractionPanel
             model={sceneInteractions}
             message={sceneInteractionsMessage}
@@ -2538,8 +2555,8 @@ function ChatPanel({
         </div>
       )}
       {journalOpen ? <div className="absolute inset-0 z-40 flex justify-end">
-        <button type="button" aria-label="收起剧情与任务" className="absolute inset-0 bg-black/20" onClick={() => setJournalOpen(false)} />
-        <div className="relative h-full w-[min(440px,100%)] border-l border-[var(--glass-border)] shadow-2xl">
+        <button type="button" aria-label="收起剧情与任务" className="eden-scrim absolute inset-0" onClick={() => setJournalOpen(false)} />
+        <div className="relative h-full w-[min(460px,100%)]">
           <StoryJournalPanel key={`${narrativeDraft.worldbookId}:${requestedBranchId ?? stateGraph?.branchId ?? "loading"}`}
             journal={journal} ready={readiness === "ready"}
             diagnostics={confirmedTaskDiagnostics} diagnosticsError={taskDiagnosticsError}
@@ -2550,7 +2567,7 @@ function ChatPanel({
       </div> : null}
       {taskRepairScope && taskRepairScope.worldbookId === activeWorldbookId
         && (requestedBranchId === null || taskRepairScope.branchId === requestedBranchId)
-        && (!stateGraph || stateGraph.branchId === taskRepairScope.branchId) ? <div className="absolute inset-0 z-50 flex justify-end bg-black/30">
+        && (!stateGraph || stateGraph.branchId === taskRepairScope.branchId) ? <div className="eden-scrim-fill absolute inset-0 z-50 flex justify-end">
           <TaskRepairPanel key={`${taskRepairScope.worldbookId}:${taskRepairScope.branchId}:${taskRepairScope.taskKey}`}
             scope={taskRepairScope} taskKey={taskRepairScope.taskKey} onClose={closeTaskRepair} onApplied={async (saved) => {
               if (!mountedRef.current || !samePlayScope(saved, taskRepairOpenRef.current)) return;
@@ -2564,7 +2581,7 @@ function ChatPanel({
         </div> : null}
       {npcProfileScope && npcProfileScope.worldbookId === activeWorldbookId
         && (requestedBranchId === null || npcProfileScope.branchId === requestedBranchId)
-        && (!stateGraph || stateGraph.branchId === npcProfileScope.branchId) ? <div className="absolute inset-0 z-50 flex justify-end bg-black/30">
+        && (!stateGraph || stateGraph.branchId === npcProfileScope.branchId) ? <div className="eden-scrim-fill absolute inset-0 z-50 flex justify-end">
           <NpcProfileEditor key={`${npcProfileScope.worldbookId}:${npcProfileScope.branchId}:${npcProfileScope.entityKey}`} scope={npcProfileScope}
             onClose={() => setNpcProfileScope(null)} onSaved={async (profile) => {
               setNpcProfileScope(null);
@@ -2575,7 +2592,7 @@ function ChatPanel({
         </div> : null}
       {worldKnowledgeScope && worldKnowledgeScope.worldbookId === activeWorldbookId
         && (requestedBranchId === null || worldKnowledgeScope.branchId === requestedBranchId)
-        && (!stateGraph || stateGraph.branchId === worldKnowledgeScope.branchId) ? <div className="absolute inset-0 z-50 flex justify-end bg-black/30">
+        && (!stateGraph || stateGraph.branchId === worldKnowledgeScope.branchId) ? <div className="eden-scrim-fill absolute inset-0 z-50 flex justify-end">
           <WorldKnowledgeEditor key={`${worldKnowledgeScope.worldbookId}:${worldKnowledgeScope.branchId}`} scope={worldKnowledgeScope}
             onClose={closeWorldKnowledge} onSaved={async (saved) => {
               if (!mountedRef.current || !worldKnowledgeOpenRef.current || !worldKnowledgeMatchesScope(saved, worldKnowledgeOpenRef.current)) return;
@@ -2691,19 +2708,19 @@ function PlayArchivePanel({
       : "max-w-[980px]";
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-black/20 backdrop-blur-sm">
+    <div className="eden-scrim-fill fixed inset-0 z-40 flex justify-end">
       <button type="button" className="flex-1 cursor-default" aria-label={`关闭${title}面板`} onClick={onClose} />
       <aside ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}
-        className={`flex h-full w-full ${panelWidth} flex-col border-l border-[var(--glass-border)] bg-[var(--sidebar-bg)] shadow-2xl outline-none backdrop-blur-2xl`}>
-        <div className="flex shrink-0 items-start justify-between border-b border-[var(--glass-border)] px-5 py-4">
+        className={`eden-drawer flex h-full w-full ${panelWidth} flex-col outline-none`}>
+        <div className="eden-drawer-head flex shrink-0 items-start justify-between gap-3">
           <div>
-            <div className="text-base font-semibold text-[var(--text-primary)]">{title}</div>
-            <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{description}</p>
+            <div className="eden-drawer-title">{title}</div>
+            <p className="eden-drawer-sub">{description}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full px-2 py-1 text-sm text-[var(--text-muted)] transition hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
+            className="eden-drawer-close"
           >
             关闭
           </button>
@@ -2803,10 +2820,10 @@ function ArchiveSaveGrid({
         onClick={onCreateSnapshot}
         className="group grid w-full grid-cols-[180px_1fr_auto] gap-4 rounded-[28px] border border-[var(--glass-border)] bg-[var(--card-bg)] p-4 text-left shadow-[0_22px_60px_rgba(0,0,0,0.12)] transition hover:-translate-y-0.5 hover:border-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
       >
-        <ArchiveSlotThumbnail label="NOW" scene={scene} active />
+        <ArchiveSlotThumbnail label="此刻" scene={scene} active />
         <div className="min-w-0 py-1">
-          <div className="flex items-center gap-2 text-xs uppercase tracking-[0.24em] text-[var(--text-faint)]">
-            <span>New Save</span>
+          <div className="flex items-center gap-2 text-xs tracking-[0.2em] text-[var(--text-faint)]">
+            <span>新存档</span>
             <span className="h-px flex-1 bg-[var(--glass-border)]" />
           </div>
           <div className="mt-3 truncate text-xl font-semibold text-[var(--text-primary)]">{saveTitle || "当前进度"}</div>
@@ -2826,9 +2843,9 @@ function ArchiveSaveGrid({
         <div className="mb-3 flex items-end justify-between gap-3">
           <div>
             <div className="text-sm font-semibold text-[var(--text-primary)]">已有存档</div>
-            <div className="mt-1 text-xs text-[var(--text-muted)]">像 Galgame 一样从槽位辨认进度，不再填写表单。</div>
+            <div className="mt-1 text-xs text-[var(--text-muted)]">按场景和时间辨认进度，读取会开启新的时间线。</div>
           </div>
-          <div className="text-xs text-[var(--text-faint)]">{snapshots.length} slots</div>
+          <div className="text-xs text-[var(--text-faint)]">共 {snapshots.length} 个</div>
         </div>
         <ArchiveSnapshotList
           snapshots={snapshots}
@@ -2918,7 +2935,7 @@ function ArchiveSlotCard({
       <div className="flex min-w-0 flex-col">
         <div className="flex items-center justify-between gap-3">
           <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{scene}</div>
-          <div className="shrink-0 text-[10px] uppercase tracking-[0.18em] text-[var(--text-faint)]">Slot {slotNumber}</div>
+          <div className="shrink-0 text-[10px] tracking-[0.18em] text-[var(--text-faint)]">第 {slotNumber} 档</div>
         </div>
         <div className="mt-1 text-xs text-[var(--text-faint)]">
           {toLocalTime(snapshot.createdAt) || "未知时间"} / 节点 {snapshot.sourceNodeId ?? "—"}
@@ -2947,7 +2964,7 @@ function ArchiveSlotCard({
 function ArchiveEmptySlot({ slotNumber, emptyText }: { slotNumber: number; emptyText: string }) {
   return (
     <div className="grid min-h-[154px] grid-cols-[132px_1fr] gap-3 rounded-[24px] border border-dashed border-[var(--glass-border)] bg-[var(--control-bg)]/60 p-3 opacity-80">
-      <ArchiveSlotThumbnail label={slotNumber.toString().padStart(2, "0")} scene="NO DATA" empty />
+      <ArchiveSlotThumbnail label={slotNumber.toString().padStart(2, "0")} scene="空" empty />
       <div className="flex min-w-0 flex-col justify-center">
         <div className="text-sm font-semibold text-[var(--text-muted)]">空槽位</div>
         <p className="mt-2 line-clamp-2 text-xs leading-5 text-[var(--text-faint)]">{emptyText}</p>
@@ -2969,7 +2986,7 @@ function ArchiveSlotThumbnail({ label, scene, active = false, empty = false }: {
           <span className={`rounded-full px-2 py-1 text-[10px] font-semibold tracking-[0.18em] ${active ? "bg-[var(--control-active-bg)] text-[var(--control-active-text)]" : "bg-[var(--card-bg)] text-[var(--text-muted)]"}`}>
             {label}
           </span>
-          {empty ? <span className="text-[10px] text-[var(--text-faint)]">empty</span> : null}
+          {empty ? <span className="text-[10px] text-[var(--text-faint)]">空槽</span> : null}
         </div>
         <div>
           <div className="line-clamp-2 text-xs font-semibold text-[var(--text-primary)]">{scene}</div>
@@ -3151,7 +3168,7 @@ function WorldTreeView({
           <div className="min-w-max space-y-12 px-8 py-8">
             {branchRows.map((row) => (
               <div key={row.branch.id} data-tree-branch={row.branch.id} className="grid grid-cols-[160px_minmax(0,1fr)] gap-8">
-                <div className="sticky left-6 z-20 h-fit rounded-2xl border border-[var(--glass-border)] bg-[var(--sidebar-bg)] p-3 shadow-sm backdrop-blur-xl">
+                <div className="world-tree-label sticky left-6 z-20 h-fit rounded-2xl border border-[var(--glass-border)] p-3">
                   <div className="truncate text-sm font-semibold text-[var(--text-primary)]">{row.branch.name}</div>
                   <div className="mt-1 text-[11px] text-[var(--text-faint)]">
                     {row.nodes.length} 节点{row.branch.sourceSnapshotId ? ` / 源存档 ${row.branch.sourceSnapshotId}` : ""}
