@@ -1,9 +1,9 @@
 import type { StreamProgress, StreamWorldbuildingDialogueTurnInput, WorldbuildingDialogueTurn } from "../tauri/types";
-import { authoringReviewMessage } from "@core/state-machine/authoring-review";
+import { worldCreationErrorMessage } from "@core/state-machine/world-creation-feedback";
 import { readWorldSkillBlueprint, type WorldCreationSession, type WorldCreationSessionAction } from "./world-creation-session";
 
 export const WORLD_REQUEST_DETACHED_NOTICE = "已离开原来的创建会话。原请求仍可能在后台完成，调用记录可在运行观测中查看；不会自动重新发送。";
-const FAILED = "世界共创未完成，草案与输入已保留。请检查模型连接或稍后再发送，不会自动重试。";
+const FAILED = worldCreationErrorMessage(null);
 const INVALID = "世界共创结果未能读取，草案与输入已保留。请稍后明确再发送一次，不会自动重试。";
 
 type Dependencies = {
@@ -81,7 +81,7 @@ export function createWorldCreationRequest(deps: Dependencies) {
               close(request);
             } catch { fail(request, INVALID); }
           } else if (payload.stage === "error") {
-            fail(request, authoringReviewMessage(payload.error) ?? FAILED);
+            fail(request, worldCreationErrorMessage(payload.error));
           }
         });
         // reset/DB change can happen while listener registration is pending.
@@ -94,7 +94,7 @@ export function createWorldCreationRequest(deps: Dependencies) {
       } catch (error) {
         // A late IPC rejection after done cannot erase the accepted result or
         // a newer request. Neither an error nor a missing result retries it.
-        fail(request, authoringReviewMessage(error) ?? FAILED);
+        fail(request, worldCreationErrorMessage(error));
         return false;
       }
     },

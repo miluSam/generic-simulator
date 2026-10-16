@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { StreamProgress, StreamWorldbuildingDialogueTurnInput, WorldbuildingDialogueTurn, WorldSkillBlueprint } from "@app/tauri/types";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
+import { extractWorldCreationReply } from "@core/state-machine/world-creation-stream";
 import { emptyWorldCreationSession, reviewedWorldCreation, worldCreationSessionReducer, type WorldCreationSessionAction } from "@app/components/world-creation-session";
 import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE } from "@app/components/WorldDraftRevisionCard";
 
@@ -27,7 +28,7 @@ function harness() {
     receive.set(event, callback); const release = vi.fn(); releases.set(event, release); return release;
   });
   const controller = createWorldCreationRequest({ read: () => session, dispatch, databaseKey: () => database,
-    requestId: () => `request-${++nextId}`, invoke, listen: register, decodeChunk: raw => JSON.parse(raw).assistantReply });
+    requestId: () => `request-${++nextId}`, invoke, listen: register, decodeChunk: raw => extractWorldCreationReply(raw).text });
   const setInput = (value: string) => dispatch({ type: "input", epoch: session.epoch, value });
   const emit = (id: string, body: Partial<StreamProgress>) => receive.get(`world-chat-progress-${id}`)!({ requestId: id,
     stage: "done", chunk: null, content: null, error: null, ...body });
@@ -187,6 +188,46 @@ describe("App-owned world creation request", () => {
     expect(h.read().notice).toContain("草案与输入已保留");
     expect(h.read().notice).not.toMatch(/provider|secret-token|raw candidate/);
     expect(h.invoke).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    '```json\n{"worldDraft":{"secret":"PRIVATE"}}',
+    '说明：{"worldDraft":{"secret":"PRIVATE"}}',
+    '{"worldDraft":{"secret":{"assistantReply":"PRIVATE"}}}',
+  ])("keeps draft text hidden during streaming and preserves the old draft on failure: %s", async raw => {
+    vi.useFakeTimers();
+    const h = harness(); h.dispatch({ type: "turn", epoch: 0, turn: reviewedTurn("旧草案") });
+    const oldDraft = h.read().draft;
+    h.setInput("保留我的方向"); await h.controller.start();
+    for (const chunk of raw) {
+      h.emit("request-1", { stage: "chunk", chunk });
+      await vi.advanceTimersByTimeAsync(40);
+      expect(h.read().request?.streamingText).toBe("");
+    }
+    h.emit("request-1", { stage: "error", error: "raw PRIVATE secret-token" });
+    expect(h.read()).toMatchObject({ input: "保留我的方向", draft: oldDraft, ready: false,
+      authoringReviewId: null, request: { status: "FAILED", streamingText: "" } });
+    expect(h.read().notice).not.toMatch(/PRIVATE|secret-token/);
+    expect(h.invoke).toHaveBeenCalledOnce();
+  });
+
+  it.each(["event", "invoke"])("reports blueprint failure from %s without blaming the connection or retrying", async transport => {
+    const h = harness(); h.dispatch({ type: "turn", epoch: 0, turn: reviewedTurn("原草案") });
+    const oldDraft = h.read().draft;
+    h.setInput("我想当小狗狗");
+    const error = "玩法蓝图未通过结构检查：private-draft secret-token。原始响应已记录，尚未开始构建世界。";
+    if (transport === "invoke") h.invoke.mockRejectedValueOnce(new Error(error));
+    await h.controller.start();
+    if (transport === "event") {
+      h.emit("request-1", { stage: "blueprint_started" });
+      h.emit("request-1", { stage: "error", error });
+    }
+    expect(h.read()).toMatchObject({ input: "我想当小狗狗", draft: oldDraft, ready: false,
+      authoringReviewId: null, request: { status: "FAILED" } });
+    expect(h.read().notice).toContain("模型已返回，但玩法蓝图未通过结构检查");
+    expect(h.read().notice).not.toMatch(/连接|private-draft|secret-token/);
+    expect(h.invoke).toHaveBeenCalledOnce();
+    expect(h.releases.get("world-chat-progress-request-1")).toHaveBeenCalledOnce();
   });
 
   it("does not let a late IPC rejection overwrite done or the next explicit request", async () => {

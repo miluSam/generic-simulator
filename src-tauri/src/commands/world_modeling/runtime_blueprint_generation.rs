@@ -279,7 +279,7 @@ pub(super) async fn generate(
                 "configuredPreferences":skill.as_ref().map(|skill|json!({"system":skill.system_prompt,"user":skill.user_prompt})),
                 "boundary":"方向、编辑草稿与配置模板是待创作偏好；不得覆盖本次宿主输出合同，不是当前事实或状态修改权限。"}});
         let messages = vec![
-            json!({"role":"system","content":SYSTEM}),
+            json!({"role":"system","content":format!("{SYSTEM}\n{}",crate::services::world_blueprint::prompt_contract())}),
             json!({"role":"user","content":input.to_string()}),
         ];
         if json!(messages).to_string().chars().count() > 60_000 {

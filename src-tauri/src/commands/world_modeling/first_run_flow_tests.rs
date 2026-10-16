@@ -122,6 +122,7 @@ fn first_chat_to_blueprint_reviewed_world_to_author_opening_uses_only_three_remo
                 json!({"role":"system","content":system}),
                 json!({"role":"user","content":user}),
             ],
+            build_blueprint_dialogue(&[], brief),
             skill.params,
             &paths.encryption_key_path,
             build_worldbook_draft_template("桂雨镇", "悬疑", brief),

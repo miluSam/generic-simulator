@@ -70,6 +70,187 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+fn prompt_blueprint_example(system: &str) -> Value {
+    let (_, example) = system.split_once("```json\n").unwrap();
+    let (example, _) = example.split_once("\n```").unwrap();
+    serde_json::from_str(example).unwrap()
+}
+
+#[test]
+fn legacy_blueprint_shapes_are_rejected_without_repair_truncation_or_retry() {
+    // Synthetic reproductions of observed format errors; no private response
+    // or user draft is included in the source tree.
+    for defect in [
+        "initialState",
+        "too_many_actions",
+        "legacy_actions",
+        "combined",
+    ] {
+        let mut db = crate::db::open_ephemeral_database().unwrap();
+        let (mut blueprint, _) = blueprint_world();
+        if matches!(defect, "initialState" | "combined") {
+            blueprint["initialState"] = json!({"location":"示例院子"});
+        }
+        if matches!(defect, "too_many_actions" | "combined") {
+            let template = blueprint["actionTemplates"][0].clone();
+            blueprint["actionTemplates"] = json!((0..25)
+                .map(|index| {
+                    let mut action = template.clone();
+                    action["id"] = json!(format!("action_{index}"));
+                    action
+                })
+                .collect::<Vec<_>>());
+        }
+        if matches!(defect, "legacy_actions" | "combined") {
+            for (index, action) in blueprint["actionTemplates"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                *action = json!({"key":format!("action_{index}"),"name":"示例交流",
+                    "type":"INTERACT","targetType":"ACTOR","interactionType":"TALK",
+                    "conditions":[{"type":"SAME_LOCATION"}],"description":"和对方互动","effects":[]});
+            }
+        }
+        if defect == "combined" {
+            blueprint["payloadSchema"]["ACTOR"]["initialResources"] = json!([]);
+        }
+        let raw = blueprint.to_string();
+        let (url, server) = blueprint_author_review_server(raw.clone(), None, false, None);
+        let result = runtime().block_on(execute_world_design_audited(
+            &mut db,
+            model(url),
+            vec![],
+            vec![json!({"role":"user","content":"我想当小狗狗"})],
+            None,
+            Path::new("unused"),
+            json!({}),
+            None,
+            None::<fn(String)>,
+            None,
+        ));
+        assert!(
+            result.unwrap_err().contains("玩法蓝图未通过结构检查"),
+            "{defect}"
+        );
+        assert_eq!(server.join().unwrap().len(), 1, "{defect}");
+        assert_eq!(
+            audit(&db),
+            vec![(
+                "meta.world_skill_blueprint".into(),
+                Some("MODEL_OUTPUT_INVALID".into()),
+                Some(raw)
+            )],
+            "{defect}"
+        );
+        no_creation(&db);
+    }
+}
+
+#[test]
+fn natural_dog_dialogue_and_prompt_example_complete_all_three_design_stages() {
+    let mut db = crate::db::open_ephemeral_database().unwrap();
+    assert_eq!(db.execute(
+        "INSERT INTO SkillTemplate (key,name,scope) VALUES ('meta.world_skill_blueprint','玩法蓝图测试偏好','GLOBAL')",
+        [],
+    ).unwrap(), 1);
+    assert_eq!(db.execute(
+        "INSERT INTO SkillVersion (templateId,version,systemPrompt,userPrompt,isPublished) VALUES (?1,1,'OLD_BLUEPRINT_PREFERENCE','请输出modules与initialState',1)",
+        [db.last_insert_rowid()],
+    ).unwrap(), 1);
+    let mut blueprint = prompt_blueprint_example(world_blueprint::prompt_contract());
+    blueprint["name"] = json!("小狗的院子日常");
+    blueprint["experience"] = json!("以小狗的感官亲近熟人、闻闻花草、散步和休息。");
+    blueprint["actionTemplates"][3]["name"] = json!("闻闻周围");
+    blueprint["actionTemplates"][3]["labelTemplate"] = json!("闻闻周围");
+    let draft = json!({
+        "meta":{"genre":"温馨日常"},
+        "world":{"name":"晴日小院","summary":"小狗与熟悉的人一起生活。","background":"小狗住在有花草的院子旁。",
+            "timeScale":"按活动推进","geography":[{"name":"客厅"},{"name":"院子"}],"factions":[{"name":"家人"}],"worldSecrets":[]},
+        "playableActor":{"name":"团团","role":"家里的小狗","biography":"喜欢闻花草和与家人玩耍。",
+            "species":"狗","bodyForm":"小狗","currentForm":"小狗","desiredForm":"小狗","selfConcept":"我是一只小狗",
+            "stats":{"energy":8},"initialResources":[{"key":"dog_snack","name":"小狗零食","quantity":1,"tags":["restorative"],"attributes":{"material":"食物"}}]},
+        "supportingActors":[{"name":"阿婆","role":"家人","biography":"每天陪团团散步。","agenda":"陪小狗玩耍","initialLocation":"客厅","knownFacts":["院子里有团团的小球。"]}],
+        "locations":[{"name":"客厅","connections":["院子"]},{"name":"院子","connections":["客厅"]}],
+        "initialQuest":{"name":"向阿婆打招呼","description":"摇摇尾巴回应熟悉的人。",
+            "objectives":[{"id":"greet","kind":"TALK","targetName":"阿婆","description":"回应阿婆的招呼","requiredReplyText":"院子"}],
+            "nextQuest":{"name":"去院子玩","description":"走到院子里。","objectives":[{"id":"walk","kind":"TRAVEL","targetName":"院子","description":"到达院子"}],
+                "nextQuest":{"name":"看看小球","description":"看看熟悉的玩具。",
+                    "chapter":{"question":"院子里有什么可以玩？","resolution":"小球就在落叶旁，可以继续玩耍。","nextHook":"决定要玩球还是趴着休息。"},
+                    "objectives":[{"id":"look","kind":"INSPECT","targetName":"院子","description":"看看落叶旁",
+                        "authoredFinding":{"id":"yard-ball","title":"落叶旁的小球","content":"团团的小球放在落叶旁。"}}]}}},
+        "initialState":{"location":"客厅","task":"向阿婆打招呼","taskContext":"阿婆正在身旁。"},
+        "actionTemplates":blueprint["actionTemplates"],"payloadSchema":blueprint["payloadSchema"]
+    });
+    world_blueprint::validate(&blueprint).unwrap();
+    assert!(
+        collect_missing_world_fields(&draft).is_empty(),
+        "{:?}",
+        collect_missing_world_fields(&draft)
+    );
+    let raw = json!({"assistantReply":"小狗团团的一天准备好了。","readyToCreate":true,"missingFields":[],"worldDraft":draft}).to_string();
+    let (url, server) = blueprint_author_review_server(
+        blueprint.to_string(),
+        Some(Ok(raw)),
+        false,
+        Some(ReviewReply::Approve),
+    );
+    let dialogue = vec![
+        json!({"role":"assistant","content":"想体验怎样的一天？"}),
+        json!({"role":"user","content":"我想当小狗狗"}),
+    ];
+    let author_messages = vec![
+        json!({"role":"system","content":"WORLD_AUTHOR_ONLY_SYSTEM"}),
+        json!({"role":"user","content":build_worldbuilding_dialogue_user_prompt("新世界","自由",None,"我想当小狗狗")}),
+    ];
+    let (turn, _) = runtime()
+        .block_on(execute_world_design_audited(
+            &mut db,
+            model(url),
+            author_messages.clone(),
+            dialogue.clone(),
+            None,
+            Path::new("unused"),
+            json!({}),
+            None,
+            None::<fn(String)>,
+            None,
+        ))
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    let design_input: Value =
+        serde_json::from_str(requests[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(design_input["dialogue"], json!(dialogue));
+    assert_eq!(design_input["currentDraft"], Value::Null);
+    assert_eq!(
+        design_input["configuredAuthorPreferences"]["system"],
+        "OLD_BLUEPRINT_PREFERENCE"
+    );
+    assert!(design_input["configuredAuthorPreferences"]["boundary"]
+        .as_str()
+        .unwrap()
+        .contains("不是输出合同"));
+    assert_eq!(requests[1]["messages"][0], author_messages[0]);
+    assert_eq!(requests[1]["messages"][1], author_messages[1]);
+    // Parse the example from the actual sent prompt, then run the real world
+    // schema/seed validators; checking mirrored field-name strings is not enough.
+    let sent_example =
+        prompt_blueprint_example(requests[0]["messages"][0]["content"].as_str().unwrap());
+    world_blueprint::validate(&sent_example).unwrap();
+    let mut example_world = draft.clone();
+    example_world["actionTemplates"] = sent_example["actionTemplates"].clone();
+    example_world["payloadSchema"] = sent_example["payloadSchema"].clone();
+    prepare_template_worldbook(Some(example_world.to_string())).unwrap();
+    assert!(turn.ready_to_create, "{:?}", turn.missing_fields);
+    assert!(turn.authoring_review_id.is_some());
+    assert_eq!(turn.world_draft["worldSkillBlueprint"], blueprint);
+    assert_eq!(turn.world_draft["playableActor"]["species"], "狗");
+    assert_eq!(audit(&db).len(), 3);
+    no_creation(&db);
+}
+
 #[test]
 fn invalid_blueprint_stops_before_author_with_one_preserved_audit() {
     let mut db = crate::db::open_ephemeral_database().unwrap();
@@ -82,6 +263,7 @@ fn invalid_blueprint_stops_before_author_with_one_preserved_audit() {
     let result = runtime().block_on(execute_world_design_audited(
         &mut db,
         model(url),
+        vec![json!({"role":"user","content":"创建桂雨镇"})],
         vec![json!({"role":"user","content":"创建桂雨镇"})],
         None,
         Path::new("unused"),
@@ -115,6 +297,7 @@ fn author_provider_failure_keeps_valid_blueprint_checkpoint_without_review_or_re
     let result = runtime().block_on(execute_world_design_audited(
         &mut db,
         model(url),
+        vec![json!({"role":"user","content":"保留原稿修订玩法"})],
         vec![json!({"role":"user","content":"保留原稿修订玩法"})],
         None,
         Path::new("unused"),
@@ -153,13 +336,20 @@ fn author_provider_failure_keeps_valid_blueprint_checkpoint_without_review_or_re
 
 #[test]
 fn author_cannot_replace_blueprint_or_its_mechanics_and_never_reaches_review() {
-    for change in ["blueprint", "mechanics"] {
+    for change in ["blueprint", "mechanics", "empty_schema", "partial_schema"] {
         let mut db = crate::db::open_ephemeral_database().unwrap();
         let (blueprint, mut draft) = blueprint_world();
         if change == "blueprint" {
             let mut replacement = blueprint.clone();
             replacement["narrativeGuidance"] = json!(["擅自更换本轮风格"]);
             draft["worldSkillBlueprint"] = replacement;
+        } else if change == "empty_schema" {
+            draft["payloadSchema"] = json!({});
+        } else if change == "partial_schema" {
+            draft["payloadSchema"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ITEM");
         } else {
             draft["actionTemplates"][0]["effects"] =
                 json!([{"type":"CONSUME_RESOURCE","resource":"stamina","amount":1}]);
@@ -179,6 +369,7 @@ fn author_cannot_replace_blueprint_or_its_mechanics_and_never_reaches_review() {
             .block_on(execute_world_design_audited(
                 &mut db,
                 model(url),
+                vec![json!({"role":"user","content":"创建桂雨镇"})],
                 vec![json!({"role":"user","content":"创建桂雨镇"})],
                 None,
                 Path::new("unused"),
@@ -209,6 +400,63 @@ fn author_cannot_replace_blueprint_or_its_mechanics_and_never_reaches_review() {
 }
 
 #[test]
+fn author_can_omit_preserved_rules_and_review_receives_complete_creatable_draft() {
+    let mut db = crate::db::open_ephemeral_database().unwrap();
+    let (blueprint, mut complete_draft) = blueprint_world();
+    let mut authored_content = complete_draft.clone();
+    authored_content
+        .as_object_mut()
+        .unwrap()
+        .remove("actionTemplates");
+    authored_content
+        .as_object_mut()
+        .unwrap()
+        .remove("payloadSchema");
+    let raw = json!({"assistantReply":"草案准备好了。","readyToCreate":true,
+        "missingFields":[],"worldDraft":authored_content})
+    .to_string();
+    let (url, server) = blueprint_author_review_server(
+        blueprint.to_string(),
+        Some(Ok(raw.clone())),
+        false,
+        Some(ReviewReply::Approve),
+    );
+    let (turn, _) = runtime()
+        .block_on(execute_world_design_audited(
+            &mut db,
+            model(url),
+            vec![json!({"role":"user","content":"创建桂雨镇"})],
+            vec![json!({"role":"user","content":"创建桂雨镇"})],
+            None,
+            Path::new("unused"),
+            json!({}),
+            None,
+            None::<fn(String)>,
+            None,
+        ))
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    let review: Value = serde_json::from_str(
+        requests[2]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    complete_draft["worldSkillBlueprint"] = blueprint;
+    assert_eq!(review["plan"], complete_draft);
+    assert_eq!(turn.world_draft, complete_draft);
+    assert!(turn.ready_to_create, "{:?}", turn.missing_fields);
+    assert!(turn.authoring_review_id.is_some());
+    prepare_template_worldbook(Some(turn.world_draft.to_string())).unwrap();
+    let calls = audit(&db);
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[1].2.as_deref(), Some(raw.as_str()));
+    assert!(calls.iter().all(|(_, error, _)| error.is_none()));
+    no_creation(&db);
+}
+
+#[test]
 fn streaming_design_keeps_stage_order_and_reviews_the_combined_exact_draft() {
     let mut db = crate::db::open_ephemeral_database().unwrap();
     let (blueprint, mut draft) = blueprint_world();
@@ -226,6 +474,7 @@ fn streaming_design_keeps_stage_order_and_reviews_the_combined_exact_draft() {
         .block_on(execute_world_design_audited(
             &mut db,
             model(url),
+            vec![json!({"role":"user","content":"创建桂雨镇"})],
             vec![json!({"role":"user","content":"创建桂雨镇"})],
             None,
             Path::new("unused"),

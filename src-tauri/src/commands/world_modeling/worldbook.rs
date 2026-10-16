@@ -603,6 +603,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
             }));
         }
 
+        let blueprint_dialogue = build_blueprint_dialogue(&input.history, &input.user_message);
         messages.push(json!({
             "role": "user",
             "content": build_worldbuilding_dialogue_user_prompt(
@@ -617,6 +618,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
             &mut connection,
             model,
             messages,
+            blueprint_dialogue,
             skill.as_ref().and_then(|s| s.params.clone()),
             &paths.encryption_key_path,
             working_draft,
@@ -706,6 +708,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
                 }));
             }
 
+            let blueprint_dialogue = build_blueprint_dialogue(&input.history, &input.user_message);
             messages.push(json!({
                 "role": "user",
                 "content": build_worldbuilding_dialogue_user_prompt(
@@ -721,6 +724,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
                 &mut connection,
                 model,
                 messages,
+                blueprint_dialogue,
                 skill.as_ref().and_then(|s| s.params.clone()),
                 &paths.encryption_key_path,
                 working_draft,
@@ -1974,6 +1978,20 @@ fn sanitize_worldbuilding_history(
         .collect()
 }
 
+/// The gameplay designer receives the conversation, never the world author's
+/// JSON wrapper or its entity/initial-state output instructions.
+fn build_blueprint_dialogue(
+    history: &[WorldbuildingDialogueMessageDto],
+    user_message: &str,
+) -> Vec<Value> {
+    let mut dialogue = sanitize_worldbuilding_history(history)
+        .into_iter()
+        .map(|message| json!({"role":message.role,"content":message.content}))
+        .collect::<Vec<_>>();
+    dialogue.push(json!({"role":"user","content":user_message}));
+    dialogue
+}
+
 fn parse_optional_json_object(raw: Option<&str>) -> Option<Value> {
     raw.and_then(|text| {
         let trimmed = text.trim();
@@ -2003,7 +2021,7 @@ fn world_seed_prompt_contract() -> &'static str {
 - 章节回答某个计划问题时，在answer加questionId引用它，并原样使用该question；value/label及被引用材料的id/title/content/地点必须与固定计划完全一致。ANSWERED必须覆盖该问题全部字段，PARTIAL只陈述取得的部分及未知。每项值须绑定本章可执行 INSPECT 或固定前序任务实际取得的 INSPECT 材料及逐字quote；例如前章 PARTIAL 取得 A，后章新增 B 后用原 findingId 引用 A 并给出 ANSWERED A+B。私有答案本身不能直接当公开证据，也不能以无 answer 的结局文字替代结构化答案。无关旁支允许不关联questionId；不得借此改写或绕过已有固定答案。
 - 若调查需要使用已有工具，给该地点 INSPECT 增加 toolAction:{actionId,itemKey}，并定义它实际产生的 authoredFinding 和所在任务的 chapter。itemKey 必须是玩家真实初始物品 key，actionId 必须是合法 ITEM/use_item 动作的具体展开 ID（如模板 scan_{itemKey} 对 scanner 的 ID 为 scan_scanner），不能保留占位符或使用宿主资料查看 ID。仅绑定低/中难度、没有独立事件门槛的确定性工具调查；不能用预设发现跳过风险或事件。目标地点仍由 targetName 指定，使用地点与成本均参与初始可达性及累计预算预检。普通观察、查看工具资料或其他物品使用不能完成该目标。
 - 工具发现可以是明确预设的纸面/屏幕/样本观察结果，应说明读数或材料的局限；它不会自动修改设备状态，也不是连续物理模拟。若要玩家实际取物、修理或使供水恢复，不能仅写一句发现/结局替代未定义的效果。任务名称及描述只承诺已定义目标确实能完成的事。
-- actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"、SAME_LOCATION，实际绑定该地点。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
+- actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"或"inspect_location"、SAME_LOCATION，实际绑定该地点；两种意图均受宿主支持，有本轮玩法蓝图时必须原样采用其中的值，不按示例改写。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
 - 通用交谈、调查、移动各定义一份带 {targetKey}/{targetName} 占位符的模板，系统会展开到所有符合条件的对象。只改 id/name 为某人某地不会限制目标，不要按人物/地点复制相同通用模板，避免重复和歧义；真正特例必须用实际条件区分。完整示例展示这些模板和特定工具动作。
 这些字段必须由本轮实际草案提供；缺少地点位置或可完成目标时 readyToCreate 必须为 false。"#
 }
@@ -2054,7 +2072,7 @@ worldDraft 必须是实际的非空完整对象。保留本轮未修改的用户
 - world: name（具体名称）、summary、tone、background、timeScale、coreConflict。coreConflict 含 description/history/stakes/keyFactions。geography 和 factions 提供实际地点和群体；rules/keyEvents/worldSecrets 按需，可为空。秘密在草案中保存但不在公开回复中透露。
 - playableActor: name/role/biography/motivation、species/bodyForm/currentForm/desiredForm/selfConcept、tags、initialStatus、stats、initialResources。身份愿望直接写入身份字段；stats 使用本世界已声明属性，物品按下面统一合同填写。
 - supportingActors: 至少一人，每人 name/role/biography/agenda/initialLocation/knownFacts；独立议程可以是日常动机。本人知识、公开资料、未知与秘密分清。
-- locations、initialQuest、initialState、payloadSchema、actionTemplates 按下方可执行合同填写；initialState 必须有 location/task/taskContext/resources/flags，数值资源放人物属性。
+- locations、initialQuest、initialState 按下方可执行合同填写；initialState 必须有 location/task/taskContext/resources/flags，数值资源放人物属性。本轮提供了固定 worldSkillBlueprint 时，省略 worldSkillBlueprint、payloadSchema、actionTemplates，宿主会逐值绑定已确认规则后检查和审核完整草案；不能输出空对象或自行修改规则。只有未提供玩法蓝图时才自行填写 payloadSchema、actionTemplates。
 
 {initial_graph}
 
@@ -2129,10 +2147,13 @@ fn finalize_worldbuilding_dialogue_with_audit(
                 .then_some(WorldbuildingCallFailure::Output);
             (turn, failure)
         }
-        Err(_) => (
-            incomplete_worldbuilding_turn(content, current_draft),
-            Some(WorldbuildingCallFailure::Json),
-        ),
+        Err(_) => {
+            // Raw output may contain unpublished secrets or partial internal fields.
+            // Preserve it only in the call audit, never expose it as a chat reply.
+            let mut turn = incomplete_worldbuilding_turn("", current_draft);
+            turn.assistant_reply = "模型已返回，但世界草案格式不完整，暂时不能创建。已有草案与玩法蓝图已保留；你可以再次发送修订要求，本轮不会自动重试。".into();
+            (turn, Some(WorldbuildingCallFailure::Json))
+        }
     }
 }
 
@@ -2190,6 +2211,18 @@ fn parse_worldbuilding_dialogue_response(
         return incomplete_worldbuilding_turn(reply.unwrap_or_default(), current_draft);
     };
 
+    // Check explicit author changes before recursive merge can conceal an empty
+    // or partial schema. Omitted fixed rules are supplied by the host.
+    let changed_rules = current_draft
+        .and_then(|draft| draft.get("worldSkillBlueprint"))
+        .is_some_and(|blueprint| {
+            ["actionTemplates", "payloadSchema"].iter().any(|key| {
+                model_draft
+                    .get(*key)
+                    .is_some_and(|value| Some(value) != blueprint.get(*key))
+            })
+        });
+
     // Merge only actual authored revisions. A default template must never append
     // its own nextQuest, inventory, people or secrets to a complete AI world.
     // Readiness validates exactly the draft returned to the create command.
@@ -2202,7 +2235,7 @@ fn parse_worldbuilding_dialogue_response(
         world_draft["worldSkillBlueprint"] = blueprint.clone();
     }
     let mut missing_fields = collect_missing_world_fields(&world_draft);
-    if changed_blueprint {
+    if changed_blueprint || changed_rules {
         missing_fields.push("世界作者改写了本轮固定玩法蓝图，请明确修订后再创建".into());
     }
 
@@ -2674,7 +2707,13 @@ mod worldbuilding_audit_tests;
 #[cfg(test)]
 #[path = "worldbuilding_authoring_tests.rs"]
 mod worldbuilding_authoring_tests;
-#[cfg(test)] #[path = "world_gameplay_design_tests.rs"] mod world_gameplay_design_tests;
+#[cfg(test)]
+#[path = "world_gameplay_design_tests.rs"]
+mod world_gameplay_design_tests;
+
+#[cfg(test)]
+#[path = "world_design_live_tests.rs"]
+mod world_design_live_tests;
 
 #[cfg(test)]
 mod worldbuilding_dialogue_tests {
@@ -3596,8 +3635,24 @@ mod worldbuilding_dialogue_tests {
         assert!(!turn.ready_to_create);
         assert!(!turn.missing_fields.is_empty());
         assert_eq!(turn.world_draft, json!({}));
-        assert!(turn.assistant_reply.contains("老陈"));
-        assert!(turn.assistant_reply.contains("还没有形成可创建"));
+        assert!(!turn.assistant_reply.contains("老陈"));
+        assert!(turn.assistant_reply.contains("草案格式不完整"));
+    }
+
+    #[test]
+    fn malformed_world_json_never_exposes_unpublished_content() {
+        let current = authored_world();
+        let (turn, failure) = finalize_worldbuilding_dialogue_with_audit(
+            r#"{"assistantReply":"欢迎","worldDraft":{"worldSecrets":["PRIVATE_UNREVEALED_SENTINEL"]}"#,
+            template(),
+            Some(&current),
+        );
+        assert!(matches!(failure, Some(WorldbuildingCallFailure::Json)));
+        assert!(!turn.ready_to_create);
+        assert_eq!(turn.world_draft, current);
+        assert!(!turn.assistant_reply.contains("PRIVATE_UNREVEALED_SENTINEL"));
+        assert!(!turn.assistant_reply.contains("worldDraft"));
+        assert!(turn.assistant_reply.contains("不会自动重试"));
     }
 
     #[test]
