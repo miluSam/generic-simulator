@@ -1,5 +1,13 @@
 # AGENTS.md
 
+## 2026-10-14 最新接续：小狗共创蓝图失败修复
+
+本节更新当前共创修复状态。正式数据已从旧测试配置独立复制，复制基线为26个世界、2个模型，DeepSeek为默认模型、Jev启用，原密钥保留。用户输入“我想当小狗狗”的真实调用514已收到模型响应，失败为蓝图 `MODEL_OUTPUT_INVALID`，不是网络或余额问题；原失败保留。
+
+原因是世界作者的输出包装进入蓝图设计上下文，且缺少完整动作schema。两条入口已分离自然输入与作者模板，共享完整JSON合同，消除 `inspect` / `inspect_location` 提示冲突。宿主原样绑定本轮规则，允许作者省略重复规则，显式差异仍拒绝；校验未放宽、不删字段、不自动重试。最终非法JSON只显示安全文案，流式只显示根字段assistantReply，包装文本、嵌套假键和原始草案不外泄；错误保留草案与输入。
+
+真实V1蓝图通过，但作者JSON缺括号，整体passed=false，原结果保留于 `.codex-tmp/blueprint-dog-live-20261014-v1/result.json`；正式25表未改，用户进程2784未关闭。最后前端3文件70项及串行typecheck通过，覆盖流式保护；先前Rust89通过/1忽略不代表后续修复已验，最终Rust、真实V2及正常构建待补。失败编译、夹具、误筛0项和Node启动OOM记录保留。旧NPC405语义P1及其他未完事项保持，完整文字体验仍未完成；证据见[桌面API测试](docs/桌面API测试.md)顶部。
+
 ## 用户确认的方向：世界专属玩法＋剧情阶段扩展
 
 2026-10-14 用户明确两者都要：先设计世界专属 skill，再用它生成并持续推进这个世界；新地区或剧情阶段还能扩展 skill。此项纳入文字体验目标，不能以所有世界沿用同一通用提示词作为最终方案。宿主仍负责事实、行动权限、状态结算与保存，世界和阶段技能负责有差异的玩法与表达。下节 NPC 真实失败仍保留。
@@ -329,7 +337,7 @@ HOST 普通 writer 的最终输入使用 `TURN_FACT_PACKET_V1`：按主体区分
 
 ## 开发命令
 
-Tauri 与 Rust 测试命令通过 `scripts/run-local-bin.cjs` 包装器执行，该脚本会将 `HOME/TEMP` 重定向到 `.codex-home` / `.codex-tmp`，并保留原用户目录下的 `.cargo` / `.rustup` 或显式指定的 `CARGO_HOME` / `RUSTUP_HOME`：
+Tauri 与 Rust 测试命令通过 `scripts/run-local-bin.cjs` 包装器执行，该脚本会将 `HOME/TEMP` 重定向到 `.codex-home` / `.codex-tmp`，并保留原用户目录下的 `.cargo` / `.rustup` 或显式指定的 `CARGO_HOME` / `RUSTUP_HOME`。`tauri dev` 例外：它直接运行桌面应用，保留真实 `HOME/USERPROFILE`，否则日志插件无法解析日志目录而启动崩溃，也读不到用户真实存档：
 
 ```bash
 pnpm dev              # 启动 Tauri 桌面开发模式
