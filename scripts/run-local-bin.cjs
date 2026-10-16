@@ -20,10 +20,13 @@ const rustupHome = process.env.RUSTUP_HOME || (originalUserProfile ? path.join(o
 fs.mkdirSync(documentsDir, { recursive: true });
 fs.mkdirSync(tmpDir, { recursive: true });
 
+// tauri dev 会直接运行桌面应用：Windows 按 USERPROFILE 解析日志与应用数据目录，
+// 重定向后路径不存在，日志插件启动即崩溃，也读不到用户真实存档。构建与测试仍保持隔离。
+const runsDesktopApp = binName === "tauri" && args[0] === "dev";
+
 const env = {
   ...process.env,
-  HOME: homeDir,
-  USERPROFILE: homeDir,
+  ...(runsDesktopApp ? {} : { HOME: homeDir, USERPROFILE: homeDir }),
   TEMP: tmpDir,
   TMP: tmpDir,
 };
