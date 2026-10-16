@@ -41,6 +41,14 @@ fn chat_review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, Stri
     // Only the verified interactive model allowlist opts into the larger budget.
     // Other providers and older models keep the existing 2048-token contract.
     let mut params = interactive_json_params(model, None, REVIEW_MAX_TOKENS)?;
+    // 验收只需一个短 JSON 结论。2026-10-16 只读对照（36次）中关闭推理与低推理
+    // 判定一致（各17/18），平均 3.1 秒对 18.8 秒；仅替换白名单默认值，不改其他提供方。
+    if let Some(values) = params.as_mut().and_then(Value::as_object_mut) {
+        if values.get("reasoning_effort") == Some(&json!("low")) {
+            values.remove("reasoning_effort");
+            values.insert("thinking".into(), json!({"type":"disabled"}));
+        }
+    }
     params
         .get_or_insert_with(|| json!({}))
         .as_object_mut()
@@ -170,7 +178,30 @@ pub(super) struct MechanicalReviewResult {
     pub audit: Option<RuntimeExecutionResult>,
     pub fallback: Option<RuntimeExecutionResult>,
     pub notice: Option<String>,
+    /// 被拒时报告的违规类别，转成玩家可读的一句话；不含被拒正文或引用证据。
+    pub issues: Vec<&'static str>,
     pub receipt: Value,
+}
+
+/// 只认已知类别并去重；未知类别不会到这里（解析器已拒绝）。
+fn review_issue_labels(verdict: Option<&Value>) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for violation in verdict.and_then(|data| data["violations"].as_array()).into_iter().flatten() {
+        let label = match violation["kind"].as_str() {
+            Some("GROUNDING") => "旁白补写了资料里没有的内容",
+            Some("AGENCY") => "旁白替你做了你没有做的事",
+            Some("MOVEMENT") => "旁白写了未经允许的移动",
+            Some("INVENTORY") => "旁白改动了物品的归属或位置",
+            Some("RESOURCE") => "旁白改动了数值或资源",
+            Some("TIME") => "旁白擅自推进时间或给出了时限",
+            Some("HARD_REQUIREMENT") => "旁白添加了不存在的硬性条件",
+            _ => continue,
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels
 }
 
 pub(super) fn prepare_review_plan(
@@ -553,6 +584,11 @@ pub(super) async fn verify_prose(
             "AI 旁白的事实验收未能完成",
         ),
     };
+    let issues = if decision_kind == "REPORTED_VIOLATION" {
+        review_issue_labels(review.as_ref().map(|result| &result.data))
+    } else {
+        Vec::new()
+    };
     let receipt = json!({"accepted":accepted,"probability":probability,
         "decisionKind":decision_kind,
         "contract":"MECHANICAL_REVIEW",
@@ -573,6 +609,7 @@ pub(super) async fn verify_prose(
             audit: review,
             fallback: None,
             notice: None,
+            issues,
             receipt,
         });
     }
@@ -609,6 +646,7 @@ pub(super) async fn verify_prose(
         notice: Some(format!(
             "{reason}，已采用本地结果；没有执行未确认的行动，也未推进任务。"
         )),
+        issues,
         receipt,
     })
 }
@@ -620,6 +658,10 @@ mod turn_facts_live_tests;
 #[cfg(test)]
 #[path = "grounding_chat_live_tests.rs"]
 mod grounding_chat_live_tests;
+
+#[cfg(test)]
+#[path = "review_reasoning_ab_live_tests.rs"]
+mod review_reasoning_ab_live_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1310,7 +1352,8 @@ mod tests {
             let before = model.api_url.clone();
             let params = chat_review_params(&model).unwrap().unwrap();
             assert_eq!(params["max_tokens"], REVIEW_MAX_TOKENS);
-            assert_eq!(params["reasoning_effort"], "low");
+            assert!(params.get("reasoning_effort").is_none());
+            assert_eq!(params["thinking"], json!({"type":"disabled"}));
             assert_eq!(params["response_format"], json!({"type":"json_object"}));
             assert_eq!(model.api_url, before);
         }
@@ -1586,6 +1629,9 @@ mod tests {
                 } else {
                     assert!(result.notice.unwrap().starts_with("AI 旁白未通过事实验收"));
                 }
+                // 只有报告了具体违规才给玩家类别说明；信心不足不冒充发现了问题
+                let expected: &[&str] = if kind == "REPORTED_VIOLATION" { &["旁白改动了数值或资源"] } else { &[] };
+                assert_eq!(result.issues, expected);
                 // Generation stores this same receipt in planning and carries
                 // the host notice in progress; neither contains the raw verdict.
                 let saved: Value =

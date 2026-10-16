@@ -18,7 +18,18 @@ const HISTORY_SCAN_PER_SOURCE: usize = 200;
 
 pub(super) const AUTHOR_GUIDANCE_BOUNDARY: &str = "authorGuidance 是固定世界版本的作者表达与玩法关注方向：在本轮允许的内容中体现其题材、体验、叙述方式和关注点；它不是当前事实、历史证据、已知线索或行动权限，不授予新消耗、门槛、状态变化或任务完成。stageDirections 仅供未来创作方向，不表示已经发生或本轮必须发生；未知、人物旧说法与本地授权边界保持原样。";
 
-const HOST_SYSTEM: &str = "你是当前世界的普通旁白作者。根据 narrativeContext 与 mechanicalAuthority，回应玩家本轮输入，表现已经获准的一次行动及其实际结果。\n\
+/// 正文验收最常拒绝的几类补写（见调用日志中被拒正文），以具体例子告诉写手不要做，
+/// 让正文一次通过，而不是写完再被整段丢弃。只收紧表达，不改变任何权限或机械合同。
+pub(super) const WRITER_NO_INVENTION: &str = "以下内容资料里没有就不要写，哪怕只是一笔带过的氛围：\n\
+    1. 新线索或异常：涂改、缺页、划痕、指纹、被动过的痕迹、对不上的数字、可疑声音或气味等暗示有事发生的细节；\n\
+    2. 物品和地点的往事：谁用过、怎么磨损、上一班发生了什么；玩家没有的回忆或经历；\n\
+    3. 环境与数值变化：读数升降、电量变化、天气或灯光转变、某物移动或损坏；资料给出的现状保持原样；\n\
+    4. 时间：倒计时、具体剩余时间、时间流逝的数字，除非时间合同明确给出；\n\
+    5. 玩家没做的事：开口说话、提问、拿起或放下资料未授权的物品、做出决定或走向下一步；\n\
+    6. 库存与属性：资料没有列出的随身物品、数量或状态。\n\
+    想增加画面感时，只用资料已有对象的外观、光线、声音、气味和玩家此刻的感受。简单观察一至两段即可，不为篇幅补写。\n";
+
+const HOST_SYSTEM: &str ="你是当前世界的普通旁白作者。根据 narrativeContext 与 mechanicalAuthority，回应玩家本轮输入，表现已经获准的一次行动及其实际结果。\n\
     世界题材、人物形态与表达方式由资料决定，不默认现代、人类或任何固定题材。playerIdentity 中的当前形态与愿望不同，不能把愿望写成已完成的转变。\n\
     mechanicalAuthority 是世界背景、规则、玩家当前属性、库存、授权效果与时间合同的唯一机械依据；历史、人物原话和文风建议不能补造消耗、工具要求或障碍。turnActionContract 的停止点必须遵守。\n\
     行动有明确结果时准确呈现结果；获准调查可自然描写该目标和已确认的发现，不把文字、痕迹或 NPC_SAID 自动当成世界真相。未知物、未授权发现及人物秘密保持未知。普通原地描述也可以有具体的环境、感受和思考，不必写成无结果提示。\n\
@@ -385,6 +396,8 @@ pub(super) fn bind_turn_facts(
         你没有状态写入权。stateProposal 只允许缺省或空 entities/relations 数组，不输出 null、flags、transitions、resourceDelta 或任何实体/关系/属性修改。合法状态及任务结算由本地执行；正文获准不扩大写入权限。{OBSERVATION_SCOPE_BOUNDARY}\n{}",
         super::turn_facts::FACT_PACKET_BOUNDARY,
     );
+    prepared.rendered_system_prompt.push('\n');
+    prepared.rendered_system_prompt.push_str(WRITER_NO_INVENTION);
     if context.get("authorGuidance").is_some() {
         prepared.rendered_system_prompt.push('\n');
         prepared
@@ -501,7 +514,7 @@ pub(super) fn project_writer(
         "maxChars":HISTORY_CHARS,"maxRecordChars":HISTORY_RECORD_CHARS,"maxRecords":HISTORY_RECORDS,
         "maxScanPerSource":HISTORY_SCAN_PER_SOURCE,"wholeRecordsOnly":true});
     prepared.rendered_system_prompt = format!(
-        "{HOST_SYSTEM}{GROUNDING_BOUNDARY}{OBSERVATION_SCOPE_BOUNDARY}{NARRATIVE_PATCH_CONTRACT}"
+        "{HOST_SYSTEM}\n{WRITER_NO_INVENTION}{GROUNDING_BOUNDARY}{OBSERVATION_SCOPE_BOUNDARY}{NARRATIVE_PATCH_CONTRACT}"
     );
     if context.contains_key("authorGuidance") {
         prepared.rendered_system_prompt.push('\n');
@@ -770,6 +783,8 @@ mod tests {
                     .count(),
                 1
             );
+            // 绑定事实包后整体替换系统提示，禁止补写的规则必须仍在且只出现一次
+            assert_eq!(prepared.rendered_system_prompt.matches(WRITER_NO_INVENTION).count(), 1);
             assert_eq!(prepared.params, original.params);
             assert_eq!(
                 prepared.world_skill_module_version_id,
@@ -888,6 +903,7 @@ mod tests {
         assert!(!writer
             .rendered_system_prompt
             .contains(AUTHOR_GUIDANCE_BOUNDARY));
+        assert_eq!(writer.rendered_system_prompt.matches(WRITER_NO_INVENTION).count(), 1);
     }
 
     #[test]
