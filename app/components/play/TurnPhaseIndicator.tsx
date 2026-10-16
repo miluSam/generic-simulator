@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { turnPhaseStatusText, turnPhaseSteps, type TurnPhase } from "../../../core/state-machine/turn-phase";
+import { turnPhaseStatusText, turnPhaseSteps, turnWaitHint, type TurnPhase } from "../../../core/state-machine/turn-phase";
 
 /** 回合进行中的阶段进度：只显示宿主在做哪一步与已用时间，不显示任何未审正文。 */
 export function TurnPhaseIndicator({ phase, npcInvolved, continuingStory, startedAt }: {
@@ -23,5 +23,6 @@ export function TurnPhaseIndicator({ phase, npcInvolved, continuingStory, starte
       <span>{turnPhaseStatusText(phase, continuingStory)}</span>
       {seconds >= 3 ? <span className="turn-phase-time">{seconds} 秒</span> : null}
     </p>
+    {turnWaitHint(phase, continuingStory, seconds) ? <p className="turn-phase-hint">{turnWaitHint(phase, continuingStory, seconds)}</p> : null}
   </div>;
 }

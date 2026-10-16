@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { advanceTurnPhase, parseTurnPhase, turnPhaseSteps, turnPhaseStatusText, typewriterVisibleCount } from "../../core/state-machine/turn-phase";
+import { advanceTurnPhase, parseTurnPhase, turnPhaseSteps, turnPhaseStatusText, turnWaitHint, typewriterVisibleCount } from "../../core/state-machine/turn-phase";
+
+describe("turn wait hint", () => {
+  it("sets a one-minute expectation for chapters and reassures when it runs long", () => {
+    expect(turnWaitHint("writing", true, 5)).toContain("约一分钟");
+    expect(turnWaitHint("reviewing", true, 75)).toContain("两分钟");
+    expect(turnWaitHint("writing", true, 75)).toContain("约一分钟");
+    expect(turnWaitHint("reviewing", true, 160)).toContain("不会重复发送");
+  });
+
+  it("stays quiet on ordinary turns until they are unusually slow", () => {
+    expect(turnWaitHint("writing", false, 12)).toBeNull();
+    expect(turnWaitHint("reviewing", false, 31)).toContain("不会重复发送");
+  });
+});
 
 describe("turn phase", () => {
   it("accepts only known backend phases", () => {

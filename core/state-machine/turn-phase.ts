@@ -45,9 +45,23 @@ export function turnPhaseStatusText(current: TurnPhase, continuingStory: boolean
     case "preparing": return "正在整理当前局面与可用行动…";
     case "npc": return "人物正在对你的行动作出反应…";
     case "writing": return continuingStory ? "正在构思下一段剧情…" : "正在撰写这一轮的正文…";
-    case "reviewing": return "正在核对内容是否与世界事实一致…";
+    case "reviewing": return continuingStory ? "正在核对新章节的线索与结论…" : "正在核对内容是否与世界事实一致…";
     case "saving": return "已通过核对，正在保存进度…";
   }
+}
+
+/**
+ * 等待预期：续章要构思并核对整章，实测约一分钟（撰写约30秒、核对约30–60秒）；
+ * 普通回合约十余秒。超出常见时长时说明仍在等待、不会重复发送，避免玩家以为卡住。
+ */
+export function turnWaitHint(current: TurnPhase, continuingStory: boolean, seconds: number): string | null {
+  if (continuingStory) {
+    if (seconds >= 150) return "比平时久一些，仍在等待结果；不会重复发送或自动重试。";
+    if (seconds >= 60 && current === "reviewing") return "正在逐条核对整章的线索与结论，较长的章节可能需要两分钟左右。";
+    return "续章需要构思并核对一整章，通常约一分钟。";
+  }
+  if (seconds >= 30) return "比平时久一些，仍在等待结果；不会重复发送或自动重试。";
+  return null;
 }
 
 /**
