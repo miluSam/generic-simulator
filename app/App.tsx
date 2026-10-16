@@ -4,12 +4,21 @@ import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
 import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeNoExecutionFeedback, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
+import { extractWorldCreationReply } from "@core/state-machine/world-creation-stream";
 import { buildOpeningSubmission, canExpandAuthorOpening, isAuthorOpening } from "@core/state-machine/author-opening";
 import { createPlaySessionStore, createPlayRequestGuard, reconcilePlayReceipt, samePlayScope, watchNarrativeGeneration, type PlayScope, type PlaySessionStore } from "@core/state-machine/play-session";
 import { compareHistoryNodes, createNarrativeHistoryStore, prependScrollTop, type NarrativeHistoryStore } from "@core/state-machine/narrative-history";
 import { ModelSetupPanel as ModelsPanel } from "@app/components/ModelSetupPanel";
 import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
 import { SceneInteractionPanel } from "@app/components/play/SceneInteractionPanel";
+import { PlayStatusRail } from "@app/components/play/PlayStatusRail";
+import { TurnPhaseIndicator } from "@app/components/play/TurnPhaseIndicator";
+import { TypewriterProse } from "@app/components/play/TypewriterProse";
+import { advanceTurnPhase, parseTurnPhase, type TurnPhase } from "@core/state-machine/turn-phase";
+import { useApplyWorldTheme, useWorldThemeOverride, useWorldThemeOverrideVersion } from "@app/components/play/useWorldTheme";
+import { resolveWorldTheme, WORLD_THEMES, writeWorldThemeOverride } from "@core/ui/world-theme";
+import { worldListView } from "@core/ui/world-list";
+import { npcMoodView } from "@core/state-machine/npc-mood-view";
 import { TurnProgressCard } from "@app/components/TurnProgressCard";
 import { TurnOutcomeBadge } from "@app/components/TurnOutcomeBadge";
 import { TurnRecoveryPanel } from "@app/components/TurnRecoveryPanel";
@@ -156,15 +165,6 @@ function extractJsonStringFieldFromStream(rawText: string, fieldName: string): {
   return { text: result, complete: foundEnd, found: true };
 }
 
-function extractAssistantReplyFromStream(rawText: string): { text: string; complete: boolean } {
-  const result = extractJsonStringFieldFromStream(rawText, "assistantReply");
-  if (!result.found) {
-    if (rawText.trimStart().startsWith("{")) return { text: "", complete: false };
-    return { text: rawText, complete: false };
-  }
-  return { text: result.text, complete: result.complete };
-}
-
 function extractProseFromStream(rawText: string): { text: string; complete: boolean } {
   const result = extractJsonStringFieldFromStream(rawText, "prose");
   return { text: result.text, complete: result.complete };
@@ -186,6 +186,17 @@ const navSections: Array<{
   { key: "evals", label: "验收", icon: "🧪", group: "system" },
   { key: "settings", label: "设置", icon: "⚙", group: "system" },
 ];
+
+/** 伊甸标志：伊甸之果，与应用图标同一图形。 */
+function EdenMark({ size = 28 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 512 512" width={size} height={size} className="eden-mark">
+      <rect width="512" height="512" rx="116" fill="#f3ead6" />
+      <path d="M256 196C214 168 140 176 130 266C122 344 182 412 222 412C238 412 246 404 256 404C266 404 274 412 290 412C330 412 390 344 382 266C372 176 298 168 256 196Z" fill="#b8553e" />
+      <path d="M256 196V150M256 150C256 128 242 112 226 104M256 160C262 132 286 112 314 108" fill="none" stroke="#2f4a36" strokeWidth="16" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 function NavigationIcon({ kind }: { kind: SectionKey | "world" | "brand" }) {
   const paths: Record<string, ReactNode> = {
@@ -339,9 +350,18 @@ type ResolvedTheme = "light" | "dark";
 export function App() {
   const [activeSection, setActiveSection] = useState<SectionKey>("worldPlay");
   const [activeWorldbookId, setActiveWorldbookId] = useState<number | null>(null);
+  // 侧边栏世界列表：折叠状态跨重启保留，截断与搜索只在本次会话
+  const [worldListCollapsed, setWorldListCollapsed] = useState(() => { try { return localStorage.getItem("eden.world-list.collapsed") === "1"; } catch { return false; } });
+  const [worldListShowAll, setWorldListShowAll] = useState(false);
+  const [worldListQuery, setWorldListQuery] = useState("");
+  const updateWorldListCollapsed = (collapsed: boolean) => {
+    setWorldListCollapsed(collapsed);
+    try { localStorage.setItem("eden.world-list.collapsed", collapsed ? "1" : "0"); } catch { /* 存储不可用时只影响本次 */ }
+  };
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => (localStorage.getItem("theme-mode") as ThemeMode | null) ?? "system");
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("light");
   const [data, setData] = useState<AppData>(emptyData);
+  const worldThemeVersion = useWorldThemeOverrideVersion();
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -366,7 +386,7 @@ export function App() {
     requestId: () => `world-chat-${crypto.randomUUID()}`,
     listen: (eventName, receive) => listen<StreamProgress>(eventName, (event) => receive(event.payload)),
     invoke: (input) => desktopApi.streamWorldbuildingDialogueTurn(input),
-    decodeChunk: (raw) => extractAssistantReplyFromStream(raw).text,
+    decodeChunk: (raw) => extractWorldCreationReply(raw).text,
   });
   const worldCreationCommitRef = useRef<ReturnType<typeof createWorldCreationCommit> | null>(null);
   if (!worldCreationCommitRef.current) worldCreationCommitRef.current = createWorldCreationCommit({
@@ -569,7 +589,11 @@ export function App() {
       {/* ─── Sidebar ─── */}
       <aside className="app-sidebar flex h-full shrink-0 flex-col border-r border-[var(--glass-border)] bg-[var(--sidebar-bg)]">
         <div className="app-brand flex shrink-0 items-center gap-3 px-4">
-          <div className="app-brand-name truncate text-[var(--text-primary)]">工作区</div>
+          <EdenMark size={30} />
+          <div className="min-w-0">
+            <div className="app-brand-name truncate text-[var(--text-primary)]">伊甸</div>
+            <div className="app-brand-sub truncate">世界与故事工作区</div>
+          </div>
         </div>
 
         <nav aria-label="主导航" className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
@@ -577,7 +601,7 @@ export function App() {
             onClick={() => { resetWorldCreation(); setActiveWorldbookId(null); setActiveSection("worldPlay"); }}>
             <span aria-hidden="true">＋</span><span>新建世界</span>
           </button>
-          <NavGroup label="" items={mainGroup} active={activeSection} onSelect={setActiveSection} />
+          <NavGroup label="" items={mainGroup} active={activeSection === "worldPlay" && activeWorldbookId !== null ? null : activeSection} onSelect={setActiveSection} />
           {/* 世界子菜单：已创建的世界显示为子项（按 worldbookId 去重） */}
           {(() => {
             const seen = new Set<number>();
@@ -586,11 +610,23 @@ export function App() {
               seen.add(wb.worldbookId);
               return true;
             });
+            const worldList = worldListView(uniqueWorlds, {
+              collapsed: worldListCollapsed, showAll: worldListShowAll, query: worldListQuery,
+              activeId: activeSection === "worldPlay" ? activeWorldbookId : null,
+            });
             return (
               <div className="app-world-list">
-                <div className="app-nav-heading"><span>我的世界</span><span className="app-world-count">{uniqueWorlds.length}</span></div>
+                <button type="button" className="app-nav-heading app-world-toggle" aria-expanded={!worldListCollapsed}
+                  onClick={() => updateWorldListCollapsed(!worldListCollapsed)} title={worldListCollapsed ? "展开我的世界" : "折叠我的世界"}>
+                  <span className="app-world-toggle-label"><span aria-hidden="true" className="app-world-chevron" data-collapsed={worldListCollapsed || undefined}>›</span>我的世界</span>
+                  <span className="app-world-count">{uniqueWorlds.length}</span>
+                </button>
+                {!worldListCollapsed && worldList.searchable ? <input type="search" className="app-world-search" value={worldListQuery}
+                  placeholder="搜索世界" aria-label="搜索我的世界" onChange={(event) => setWorldListQuery(event.target.value)} /> : null}
                 <div className="space-y-0.5">
-                  {uniqueWorlds.map((wb) => {
+                  {!worldListCollapsed && worldListQuery.trim() && worldList.searchable && worldList.items.length === 0
+                    ? <p className="px-3 py-2 text-xs text-[var(--text-faint)]">没有匹配的世界</p> : null}
+                  {worldList.items.map((wb) => {
                     const isActive = activeSection === "worldPlay" && activeWorldbookId === wb.worldbookId;
                     return (
                       <div key={wb.worldbookId} className="group relative flex items-center">
@@ -608,7 +644,14 @@ export function App() {
                               : "text-[var(--text-secondary)] hover:bg-[var(--nav-hover-bg)] hover:text-[var(--text-primary)]"
                           }`}
                         >
-                          <NavigationIcon kind="world" />
+                          {(() => {
+                            void worldThemeVersion;
+                            const theme = resolveWorldTheme({ worldbookId: wb.worldbookId, name: wb.worldbookName, summary: wb.summary,
+                              override: (() => { try { return localStorage.getItem(`eden.world-theme.${wb.worldbookId}`); } catch { return null; } })() }).theme;
+                            const palette = theme[resolvedTheme];
+                            return <span className="app-world-avatar" aria-hidden="true" title={`风格：${theme.name}`}
+                              style={{ background: palette.accentSoft, color: palette.accentInk, fontFamily: theme.display }}>{wb.worldbookName.slice(0, 1)}</span>;
+                          })()}
                           <span className="app-world-name">{wb.worldbookName}</span>
                         </button>
                         <button
@@ -634,6 +677,10 @@ export function App() {
                       </div>
                     );
                   })}
+                  {!worldListCollapsed && worldList.searchable && !worldListQuery.trim() && (worldListShowAll || worldList.hiddenCount > 0) ? <button type="button" className="app-world-more"
+                    onClick={() => setWorldListShowAll(!worldListShowAll)}>
+                    {worldListShowAll ? "收起" : `显示其余 ${worldList.hiddenCount} 个世界`}
+                  </button> : null}
                   {worldCreationSession.messages.length > 0 && (activeWorldbookId || activeSection !== "worldPlay") ? <button type="button"
                     className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs text-[var(--text-muted)] hover:bg-[var(--nav-hover-bg)]"
                     onClick={() => {
@@ -936,7 +983,7 @@ function NavGroup({
 }: {
   label: string;
   items: typeof navSections;
-  active: SectionKey;
+  active: SectionKey | null;
   onSelect: (key: SectionKey) => void;
   collapsed?: boolean;
 }) {
@@ -1149,6 +1196,10 @@ function ChatPanel({
   const [narrativeStreamText, setNarrativeStreamText] = useState("");
   const narrativeRawStreamRef = useRef("");
   const narrativeStreamFlushTimerRef = useRef<number | null>(null);
+  // 回合阶段进度；正文先审后显示时，已提交正文以打字机节奏呈现
+  const [turnPhase, setTurnPhase] = useState<{ phase: TurnPhase; npcInvolved: boolean; startedAt: number } | null>(null);
+  const turnPhaseRef = useRef<TurnPhase | null>(null);
+  const [typewriterNodeId, setTypewriterNodeId] = useState<number | null>(null);
   const [savePanelMode, setSavePanelMode] = useState<"save" | "load" | "tree" | "status" | null>(null);
   const [saveTitle, setSaveTitle] = useState("");
   const [saveDescription, setSaveDescription] = useState("");
@@ -1160,6 +1211,13 @@ function ChatPanel({
   const [sceneInteractionsMessage, setSceneInteractionsMessage] = useState("地点交互加载中...");
   const [scenePanelOpen, setScenePanelOpen] = useState(false);
   const [journalOpen, setJournalOpen] = useState(false);
+  const [statusRailOpen, setStatusRailOpen] = useState(() => { try { return localStorage.getItem("eden.status-rail") !== "hidden"; } catch { return true; } });
+  function toggleStatusRail() {
+    setStatusRailOpen((open) => {
+      try { localStorage.setItem("eden.status-rail", open ? "hidden" : "shown"); } catch { /* 仅本机偏好 */ }
+      return !open;
+    });
+  }
   const [taskDiagnostics, setTaskDiagnostics] = useState<BranchTaskDiagnosticsDto | null>(null);
   const [taskDiagnosticsError, setTaskDiagnosticsError] = useState<string | null>(null);
   const [taskRepairScope, setTaskRepairScope] = useState<(PlayScope & { taskKey: string }) | null>(null);
@@ -1484,6 +1542,15 @@ function ChatPanel({
   const currentWorldVersionId = confirmedRuntimeVersion(actorStatus, readiness === "ready" && sceneInteractions
     ? { worldbookId: sceneInteractions.worldbookId, branchId: sceneInteractions.branchId } : null);
   const selectedWorldbook = displayedWorldVersion(worldbookVersions, narrativeDraft.worldbookId, currentWorldVersionId);
+  // 世界风格：玩家选择 > 世界数据声明 > 关键词推断 > 稳定分配，见 core/ui/world-theme.ts
+  const themeOverride = useWorldThemeOverride(selectedWorldbook?.worldbookId ?? null);
+  const worldEntity = stateGraph?.worldbookId === selectedWorldbook?.worldbookId
+    ? stateGraph?.entities.find((entity) => entity.entityType === "WORLD") ?? null : null;
+  const worldTheme = useMemo(() => selectedWorldbook ? resolveWorldTheme({
+    worldbookId: selectedWorldbook.worldbookId, name: selectedWorldbook.worldbookName, summary: selectedWorldbook.summary,
+    worldPayload: worldEntity?.payload, worldSummary: worldEntity?.summary, override: themeOverride,
+  }) : null, [selectedWorldbook?.worldbookId, selectedWorldbook?.worldbookName, selectedWorldbook?.summary, worldEntity?.payload, worldEntity?.summary, themeOverride]);
+  useApplyWorldTheme(worldTheme);
   const historyMatchesScope = narrativeDraft.worldbookId === activeWorldbookId && historyLoad?.worldbookId === narrativeDraft.worldbookId
     && historyLoad.branchId === requestedBranchId && (historyLoad.status === "ready"
       || (historyLoad.status === "loading" && narrativeNodes.length > 0 && narrativeNodes.every((node) =>
@@ -1848,6 +1915,10 @@ function ChatPanel({
     setNarrativeStreamText("");
     narrativeRawStreamRef.current = "";
     clearStreamingTimer(narrativeStreamFlushTimerRef);
+    turnPhaseRef.current = "preparing";
+    setTurnPhase({ phase: "preparing", npcInvolved: false, startedAt: Date.now() });
+    setTypewriterNodeId(null);
+    const endTurnPhase = () => { turnPhaseRef.current = null; setTurnPhase(null); };
 
     const requestId = `narrative-${crypto.randomUUID()}`;
     const eventName = `narrative-progress-${requestId}`;
@@ -1858,7 +1929,16 @@ function ChatPanel({
       unlisten = await listen<StreamProgress>(eventName, async (event) => {
         if (!isCurrent() || event.payload.requestId !== requestId) return;
         const payload = event.payload;
-        if (payload.stage === "chunk" && payload.chunk) {
+        if (payload.stage === "phase") {
+          const phase = parseTurnPhase(payload.content);
+          if (!phase) return;
+          turnPhaseRef.current = advanceTurnPhase(turnPhaseRef.current, phase);
+          const next = turnPhaseRef.current;
+          setTurnPhase((current) => current && { ...current, phase: next, npcInvolved: current.npcInvolved || phase === "npc" });
+        } else if (payload.stage === "chunk" && payload.chunk && turnPhaseRef.current === "saving" && !narrativeRawStreamRef.current) {
+          // 先审后显示的回合：保存阶段才收到的唯一一段是已提交全文，交给时间线的打字机呈现，
+          // 不在流式区域闪现一次全文。
+        } else if (payload.stage === "chunk" && payload.chunk) {
           narrativeRawStreamRef.current += payload.chunk;
           scheduleStreamingUpdate(narrativeStreamFlushTimerRef, () => {
             if (!isCurrent()) return;
@@ -1870,6 +1950,8 @@ function ChatPanel({
             const result: NarrativeTurnResult = JSON.parse(payload.content);
             if (result.branchId !== scope.branchId || !Number.isSafeInteger(result.nodeId) || result.nodeId <= 0) throw new Error("剧情结果与提交时间线不一致");
             playSession.finish(scope, requestId, result.outcome);
+            // 没有边写边显示过的正文（先审后显示或本地结算），载入后以打字机节奏呈现
+            if (!narrativeRawStreamRef.current) setTypewriterNodeId(result.nodeId);
             setNarrativeResult(result);
             setNarrativeDraft((current) => ({
               ...current,
@@ -1892,6 +1974,7 @@ function ChatPanel({
           narrativeSubmittingRef.current = false;
           setIsSubmitting(false);
           setIsContinuingStory(false);
+          endTurnPhase();
           unlisten?.();
         } else if (payload.stage === "error") {
           playSession.finish(scope, requestId, null);
@@ -1903,6 +1986,7 @@ function ChatPanel({
           narrativeSubmittingRef.current = false;
           setIsSubmitting(false);
           setIsContinuingStory(false);
+          endTurnPhase();
           unlisten?.();
         }
       });
@@ -1929,6 +2013,7 @@ function ChatPanel({
       narrativeSubmittingRef.current = false;
       setIsSubmitting(false);
       setIsContinuingStory(false);
+      endTurnPhase();
     }
   }
 
@@ -2058,6 +2143,9 @@ function ChatPanel({
           ) : null}
         </div>
         <div className="play-header-tools flex max-w-full flex-wrap items-center gap-1">
+          <button type="button" aria-controls="play-status-rail" aria-pressed={statusRailOpen}
+            className="play-link play-rail-toggle rounded-lg px-2.5 py-1.5 text-xs" title={statusRailOpen ? "收起实时状态" : "显示实时状态"}
+            onClick={toggleStatusRail}>状态栏</button>
           <button type="button" aria-controls="story-journal" aria-expanded={journalOpen}
             className="play-link rounded-lg px-2.5 py-1.5 text-xs font-medium"
             onClick={() => { setJournalOpen((open) => !open); setSavePanelMode(null); }}>剧情与任务</button>
@@ -2072,6 +2160,16 @@ function ChatPanel({
               <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={() => setSavePanelMode("load")}>读档</ArchiveHeaderButton>
               <ArchiveHeaderButton onClick={() => setSavePanelMode("tree")}>世界树</ArchiveHeaderButton>
               <ArchiveHeaderButton disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || Boolean(npcProfileScope) || Boolean(worldKnowledgeScope || taskRepairScope)} onClick={openWorldKnowledge}>世界知识（创作）</ArchiveHeaderButton>
+              {selectedWorldbook ? <div className="play-theme-picker" role="group" aria-label="世界风格">
+                <p>世界风格<span>{worldTheme?.reason === "override" ? "已手动选择" : worldTheme?.reason === "declared" ? "来自世界设定" : "自动匹配"}</span></p>
+                <div>
+                  <button type="button" aria-pressed={!themeOverride} onClick={() => writeWorldThemeOverride(selectedWorldbook.worldbookId, null)} className="play-theme-auto">自动</button>
+                  {WORLD_THEMES.map((theme) => <button key={theme.id} type="button" title={`${theme.name} · ${theme.description}`}
+                    aria-pressed={themeOverride === theme.id} data-current={worldTheme?.theme.id === theme.id ? "true" : undefined}
+                    style={{ ["--swatch" as string]: theme.light.accent, ["--swatch-bg" as string]: theme.light.bg }}
+                    onClick={() => writeWorldThemeOverride(selectedWorldbook.worldbookId, theme.id)}>{theme.name}</button>)}
+                </div>
+              </div> : null}
               {selectedWorldbook?.summary ? <div className="mt-1 border-t border-[var(--glass-border)] px-2 py-3 text-xs leading-6 text-[var(--text-muted)]"><p className="mb-1 font-medium text-[var(--text-secondary)]">世界简介</p>{selectedWorldbook.summary}</div> : null}
             </div>
           </details>
@@ -2118,8 +2216,8 @@ function ChatPanel({
       {!canEnterNarrative && isLoading ? <div className="flex flex-1 items-center justify-center"><LoadingBanner text="正在加载世界…" /></div> : !canEnterNarrative ? (
         <div className="flex flex-1 items-center justify-center">
           <div className="text-center">
-            <div className="text-4xl">🌟</div>
-            <h3 className="mt-4 text-lg font-semibold text-slate-900">开始你的第一个故事</h3>
+            <span className="mx-auto inline-flex"><EdenMark size={52} /></span>
+            <h3 className="mt-4 text-lg font-semibold text-slate-900" style={{ fontFamily: "var(--font-display)" }}>开始你的第一个故事</h3>
             <p className="mt-2 text-sm text-slate-500">先创建一个世界，然后就可以开始推进剧情了。</p>
             <div className="mt-6">
               <PrimaryButton onClick={() => onNavigate("worldPlay")}>创建世界</PrimaryButton>
@@ -2177,7 +2275,10 @@ function ChatPanel({
                             progress={node.progress ?? (node.id === narrativeResult?.nodeId ? narrativeResult.progress : undefined)} />
                           <span className="play-turn-time ml-auto">{toLocalTime(node.createdAt)}</span>
                         </div>
-                        <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{node.prosePreview}</div>
+                        {node.id === typewriterNodeId
+                          ? <TypewriterProse text={node.prosePreview} onDone={() => setTypewriterNodeId(null)}
+                            className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base" />
+                          : <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{node.prosePreview}</div>}
                       </div>
                     </div>
                     {node.id === latestNode?.id && olderCursor === null && canExpandAuthorOpening(timelineNodes) ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-faint)]">
@@ -2186,7 +2287,7 @@ function ChatPanel({
                         onClick={() => void handleOpening("AI")}>AI 扩写开场</button>
                       <span>可选 · 调用文字模型并核验，按用量计费</span>
                     </div> : null}
-                    {node.progress && !isAuthorOpening(node) ? node.id === latestNode?.id
+                    {node.id === typewriterNodeId ? null : node.progress && !isAuthorOpening(node) ? node.id === latestNode?.id
                       ? <TurnProgressCard progress={node.progress} prose={node.prosePreview} onOpenJournal={() => { setJournalOpen(true); setSavePanelMode(null); }} />
                       : <details className="text-xs text-[var(--text-muted)]"><summary className="w-fit cursor-pointer py-1">查看本轮进展</summary><div className="mt-2"><TurnProgressCard progress={node.progress} prose={node.prosePreview} /></div></details>
                       : !isAuthorOpening(node) && node.id === narrativeResult?.nodeId && narrativeResult.progress
@@ -2200,6 +2301,9 @@ function ChatPanel({
                       <div className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base">{narrativeStreamText}</div>
                     </div>
                   </div>
+                ) : isSubmitting && turnPhase && !clueRecheckBusy ? (
+                  <TurnPhaseIndicator phase={turnPhase.phase} npcInvolved={turnPhase.npcInvolved}
+                    continuingStory={isContinuingStory} startedAt={turnPhase.startedAt} />
                 ) : isSubmitting ? (
                   <div className="flex justify-start">
                     <div className="w-full">
@@ -2221,7 +2325,8 @@ function ChatPanel({
                   canMatch={canMatchAction && !currentActionMatchPreview}
                   disabled={isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                   onAction={chooseSceneAction} onMatch={() => void handleMatchAction()} onBrowse={() => setScenePanelOpen(true)}
-                  onEdit={() => chatInputRef.current?.focus({ preventScroll: true })} /> : null}
+                  onEdit={() => chatInputRef.current?.focus({ preventScroll: true })}
+                  onRegenerate={() => void handleSendAction()} /> : null}
 
                 {clueRecheckView && clueRecheckSources.length > 0 ? <NpcClueRecheckPanel
                   key={`${clueRecheckView.worldbookId}:${clueRecheckView.branchId}:${clueRecheckView.headNodeId}:${clueRecheckView.sceneVersion}:${clueRecheckView.taskKey}:${clueRecheckView.objectiveId}`}
@@ -2327,7 +2432,17 @@ function ChatPanel({
                   </select>
                   {actionsRefreshing ? <span role="status">{readiness === "error" ? "进度加载失败，请重试" : "正在加载当前进度…"}</span> : null}
                 </label>
-                {dialogueTarget ? <p className="text-[var(--text-muted)]">这段话将只发给 {dialogueTarget.group.targetName}；要调查或移动，请切回自由输入。</p>
+                {dialogueTarget ? (() => {
+                  const npc = dialogueTarget.group.targetKey ? npcMoodView(stateGraph, dialogueTarget.group.targetKey) : null;
+                  return <div className="play-dialogue-strip" data-tone={npc?.tone}>
+                    <span className="play-dialogue-avatar" aria-hidden="true">{dialogueTarget.group.targetName.slice(0, 1)}</span>
+                    <span className="min-w-0 flex-1">正在与 <strong>{dialogueTarget.group.targetName}</strong> 交谈
+                      {npc ? <span className="play-dialogue-mood"><i aria-hidden="true" />{npc.recorded ? npc.mood : "初次见面"} · 信任 {Math.round(npc.trust)} · 好感 {Math.round(npc.affinity)}</span> : null}
+                      <small>这段话只发给 TA；要调查或移动，请切回自由输入。</small>
+                    </span>
+                    <button type="button" className="play-link" onClick={() => selectDialogueTarget(null)} disabled={isSubmitting}>结束交谈</button>
+                  </div>;
+                })()
                   : recordInputOption || primaryInspectionOption || currentActionMatchPreview || isMatchingAction || currentActionOptions ? null
                   : inputInference?.status === "matched" ? <p className="text-[var(--text-muted)]">识别目标：{inputInference.group.targetName} · {inputInference.action.label}</p>
                   : inputInference?.status === "blocked" || inputInference?.status === "ambiguous" ? <ActionInputFeedback status={inputInference.status} message={inputInference.message} />
@@ -2389,6 +2504,26 @@ function ChatPanel({
             <p id="play-input-help" className="play-input-help mx-auto mt-2 w-full max-w-[56rem] text-[11px] text-[var(--text-faint)]">{timelineNodes.length === 0 ? "Enter 载入开场，草稿保留" : currentActionMatchPreview?.result.status === "MATCHED" ? "请在上方确认匹配的行动" : primaryInspectionOption ? "Enter 确认调查" : recordInputOption ? "Enter 确认查看" : needsActionOptions ? "Enter 查看选项，不调用模型" : "Enter 发送"} · Shift + Enter 换行<span>与人物交谈时，可先选择对话对象</span></p>
           </div>
           </div>
+          {statusRailOpen ? <div id="play-status-rail" className="play-status-rail-wrap">
+            <PlayStatusRail
+              actorStatus={actorStatus}
+              actorStatusMessage={actorStatusMessage}
+              statusScope={{ worldbookId: narrativeDraft.worldbookId, branchId: requestedBranchId ?? currentBranch?.id ?? null }}
+              stateGraph={readiness === "ready" ? stateGraph : null}
+              scene={actionsRefreshing ? null : sceneInteractions}
+              objective={canContinueStory && !actionsRefreshing ? "这一段已完成，可以开启下一段剧情" : currentObjective}
+              progress={!actionsRefreshing ? chapterFeedback.activeProgress : null}
+              dialogueTargetKey={dialogueTarget?.group.targetKey ?? null}
+              talkableKeys={dialogueTargets.map((item) => item.group.targetKey).filter((key): key is string => Boolean(key))}
+              disabled={isSubmitting || isSaveActionSubmitting || actionsRefreshing || freeInputLocked || Boolean(worldKnowledgeScope || taskRepairScope)}
+              onTalk={(entityKey) => {
+                const target = dialogueTargets.find((item) => item.group.targetKey === entityKey);
+                if (target) { selectDialogueTarget(target); chatInputRef.current?.focus({ preventScroll: true }); }
+              }}
+              onOpenRole={() => setSavePanelMode("status")}
+              onOpenJournal={() => { setJournalOpen(true); setSavePanelMode(null); }}
+            />
+          </div> : null}
           {scenePanelOpen ? <button type="button" aria-label="收起人物与地点" className="absolute inset-0 z-20 bg-black/20" onClick={() => setScenePanelOpen(false)} /> : null}
           <SceneInteractionPanel
             model={sceneInteractions}

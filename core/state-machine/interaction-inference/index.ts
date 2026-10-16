@@ -125,7 +125,8 @@ function withoutQuotedInstructions(text: string, model: SceneInteractionModel): 
   });
 }
 
-const routineWords = /饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾|等待|等候/;
+const casualLookWords = /^(?:看看|看一看|观察)$/;
+const routineWords =/饮用|喝|服用|吞服|吃|使用|用|休息|歇息|歇会儿|调息|打坐|整理|收拾|等待|等候/;
 const routineIntents: Record<string, string[]> = {
   喝: ["drink", "consume", "use", "use_item"], 饮用: ["drink", "consume", "use", "use_item"],
   吃: ["eat", "consume", "use", "use_item"], 服用: ["eat", "consume", "use", "use_item"], 吞服: ["eat", "consume", "use", "use_item"],
@@ -439,6 +440,10 @@ export function inferSceneInteraction(input: string, model: SceneInteractionMode
   const actorGreeting = !verb && mentions.some((mention) => mention.type === "ACTOR" && mention.start === 0);
   if (!verb && !actorGreeting) return { status: "no-match" };
   if (!mentions.length) {
+    // 随意看看窗外、天花板这类未建模的环境细节只是感官描写，不产生机械结果；
+    // 交给普通旁白与正文验收（不得补造发现），而不是挡在「查看行动选项」。
+    // 调查、检查、使用、移动等仍要求已知目标，避免为不存在的对象开出行动。
+    if (verb && casualLookWords.test(text.slice(verb.start, verb.end))) return { status: "no-match" };
     return verb && !verb.rule.intents.some((intent) => ["talk", "dialogue", "ask", "chat"].includes(intent))
       ? { status: "blocked", message: "当前场景没有与这次行动匹配的已知目标，请从人物与地点选择实际可用的行动。" }
       : { status: "no-match" };

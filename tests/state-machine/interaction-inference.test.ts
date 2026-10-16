@@ -36,6 +36,22 @@ function fixture(): SceneInteractionModel {
 }
 
 describe("scene interaction inference", () => {
+  it.each(["转头看看窗外", "看一看天花板", "观察窗边的光线"])(
+    "lets casual looking at unmodelled surroundings through as ordinary narration: %s", (input) => {
+      const model = fixture();
+      expect(inferSceneInteraction(input, model)).toEqual({ status: "no-match" });
+      expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready", submission: { customInput: input } });
+      expect(prepareSceneSubmission({ input, model })).not.toMatchObject({ submission: { actionId: expect.anything() } });
+    },
+  );
+
+  it.each([
+    ["调查保险箱", "blocked"], ["检查暗门", "blocked"], ["打开保险箱", "blocked"],
+    ["不要看看窗外", "blocked"], ["看看窗外再去院子", "ambiguous"],
+  ])("still requires a known target or a clear single action for %s", (input, status) => {
+    expect(inferSceneInteraction(input, fixture()).status).toBe(status);
+  });
+
   function observationScene() {
     const model = fixture();
     model.location = entity("LOCATION", "hall", "大厅", { alias: "接待厅" });
