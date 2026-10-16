@@ -3330,6 +3330,7 @@ function WorldCreationPanel({
     scrollReadingToEnd(worldChatScrollRef.current);
   }, [worldChatMessages, streamingText]);
 
+  const creationInputRef = useRef<HTMLTextAreaElement>(null);
   async function handleSendChat() {
     if (!chatInput.trim() || isSubmitting || !databaseReady || !requestIsCurrent() || session.createdWorldId !== null) return;
     await onGenerate();
@@ -3384,7 +3385,10 @@ function WorldCreationPanel({
             </DialogueBubble>
           ) : null}
           <WorldBlueprintCard session={session} />
-          {!isSubmitting ? <WorldDraftRevisionCard session={session} /> : null}
+          {!isSubmitting ? <WorldDraftRevisionCard session={session} onSuggest={(value) => {
+            onSessionChange({ type: "input", epoch, value });
+            creationInputRef.current?.focus();
+          }} /> : null}
           {reviewedCreation && !isSubmitting ? (
             <div className="world-draft-ready">
               <div><p>世界草案已准备好</p><span>现在进入故事，或在下方继续补充设定。</span></div>
@@ -3408,6 +3412,7 @@ function WorldCreationPanel({
         </div>
         <div className="world-creation-column play-input-shell mx-auto flex gap-2">
           <textarea
+            ref={creationInputRef}
             aria-label="描述你想要的世界"
             className="min-w-0 flex-1 resize-none text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none disabled:cursor-not-allowed disabled:opacity-60"
             rows={2}

@@ -2016,9 +2016,9 @@ fn world_seed_prompt_contract() -> &'static str {
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
 - 整条初始任务链至少安排一处真正有产出的地点 INSPECT。需要得到具体材料的每项调查，必须在该目标上写 authoredFinding:{id,title,content}，完整给出届时能观察到的材料/痕迹（id≤100字、title≤120字、content≤1200字）。含发现的任务必须有 chapter:{question,resolution,nextHook}（分别≤300/1200/500字），有 chapter 的任务也必须有真实 finding，最后一个目标须为调查或交谈。chapter 可归纳本任务调查材料及固定前序任务实际取得的材料，不能借未来任务定义提前获得发现。带 authoredFinding 的 INSPECT 只能绑定地点，不能绑定任务自身；汇总答案由 chapter.answer 给出，不再造“回答问题”等 TASK 调查或重复的 final-answer 发现。只有实际完成调查才揭示材料，完成整项任务才给出阶段结局；公开任务及目标描述也不得提前写出编号、姓名等未取得的具体值，可写“已取得的编号”，不能将具体值提前写进 assistantReply、开场或地点描述。
 - 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只归纳到本任务完成时实际取得的本章与前序材料，保留原范围；nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
-- 章节调查承诺得到编号、姓名、书名、数量等具体内容时，给 chapter 增加 answer:{version:1,questionId?:计划问题id,status:"ANSWERED"|"PARTIAL",values:[{key,label,value,findingId,quote}],remainingUnknowns:[文字]}。values 1至8项，value必须是实际具体值并逐字位于quote，quote逐字引用本章或固定前序任务的 INSPECT authoredFinding.content；前序引用只声明依赖，运行时须先实际完成该前序调查，不能创建时当作已取得。不是“编号写全了”“可以看见书名”等承诺。ANSWERED无剩余未知；PARTIAL明确列出还缺什么。回答范围是观察材料所载内容，不等于材料讲的事真实发生；TALK不能代替调查材料，不要求重复调查前章材料。
+- 章节调查承诺得到编号、姓名、书名、数量等具体内容时，给 chapter 增加 answer:{version:1,questionId?:计划问题id,status:"ANSWERED"|"PARTIAL",values:[{key,label,value,findingId,quote}],remainingUnknowns:[文字]}。values 1至8项，value必须是实际具体值并逐字位于quote（直接从quote里摘词，不改写、不加字：quote「灶台边地上有个浅口食盆」时value可写「浅口食盆」，不能写「厨房灶台边的食盆」），quote逐字引用本章或固定前序任务的 INSPECT authoredFinding.content；前序引用只声明依赖，运行时须先实际完成该前序调查，不能创建时当作已取得。不是“编号写全了”“可以看见书名”等承诺。ANSWERED无剩余未知；PARTIAL明确列出还缺什么。回答范围是观察材料所载内容，不等于材料讲的事真实发生；TALK不能代替调查材料，不要求重复调查前章材料。
 - 对围绕固定谜底、编号或归属展开的世界，在 world.answerPlan 保存有界私有计划：{version:1,questions:[{id,question,values:[{key,label,value}],materials:[{id,title,content,locationName}]}]}。问题最多8个、每个答案字段最多8个、揭示材料最多12份；id/key最多80字，label最多100字，value最多500字，question最多300字，材料title/content最多120/1200字。locationName引用已有地点，每个具体值必须逐字出现在至少一份材料中。创作时固定实际答案与全文材料，后续不能临时改号或补造对应关系。它不进入NPC知识、开场或公开描述，也不是玩家已知事实。
-- 章节回答某个计划问题时，在answer加questionId引用它，并原样使用该question；value/label及被引用材料的id/title/content/地点必须与固定计划完全一致。ANSWERED必须覆盖该问题全部字段，PARTIAL只陈述取得的部分及未知。每项值须绑定本章可执行 INSPECT 或固定前序任务实际取得的 INSPECT 材料及逐字quote；例如前章 PARTIAL 取得 A，后章新增 B 后用原 findingId 引用 A 并给出 ANSWERED A+B。私有答案本身不能直接当公开证据，也不能以无 answer 的结局文字替代结构化答案。无关旁支允许不关联questionId；不得借此改写或绕过已有固定答案。
+- 章节回答某个计划问题时，在answer加questionId引用它，并原样使用该question；value/label及被引用材料的id/title/content/地点必须与固定计划完全一致。ANSWERED必须覆盖该问题全部字段，PARTIAL只陈述取得的部分及未知。每项值须绑定本章可执行 INSPECT 或固定前序任务实际取得的 INSPECT 材料及逐字quote；例如前章 PARTIAL 取得 A，后章新增 B 后用原 findingId 引用 A 并给出 ANSWERED A+B。私有答案本身不能直接当公开证据，也不能以无 answer 的结局文字替代结构化答案。无关旁支允许不关联questionId；不得借此改写或绕过已有固定答案。没有写 world.answerPlan 时，所有 answer 都不要写 questionId；写了 questionId，就必须在 world.answerPlan.questions 中有同 id 的问题。
 - 若调查需要使用已有工具，给该地点 INSPECT 增加 toolAction:{actionId,itemKey}，并定义它实际产生的 authoredFinding 和所在任务的 chapter。itemKey 必须是玩家真实初始物品 key，actionId 必须是合法 ITEM/use_item 动作的具体展开 ID（如模板 scan_{itemKey} 对 scanner 的 ID 为 scan_scanner），不能保留占位符或使用宿主资料查看 ID。仅绑定低/中难度、没有独立事件门槛的确定性工具调查；不能用预设发现跳过风险或事件。目标地点仍由 targetName 指定，使用地点与成本均参与初始可达性及累计预算预检。普通观察、查看工具资料或其他物品使用不能完成该目标。
 - 工具发现可以是明确预设的纸面/屏幕/样本观察结果，应说明读数或材料的局限；它不会自动修改设备状态，也不是连续物理模拟。若要玩家实际取物、修理或使供水恢复，不能仅写一句发现/结局替代未定义的效果。任务名称及描述只承诺已定义目标确实能完成的事。
 - actionTemplates 必须让每种任务目标实际可操作。TALK 必须有针对人物的 INTERACT 模板：targetEntityType:"ACTOR"、intent:"talk"、SAME_LOCATION、isDialogueAction:false。SELF 的 dialogue 只是自由输入，不能完成指定 NPC 的 TALK；engage 也不能替代交谈。地点 INSPECT 必须有 INTERACT 模板：targetEntityType:"LOCATION"、intent:"inspect"或"inspect_location"、SAME_LOCATION，实际绑定该地点；两种意图均受宿主支持，有本轮玩法蓝图时必须原样采用其中的值，不按示例改写。SELF 的 observe（包括泛观察、回忆或翻阅个人档案）不算地点调查，不能代替任务 INSPECT。LOCATION / travel 只用于移动，不能代替观察。
@@ -2147,6 +2147,11 @@ fn finalize_worldbuilding_dialogue_with_audit(
                 .then_some(WorldbuildingCallFailure::Output);
             (turn, failure)
         }
+        Err(_) if close_unbalanced_json_tail(content).is_some() => {
+            let (closed, added) = close_unbalanced_json_tail(content).expect("checked above");
+            log::warn!("共创 JSON 正常结束但末尾缺少 {added} 个闭合符号，已在本地补全后照常校验");
+            finalize_worldbuilding_dialogue_with_audit(&closed, working_draft, current_draft)
+        }
         Err(_) => {
             // Raw output may contain unpublished secrets or partial internal fields.
             // Preserve it only in the call audit, never expose it as a chat reply.
@@ -2155,6 +2160,52 @@ fn finalize_worldbuilding_dialogue_with_audit(
             (turn, Some(WorldbuildingCallFailure::Json))
         }
     }
+}
+
+/// 深层嵌套的完整草案偶尔在结尾少写一两个 `}`/`]`（真实调用 533：5238 字内容完整，只缺最后一个 `}`）。
+/// 仅当整段是一个 JSON 对象、所有字符串已闭合、括号从未错配、且只是结尾缺少至多 3 个闭合符号时，
+/// 按顺序补全并返回补全后的文本与补了几个。不改任何内容；补全结果仍走完整的草案校验与审核。
+/// 长度截断等非正常结束在适配器层已判为失败，不会到达这里。
+fn close_unbalanced_json_tail(content: &str) -> Option<(String, usize)> {
+    let text = content.trim();
+    if !text.starts_with('{') {
+        return None;
+    }
+    let mut stack = Vec::new();
+    let (mut in_string, mut escaped) = (false, false);
+    for c in text.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' => {
+                if stack.pop() != Some(c) {
+                    return None;
+                }
+                if stack.is_empty() {
+                    return None; // 已经闭合却解析失败：不是缺尾问题
+                }
+            }
+            _ => {}
+        }
+    }
+    if in_string || stack.is_empty() || stack.len() > 3 {
+        return None;
+    }
+    let added = stack.len();
+    let closed: String = text.chars().chain(stack.into_iter().rev()).collect();
+    serde_json::from_str::<Value>(&closed).ok()?;
+    Some((closed, added))
 }
 
 fn incomplete_worldbuilding_turn(
@@ -3640,10 +3691,39 @@ mod worldbuilding_dialogue_tests {
     }
 
     #[test]
-    fn malformed_world_json_never_exposes_unpublished_content() {
+    fn closes_only_a_missing_json_tail() {
+        assert_eq!(close_unbalanced_json_tail(r#"{"a":{"b":[1,2]}"#), Some((r#"{"a":{"b":[1,2]}}"#.into(), 1)));
+        assert_eq!(close_unbalanced_json_tail(r#" {"a":[{"b":"}]"} "#).map(|(_, n)| n), Some(2));
+        // 字符串未闭合、括号错配、已闭合却仍无效、缺得太多或不是对象：一律不补
+        assert!(close_unbalanced_json_tail(r#"{"a":"unterminated"#).is_none());
+        assert!(close_unbalanced_json_tail(r#"{"a":[1,2}"#).is_none());
+        assert!(close_unbalanced_json_tail(r#"{"a":1} trailing"#).is_none());
+        assert!(close_unbalanced_json_tail(r#"{"a":{"b":{"c":{"d":1"#).is_none());
+        assert!(close_unbalanced_json_tail(r#"["a""#).is_none());
+        assert!(close_unbalanced_json_tail(r#"{"a":1,}"#).is_none());
+    }
+
+    #[test]
+    fn a_closed_tail_still_goes_through_full_draft_validation_without_leaking() {
         let current = authored_world();
+        // 真实调用 533 的形态：内容完整，只缺最后一个 }
         let (turn, failure) = finalize_worldbuilding_dialogue_with_audit(
             r#"{"assistantReply":"欢迎","worldDraft":{"worldSecrets":["PRIVATE_UNREVEALED_SENTINEL"]}"#,
+            template(),
+            Some(&current),
+        );
+        // 补全后不再是 JSON 失败，但不完整草案仍被判为无效输出、不可创建
+        assert!(matches!(failure, Some(WorldbuildingCallFailure::Output)));
+        assert!(!turn.ready_to_create);
+        assert!(!turn.assistant_reply.contains("PRIVATE_UNREVEALED_SENTINEL"));
+    }
+
+    #[test]
+    fn malformed_world_json_never_exposes_unpublished_content() {
+        let current = authored_world();
+        // 字符串未闭合，不属于可补全的缺尾，仍按无效 JSON 处理
+        let (turn, failure) = finalize_worldbuilding_dialogue_with_audit(
+            r#"{"assistantReply":"欢迎","worldDraft":{"worldSecrets":["PRIVATE_UNREVEALED_SENTINEL"#,
             template(),
             Some(&current),
         );

@@ -61,7 +61,11 @@ pub(crate) fn parse_answer(value: &Value) -> Result<Value, String> {
         let concrete = bounded(entry, "value", 500)?;
         bounded(entry, "findingId", 80)?;
         if !bounded(entry, "quote", 2000)?.contains(concrete) {
-            return Err("章节解答具体值必须逐字出现在引用的材料原文中".into());
+            // 只点出内部 key，便于修订时定位；不回显具体值或材料原文，避免在界面上剧透
+            return Err(format!(
+                "章节解答具体值必须逐字出现在引用的材料原文中（{}：value 需直接摘自 quote）",
+                entry["key"].as_str().unwrap_or_default()
+            ));
         }
     }
     let unknowns = value["remainingUnknowns"]

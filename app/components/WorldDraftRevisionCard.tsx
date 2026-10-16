@@ -39,8 +39,13 @@ export function WorldBlueprintCard({ session }: { session: WorldCreationSession 
   </details>;
 }
 
+/** 把待调整项整理成一段修正请求，供玩家确认后自行发送。 */
+export function worldDraftRevisionRequest(missing: string[]): string {
+  return ["请只修正草案中的这些问题，其余设定保持不变：", ...missing.map((field) => `- ${field}`)].join("\n");
+}
+
 /** Authoring-only hints; this component never executes a creation or model call. */
-export function WorldDraftRevisionCard({ session }: { session: WorldCreationSession }) {
+export function WorldDraftRevisionCard({ session, onSuggest }: { session: WorldCreationSession; onSuggest?: (request: string) => void }) {
   if (!session.draft || session.createdWorldId !== null || reviewedWorldCreation(session)) return null;
   const missing = session.missingFields ?? [];
   const interrupted = session.request?.status === "FAILED" && session.blueprint !== null;
@@ -49,5 +54,8 @@ export function WorldDraftRevisionCard({ session }: { session: WorldCreationSess
     {missing.length ? <ul className="mt-1 list-inside list-disc space-y-1">{missing.map((field, index) => <li key={index}>{field}</li>)}</ul>
       : <p className="mt-1">{session.ready ? "这份旧草案还没有可用的审核凭据，请再发送补充说明，完成审核后创建。" : "当前草案尚未完成创建审核，暂时不能创建。"}</p>}
     <p className="mt-2">草案已保留。请在下方补充说明并发送，完成审核后再创建世界。每次发送会调用模型，不会自动重试。</p>
+    {missing.length && onSuggest ? <button type="button" className="play-action mt-2" onClick={() => onSuggest(worldDraftRevisionRequest(missing))}>
+      让 AI 按这些问题修正（填入输入框，由你发送）
+    </button> : null}
   </section>;
 }
