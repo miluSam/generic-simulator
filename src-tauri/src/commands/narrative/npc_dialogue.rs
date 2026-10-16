@@ -39,6 +39,10 @@ mod failure_tests;
 #[path = "npc_dialogue_scope_live_tests.rs"]
 mod scope_live_tests;
 
+#[cfg(test)]
+#[path = "npc_unknown_excuse_live_tests.rs"]
+mod npc_unknown_excuse_live_tests;
+
 pub(super) const NPC_SOURCE_SCOPE_BOUNDARY: &str = "\n\n## NPC 说法来源范围\n\
     说法须保留知情主体、对象、时间、条件和确定程度：局部未记载、本人不知道或资料被省略，不能推出普遍不存在、制度禁止或全称保证。\
     仅有职业、职责或 agenda 不等于作者给出了具体流程规则；有明示规则时按其原范围回答，不由习惯常识补出排除项或必然步骤。\
@@ -46,7 +50,16 @@ pub(super) const NPC_SOURCE_SCOPE_BOUNDARY: &str = "\n\n## NPC 说法来源范�
     人格和情绪可以影响措辞、建议、拒绝及主观判断，不要求每句口吻都有事实条目。作者明确设定的误信、欺骗或隐瞒可按该角色立场表达，\
     不必把角色写成全知或永远诚实，但其说法不新增世界真相；没有这种明确设定时，不能借“角色可能在撒谎”替无依据的事实扩写开脱。";
 
-const NPC_AUTHOR_GUIDANCE_BOUNDARY: &str = "authorGuidance 是当前固定世界版本的 NPC 表达与互动指导，可影响说话节奏、关注点和回应方式；它不是本人知识、私密披露许可或当前事实，不能覆盖指定角色的人格、明确误信/隐瞒、当前话题或原资料的范围。它不授予新行动、流程门槛、任务完成，也不改变本地情绪与关系。";
+/// 405 实际失败：资料只有“那是修复台的事”，NPC 却说“我不碰页片”。职责划分被改写成
+/// 关于自己行为和经历的否定，会让玩家错误排除调查方向。用具体句式告诉模型停在资料处。
+pub(super) const NPC_UNKNOWN_WITHOUT_EXCUSE: &str = "资料只说某事你不清楚、没有记录或是别人的职责时，就停在这里，不要再替自己补一个理由或经历：\
+    不说“我从不碰”“我没见过”“我没经手”“那天我不在”“一直是某人在管”这类关于自己行为和经历的否定，\
+    也不把“那是某处的事”扩大到资料没提到的环节，比如东西怎么出错、谁动过、什么时候发生。\
+    直接说不知道即可；资料写明谁更清楚时可以指向那里。\
+    例：资料只有“我不清楚那页的内容，那是修复台的事”，可以说“内容我不清楚，那是修复台的事，你可以去问问”；\
+    不要说“我不碰页片”“我没经手过”“我看都不看”——资料没说你碰没碰过、看没看过。";
+
+const NPC_AUTHOR_GUIDANCE_BOUNDARY: &str ="authorGuidance 是当前固定世界版本的 NPC 表达与互动指导，可影响说话节奏、关注点和回应方式；它不是本人知识、私密披露许可或当前事实，不能覆盖指定角色的人格、明确误信/隐瞒、当前话题或原资料的范围。它不授予新行动、流程门槛、任务完成，也不改变本地情绪与关系。";
 
 fn load_npc_author_guidance(
     connection: &Connection,
@@ -121,6 +134,16 @@ pub(super) struct NpcDialoguePlan {
     classifier: PreparedWorldRuntimeSkill,
     dialogue: PreparedWorldRuntimeSkill,
     pub(super) decision_model: Option<ResolvedModelConfig>,
+}
+
+impl NpcDialoguePlan {
+    /// 自述核验使用与对白完全相同的本人资料、玩家话语和文字模型；没有文字模型时不核验。
+    pub(super) fn self_claim_review(&self, reply: &str) -> Option<(ResolvedModelConfig, Value)> {
+        let model = self.dialogue.selected_model.clone()?;
+        let context = sources::dialogue_context(&self.knowledge, &self.world_knowledge,
+            self.worldbook_id, self.branch_id, &self.npc_entity_key);
+        Some((model, super::npc_self_claim::review_input(&context, &self.action_text, reply)))
+    }
 }
 
 pub(super) struct PreparedNpcTurn {
@@ -564,8 +587,11 @@ fn finish_npc_classification(
          角色私密设定仅用于塑造行为，不自动向玩家泄露。\n\n\
          ## 回答眼前这个问题\n\
          先直接回答 playerUtterance 正在问的内容。明确知道且可公开的信息就具体回答，保留已知地点、物品等专有名称；\
-         回答中的未知限定到资料真正未说明的那件事，不把“不清楚”改写成“没发生、没经手、从来不登记”，也不反向补造别处一定发生。\
-         需要建议时可以自然提出自己的建议；建议不是新规定，不把一种查找方法扩成必须满足的认可、归属或行动门槛。\
+         回答中的未知限定到资料真正未说明的那件事，不把“不清楚”改写成“没发生、没经手、从来不登记”，也不反向补造别处一定发生。",
+    );
+    dialogue.rendered_system_prompt.push_str(NPC_UNKNOWN_WITHOUT_EXCUSE);
+    dialogue.rendered_system_prompt.push_str(
+        "需要建议时可以自然提出自己的建议；建议不是新规定，不把一种查找方法扩成必须满足的认可、归属或行动门槛。\
          已经回答清楚就结束，允许简短回答；不必每轮追加建议、保证、流程或反问来凑完整段落。玩家要求详细说明时可以展开已有依据。\
          没有设定的保密理由时，不要每轮重复打听玩家身份或让玩家反复解释同一问题。\n\n\
          ## 用角色自己的方式说话\n\
@@ -1335,6 +1361,9 @@ mod tests {
             .rendered_system_prompt
             .contains("这一许可只覆盖 disclosableFact"));
         assert!(prompt.rendered_system_prompt.contains("不要求逐字照抄"));
+        // 405：不知道时不替自己补经历；规则紧接“不清楚≠没发生”且只出现一次
+        assert_eq!(prompt.rendered_system_prompt.matches(NPC_UNKNOWN_WITHOUT_EXCUSE).count(), 1);
+        assert!(prompt.rendered_system_prompt.contains(&format!("也不反向补造别处一定发生。{NPC_UNKNOWN_WITHOUT_EXCUSE}需要建议时")));
         assert!(prompt
             .rendered_system_prompt
             .contains("本轮 disclosableFact 是作者在当前交谈目标中已开放"));

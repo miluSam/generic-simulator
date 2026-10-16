@@ -61,6 +61,8 @@ pub(super) mod npc_clue_decision;
 mod npc_decision;
 #[path = "npc_dialogue.rs"]
 mod npc_dialogue;
+#[path = "npc_self_claim.rs"]
+mod npc_self_claim;
 #[path = "npc_runtime.rs"]
 mod npc_runtime;
 #[path = "story_continuation.rs"]
@@ -251,7 +253,19 @@ pub async fn stream_narrative_turn(
             opening_mode: input.opening_mode,
         };
 
-        let result = stream_narrative_turn_inner(&app_state, gen_input, |chunk| {
+        let phase_handle = app_handle.clone();
+        let phase_event = event_name.clone();
+        let phase_request = request_id.clone();
+        let reporter: super::turn_phase::PhaseReporter = std::sync::Arc::new(move |phase| {
+            let _ = phase_handle.emit(phase_event.as_str(), StreamProgressDto {
+                request_id: phase_request.clone(),
+                stage: "phase".to_string(),
+                chunk: None,
+                content: Some(phase.to_string()),
+                error: None,
+            });
+        });
+        let result = super::turn_phase::with_reporter(reporter, stream_narrative_turn_inner(&app_state, gen_input, |chunk| {
             lease.mark_streaming();
             emit(StreamProgressDto {
                 request_id: request_id.clone(),
@@ -260,7 +274,7 @@ pub async fn stream_narrative_turn(
                 content: None,
                 error: None,
             });
-        })
+        }))
         .await;
 
         match result {
@@ -1010,7 +1024,9 @@ where
     } else { None };
     // A chapter opening is an unpublished author plan until both the authoring
     // review and the original transaction/CAS succeed.
-    let deferred_writer_chunks = mechanical_review_plan.is_some() || continuing_story;
+    // NPC 台词也先经自述核验再显示，避免玩家先看到随后被删去的那一句。
+    let npc_turn_planned = prepared_turn.as_ref().is_some_and(|(_, npc_plan)| npc_plan.is_some());
+    let deferred_writer_chunks = mechanical_review_plan.is_some() || continuing_story || npc_turn_planned;
     let continuation_review_model = if continuing_story {
         Some(prepared_turn.as_ref().and_then(|(prepared, _)| prepared.selected_model.clone())
             .ok_or("AUTHORING_REVIEW_UNAVAILABLE")?)
@@ -1055,7 +1071,11 @@ where
         (result, None)
     } else {
         let (prepared, npc_plan) = prepared_turn.ok_or("本轮缺少叙事执行计划")?;
+        if npc_plan.is_some() {
+            super::turn_phase::report(super::turn_phase::NPC);
+        }
         let (prepared, npc_turn) = prepare_npc_dialogue(&paths, prepared, npc_plan, audit).await?;
+        super::turn_phase::report(super::turn_phase::WRITING);
         let result = if streaming && deferred_writer_chunks {
             // The runtime already collects the complete raw response for audit.
             // Do not leak unreviewed prose as transient player-visible chunks.
@@ -1106,6 +1126,7 @@ where
         None
     };
     let continuation_review_call_id = if let Some(plan) = &continuation_plan {
+        super::turn_phase::report(super::turn_phase::REVIEWING);
         let request = story_continuation::prepare_authoring_review(
             &action_context, plan, continuation_origin, private_answer_plan,
         )?;
@@ -1145,6 +1166,7 @@ where
 
     let mut mechanical_review_audit = None;
     let mut mechanical_notice = None;
+    let mut mechanical_issues: Vec<&'static str> = Vec::new();
     let mut mechanical_receipt = None;
     let mut mechanical_fallback = false;
     let mut displayed_initial_setup = false;
@@ -1154,9 +1176,11 @@ where
     let time_normalization = narrative_time_policy.as_ref()
         .and_then(|policy| policy.normalize_output(&mut runtime_result.data));
     if let Some(plan) = mechanical_review_plan {
+        super::turn_phase::report(super::turn_phase::REVIEWING);
         let reviewed = mechanical_review::verify_prose(&paths, plan, &runtime_result, audit).await?;
         mechanical_review_audit = reviewed.audit;
         mechanical_notice = reviewed.notice;
+        mechanical_issues = reviewed.issues;
         mechanical_receipt = Some(reviewed.receipt);
         if let Some(mut fallback) = reviewed.fallback {
             if let Some(setup) = &initial_public_setup {
@@ -1170,6 +1194,30 @@ where
 
     // A clue decision checks only what this NPC just disclosed. It cannot choose
     // a task, move an actor, or bypass the transaction's action/baseline checks.
+    // NPC 自述核验：只删去没有资料依据的自身经历断言（如“我不碰页片”），在线索判定、
+    // 记忆与保存之前完成。核验失败时保留原台词并照常审计，不阻止本轮、不自动重试。
+    let mut npc_self_claim_notice = None;
+    let mut npc_self_claim_audit = None;
+    if let Some((model, input)) = npc_turn.as_ref().and_then(|turn| {
+        turn.plan.self_claim_review(runtime_result.data["prose"].as_str().unwrap_or_default())
+    }) {
+        super::turn_phase::report(super::turn_phase::REVIEWING);
+        match npc_self_claim::review_npc_self_claims(&paths, &model, input, audit).await {
+            Ok((quotes, record)) => {
+                npc_self_claim_audit = Some(record);
+                let original = runtime_result.data["prose"].as_str().unwrap_or_default().to_string();
+                if let Some(cleaned) = (!quotes.is_empty())
+                    .then(|| npc_self_claim::remove_unsupported(&original, &quotes))
+                    .flatten()
+                {
+                    runtime_result.data["prose"] = json!(cleaned);
+                    npc_self_claim_notice = Some("已删去人物一句没有资料依据的自述".to_string());
+                }
+            }
+            Err(error) => log::warn!("NPC 自述核验未完成，保留原台词：{error}"),
+        }
+    }
+
     let mut npc_clue_decision = None;
     let mut npc_clue_audit = None;
     let mut npc_clue_notice = None;
@@ -1184,6 +1232,7 @@ where
         if let Some(request) =
             pending_npc_clue_request(&action_context, selected_action.as_ref(), reply)
         {
+            super::turn_phase::report(super::turn_phase::REVIEWING);
             match npc_clue_decision::verify_npc_clue(&paths, model, &request, audit).await {
                 Ok((decision, audit)) => {
                     npc_clue_decision = Some(decision);
@@ -1211,6 +1260,7 @@ where
         }
     }
 
+    super::turn_phase::report(super::turn_phase::SAVING);
     // 在作用域块内完成所有 DB 写入，确保连接在 await 前释放
     let (draft, node_id, task_ids, progress) = {
         let mut connection = Connection::open(&paths.database_path)
@@ -1345,10 +1395,21 @@ where
                 label: notice.clone(),
             });
         }
+        if let Some(notice) = &npc_self_claim_notice {
+            progress.changes.push(NarrativeProgressChangeDto {
+                kind: "NPC_SELF_CLAIM".into(),
+                label: notice.clone(),
+            });
+        }
         if let Some(notice) = &mechanical_notice {
             progress.changes.push(NarrativeProgressChangeDto {
                 kind: "MECHANICAL_REVIEW".into(), label: notice.clone(),
             });
+            for issue in &mechanical_issues {
+                progress.changes.push(NarrativeProgressChangeDto {
+                    kind: "REVIEW_ISSUE".into(), label: (*issue).into(),
+                });
+            }
         }
         if displayed_initial_setup {
             progress.changes.push(NarrativeProgressChangeDto {
@@ -1821,6 +1882,9 @@ where
                     .ok_or("NPC 交谈缺少原始回复")?,
                 runtime_version_id,
             )?;
+        }
+        if let Some(result) = &npc_self_claim_audit {
+            persist_npc_decision_audit(&transaction, input.worldbook_id, branch.id, runtime_version_id, result)?;
         }
         if let Some(result) = &npc_clue_audit {
             persist_npc_decision_audit(
