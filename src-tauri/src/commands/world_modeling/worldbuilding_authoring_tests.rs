@@ -253,7 +253,7 @@ fn run_reviewed_turn(
         "review must receive the whole authored draft"
     );
     assert_eq!(request["sources"], json!({"kind":"NEW_WORLD"}));
-    assert_eq!(request["contract"], "AUTHORING_NEW_WORLD_SETUP_V1");
+    assert_eq!(request["contract"], "AUTHORING_NEW_WORLD_SETUP_V2");
     let system = requests[1]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("同一待调查物件或材料"));
     assert!(system.contains("仅凭“眼前/那盒”或未明说视线关系不能认定矛盾"));

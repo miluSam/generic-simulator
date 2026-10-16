@@ -58,12 +58,12 @@ fn continuation_presentation_changes_only_the_two_current_fields_and_contract() 
         let current = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
         assert_eq!(
             current.input["contract"],
-            CONTINUATION_PRESENTATION_CONTRACT
+            CONTINUATION_PRESENTATION_CONTRACT_V2
         );
         assert_eq!(current.input["plan"], plan);
         assert_eq!(current.input["sources"], sources);
         let mut expected = old.input.clone();
-        expected["contract"] = json!(CONTINUATION_PRESENTATION_CONTRACT);
+        expected["contract"] = json!(CONTINUATION_PRESENTATION_CONTRACT_V2);
         for claim in expected["claims"].as_array_mut().unwrap() {
             if matches!(
                 claim["path"].as_str(),
@@ -90,6 +90,37 @@ fn continuation_presentation_changes_only_the_two_current_fields_and_contract() 
         assert!(!system.contains(NEW_WORLD_ANSWER_DEPENDENCIES));
         assert!(current.input.get("continuityContext").is_none());
         assert!(current.input.get("reviewPurpose").is_none());
+        // V2 appends the criteria to the unchanged V1 presentation request.
+        let v1 = AuthoringReviewRequest::new_v1(plan.clone(), sources.clone()).unwrap();
+        assert_eq!(v1.input["contract"], CONTINUATION_PRESENTATION_CONTRACT);
+        let mut upgraded = v1.input.clone();
+        upgraded["contract"] = json!(CONTINUATION_PRESENTATION_CONTRACT_V2);
+        assert_eq!(current.input, upgraded);
+        assert_eq!(
+            system,
+            format!(
+                "{}\n{REVIEW_CRITERIA_V2}",
+                v1.messages[0]["content"].as_str().unwrap()
+            )
+        );
+    }
+}
+
+#[test]
+fn v1_presentation_rejections_still_recover_but_never_as_v2_receipts() {
+    for with_answer in [false, true] {
+        let (plan, sources) = data(with_answer);
+        let v1 = AuthoringReviewRequest::new_v1(plan.clone(), sources.clone()).unwrap();
+        let v2 = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
+        let recovered = recover_rejected_review(&v1.prompt, &rejection(&v1)).unwrap();
+        assert_eq!((recovered.plan, recovered.sources), (plan, sources));
+        // A V1 system prompt with a V2 contract label (or the reverse) is mixed.
+        let mut mixed = v1.messages.clone();
+        mixed[1] = v2.messages[1].clone();
+        assert!(recover_rejected_review(&serde_json::to_string(&mixed).unwrap(), &rejection(&v1)).is_err());
+        let mut mixed = v2.messages.clone();
+        mixed[1] = v1.messages[1].clone();
+        assert!(recover_rejected_review(&serde_json::to_string(&mixed).unwrap(), &rejection(&v1)).is_err());
     }
 }
 
@@ -167,7 +198,7 @@ fn continuation_recovery_rejects_mixed_contracts_derived_metadata_and_extra_perm
     let old = AuthoringReviewRequest::new_general(plan.clone(), sources.clone()).unwrap();
     let current = AuthoringReviewRequest::new(plan, sources).unwrap();
     for request in [&old, &current] {
-        let other = if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT {
+        let other = if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT_V2 {
             &old
         } else {
             &current
@@ -201,7 +232,7 @@ fn continuation_recovery_rejects_mixed_contracts_derived_metadata_and_extra_perm
         input["sources"]["origin"]["purpose"] = json!("REPAIR_TASK");
         // Old generic requests intentionally did not route by purpose. For the
         // new contract, a changed purpose must not reconstruct its prompt.
-        if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT {
+        if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT_V2 {
             variants.push(with_input(request, input));
         }
         for prompt in variants {
@@ -243,7 +274,7 @@ fn approval_receipts_cannot_cross_presentation_versions_sources_or_scope() {
         };
         let id = outcome.save(&db, &model, scope).unwrap();
         verify_receipt(&db, id, request, scope).unwrap();
-        let other = if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT {
+        let other = if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT_V2 {
             &old
         } else {
             &current
@@ -251,17 +282,35 @@ fn approval_receipts_cannot_cross_presentation_versions_sources_or_scope() {
         assert!(verify_receipt(&db, id, other, scope).is_err());
         assert!(verify_receipt(&db, id, request, Some((23, Some(23), 77))).is_err());
         assert!(verify_receipt(&db, id, request, None).is_err());
-        if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT {
+        if request.input["contract"] == CONTINUATION_PRESENTATION_CONTRACT_V2 {
             let mut changed = sources.clone();
             changed["heardNpcStatements"]["records"][0]["text"] = json!("现在还在旧柜旁。");
             let changed = AuthoringReviewRequest::new(plan.clone(), changed).unwrap();
             assert!(verify_receipt(&db, id, &changed, scope).is_err());
         }
     }
+    // Continuation approvals are scoped and never cross the V1/V2 criteria.
+    let v1 = AuthoringReviewRequest::new_v1(plan, sources).unwrap();
+    let response =
+        json!({"approved":true,"reviewedPaths":v1.input["requiredPaths"],"issues":[]}).to_string();
+    let outcome = AuthoringReviewOutcome {
+        approved: true,
+        request: v1.clone(),
+        verdict: Some(parse_verdict(&v1, &response).unwrap()),
+        response: Some(response),
+        input_tokens: None,
+        output_tokens: None,
+        latency_ms: 0,
+        error_type: None,
+        failure_detail: None,
+    };
+    let id = outcome.save(&db, &model, scope).unwrap();
+    verify_receipt(&db, id, &v1, scope).unwrap();
+    assert!(verify_receipt(&db, id, &current, scope).is_err());
     assert_eq!(
         db.query_row("SELECT count(*) FROM LlmCallLog", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
 }

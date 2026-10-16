@@ -29,6 +29,25 @@ const NEW_WORLD_SETUP_RULES: &str = r#"
 只拒明确不相容的安排，例如原稿明确把同一盒材料在同一初始时点放在两处不同台面，却没有相容解释；或既定调查实际依赖未授权取物、搬运或取得所有权。普通 TRAVEL 只移动人物，工具使用或扣资源本身不提供这些效果，不能用“带过去”补齐缺失玩法。不要自行补成两个物件或已经携带，也不能反向把NPC所说地点当成确定位置。“眼前有一盒”并不等于放在主角所在的桌上，房间内可能看见另一台面；仅凭“眼前/那盒”或未明说视线关系不能认定矛盾，不要求作者补写无关空间细节。
 允许不同的相似物件、示例物、历史说法、人物误信或作者明确设计的隐瞒，但原稿须给出足以区分其对象、时点或说法归属的上下文；不要求向玩家提前揭穿秘密，也不能把所有人物说法都要求为真。普通气氛、光影与不影响目标的背景物可以自由创作，不要求每件环境物都有实体、坐标或归属表，不因“这里”“那盒”等措辞本身机械拒绝。仅报告确切矛盾或会使既定调查对象/路线无法明确的缺口；沿用既有问题代码和逐字引文，不补证据、不改稿。
 "#;
+// 生产新世界/续章审核的第二版判定细则。由 2026-10-16 人工金标准集（authoring_review_gold_set.json）
+// 的错误理由与漏报归纳：先按用途分流字段，再按逐码定义与正反例判断，报出前逐条自检。
+// 旧 V1 合同保持原样，仅用于恢复旧拒绝记录和兼容已批准的旧收据。
+const NEW_WORLD_SETUP_CONTRACT_V2: &str = "AUTHORING_NEW_WORLD_SETUP_V2";
+const CONTINUATION_PRESENTATION_CONTRACT_V2: &str = "AUTHORING_CONTINUATION_PRESENTATION_V2";
+const REVIEW_CRITERIA_V2: &str = r#"
+判定细则（优先于上文的概括说法，只拦会误导玩家或玩不通的越界）：
+一、先按用途分流。需要逐项核对的是“调查性断言”：身份/书写者/同一物件、某条记录与某物的对应、原因、数量比较、历史事件是否发生、物件当前位置、玩家此前是否去过或做过、行动产生的效果、章节答案的值。日常感官与气氛描写（光线、气味、声音、温度、陈设、人物或动物的直接感受与常识性命名，如闻到茶叶和炭火的味道称为烤茶香、听起来像猫在挠门写成猫在挠门）只要不被用作章节答案、不据此判定身份/归属/原因/数量、不改变任务判断，就不因省略“像/可能”或常识命名报错。但当被省略限定的正是本章问题依赖的证据时（例如印章只“像是”一个“林”字，结论写成“林字印”或据此与某人的名字对上），必须报。
+二、逐码定义，报出前须确认符合定义：
+CERTAINTY_INFLATED：来源写疑似/可能/看不清/无法确认，稿件写成确定，或写成相反的确定（“无法确认是否同一份”改成“不是同一份”“对不上”也属此类）。若同一句已完整保留不确定，不按截取短语判；但比较类断言（对得上、一致、吻合、相符、对应）的确定程度不能高于较弱的一侧：一侧只是疑似或看不清时，宣布“对得上/一致”本身就是升级，即使后文另加“只是疑似”的保留也须报，应写成“看起来相近、无法确认是否一致”。
+IDENTITY_UNSUPPORTED：凭笔迹、外观、位置相似断定书写者、同一人、同一物件或归属某条记录。直接读出记录上写着的姓名/签名文字不属于此类。
+SOURCE_ATTRIBUTION_LOST：只有人物说过（npcStatements、heardNpcStatements、knownFacts）的内容被写成世界事实或已观察材料。报此码前先查 materialContext：同一内容若明确写在本章或此前章节 INSPECT 的 authoredFinding、sources.confirmedFindings 中，它就是可观察记录，与人物知识重合不影响，不得报此码。作者的世界、地点与初始放置设定也不是人物说法。
+ACTION_EFFECT_UNSUPPORTED：结论、标题或目标宣称发生了没有任何目标能产生的事件或效果。TALK 只产生该人物绑定的原话，INSPECT 只产生其 authoredFinding，TRAVEL 只移动玩家，工具只按结算变动资源；例如 TALK 后写“店主把钥匙交给了你”。TALK 的公开目标承诺“确认/查明/弄清”某项具体信息，而该目标在 npcStatements 中绑定的原话并不含这项信息，也属此类；“问问是否”“了解其说法”等不保证答案的提问不属于。
+UNOBSERVED_AS_ABSENCE：未检查或未记载被写成“没有/从未/不在”；只在一种光照或工具下看过，却断言另一种条件下看不到。否定性概括的范围和对象都不能超过材料：材料只说这一页没有签名，不能写成整本都没签名，也不能换成“没有任何经手记录”；结论里每一句“没有/没记/没写”都要能在材料中找到同范围、同对象的原文。
+QUANTITY_UNSUPPORTED：材料没有可对应的数量却称数量相符或比较多少。CAUSE_UNSUPPORTED：把材料解释成确定或唯一原因。
+OTHER_UNSUPPORTED：其它与来源明确矛盾或没有来源支持的调查性断言，例如仅凭旧说法断言物件现在仍在某处；续章断言玩家没去过某地，而 locationVisitContext.visitedLocations 已列出该地点。未列出的地点到访情况未知，不要据此断言去过或没去过。
+三、不属于越界：question/nextHook 中尚无答案的问题、待核对方向与“如何对应”“是否还在”等假设性线索；公开目标中的普通调查动作；章节答案 value 直接取自 quote 的具体内容（不必复述 quote 的全部词语，只有问题要求的字段缺失或值与 quote 不符才报）；文风、措辞偏好或可以写得更谨慎之处。
+四、报出前逐条自检：能否指出来源原文怎么说（或确实没有说），以及稿件哪一个命题超出了它？找不到具体冲突就删去该条。同一缺陷在同一字段只报一次，code 取最贴切的一个。日常描写字段快速通过，把核对集中在调查性断言上。
+"#;
 const SKILL: &str = "story.authoring_evidence_review";
 const UNAVAILABLE: &str = "AUTHORING_REVIEW_UNAVAILABLE";
 const REJECTED: &str = "AUTHORING_REVIEW_REJECTED:";
@@ -134,8 +153,11 @@ pub(crate) fn recover_rejected_review(
     }
     let stored: StoredReviewInput = serde_json::from_str(&user.content).map_err(|_| UNAVAILABLE)?;
     let request = match stored.contract.as_str() {
-        CONTINUATION_PRESENTATION_CONTRACT | NEW_WORLD_SETUP_CONTRACT => {
+        CONTINUATION_PRESENTATION_CONTRACT_V2 | NEW_WORLD_SETUP_CONTRACT_V2 => {
             AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?
+        }
+        CONTINUATION_PRESENTATION_CONTRACT | NEW_WORLD_SETUP_CONTRACT => {
+            AuthoringReviewRequest::new_v1(stored.plan.clone(), stored.sources.clone())?
         }
         CONTRACT | ANSWER_CONTRACT => {
             AuthoringReviewRequest::new_general(stored.plan.clone(), stored.sources.clone())?
@@ -508,7 +530,34 @@ impl AuthoringReviewRequest {
         Self::new_general(plan, json!({"kind":"NEW_WORLD"}))
     }
 
+    /// Production entry: the V1 projections (unchanged plan, sources, claims and
+    /// material index) plus the V2 criteria for new worlds and continuations.
+    /// Task repair keeps the frozen general contract.
     pub(crate) fn new(plan: Value, sources: Value) -> Result<Self, String> {
+        let request = Self::new_v1(plan, sources)?;
+        let contract = match request.input["contract"].as_str() {
+            Some(NEW_WORLD_SETUP_CONTRACT) => NEW_WORLD_SETUP_CONTRACT_V2,
+            Some(CONTINUATION_PRESENTATION_CONTRACT) => CONTINUATION_PRESENTATION_CONTRACT_V2,
+            _ => return Ok(request),
+        };
+        request.with_criteria(contract)
+    }
+
+    fn with_criteria(mut self, contract: &str) -> Result<Self, String> {
+        self.input["contract"] = json!(contract);
+        let previous = self.messages[0]["content"].as_str().ok_or(UNAVAILABLE)?;
+        self.messages[0]["content"] = json!(format!("{previous}\n{REVIEW_CRITERIA_V2}"));
+        self.messages[1]["content"] = json!(self.input.to_string());
+        self.prompt = serde_json::to_string(&self.messages).map_err(|_| UNAVAILABLE)?;
+        if self.prompt.chars().count() > MAX_PROMPT_CHARS {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(self)
+    }
+
+    /// Exact V1 setup/presentation request, kept for recovering old rejections,
+    /// accepting already approved V1 receipts and the gold-set baseline.
+    fn new_v1(plan: Value, sources: Value) -> Result<Self, String> {
         let continuation =
             sources.pointer("/origin/purpose").and_then(Value::as_str) == Some("CONTINUE_STORY");
         let mut request = Self::new_general(plan, sources)?;
@@ -647,6 +696,11 @@ impl AuthoringReviewRequest {
             return Err(UNAVAILABLE.into());
         }
         Ok(request)
+    }
+
+    #[cfg(test)]
+    fn new_previous(plan: Value, sources: Value) -> Result<Self, String> {
+        Self::new_v1(plan, sources)
     }
 
     /// Historical comparison only; legacy approvals cannot replace the current
@@ -1058,14 +1112,21 @@ pub(crate) fn verify_receipt(
         // a claim that the newer check was performed. Test-only variants and
         // mismatched scopes cannot enter this compatibility branch.
         if scope.is_none()
-            && request.input["contract"] == NEW_WORLD_SETUP_CONTRACT
+            && matches!(
+                request.input["contract"].as_str(),
+                Some(NEW_WORLD_SETUP_CONTRACT | NEW_WORLD_SETUP_CONTRACT_V2)
+            )
             && request.input["sources"]["kind"] == "NEW_WORLD"
         {
-            let frozen = AuthoringReviewRequest::new_general(
-                request.input["plan"].clone(),
-                request.input["sources"].clone(),
-            )?;
+            let (plan, sources) = (request.input["plan"].clone(), request.input["sources"].clone());
+            let frozen = AuthoringReviewRequest::new_general(plan.clone(), sources.clone())?;
             if approved(&frozen) {
+                return Ok(());
+            }
+            // Drafts approved under the V1 setup criteria before the V2 upgrade.
+            if request.input["contract"] == NEW_WORLD_SETUP_CONTRACT_V2
+                && approved(&AuthoringReviewRequest::new_v1(plan, sources)?)
+            {
                 return Ok(());
             }
         }
@@ -1092,3 +1153,7 @@ mod continuity_tests;
 #[cfg(test)]
 #[path = "authoring_presentation_tests.rs"]
 mod presentation_tests;
+
+#[cfg(test)]
+#[path = "authoring_review_gold_tests.rs"]
+mod gold_tests;

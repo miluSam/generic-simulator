@@ -19,13 +19,19 @@ fn new_world_answers_explain_earlier_dependencies_without_marking_them_earned() 
     assert_eq!(request.input["plan"], plan);
     assert_eq!(request.input["sources"], sources);
     assert!(request.input["sources"].get("confirmedFindings").is_none());
-    assert_eq!(request.input["contract"], NEW_WORLD_SETUP_CONTRACT);
+    assert_eq!(request.input["contract"], NEW_WORLD_SETUP_CONTRACT_V2);
     assert_eq!(
         request.messages[0]["content"],
         format!(
-            "{PROMPT}\n{ANSWER_RULES}\n{NEW_WORLD_ANSWER_DEPENDENCIES}\n{NEW_WORLD_SETUP_RULES}"
+            "{PROMPT}\n{ANSWER_RULES}\n{NEW_WORLD_ANSWER_DEPENDENCIES}\n{NEW_WORLD_SETUP_RULES}\n{REVIEW_CRITERIA_V2}"
         )
     );
+    // V2 only appends criteria; the V1 projection is otherwise unchanged.
+    let v1 = AuthoringReviewRequest::new_v1(plan.clone(), sources.clone()).unwrap();
+    assert_eq!(v1.input["contract"], NEW_WORLD_SETUP_CONTRACT);
+    let mut upgraded = v1.input.clone();
+    upgraded["contract"] = json!(NEW_WORLD_SETUP_CONTRACT_V2);
+    assert_eq!(request.input, upgraded);
     let chapters = request.input["materialContext"]["chapters"]
         .as_array()
         .unwrap();
@@ -904,4 +910,29 @@ fn test_only_reasoning_mode_is_strict_and_cannot_change_production_defaults() {
         other.protocol = Some(protocol.into());
         assert!(review_test_params(&other, Some("LOW_16384")).is_err());
     }
+}
+
+#[test]
+fn new_world_receipts_approved_under_v1_criteria_still_create_after_the_v2_upgrade() {
+    let plan = cumulative_world_plan();
+    let sources = json!({"kind":"NEW_WORLD"});
+    let v1 = AuthoringReviewRequest::new_v1(plan.clone(), sources.clone()).unwrap();
+    let v2 = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
+    assert_ne!(v1.prompt, v2.prompt);
+    let db = db();
+    let approved_v1 = outcome(&v1, verdict(&v1, json!([]))).save(&db, &model(), None).unwrap();
+    verify_new_world_receipt(&db, approved_v1, &plan).unwrap();
+    verify_receipt(&db, approved_v1, &v2, None).unwrap();
+    let approved_v2 = outcome(&v2, verdict(&v2, json!([]))).save(&db, &model(), None).unwrap();
+    verify_new_world_receipt(&db, approved_v2, &plan).unwrap();
+    // A changed draft or a scoped receipt never matches either version.
+    let mut changed = plan.clone();
+    changed["playableActor"]["name"] = json!("另一个主角");
+    assert!(verify_new_world_receipt(&db, approved_v1, &changed).is_err());
+    assert!(verify_receipt(&db, approved_v1, &v2, Some((1, Some(1), 1))).is_err());
+    // A V1 rejection remains recoverable under its own exact contract.
+    let rejected = verdict(&v1, json!([{"path":v1.input["requiredPaths"][0],"code":"OTHER_UNSUPPORTED",
+        "quote":v1.input.pointer(v1.input["requiredPaths"][0].as_str().unwrap()).unwrap().as_str().unwrap(),
+        "reason":"测试"}]));
+    assert!(recover_rejected_review(&v1.prompt, &rejected.to_string()).is_ok());
 }

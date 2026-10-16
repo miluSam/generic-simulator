@@ -211,7 +211,7 @@ fn pinned_answer_plan_reaches_builtin_published_author_and_reviewer_identically(
     let messages: Value = serde_json::from_str(request.saved_prompt()).unwrap();
     let review: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(review["sources"], sources);
-    assert_eq!(review["contract"], "AUTHORING_CONTINUATION_PRESENTATION_V1");
+    assert_eq!(review["contract"], "AUTHORING_CONTINUATION_PRESENTATION_V2");
     assert!(messages[0]["content"]
         .as_str()
         .unwrap()

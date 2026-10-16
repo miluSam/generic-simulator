@@ -152,7 +152,7 @@ fn continuation_review_is_independently_audited_without_publishing_or_mutating_t
         assert_eq!(sent["sources"]["origin"], origin);
         // The production presentation contract reuses the single existing call;
         // the failed larger phase-review experiment remains isolated.
-        assert_eq!(sent["contract"], "AUTHORING_CONTINUATION_PRESENTATION_V1");
+        assert_eq!(sent["contract"], "AUTHORING_CONTINUATION_PRESENTATION_V2");
         for path in ["/plan/prose", "/plan/summary"] {
             assert_eq!(sent["claims"].as_array().unwrap().iter()
                 .find(|claim| claim["path"] == path).unwrap()["kind"],
