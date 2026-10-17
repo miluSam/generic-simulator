@@ -15,7 +15,7 @@ import { PlayStatusRail } from "@app/components/play/PlayStatusRail";
 import { TurnPhaseIndicator } from "@app/components/play/TurnPhaseIndicator";
 import { TypewriterProse } from "@app/components/play/TypewriterProse";
 import { advanceTurnPhase, parseTurnPhase, type TurnPhase } from "@core/state-machine/turn-phase";
-import { proseSections } from "@core/state-machine/prose-sections";
+import { proseSections, recheckNote } from "@core/state-machine/prose-sections";
 import { useApplyWorldTheme, useWorldThemeOverride, useWorldThemeOverrideVersion } from "@app/components/play/useWorldTheme";
 import { resolveWorldTheme, WORLD_THEMES, writeWorldThemeOverride } from "@core/ui/world-theme";
 import { worldListView } from "@core/ui/world-list";
@@ -2336,7 +2336,7 @@ function ChatPanel({
                   </button>
                   {olderError ? <p role="alert" className="text-xs text-[var(--text-muted)]">{olderError}</p> : null}
                 </div> : null}
-                {timelineNodes.map((node) => (
+                {timelineNodes.map((node, nodeIndex) => (
                   <article key={node.id} className="play-turn space-y-4">
                     {/* User action */}
                     {node.inputText?.trim() || node.selectedChoice ? (
@@ -2359,9 +2359,13 @@ function ChatPanel({
                         </div>
                         {(() => {
                           // 本地结算正文的记账段落改由结果卡与「剧情与任务」显示；保存的原文不变
-                          const { story, hook } = proseSections(node.prosePreview);
+                          // 原话复核的说明不是故事，作为轻提示；结局与前几轮已读到的发现重复的句子不再显示
+                          const recheck = node.nodeType === "NPC_CLUE_RECHECK" ? recheckNote(node.prosePreview) : null;
+                          const earlier = timelineNodes.slice(Math.max(0, nodeIndex - 4), nodeIndex).map((previous) => previous.prosePreview).join("\n");
+                          const { story, hook } = proseSections(recheck ? recheck.rest : node.prosePreview, earlier);
                           const typing = node.id === typewriterNodeId;
                           return <>
+                            {recheck?.note ? <p className="play-system-note">{recheck.note}</p> : null}
                             {typing
                               ? <TypewriterProse text={story} onDone={() => setTypewriterNodeId(null)}
                                 className="play-prose whitespace-pre-wrap break-words text-[15px] leading-[1.95] text-[var(--text-primary)] sm:text-base" />

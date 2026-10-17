@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { proseSections } from "../../core/state-machine/prose-sections";
+import { proseSections, recheckNote } from "../../core/state-machine/prose-sections";
 
 const toolChapter = [
   "你在标签台使用检验灯完成了本次调查。",
@@ -60,5 +60,28 @@ describe("prose sections", () => {
     const { story, hook } = proseSections("你在登记柜仔细查看眼前的痕迹。\n\n调查发现：登记页\n寄存人栏写着林素芬。");
     expect(story).toBe("你在登记柜仔细查看眼前的痕迹。\n\n寄存人栏写着林素芬。");
     expect(hook).toBeNull();
+  });
+
+  it("drops resolution sentences that repeat a finding shown in an earlier turn", () => {
+    // 真实草原世界：上一轮察看营地刚读到地面，下一轮和老周交谈后结局又抄一遍
+    const earlier = "你在营地仔细查看了一番。\n\n营地东边靠来路的那片地，草被踩得贴地，泥地上有羊蹄印，也有鞋底踩的坑，几处印子叠在一起，看不出哪一处是今天新添的。靠北的一头草叶压伏得多些，朝河湾那一头的土是干的。";
+    const prose = "东边那条道上倒是清静，没碰上什么事。\n\n阶段结局：营地东边靠来路的那片地，草被踩贴，泥地上有羊蹄印，也有鞋底踩的坑，几处印子叠在一起，看不出哪一处是今天新添的；靠北的一头草叶压伏得多些，朝河湾那一头的土是干的。老周走的是东边的路。";
+    expect(proseSections(prose, earlier).story).toBe("东边那条道上倒是清静，没碰上什么事。\n\n老周走的是东边的路。");
+    expect(proseSections(prose).story).toContain("草被踩贴");
+  });
+
+  it("keeps clauses that state what is still unknown", () => {
+    // 真实矮丘：只按小句比时「窄道是什么踩出来的」被当成重复，留下半截「这点还看不出来。」
+    const prose = "你在矮丘仔细查看了一番。\n\n调查发现：矮丘坡上的窄道\n坡的西南面有一条被踩出来的窄道，顺着坡往西边去。\n\n阶段结局：窄道是什么踩出来的，这点还看不出来。";
+    const earlier = "那是什么留下的、狼还在不在附近，这会儿看不出来。";
+    expect(proseSections(prose, earlier).story).toBe("你在矮丘仔细查看了一番。\n\n坡的西南面有一条被踩出来的窄道，顺着坡往西边去。\n\n窄道是什么踩出来的，这点还看不出来。");
+  });
+
+  it("splits the recheck notice from the story, including old saves", () => {
+    expect(recheckNote("重新核对了与巴图的对话，已满足「弄清北坡的痕迹」这一步的交谈目标。"))
+      .toEqual({ note: "重新核对了与巴图的对话，已满足「弄清北坡的痕迹」这一步的交谈目标。", rest: "" });
+    const old = recheckNote("【原话复核】重新核对了与乌日娜交谈时保存的原话，确认其满足「决定今天往哪儿赶羊」中的当前交谈目标。本次没有重新对话，也没有重放人物或资源变化。\n\n阶段结局：羊往南边赶。");
+    expect(old.note).toBe("重新核对了与乌日娜交谈时保存的原话，确认其满足「决定今天往哪儿赶羊」中的当前交谈目标。");
+    expect(proseSections(old.rest).story).toBe("羊往南边赶。");
   });
 });

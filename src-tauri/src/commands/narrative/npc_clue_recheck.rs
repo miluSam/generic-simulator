@@ -644,7 +644,7 @@ fn commit(
         return Err(STALE.into());
     }
     let dto = describe(&stored);
-    let prose=format!("【原话复核】重新核对了与{}交谈时保存的原话，确认其满足「{}」中的当前交谈目标。本次没有重新对话，也没有重放人物或资源变化。",dto.npc_name,dto.task_name);
+    let prose=format!("重新核对了与{}的对话，已满足「{}」这一步的交谈目标。",dto.npc_name,dto.task_name);
     tx.execute("INSERT INTO NarrativeNode(worldbookId,worldbookVersionId,parentId,actorId,branchId,nodeType,mode,status,choiceSet,planningData,stateDelta,idempotencyKey) VALUES(?1,?2,?3,?4,?5,'NPC_CLUE_RECHECK','NPC_CLUE_RECHECK','COMPLETED','[]','{}','{}',?6)",params![stored.world,stored.version,stored.head,stored.actor,stored.branch,format!("clue-recheck:{}:{}:{}:{}",stored.branch,stored.source,stored.request.task_key,stored.request.objective_id)]).map_err(|_|"原话已复核或节点保存失败；未重复推进")?;
     let node = tx.last_insert_rowid();
     let outcome = prepare_npc_clue_recheck_progression(

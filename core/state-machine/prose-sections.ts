@@ -16,7 +16,8 @@ const HOOK = /^后续线索（待验证）：(.*)$/;
 const ANSWER = /^材料中的(?:部分|具体)解答：$/;
 const CHANGES = /^本次行动的变化：$/;
 
-export function proseSections(prose: string): ProseSections {
+/** earlier：前几轮已经显示过的正文。结局常把上一轮刚读到的发现再抄一遍，也一并去掉。 */
+export function proseSections(prose: string, earlier = ""): ProseSections {
   const blocks = prose.split(/\n{2,}/);
   const story: string[] = [];
   let hook: string | null = null;
@@ -35,7 +36,7 @@ export function proseSections(prose: string): ProseSections {
     const resolution = RESOLUTION.exec(head);
     if (resolution) {
       structured = true;
-      const fresh = unseenSentences(resolution[1].trim(), story.join("\n"));
+      const fresh = unseenSentences(resolution[1].trim(), story.join("\n"), earlier);
       if (fresh) story.push(fresh);
       const hookLine = lines.slice(1).map((line) => HOOK.exec(line.trim())).find(Boolean);
       if (hookLine?.[1].trim()) hook = hookLine[1].trim();
@@ -56,22 +57,39 @@ function bigrams(text: string): string[] {
 
 /** 章节结局常把刚揭示的发现再抄一遍；已读过的句子不再显示，只留下新的判断。
  *  结局也常把几句发现并成一句再加个开头（「你自己上坡看了，……，看样子不像放了好几天的。」），
- *  整句算重合度会漏掉，所以按小句比：重合的小句去掉；剩下的不到整句三分之一时整句不显示。 */
-function unseenSentences(text: string, shown: string): string {
-  if (!shown) return text;
-  const seen = new Set(bigrams(shown));
-  const familiar = (part: string) => {
+ *  整句算重合度会漏掉，所以按小句比：重合的小句去掉；剩下的不到整句三分之一时整句不显示。
+ *  前几轮的正文（earlier）只用来去掉整句重复：短小句和久远正文碰巧共用的字太多，按小句比会误删。
+ *  带疑问词的小句写的是还不知道的事（「窄道是什么踩出来的」），不当作重复。 */
+function unseenSentences(text: string, shown: string, earlier: string): string {
+  if (!shown && !earlier) return text;
+  const overlap = (seen: Set<string>, part: string) => {
     const pairs = bigrams(part);
     return pairs.length === 0 || pairs.filter((pair) => seen.has(pair)).length / pairs.length >= 0.8;
   };
+  const near = new Set(bigrams(shown));
+  const all = new Set(bigrams(`${earlier}\n${shown}`));
   const sentences = text.match(/[^。！？]+[。！？]?/g) ?? [text];
   return sentences.map((sentence) => {
-    if (familiar(sentence)) return "";
+    if (overlap(all, sentence)) return "";
+    if (!shown) return sentence;
     const end = /[。！？]$/.test(sentence) ? sentence.slice(-1) : "";
     const clauses = sentence.slice(0, sentence.length - end.length).split(/[，；]/);
-    const fresh = clauses.filter((clause) => !familiar(clause));
+    const fresh = clauses.filter((clause) => QUESTION.test(clause) || !overlap(near, clause));
     if (fresh.length === clauses.length) return sentence;
     const kept = fresh.join("，");
     return [...kept.replace(PUNCTUATION, "")].length * 3 < [...sentence.replace(PUNCTUATION, "")].length ? "" : kept + end;
   }).join("").trim();
+}
+
+const QUESTION = /什么|谁|哪|怎么|为什么|(?<!好)几[只个处道天]|多少|是否|有没有/;
+
+const RECHECK_LEAD = /^【原话复核】/;
+const RECHECK_BOILERPLATE = /本次没有重新对话，也没有重放人物或资源变化。?/;
+
+/** 原话复核节点的第一段是系统说明，不是故事；拆出来作为轻提示，其余（如章节结局）照常显示。
+ *  旧存档里的「【原话复核】……本次没有重新对话……」也按同样方式整理。 */
+export function recheckNote(prose: string): { note: string; rest: string } {
+  const [first, ...others] = prose.split(/\n{2,}/);
+  const note = first.replace(RECHECK_LEAD, "").replace(RECHECK_BOILERPLATE, "").trim();
+  return { note, rest: others.join("\n\n") };
 }

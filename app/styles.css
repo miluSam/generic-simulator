@@ -406,6 +406,7 @@ select {
 .turn-phase-hint { margin-top: 2px; color: var(--text-faint); font-size: 12px; line-height: 1.7; }
 /* 章节收尾里尚未核实的后续线索：轻提示，不当作已发生的事实 */
 .play-hook { margin-top: 14px; padding-left: 12px; border-left: 2px solid var(--play-accent); color: var(--text-muted); font-size: 13px; line-height: 1.8; }
+.play-system-note { color: var(--text-muted); font-size: 13px; line-height: 1.8; }
 
 /* 已提交正文的打字机呈现，点击显示全文 */
 .play-prose[data-typing] { cursor: pointer; }

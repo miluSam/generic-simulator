@@ -86,12 +86,15 @@ export function currentInputActionFeedback(inference: InteractionInference | nul
 
 /** Compact only text already visible in this node's prose; keep the persisted
  * summary and journal unchanged, including any additional summary information. */
+// 「与老周交谈」「从营地前往矮丘」这类只复述本轮行动的摘要，正文已经写了，不再挂「叙述摘要」重复一遍
+const ACTION_ECHO = /^(?:与.{1,12}(?:交谈|说话)|从.{1,12}(?:前往|来到|回到).{1,12})。?$/u;
+
 export function turnProgressPresentation(progress: NarrativeProgress, prose = "") {
   const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
   const visibleProse = normalize(prose);
   const alreadyVisible = (text: string) => Boolean(normalize(text)) && visibleProse.includes(normalize(text));
   const summary = alreadyVisible(progress.summary) ? "" : progress.summary.split(/\r?\n/u)
-    .map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph && !alreadyVisible(paragraph)).join("\n");
+    .map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph && !alreadyVisible(paragraph) && !ACTION_ECHO.test(paragraph)).join("\n");
   const chapterCompleted = progress.changes.some((change) => ["TASK_COMPLETED", "CHAPTER_RESOLVED"].includes(change.kind));
   const title = progress.changes.some((change) => change.kind === "CHAPTER_STARTED") ? "新一段剧情已开启"
     : chapterCompleted ? "本章步骤已完成" : "本轮结果";
