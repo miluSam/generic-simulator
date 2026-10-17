@@ -9,7 +9,7 @@ pub(super) fn blueprint_world() -> (Value, Value) {
     let actions = crate::commands::state_machine::schema::default_transition_rules()
         .action_templates
         .into_iter()
-        .filter(|a| matches!(a.intent.as_str(), "talk" | "inspect_location" | "travel"))
+        .filter(|a| matches!(a.intent.as_str(), "talk" | "inspect_location" | "travel" | "dialogue"))
         .collect::<Vec<_>>();
     draft["actionTemplates"] = json!(actions);
     let blueprint = json!({"version":1,"name":"桂雨镇访谈与纸签追查",
@@ -164,6 +164,8 @@ fn natural_dog_dialogue_and_prompt_example_complete_all_three_design_stages() {
     blueprint["experience"] = json!("以小狗的感官亲近熟人、闻闻花草、散步和休息。");
     blueprint["actionTemplates"][3]["name"] = json!("闻闻周围");
     blueprint["actionTemplates"][3]["labelTemplate"] = json!("闻闻周围");
+    // 宿主在蓝图通过检查后补上「自由交谈」，作者看到并沿用的是补齐后的规则
+    world_blueprint::ensure_free_input_action(&mut blueprint);
     let draft = json!({
         "meta":{"genre":"温馨日常"},
         "world":{"name":"晴日小院","summary":"小狗与熟悉的人一起生活。","background":"小狗住在有花草的院子旁。",

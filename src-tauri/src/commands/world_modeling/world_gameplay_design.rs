@@ -109,8 +109,9 @@ async fn generate_blueprint(
             receipt.response = Some(response.content.clone());
             receipt.input_tokens = response.prompt_tokens;
             receipt.output_tokens = response.completion_tokens;
-            match extract_json_payload(&response.content).and_then(|blueprint| {
+            match extract_json_payload(&response.content).and_then(|mut blueprint| {
                 world_blueprint::validate(&blueprint)?;
+                world_blueprint::ensure_free_input_action(&mut blueprint);
                 Ok(blueprint)
             }) {
                 Ok(blueprint) => Ok(blueprint),

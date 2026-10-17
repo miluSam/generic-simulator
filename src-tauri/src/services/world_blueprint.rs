@@ -138,6 +138,30 @@ pub(crate) fn validate_world_binding(draft: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// 玩法蓝图没有接收自由输入的 SELF 动作时补一个「自由交谈」：没对上具体动作、身边也没人时，
+/// 玩家写的话仍能交给叙事，而不是被挡下。它没有效果，不能完成任何目标（TALK 仍须针对人物）。
+/// 在蓝图通过结构检查后、交给作者与核验前补上，世界与蓝图逐值一致；旧世界不迁移。
+pub(crate) fn ensure_free_input_action(blueprint: &mut Value) {
+    let Some(templates) = blueprint.get_mut("actionTemplates").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let has_free_input = templates.iter().any(|template| {
+        template["kind"] == "SELF" && template["isDialogueAction"].as_bool() == Some(true)
+    });
+    if has_free_input {
+        return;
+    }
+    let id = ["dialogue", "free_dialogue", "host_free_dialogue"]
+        .into_iter()
+        .find(|id| templates.iter().all(|template| template["id"] != *id))
+        .unwrap_or("host_free_dialogue");
+    templates.push(serde_json::json!({
+        "id": id, "name": "自由交谈", "intent": "dialogue", "kind": "SELF",
+        "labelTemplate": "自由交谈", "difficulty": "低", "isDialogueAction": true,
+        "preconditions": [], "effects": []
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +198,29 @@ mod tests {
         validate(&bp).unwrap();
         bp["currentFacts"] = json!(["任意蓝图宣称的当前状态"]);
         assert!(validate(&bp).is_err());
+    }
+
+    #[test]
+    fn blueprints_without_a_free_input_action_get_one() {
+        // 草原世界27：蓝图没给 SELF 自由输入，离开人物后自由输入无处可去
+        let mut raw = json!({"actionTemplates": [
+            {"id":"dialogue","kind":"INTERACT","isDialogueAction":false},
+            {"id":"inspect","kind":"INTERACT","isDialogueAction":false}
+        ]});
+        ensure_free_input_action(&mut raw);
+        let added = &raw["actionTemplates"][2];
+        assert_eq!(added["id"], "free_dialogue");
+        assert_eq!(added["kind"], "SELF");
+        assert_eq!(added["isDialogueAction"], true);
+        assert_eq!(added["effects"], json!([]));
+        let template: crate::models::ActionTemplate = serde_json::from_value(added.clone()).unwrap();
+        assert_eq!(template.label_template, "自由交谈");
+
+        // 已有就不再补
+        ensure_free_input_action(&mut raw);
+        assert_eq!(raw["actionTemplates"].as_array().unwrap().len(), 3);
+        let mut without_templates = json!({});
+        ensure_free_input_action(&mut without_templates);
+        assert_eq!(without_templates, json!({}));
     }
 }
