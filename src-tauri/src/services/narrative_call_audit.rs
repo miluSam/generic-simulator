@@ -126,7 +126,12 @@ pub(crate) struct NarrativeCallAudit {
     calls: Vec<CallReceipt>,
     pub worldbook_version_id: Option<i64>,
     stage: TurnAuditStage,
+    /// 后台预备下一章：未通过检查的预案不是玩家要的，单独记类型，不进入「修订这份预案」
+    pub preparation: bool,
 }
+
+/// 后台预备的下一章未通过玩法检查或作者核验时使用；修订面板只读玩家自己开启的被拒预案。
+pub(crate) const PREPARATION_REJECTED: &str = "CONTINUATION_PREPARATION_REJECTED";
 
 fn bounded(text: &str) -> String {
     let mut chars = text.chars();
@@ -467,6 +472,10 @@ impl NarrativeCallAudit {
                     TurnAuditStage::Output => (
                         "NARRATIVE_OUTPUT_REJECTED",
                         "本次模型调用已返回；本轮输出未通过结构或剧情合同校验，剧情未提交。",
+                    ),
+                    TurnAuditStage::ContinuationStructure(_) if self.preparation => (
+                        PREPARATION_REJECTED,
+                        "后台预备的下一章未通过本地玩法检查；没有显示给玩家，玩家开启时会重新生成。",
                     ),
                     TurnAuditStage::ContinuationStructure(issue) => (
                         "CONTINUATION_STRUCTURE_REJECTED",

@@ -74,6 +74,8 @@ pub fn run() {
             commands::narrative::npc_clue_recheck::recheck_npc_clue,
             commands::narrative::generation::generate_narrative_turn,
             commands::narrative::generation::stream_narrative_turn,
+            commands::narrative::generation::prepare_story_continuation,
+            commands::narrative::generation::prepared_story_continuation_ready,
             commands::narrative::generation::get_narrative_generation_status,
             commands::narrative::generation::continuation_revision::get_story_continuation_revision,
             commands::narrative::generation::get_playable_actor_status,

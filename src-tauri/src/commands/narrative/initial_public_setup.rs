@@ -786,6 +786,7 @@ mod tests {
             streaming,
             |_| {},
             &mut audit,
+            false,
         ));
         (result, audit.observed_calls())
     }

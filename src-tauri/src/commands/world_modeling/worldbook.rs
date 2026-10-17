@@ -2648,6 +2648,7 @@ pub fn delete_worldbook(state: State<'_, AppState>, worldbook_id: i64) -> Result
         "NarrativeBranch",
         "WorldbookSnapshot",
         "AsyncTask",
+        "PreparedContinuation",
     ];
 
     for table in &tables_with_worldbook_id {

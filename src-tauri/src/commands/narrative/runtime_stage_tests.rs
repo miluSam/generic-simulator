@@ -381,6 +381,72 @@ fn runtime_stage_pipeline_adopts_only_on_success_and_next_action_spends_new_cost
     assert!(!f.0.encryption_key_path.exists());
 }
 
+fn prepare(f: &Fixture, input: Value) -> Result<NarrativeTurnResultDto, String> {
+    let mut audit = NarrativeCallAudit::default();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let result = runtime.block_on(run_narrative_turn_audited(
+        &f.0, serde_json::from_value(input).unwrap(), false, |_| {}, &mut audit, true));
+    let prepared = matches!(&result, Err(error) if error == prepared_continuation::PREPARED);
+    audit.flush(&f.0, 1, 3, prepared).unwrap();
+    result
+}
+
+#[test]
+fn a_prepared_chapter_is_committed_without_any_model_call_only_on_the_same_route() {
+    let default_route = json!({"worldbookId":1,"branchId":3,"mode":"CONTINUE_STORY"});
+    // 1. 预备：写作 + 核验两次调用，通过后只存下来，不提交任何剧情
+    let f = Fixture::new();
+    let db = f.db();
+    let worker = server(&f, 0, Reply::Approve);
+    assert_eq!(prepare(&f, default_route.clone()).unwrap_err(), prepared_continuation::PREPARED);
+    assert_eq!(worker.join().unwrap().len(), 2);
+    assert_eq!(count(&db, "NarrativeNode"), 1, "preparation never publishes a chapter");
+    assert_eq!(count(&db, "PreparedContinuation"), 1);
+    let writer_calls = |db: &Connection| db.query_row(
+        "SELECT COUNT(*), SUM(outputTokens) FROM LlmCallLog WHERE worldSkillModuleKey IS NOT 'AUTHORING_REVIEW'",
+        [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))).unwrap();
+    assert_eq!(writer_calls(&db), (1, Some(20)), "the paid writer call is logged once");
+
+    // 2. 换一条路线（写了想法）：请求不同，不取用预备结果；此时没有模型服务，只能失败
+    let mut with_idea = default_route.clone();
+    with_idea["customInput"] = json!("想去北档案室看看");
+    assert!(run(&f, with_idea).is_err());
+    assert_eq!(count(&db, "PreparedContinuation"), 1, "a different route leaves the prepared chapter alone");
+    assert_eq!(count(&db, "NarrativeNode"), 1);
+
+    // 3. 同一路线：没有模型服务也能成功，说明没有再调用模型；提交仍走正常事务
+    let committed = run(&f, default_route).unwrap();
+    assert!(committed.node_id > 45);
+    assert_eq!(count(&db, "NarrativeNode"), 2);
+    assert_eq!(count(&db, "PreparedContinuation"), 0, "a prepared chapter is used once");
+    let (calls, tokens) = writer_calls(&db);
+    assert_eq!(tokens, Some(20), "the reused chapter adds no second usage");
+    assert!(calls >= 2);
+    let note: String = db.query_row(
+        "SELECT skill FROM LlmCallLog WHERE skill LIKE '[复用后台预备%'", [], |r| r.get(0)).unwrap();
+    assert!(note.contains("本次未再调用模型"));
+    assert!(committed.error_message.is_none(), "nothing extra is shown to the player: {:?}", committed.error_message);
+}
+
+#[test]
+fn a_rejected_background_chapter_is_never_offered_for_revision() {
+    let f = Fixture::new();
+    let db = f.db();
+    let worker = server(&f, 0, Reply::Reject);
+    let result = prepare(&f, json!({"worldbookId":1,"branchId":3,"mode":"CONTINUE_STORY"}));
+    assert!(result.unwrap_err().starts_with("AUTHORING_REVIEW_REJECTED"));
+    assert_eq!(worker.join().unwrap().len(), 2);
+    assert_eq!(count(&db, "PreparedContinuation"), 0);
+    assert_eq!(count(&db, "NarrativeNode"), 1);
+    // 修订面板只读这两种类型；后台预备被拒的记录用单独类型，玩家不会看到「修订这份预案」
+    let revisable: i64 = db.query_row("SELECT COUNT(*) FROM LlmCallLog WHERE branchId=3
+        AND errorType IN ('AUTHORING_REVIEW_REJECTED','CONTINUATION_STRUCTURE_REJECTED')", [], |r| r.get(0)).unwrap();
+    assert_eq!(revisable, 0);
+    let marked: i64 = db.query_row("SELECT COUNT(*) FROM LlmCallLog WHERE errorType=?1",
+        [crate::services::narrative_call_audit::PREPARATION_REJECTED], |r| r.get(0)).unwrap();
+    assert!(marked >= 1);
+}
+
 #[test]
 fn runtime_stage_pipeline_rejection_and_concurrent_draft_edit_preserve_current_version() {
     for reply in [Reply::Reject, Reply::EditBeforeCommit] {

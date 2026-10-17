@@ -69,6 +69,8 @@ mod npc_runtime;
 mod story_continuation;
 #[path = "continuation_revision.rs"]
 pub mod continuation_revision;
+#[path = "prepared_continuation.rs"]
+mod prepared_continuation;
 
 use npc_dialogue::{
     capture_npc_dialogue_baseline, is_targeted_npc_dialogue, prepare_npc_dialogue,
@@ -330,7 +332,7 @@ where
     let worldbook_id = input.worldbook_id;
     let branch_id = input.branch_id.ok_or("剧情生成必须先解析时间线")?;
     let mut audit = NarrativeCallAudit::default();
-    let result = run_narrative_turn_audited(&paths, input, streaming, on_chunk, &mut audit).await;
+    let result = run_narrative_turn_audited(&paths, input, streaming, on_chunk, &mut audit, false).await;
     // The inner future has returned: its Connection and any uncommitted
     // Transaction have dropped before this separate audit-only connection opens.
     if let Err(audit_error) = audit.flush(&paths, worldbook_id, branch_id, result.is_ok()) {
@@ -351,7 +353,47 @@ pub(crate) async fn run_narrative_turn_audited_for_test(
     streaming: bool,
     audit: &mut NarrativeCallAudit,
 ) -> Result<NarrativeTurnResultDto, String> {
-    run_narrative_turn_audited(paths, input, streaming, |_| {}, audit).await
+    run_narrative_turn_audited(paths, input, streaming, |_| {}, audit, false).await
+}
+
+/// 章节结束后在后台预备下一章：与正常开启下一章走同一流程，在作者核验通过后、提交前停下并保存。
+/// 不占用回合租约，玩家期间照常行动；时间线一变，点击时的请求就不再相同，预备结果自然不会被用上。
+/// 返回 true 表示已有一份可用的预备章节。不自动重试。
+#[tauri::command]
+pub async fn prepare_story_continuation(
+    state: State<'_, AppState>,
+    input: GenerateNarrativeTurnInput,
+) -> Result<bool, String> {
+    let paths = state.current_paths()?;
+    let worldbook_id = input.worldbook_id;
+    let branch_id = input.branch_id.ok_or("预备下一章必须先解析时间线")?;
+    let mut audit = NarrativeCallAudit::default();
+    let result = run_narrative_turn_audited(&paths, input, false, |_| {}, &mut audit, true).await;
+    let prepared = matches!(&result, Err(error) if error == prepared_continuation::PREPARED);
+    if let Err(audit_error) = audit.flush(&paths, worldbook_id, branch_id, prepared) {
+        log::error!("预备下一章的失败调用审计未保存：{audit_error}");
+    }
+    match result {
+        Err(_) if prepared => Ok(true),
+        Err(error) => Err(error),
+        Ok(_) => Err("预备下一章意外提交了剧情".into()),
+    }
+}
+
+/// 当前时间线头节点上是否已有预备好的下一章（只用于提示；能否复用由点击时的请求比对决定）。
+#[tauri::command]
+pub fn prepared_story_continuation_ready(
+    state: State<'_, AppState>,
+    worldbook_id: i64,
+    branch_id: i64,
+) -> Result<bool, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path).map_err(|_| "打开数据库失败")?;
+    let head: Option<i64> = connection
+        .query_row("SELECT headNodeId FROM NarrativeBranch WHERE id=?1 AND worldbookId=?2",
+            params![branch_id, worldbook_id], |row| row.get(0))
+        .map_err(|_| "读取时间线失败")?;
+    prepared_continuation::ready_for_head(&connection, worldbook_id, branch_id, head)
 }
 
 async fn run_narrative_turn_audited<F>(
@@ -360,10 +402,15 @@ async fn run_narrative_turn_audited<F>(
     streaming: bool,
     mut on_chunk: F,
     audit: &mut NarrativeCallAudit,
+    prepare_only: bool,
 ) -> Result<NarrativeTurnResultDto, String>
 where
     F: FnMut(String) + Send,
 {
+    if prepare_only {
+        prepared_continuation::validate_preparation_input(&input)?;
+        audit.preparation = true;
+    }
     let continuing_story = story_continuation::is_continuation(&input);
     if input.continuation_worldbook_version_id.is_some() && !continuing_story {
         return Err("阶段玩法只能在明确开启下一章时应用".into());
@@ -1031,11 +1078,13 @@ where
         Some(prepared_turn.as_ref().and_then(|(prepared, _)| prepared.selected_model.clone())
             .ok_or("AUTHORING_REVIEW_UNAVAILABLE")?)
     } else { None };
+    let mut continuation_head = None;
     let continuation_origin = if continuing_story {
         let head: Option<i64> = connection.query_row(
             "SELECT headNodeId FROM NarrativeBranch WHERE id=?1 AND worldbookId=?2",
             params![branch.id,input.worldbook_id], |row| row.get(0),
         ).map_err(|_| "读取续章作者来源失败")?;
+        continuation_head = head;
         continuation_revision::origin(input.worldbook_id, runtime_version_id,
             branch.id, head, input.continuation_revision_call_id)
     } else { Value::Null };
@@ -1061,6 +1110,19 @@ where
         &load_entities(&connection, input.worldbook_id, branch.id)?,
         &load_relations(&connection, input.worldbook_id, branch.id)?,
     )?;
+    // 续章：本次实际要发给写手的完整请求。与后台预备时逐字相同才复用预备结果（跳过写作与核验），
+    // 否则照常生成；复用后下面的结构校验、基线核对与提交事务一项不少。
+    let writer_request = if continuing_story {
+        Some(prepared_continuation::writer_request(
+            &prepared_turn.as_ref().ok_or("续章缺少作者请求")?.0, &continuation_origin, &input))
+    } else { None };
+    let reused = match &writer_request {
+        Some(request) if !prepare_only =>
+            prepared_continuation::take(&connection, input.worldbook_id, branch.id, request)?,
+        _ => None,
+    };
+    let reused_review_call_id = reused.as_ref().map(|reused| reused.review_call_id);
+    let reused_result = reused.map(|reused| reused.result);
     // 释放数据库连接，以便跨 await 点
     drop(connection);
 
@@ -1068,6 +1130,8 @@ where
         // The common transaction below still rechecks action rules and graph
         // CAS. Streaming sends its normal done/error event after that commit,
         // without publishing an uncommitted local reveal as a chunk.
+        (result, None)
+    } else if let Some(result) = reused_result {
         (result, None)
     } else {
         let (prepared, npc_plan) = prepared_turn.ok_or("本轮缺少叙事执行计划")?;
@@ -1126,15 +1190,29 @@ where
         None
     };
     let continuation_review_call_id = if let Some(plan) = &continuation_plan {
-        super::turn_phase::report(super::turn_phase::REVIEWING);
-        let request = story_continuation::prepare_authoring_review(
-            &action_context, plan, continuation_origin, private_answer_plan,
-        )?;
-        Some(story_continuation::review_before_commit(
-            &paths, continuation_review_model.as_ref().ok_or("AUTHORING_REVIEW_UNAVAILABLE")?,
-            &request, input.worldbook_id, runtime_version_id, branch.id,
-        ).await?)
+        if let Some(call_id) = reused_review_call_id {
+            // 预备时已对同一请求得到的同一份预案核验通过
+            Some(call_id)
+        } else {
+            super::turn_phase::report(super::turn_phase::REVIEWING);
+            let request = story_continuation::prepare_authoring_review(
+                &action_context, plan, continuation_origin, private_answer_plan,
+            )?;
+            Some(story_continuation::review_before_commit(
+                &paths, continuation_review_model.as_ref().ok_or("AUTHORING_REVIEW_UNAVAILABLE")?,
+                &request, input.worldbook_id, runtime_version_id, branch.id, prepare_only,
+            ).await?)
+        }
     } else { None };
+    if prepare_only {
+        let (Some(request), Some(review_call_id)) = (writer_request.as_deref(), continuation_review_call_id) else {
+            return Err("预备下一章缺少写作请求或核验结果".into());
+        };
+        let mut connection = Connection::open(&paths.database_path).map_err(|_| "保存预备章节失败")?;
+        prepared_continuation::store(&mut connection, input.worldbook_id, runtime_version_id, branch.id,
+            continuation_head, request, &runtime_result, review_call_id)?;
+        return Err(prepared_continuation::PREPARED.into());
+    }
     let npc_source_receipt = validate_npc_reply(
         &mut runtime_result,
         npc_turn.as_ref(),

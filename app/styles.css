@@ -416,6 +416,8 @@ select {
   .turn-phase-steps li[data-state="active"] .turn-phase-dot, .typewriter-caret { animation: none; }
 }
 .play-notice { border-left: 2px solid var(--play-warning); padding: 10px 14px; background: var(--play-warning-soft); color: var(--play-warning); border-radius: 0 8px 8px 0; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+.play-chapter-options > details[open] { flex-basis: 100%; }
+.play-notice[data-tone="info"] { border-left-color: var(--play-accent); background: var(--control-bg); color: var(--text-secondary); }
 .play-journal { background: var(--reading-bg); }
 .world-creation { background: var(--reading-bg); }
 .world-creation-column { width: 100%; max-width: 46rem; }

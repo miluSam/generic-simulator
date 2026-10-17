@@ -139,6 +139,7 @@ fn continuation_review_is_independently_audited_without_publishing_or_mutating_t
             1,
             Some(1),
             3,
+            false,
         ));
         let sent = worker.join().unwrap();
         assert_eq!(result.is_ok(), approved);

@@ -370,6 +370,19 @@ CREATE TABLE IF NOT EXISTS WorldStateSchema (
   UNIQUE(worldbookVersionId)
 );
 
+-- 后台预备的下一章：已通过结构校验与作者核验、尚未提交。每条时间线只留最新一份；
+-- 只有玩家点击时生成的写作请求与 writerRequest 逐字相同才复用，提交仍走原事务与基线核对。
+CREATE TABLE IF NOT EXISTS PreparedContinuation (
+  branchId INTEGER PRIMARY KEY,
+  worldbookId INTEGER NOT NULL,
+  headNodeId INTEGER,
+  writerRequest TEXT NOT NULL,
+  result TEXT NOT NULL,
+  reviewCallId INTEGER NOT NULL,
+  writerCallId INTEGER NOT NULL,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 "#;
 
 const INDEX_SQL: &str = r#"

@@ -108,6 +108,12 @@ export const desktopApi = {
     desktopInvoke<WorldbuildingDialogueTurn>("generate_worldbuilding_dialogue_turn", { input }),
   streamWorldbuildingDialogueTurn: (input: StreamWorldbuildingDialogueTurnInput) =>
     desktopInvoke<string>("stream_worldbuilding_dialogue_turn", { input }),
+  /** 后台预备下一章（默认路线）；成功时返回 true，不提交剧情 */
+  prepareStoryContinuation: (worldbookId: number, branchId: number) =>
+    desktopInvoke<boolean>("prepare_story_continuation", { input: { worldbookId, branchId, mode: "CONTINUE_STORY",
+      selectedChoice: null, customInput: null, actionId: null, targetEntityType: null, targetEntityKey: null, interactionMode: null } }),
+  preparedStoryContinuationReady: (worldbookId: number, branchId: number) =>
+    desktopInvoke<boolean>("prepared_story_continuation_ready", { worldbookId, branchId }),
   /** 只对原草案重新核验一次（核验没能完成时用），不重新设计或改写草案 */
   retryWorldbuildingReview: (draftJson: string) =>
     desktopInvoke<WorldbuildingDialogueTurn>("retry_worldbuilding_review", { draftJson }),

@@ -105,6 +105,7 @@ pub(super) async fn review_before_commit(
     world: i64,
     version: Option<i64>,
     branch: i64,
+    preparation: bool,
 ) -> Result<i64, String> {
     let outcome = execute_review(model, request, &paths.encryption_key_path).await;
     // No business transaction is held during the call. Even a rejected plan or
@@ -112,6 +113,13 @@ pub(super) async fn review_before_commit(
     let connection = Connection::open(&paths.database_path)
         .map_err(|_| "保存创作依据核验审计失败；请查看运行观测，勿自动重发请求")?;
     let call_id = outcome.save(&connection, model, Some((world, version, branch)))?;
+    if preparation && !outcome.approved {
+        // 后台预备被拒的预案没有显示给玩家，不应变成「修订这份预案」；只改这一条记录的类型
+        connection.execute(
+            "UPDATE LlmCallLog SET errorType=?2 WHERE id=?1 AND errorType IS NOT NULL",
+            rusqlite::params![call_id, crate::services::narrative_call_audit::PREPARATION_REJECTED],
+        ).map_err(|_| "标记后台预备的核验记录失败")?;
+    }
     outcome.ensure_approved()?;
     Ok(call_id)
 }

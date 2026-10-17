@@ -47,6 +47,7 @@ import { revealInScrollRegion, scrollReadingToEnd } from "@core/ui/local-scroll"
 import { actorStatusDisplay, type ActorStatusScope } from "@core/state-machine/actor-status-view";
 import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc-profile-editor";
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
+import { createChapterPreparation, PREPARE_DELAY_MS, preparationScope, readPrepareSetting, writePrepareSetting } from "@app/components/chapter-preparation";
 import { emptyWorldCreationSession, restoreWorldCreation, reviewedWorldCreation, serializeWorldCreation, WORLD_CREATION_PHASE_LABEL, WORLD_CREATION_STORAGE_KEY, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
 import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE } from "@app/components/WorldDraftRevisionCard";
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
@@ -1228,6 +1229,7 @@ function ChatPanel({
   const [stageSelection, setStageSelection] = useState<{ scope: string; draft: WorldRuntimeDraftDetail } | null>(null);
   const [stageDraftRead, setStageDraftRead] = useState<StageDraftReadSnapshot | null>(null);
   const [isContinuingStory, setIsContinuingStory] = useState(false);
+  const [waitingForPreparedChapter, setWaitingForPreparedChapter] = useState(false);
   const [continuationRevisionReload, setContinuationRevisionReload] = useState(0);
   const [historyLoad, setHistoryLoad] = useState<NarrativeHistoryLoad | null>(null);
   const autoStartedRef = useRef(false);
@@ -1685,7 +1687,30 @@ function ChatPanel({
         headNodeId: inspectionHeadNodeId, sceneVersion: inspectionSceneVersion } : null,
   [canContinueStory, sceneInteractions, inspectionHeadNodeId, inspectionSceneVersion, timelineNodes.length]);
   const [hasRevisableContinuation, setHasRevisableContinuation] = useState(false);
-  const repairableTasks = confirmedTaskDiagnostics?.tasks.filter((task) => task.repairable) ?? [];
+  // 后台预备下一章：章节结束、玩家没写想法也没选阶段玩法时，过一会儿按默认路线先生成并核验好
+  const [prepareNextChapter, setPrepareNextChapter] = useState(readPrepareSetting);
+  const [, setPreparationVersion] = useState(0);
+  const chapterPreparation = useRef(createChapterPreparation({
+    prepare: (worldbookId, branchId) => desktopApi.prepareStoryContinuation(worldbookId, branchId),
+    ready: (worldbookId, branchId) => desktopApi.preparedStoryContinuationReady(worldbookId, branchId),
+    onChange: () => setPreparationVersion((version) => version + 1),
+  })).current;
+  const preparationKey = continuationRevisionView
+    ? preparationScope(continuationRevisionView.worldbookId, continuationRevisionView.branchId, continuationRevisionView.headNodeId) : null;
+  const preparation = chapterPreparation.status(preparationKey);
+  const defaultContinuationRoute = !chapterDirection.trim() && !selectedStage && !hasRevisableContinuation;
+  useEffect(() => {
+    if (!continuationRevisionView || !preparationKey) return;
+    void chapterPreparation.check(preparationKey, continuationRevisionView.worldbookId, continuationRevisionView.branchId);
+  }, [chapterPreparation, continuationRevisionView, preparationKey]);
+  useEffect(() => {
+    if (!prepareNextChapter || !continuationRevisionView || !preparationKey || !defaultContinuationRoute
+      || isSubmitting || actionsRefreshing || chapterPreparation.status(preparationKey) !== "idle") return;
+    const { worldbookId, branchId } = continuationRevisionView;
+    const timer = window.setTimeout(() => chapterPreparation.start(preparationKey, worldbookId, branchId), PREPARE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [prepareNextChapter, continuationRevisionView, preparationKey, defaultContinuationRoute, isSubmitting, actionsRefreshing, chapterPreparation]);
+  const repairableTasks =confirmedTaskDiagnostics?.tasks.filter((task) => task.repairable) ?? [];
   const currentObjective = actionsRefreshing ? readiness === "error" ? "当前进度加载失败，请重试" : "正在加载当前进度…"
     : chapterFeedback.currentObjective || (timelineNodes.length === 0 ? "等待开场确认目标" : chapterFeedback.ready ? "暂无进行中的目标" : "当前目标暂未加载");
   const currentBranch = useMemo(
@@ -1882,6 +1907,12 @@ function ChatPanel({
       return;
     }
     if (stageChoiceBlocked) { setMessage("所选阶段草稿需要重新确认。请重新选择阶段，或明确选择沿用当前玩法；尚未发送续章。"); return; }
+    // 同一位置的后台预备还在进行时先等它，免得同时再生成一份；之后照常发送，后端按请求是否相同决定复用
+    if (defaultContinuationRoute && chapterPreparation.status(preparationKey) === "preparing") {
+      setWaitingForPreparedChapter(true);
+      try { await chapterPreparation.settle(preparationKey); } finally { setWaitingForPreparedChapter(false); }
+    }
+    chapterPreparation.forget(preparationKey);
     await submitNarrativeTurn({ ...buildStoryContinuationSubmission(chapterDirection),
       ...(selectedStage ? { continuationWorldbookVersionId: selectedStage.worldbookVersionId } : {}) });
   }
@@ -2373,7 +2404,8 @@ function ChatPanel({
 
                 {message && !(latestNoExecution && !actionsRefreshing && !isSubmitting
                   && message === narrativeOutcomeMessage("NOT_EXECUTED", false, latestNode?.progress)) ? (
-                  <div role="status" className="play-notice w-full whitespace-pre-wrap leading-6">
+                  <div role="status" className="play-notice w-full whitespace-pre-wrap leading-6"
+                    data-tone={PLAY_SUCCESS_MESSAGES.has(message) ? "info" : undefined}>
                     {message}
                   </div>
                 ) : null}
@@ -2436,12 +2468,18 @@ function ChatPanel({
                 {canContinueStory && !actionsRefreshing && timelineNodes.length > 0 ? (
                   <section aria-label="本段剧情已完成" className="play-chapter-end border-t border-[var(--glass-border)] pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div><p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">继续故事，或留在这里自由探索。</p></div>
+                      <div><p className="text-sm font-semibold text-[var(--text-primary)]">这一段已完成</p><p className="mt-0.5 text-xs leading-5 text-[var(--text-muted)]">{
+                        !defaultContinuationRoute && preparation === "ready" ? "写了想法或换了阶段玩法，会按新的方向重新生成，需要等一会儿。"
+                          : preparation === "ready" ? "下一段已经在后台备好，开启后直接进入。"
+                          : preparation === "preparing" ? "正在后台准备下一段；可以先看看或自由探索，直接点击会接着等它，不会重复生成。"
+                          : "继续故事，或留在这里自由探索。"}</p></div>
                       {/* 有可修订的被拒预案时，主操作是下方的「修订这份预案」；这里退为重新生成一份 */}
-                      <button type="button" className={`play-action ${hasRevisableContinuation ? "" : "play-primary "}rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50`} disabled={stageChoiceBlocked || isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
-                        {isContinuingStory ? "正在开启下一段…" : hasRevisableContinuation ? "不修订，重新生成一份" : "开启下一段剧情"}
+                      <button type="button" className={`play-action ${hasRevisableContinuation ? "" : "play-primary "}rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50`} disabled={stageChoiceBlocked || isSubmitting || waitingForPreparedChapter || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)} onClick={() => void handleContinueStory()}>
+                        {waitingForPreparedChapter ? "正在接上备好的下一段…" : isContinuingStory ? "正在开启下一段…" : hasRevisableContinuation ? "不修订，重新生成一份" : "开启下一段剧情"}
                       </button>
                     </div>
+                    {/* 两个可选项收起时并排一行，展开的那个占满整行，减少输入区高度 */}
+                    <div className="play-chapter-options flex flex-wrap items-start gap-x-6">
                       <details className="mt-2 text-xs text-[var(--text-muted)]">
                         <summary className="cursor-pointer">给下一段一个想法（可选）</summary>
                         <textarea aria-label="下一段剧情的想法（可选）" rows={2} value={chapterDirection}
@@ -2454,6 +2492,13 @@ function ChatPanel({
                         onRead={setStageDraftRead}
                         disabled={isSubmitting || isMatchingAction || isSaveActionSubmitting || Boolean(npcProfileScope || worldKnowledgeScope || taskRepairScope)}
                         onSelect={draft => setStageSelection(draft ? { scope: stageScope, draft } : null)} />
+                    </div>
+                    <label className="mt-2 flex w-fit cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-faint)]">
+                      <input type="checkbox" checked={prepareNextChapter} onChange={(event) => {
+                        setPrepareNextChapter(event.target.checked); writePrepareSetting(event.target.checked);
+                      }} />
+                      章节结束一会儿后在后台预先准备下一段（会多调用一次模型；写了想法或换了玩法时用不上）
+                    </label>
                       {continuationRevisionView ? <StoryContinuationRevisionPanel
                         key={`${continuationRevisionView.worldbookId}:${continuationRevisionView.branchId}:${continuationRevisionView.headNodeId}:${continuationRevisionView.sceneVersion}:${continuationRevisionReload}`}
                         view={continuationRevisionView}
@@ -5247,6 +5292,9 @@ function TokenMetric({ label, value }: { label: string; value: string }) {
 function formatNumber(value: number) {
   return new Intl.NumberFormat("zh-CN").format(value);
 }
+
+/** 游玩页提示条默认是警示色；这些是操作成功的回执，用中性色，免得读起来像出了问题 */
+const PLAY_SUCCESS_MESSAGES = new Set(["存档已保存。", "已从存档开启新时间线。"]);
 
 function scheduleStreamingUpdate(timerRef: { current: number | null }, update: () => void) {
   if (timerRef.current !== null) return;
