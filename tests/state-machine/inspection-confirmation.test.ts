@@ -211,6 +211,15 @@ describe("explicit investigation input confirmation", () => {
     expect(inspectionInputOptions(doorway, journal, model).map((option) => option.action.id)).toEqual(["inspect"]);
     expect(prepareSceneSubmission({ input: doorway, model })).not.toMatchObject({ submission: { actionId: "travel_pier" } });
     expect(prepareSceneSubmission({ input: "我走到旧码头", model })).toMatchObject({ submission: { actionId: "travel_pier" } });
+    // 第四章：单独成句的蹲下、「看看…有什么」、拿相邻地点当方位
+    for (const input of ["我蹲下身，仔细看看靠旧码头那面墙根的地面", "我弯下腰，看看铁皮柜底下有什么", "看看靠旧码头那边的铁皮柜里有些什么东西",
+      "我顺着堤岸仓库走了几步，看看铁皮柜和门边都留下了什么", "往里走了两步，查看铁皮柜"]) {
+      expect(inspectionInputOptions(input, journal, model).map((option) => option.action.id), input).toEqual(["inspect"]);
+    }
+    // 「旧码头里」才是别处；真正的提问仍不确认
+    for (const input of ["看看旧码头里的记录", "铁皮柜里有什么？", "我弯下腰，能看看铁皮柜吗？"]) {
+      expect(inspectionInputOptions(input, journal, model), input).toEqual([]);
+    }
     // 挪近之后还要再做别的事，仍不确认
     expect(inspectionInputOptions("我走到铁皮柜边，看看记录，然后去问叶岚", journal, model)).toEqual([]);
   });

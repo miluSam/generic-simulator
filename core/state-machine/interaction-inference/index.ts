@@ -171,6 +171,7 @@ function hasCompoundActions(text: string): boolean {
  * Negative limits remain in the submitted original text. */
 const APPROACH_CLAUSE = /^(?:走到|走近|走过去|凑到|凑近|挪到|蹲到|站到|靠到)[^，,。]{0,10}?(?:边|旁|前|跟前|边上|旁边|附近|那儿|那里|门口|门前|门外|门边)$/;
 const LOOKING_POSTURE = /^(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|凑近(?:些|点)?)(?:来|去)?/;
+const POSTURE_CLAUSE = /^(?:(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|凑近(?:些|点)?)(?:来|去)?|(?:顺着|沿着)?[^，,。]{0,8}?(?:往前|往里)?走了?(?:几|两|一)步)$/;
 
 export function canConfirmInspectionInput(input: string, model: SceneInteractionModel, targetKey: string): boolean {
   if (sceneFreeInputBlockReason(model)) return false;
@@ -179,8 +180,11 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
   // 「我走到柜台边，弯下腰仔细看看里侧…」：在同一处挪近、弯腰只是看的姿势，不是移动到别的地点
   // （真实茶馆世界：这句原先只能「查看行动选项」）。挪近的小句不能点名人物、物品或要进去的地点，
   // 只能是「某处门口」这样的站位。
-  if (clauses.length > 1 && APPROACH_CLAUSE.test(actionCommand(clauses[0]))
-    && mentionsIn(clauses[0], model).every((mention) => isDoorway(clauses[0], mention))) {
+  // 「我蹲下身，仔细看看…」：单独成句的弯腰、蹲下也一样
+  while (clauses.length > 1 && (APPROACH_CLAUSE.test(actionCommand(clauses[0]))
+      || POSTURE_CLAUSE.test(actionCommand(clauses[0])))
+    && mentionsIn(clauses[0], model).every((mention) => isDoorway(clauses[0], mention)
+      || mention.entity.entityKey === model.location?.entityKey)) {
     clauses = clauses.slice(1);
   }
   let first = actionCommand(clauses[0] ?? "");
@@ -195,7 +199,9 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
     first = first.slice(1 + place.length);
     explicitCurrentPlace = true;
   }
-  first = first.replace(/^(?:只|仅)/, "").replace(LOOKING_POSTURE, "").replace(/^(?:仔细|认真|细细|好好)地?/, "");
+  first = first.replace(/^(?:只|仅)/, "").replace(LOOKING_POSTURE, "").replace(/^(?:仔细|认真|细细|好好)地?/, "")
+    // 「看看柜肚里有什么」是要看，不是在问
+    .replace(/(?<=^(?:观察|查看|检查|调查|看看|看一看|翻看).+?)(?:里|上|下)?(?:都)?(?:有|留下了?|留着|放着|搁着)(?:些)?什么(?:东西)?$/, "");
   // Reading a carried archive can already be a distinct SELF action. The new
   // “翻看” form therefore needs an explicit, unambiguous current place here;
   // this confirmation path does not expand automatic action inference.
@@ -206,8 +212,9 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
   if (/然后|接着|之后|之前|以前|以后|再|顺便|同时|前往|进入|离开|移动|走到|拿出|拿走|取走|打开|关闭|使用|喝|吃|询问|追问|攻击|交易/.test(focus)) return false;
   if (explicitCurrentPlace && /修理|修复|替换|启动|操作|写入|签字/.test(focus)) return false;
   const allowedKeys = new Set([targetKey, model.location?.entityKey]);
-  if (mentionsIn(first, model).some((mention) => !allowedKeys.has(mention.entity.entityKey)
-    || !["LOCATION", "TASK"].includes(mention.type))) return false;
+  // 「靠茶库那面墙根」只拿相邻地点当方位，看的仍是这里；「茶库里」才是别处
+  if (mentionsIn(first, model).some((mention) => !(mention.type === "LOCATION" && /^(?:那面|这面|那边|这边|一侧|的?门|的?墙|旁|边)/.test(first.slice(mention.end)))
+    && (!allowedKeys.has(mention.entity.entityKey) || !["LOCATION", "TASK"].includes(mention.type)))) return false;
   return clauses.slice(1).every((clause) => {
     if (/^(?:到此为止|看完停下|随后停下|只看不动)$/.test(clause)) return true;
     // A tightly bounded elaboration of the same reading operation, with no
