@@ -468,7 +468,7 @@ fn uncertain_or_changed_full_binding_cannot_create_a_recovery_node() {
         let mut db = database();
         let stored = load(&db, 1, 1, 10).unwrap();
         let request = input(&stored);
-        let mut judgment = decision(&stored, 0.89);
+        let mut judgment = decision(&stored, 0.84);
         let call_id = call(&db);
         match variant {
             0 => {}
@@ -739,7 +739,7 @@ fn explicit_recheck_one_http_call_keeps_failed_or_uncertain_dialogue_and_audits_
         for (status, raw, expected, error_type) in [
             (503, "", "UNAVAILABLE", Some("PROVIDER_CALL_FAILED")),
             (200, "bad json", "UNAVAILABLE", Some("MODEL_JSON_INVALID")),
-            (200, "{\"disclosed\":0.89}", "NOT_CONFIRMED", None),
+            (200, "{\"disclosed\":0.84}", "NOT_CONFIRMED", None),
             (200, "{\"disclosed\":0.96}", "CONFIRMED", None),
         ] {
             let dir = std::env::temp_dir().join(format!(

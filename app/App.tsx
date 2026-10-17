@@ -5295,7 +5295,7 @@ function formatNumber(value: number) {
 }
 
 /** 游玩页提示条默认是警示色；这些是操作成功的回执，用中性色，免得读起来像出了问题 */
-const PLAY_SUCCESS_MESSAGES = new Set(["存档已保存。", "已从存档开启新时间线。"]);
+const PLAY_SUCCESS_MESSAGES = new Set(["存档已保存。", "已从存档开启新时间线。", npcClueRecheckMessage("CONFIRMED")]);
 
 function scheduleStreamingUpdate(timerRef: { current: number | null }, update: () => void) {
   if (timerRef.current !== null) return;

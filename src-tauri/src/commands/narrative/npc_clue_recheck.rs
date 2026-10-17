@@ -604,7 +604,7 @@ async fn execute_recheck(
         };
         let mut db = Connection::open(&paths.database_path).map_err(|_| "保存复核审计失败")?;
         let call_id = save_call(&db, &stored, &call)?;
-        if decision.probability < 0.90 {
+        if decision.probability < decision.request.acceptance_threshold() {
             return Ok(response(
                 &stored,
                 "NOT_CONFIRMED",

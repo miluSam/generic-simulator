@@ -32,6 +32,17 @@ pub struct NpcClueRequest {
     pub npc_reply: String,
 }
 
+impl NpcClueRequest {
+    /// 交谈目标的语义判定门槛。NPC 原话逐字包含锚点时用 0.85，其余仍是 0.90。
+    /// 2026-10-17 校准（24 条都逐字含锚点，`npc_clue_calibration_live_tests.rs`）：
+    /// 该算的 0.89–0.96，否认/反问/转述/假设/只说一半最高 0.33；同一段真实台词
+    /// 两次请求分别判 0.89、0.91，贴着 0.90 会来回跳。不含锚点时没有校准数据，门槛不变。
+    pub fn acceptance_threshold(&self) -> f64 {
+        let anchor = self.required_reply_text.trim();
+        if !anchor.is_empty() && self.npc_reply.contains(anchor) { 0.85 } else { 0.90 }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NpcClueDecision {
@@ -1376,7 +1387,7 @@ fn objective_evidence(
                     || expected.task_key != task.entity_key
                     || expected.objective_id != text(objective, "id")
                     || !decision.probability.is_finite()
-                    || !(0.90..=1.0).contains(&decision.probability)
+                    || !(decision.request.acceptance_threshold()..=1.0).contains(&decision.probability)
                     || decision.model.trim().is_empty()
                 {
                     return None;
@@ -3058,7 +3069,8 @@ mod tests {
             model: "jev-test".into(),
         };
         let mut invalid = Vec::new();
-        for probability in [-1.0, 0.89, 1.01, f64::NAN, f64::INFINITY] {
+        // 台词逐字含锚点，门槛 0.85：0.84 仍不够
+        for probability in [-1.0, 0.84, 1.01, f64::NAN, f64::INFINITY] {
             let mut decision = valid.clone();
             decision.probability = probability;
             invalid.push(decision);
@@ -3098,6 +3110,31 @@ mod tests {
                 "{decision:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_verbatim_anchor_lowers_the_semantic_threshold_to_085_only() {
+        let context = location_object_clue_context();
+        let talk = action(&context, "talk_witness");
+        let reply = "堤岸仓库的交接记录放在靠门的柜子里。";
+        let request = pending_npc_clue_request(&context, Some(&talk), reply).unwrap();
+        assert_eq!(request.acceptance_threshold(), 0.85);
+        let accepted = |probability: f64| {
+            let decision = NpcClueDecision { request: request.clone(), probability, model: "jev-test".into() };
+            let mut evidence = turn(&talk, Some(reply), None);
+            evidence.npc_clue_decision = Some(&decision);
+            !prepare_story_progression(&context, &evidence).unwrap().changes.is_empty()
+        };
+        // 草原世界真实台词判过 0.89：逐字含锚点时算完成
+        assert!(accepted(0.89) && accepted(0.85));
+        assert!(!accepted(0.84));
+        // 没有逐字出现锚点（改写、换说法）时门槛仍是 0.90
+        let mut paraphrased = request.clone();
+        paraphrased.npc_reply = "交接单就放在仓库门边那个柜子里。".into();
+        assert_eq!(paraphrased.acceptance_threshold(), 0.90);
+        let mut empty_anchor = request.clone();
+        empty_anchor.required_reply_text = "  ".into();
+        assert_eq!(empty_anchor.acceptance_threshold(), 0.90);
     }
 
     #[test]

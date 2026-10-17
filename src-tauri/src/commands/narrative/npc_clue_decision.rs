@@ -257,6 +257,10 @@ fn chat_probability(data: &Value) -> Result<f64, String> {
 mod modal_live_tests;
 
 #[cfg(test)]
+#[path = "npc_clue_calibration_live_tests.rs"]
+mod calibration_live_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
