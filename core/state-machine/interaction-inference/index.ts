@@ -169,10 +169,20 @@ function hasCompoundActions(text: string): boolean {
 /** An explicit confirmation may bind an investigation's focus to a real site,
  * never turn a denied/questioned action or another positive step into consent.
  * Negative limits remain in the submitted original text. */
+const APPROACH_CLAUSE = /^(?:走到|走近|走过去|凑到|凑近|挪到|蹲到|站到|靠到)[^，,。]{0,10}?(?:边|旁|前|跟前|边上|旁边|附近|那儿|那里|门口|门前|门外|门边)$/;
+const LOOKING_POSTURE = /^(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|凑近(?:些|点)?)(?:来|去)?/;
+
 export function canConfirmInspectionInput(input: string, model: SceneInteractionModel, targetKey: string): boolean {
   if (sceneFreeInputBlockReason(model)) return false;
   const text = withoutQuotedInstructions(normalize(input), model);
-  const clauses = text.split(/[，,。.!！；;]/).map((clause) => clause.trim()).filter(Boolean);
+  let clauses = text.split(/[，,。.!！；;]/).map((clause) => clause.trim()).filter(Boolean);
+  // 「我走到柜台边，弯下腰仔细看看里侧…」：在同一处挪近、弯腰只是看的姿势，不是移动到别的地点
+  // （真实茶馆世界：这句原先只能「查看行动选项」）。挪近的小句不能点名人物、物品或要进去的地点，
+  // 只能是「某处门口」这样的站位。
+  if (clauses.length > 1 && APPROACH_CLAUSE.test(actionCommand(clauses[0]))
+    && mentionsIn(clauses[0], model).every((mention) => isDoorway(clauses[0], mention))) {
+    clauses = clauses.slice(1);
+  }
   let first = actionCommand(clauses[0] ?? "");
   let explicitCurrentPlace = false;
   if (first.startsWith("在")) {
@@ -185,13 +195,13 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
     first = first.slice(1 + place.length);
     explicitCurrentPlace = true;
   }
-  first = first.replace(/^(?:只|仅)/, "");
+  first = first.replace(/^(?:只|仅)/, "").replace(LOOKING_POSTURE, "").replace(/^(?:仔细|认真|细细|好好)地?/, "");
   // Reading a carried archive can already be a distinct SELF action. The new
   // “翻看” form therefore needs an explicit, unambiguous current place here;
   // this confirmation path does not expand automatic action inference.
   const verb = (explicitCurrentPlace ? /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查|翻看)/
     : /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查)/).exec(first);
-  if (!verb || !first.slice(verb[0].length).trim() || isUnconfirmedAction(first) || hasCompoundActions(text)) return false;
+  if (!verb || !first.slice(verb[0].length).trim() || isUnconfirmedAction(first) || hasCompoundActions(clauses.join("，"))) return false;
   const focus = first.slice(verb[0].length);
   if (/然后|接着|之后|之前|以前|以后|再|顺便|同时|前往|进入|离开|移动|走到|拿出|拿走|取走|打开|关闭|使用|喝|吃|询问|追问|攻击|交易/.test(focus)) return false;
   if (explicitCurrentPlace && /修理|修复|替换|启动|操作|写入|签字/.test(focus)) return false;
@@ -405,13 +415,42 @@ function directTargets(text: string, mentions: Mention[], start: number, end: nu
   return distinctTargets(direct);
 }
 
+/** 场上只有一个能交谈的人时，带问号或「你/您」的话就是对他说的（「师傅早。今天先做什么？还有……
+ *  那把壶还没找着吗？」不点名也是问周师傅）。原先这类话里的「找」被当成动作、又因「没」被挡下，
+ *  玩家只能花钱让 AI 匹配。点名、选中目标、对上可执行动作或提到物品地点的情况不受影响。 */
+function soleListener(text: string, model: SceneInteractionModel): SceneInteraction | null {
+  if (!/[？?]|你|您/.test(text)) return null;
+  const listeners = model.actionGroups.filter((group) => group.targetType === "ACTOR")
+    .flatMap((group) => group.actions.filter((action) => action.available && action.intent.toLowerCase() === "talk")
+      .map((action) => ({ group, action })));
+  return listeners.length === 1 ? listeners[0] : null;
+}
+
 export function inferSceneInteraction(input: string, model: SceneInteractionModel | null): InteractionInference {
+  const inferred = inferFromText(input, model);
+  if (inferred.status === "matched" || (inferred.status === "blocked" && inferred.reasonCode) || !model) return inferred;
+  // 提到物品、地点或事件时仍按原规则处理：否定、询问或假设不会变成对这些对象的行动或旁白
+  const text = normalize(input);
+  if (mentionsIn(withoutQuotedInstructions(text, model), model).some((mention) => mention.type !== "ACTOR")) return inferred;
+  const listener = soleListener(text, model);
+  return listener ? { status: "matched", ...listener } : inferred;
+}
+
+/** 「茶库门口」「库房门前」是站的位置，不是要进去：真实茶馆世界「我走到茶库门口，凑近些看看门上的锁」
+ *  原先直接走进了茶库，而要查的门在天井。 */
+function isDoorway(text: string, mention: Mention): boolean {
+  return mention.type === "LOCATION" && /^的?(?:门口|门前|门外|门边)/.test(text.slice(mention.end));
+}
+
+function inferFromText(input: string, model: SceneInteractionModel | null): InteractionInference {
   const original = normalize(input);
   if (!original || !model) return { status: "no-match" };
   const locked = sceneFreeInputBlockReason(model);
   if (locked) return { status: "blocked", reasonCode: "SCENE_LOCKED", message: locked };
   const text = withoutQuotedInstructions(original, model);
-  const mentions = mentionsIn(text, model);
+  const allMentions = mentionsIn(text, model);
+  const doorways = allMentions.filter((mention) => isDoorway(text, mention));
+  const mentions = allMentions.filter((mention) => !doorways.includes(mention));
   if (isNonExecutingNarration(text, model)) return { status: "no-match" };
   const routine = inferRoutineInteraction(text, model, mentions);
   if (routine) return routine;
@@ -421,7 +460,8 @@ export function inferSceneInteraction(input: string, model: SceneInteractionMode
   // targets the person being asked, rather than turning into travel.
   const verbs = intentRules.flatMap((rule) => [...text.matchAll(rule.words)]
     .filter((match) => !mentions.some((mention) => match.index! >= mention.start && match.index! < mention.end))
-    .map((match) => ({ rule, start: match.index!, end: match.index! + match[0].length })));
+    .map((match) => ({ rule, start: match.index!, end: match.index! + match[0].length }))
+    .filter((verb) => !(verb.rule.intents.includes("travel") && doorways.some((mention) => mention.start === verb.end))));
   verbs.sort((a, b) => a.start - b.start || b.end - a.end);
   const verb = verbs[0];
   if (verb && !verb.rule.intents.some((intent) => ["talk", "dialogue", "ask", "chat"].includes(intent))) {

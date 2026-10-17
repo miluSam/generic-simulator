@@ -611,6 +611,19 @@ describe("non-executing narration in the captured world 13 / branch 33 scene", (
     expect(prepareSceneSubmission({ input, model }).status).not.toBe("ready");
   });
 
+  it("sends an unnamed question to the only person who can talk here", () => {
+    // 真实茶馆世界：灶间只有周师傅，「师傅早。今天先做什么？……那把壶还没找着吗？」里的「找」
+    // 原先被当成动作、又因「没」被挡下，只能花钱让 AI 匹配
+    const model = groundingScene();
+    const input = "早。今天先做什么？还有……那东西到现在还没找着吗？";
+    expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready",
+      submission: { actionId: "talk_actor-39", targetEntityKey: "actor-39", customInput: input },
+    });
+    expect(prepareSceneSubmission({ input: "你说我该先忙哪样", model })).toMatchObject({ status: "ready", submission: { actionId: "talk_actor-39" } });
+    // 不是问句、也没对人说话时照旧
+    expect(prepareSceneSubmission({ input: "我安静听风声。", model })).toMatchObject({ status: "ready", submission: { actionId: null } });
+  });
+
   it("retains actual observation, NPC addressing and disabled action checks", () => {
     const model = groundingScene();
     expect(prepareSceneSubmission({ input: "观察周围", model })).toMatchObject({ status: "ready", submission: { actionId: "observe" } });

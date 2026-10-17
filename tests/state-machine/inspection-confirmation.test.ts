@@ -193,5 +193,25 @@ describe("explicit investigation input confirmation", () => {
     model.exits.push({ entityType: "LOCATION", entityKey: "pier", name: "旧码头", status: "LOCKED", summary: null, payload: {} });
     model.visibleActors.push({ entityType: "ACTOR", entityKey: "yelan", name: "叶岚", status: "ACTIVE", summary: null, payload: {} });
     for (const input of ["检查旧码头的交接记录", "检查叶岚的记录", "叶岚，检查交接记录"]) expect(inspectionInputOptions(input, journal, model)).toEqual([]);
+    // 挪近的小句点名了别处，也不能借道调查
+    expect(inspectionInputOptions("走到旧码头边，仔细看看铁皮柜", journal, model)).toEqual([]);
+  });
+
+  it("lets the player step closer and bend down before looking", () => {
+    // 真实茶馆世界：「我走到柜台边，弯下腰仔细看看里侧摆壶的那块地方」只能「查看行动选项」
+    const { model, journal } = fixture();
+    for (const input of ["我走到铁皮柜边，弯下腰仔细看看里面的交接记录", "蹲下身看看靠门铁皮柜", "凑近些仔细查看铁皮柜里的记录"]) {
+      expect(inspectionInputOptions(input, journal, model).map((option) => option.action.id), input).toEqual(["inspect"]);
+    }
+    // 站在别处门口看当前地点里的东西（真实茶馆世界：茶库门在天井）：不是要进去
+    model.exits.push({ entityType: "LOCATION", entityKey: "pier", name: "旧码头", status: "ACTIVE", summary: null, payload: {} });
+    model.actionGroups.push({ targetType: "LOCATION", targetKey: "pier", targetName: "旧码头", actions: [
+      { id: "travel_pier", label: "前往旧码头", kind: "LOCATION", intent: "travel", difficulty: "低", available: true, reasons: [] }] });
+    const doorway = "我走到旧码头门口，凑近些看看门上的锁和门框";
+    expect(inspectionInputOptions(doorway, journal, model).map((option) => option.action.id)).toEqual(["inspect"]);
+    expect(prepareSceneSubmission({ input: doorway, model })).not.toMatchObject({ submission: { actionId: "travel_pier" } });
+    expect(prepareSceneSubmission({ input: "我走到旧码头", model })).toMatchObject({ submission: { actionId: "travel_pier" } });
+    // 挪近之后还要再做别的事，仍不确认
+    expect(inspectionInputOptions("我走到铁皮柜边，看看记录，然后去问叶岚", journal, model)).toEqual([]);
   });
 });
