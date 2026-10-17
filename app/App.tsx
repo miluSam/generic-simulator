@@ -2543,7 +2543,7 @@ function ChatPanel({
                   return <div className="play-dialogue-strip" data-tone={npc?.tone}>
                     <span className="play-dialogue-avatar" aria-hidden="true">{dialogueTarget.group.targetName.slice(0, 1)}</span>
                     <span className="min-w-0 flex-1">正在与 <strong>{dialogueTarget.group.targetName}</strong> 交谈
-                      {npc ? <span className="play-dialogue-mood"><i aria-hidden="true" />{npc.recorded ? npc.mood : "初次见面"} · 信任 {Math.round(npc.trust)} · 好感 {Math.round(npc.affinity)}</span> : null}
+                      {npc ? <span className="play-dialogue-mood"><i aria-hidden="true" />{npc.recorded ? npc.mood : "尚未交谈"} · 信任 {Math.round(npc.trust)} · 好感 {Math.round(npc.affinity)}</span> : null}
                       <small>这段话只发给 TA；要调查或移动，请切回自由输入。</small>
                     </span>
                     <button type="button" className="play-link" onClick={() => selectDialogueTarget(null)} disabled={isSubmitting}>结束交谈</button>

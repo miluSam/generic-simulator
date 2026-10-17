@@ -842,7 +842,7 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
 .rail-npc-name { display: flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: 13px; font-weight: 600; }
 .rail-talking { padding: 0 6px; border-radius: 999px; background: var(--control-active-bg); color: var(--control-active-text); font-size: 10px; font-weight: 500; line-height: 16px; letter-spacing: .06em; }
 .rail-npc-mood { display: flex; flex-wrap: wrap; align-items: center; gap: 0 5px; margin-top: 1px; color: var(--text-muted); font-size: 11px; }
-/* 窄栏时整段换行，不在“初次见面”“态度一般”中间断开 */
+/* 窄栏时整段换行，不在“尚未交谈”“态度一般”中间断开 */
 .rail-npc-mood > span:not(.rail-mood-dot) { white-space: nowrap; }
 .rail-sep { color: var(--text-faint); }
 .rail-mood-dot, .play-dialogue-mood > i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex-shrink: 0; }

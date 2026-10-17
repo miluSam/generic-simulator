@@ -42,6 +42,9 @@ mod scope_live_tests;
 #[cfg(test)]
 #[path = "npc_unknown_excuse_live_tests.rs"]
 mod npc_unknown_excuse_live_tests;
+#[cfg(test)]
+#[path = "npc_empty_content_live_tests.rs"]
+mod npc_empty_content_live_tests;
 
 pub(super) const NPC_SOURCE_SCOPE_BOUNDARY: &str = "\n\n## NPC 说法来源范围\n\
     说法须保留知情主体、对象、时间、条件和确定程度：局部未记载、本人不知道或资料被省略，不能推出普遍不存在、制度禁止或全称保证。\
@@ -421,6 +424,15 @@ fn apply_npc_json_mode(prepared: &mut PreparedWorldRuntimeSkill) {
         params
             .entry("response_format")
             .or_insert_with(|| json!({"type": "json_object"}));
+        // deepseek-flash 默认推理加 JSON 输出时，对白会只返回空白（真实 644/646/648 连续三次，
+        // 玩家无法继续交谈）。只读回放 648：生产参数 4/4 空白，显式关闭推理 2/2 正常成句。
+        // 没有显式推理设置时才关闭；刺激判定不在此列。
+        if prepared.world_skill_module_key == "NPC_DIALOGUE"
+            && matches!(model.name.as_str(), "deepseek-flash" | "deepseek-v4-pro")
+            && !["thinking", "reasoning_effort", "reasoning"].iter().any(|key| params.contains_key(*key))
+        {
+            params.insert("thinking".into(), json!({"type": "disabled"}));
+        }
     }
 }
 
@@ -985,6 +997,7 @@ mod tests {
                 );
                 let params = prepared.params.unwrap();
                 assert_eq!(params["response_format"], json!({"type":"json_object"}));
+                assert!(params.get("thinking").is_none(), "只对已验证的 deepseek-flash/v4-pro 关闭推理");
                 if version_id.is_some() {
                     assert_eq!(prepared.world_skill_pack_id, 1);
                     assert_eq!(params["temperature"], 0.2);
@@ -997,6 +1010,18 @@ mod tests {
                     );
                 }
             }
+        }
+        // deepseek-flash：对白关闭推理（默认推理加 JSON 输出会返回空白），刺激判定不变
+        narrative.selected_model.as_mut().unwrap().name = "deepseek-flash".into();
+        for module in ["NPC_STIMULUS", "NPC_DIALOGUE"] {
+            let params = prepare_npc_skill(&connection, None, module, &narrative, &HashMap::new())
+                .unwrap()
+                .params
+                .unwrap();
+            assert_eq!(
+                params.get("thinking"),
+                (module == "NPC_DIALOGUE").then(|| json!({"type":"disabled"})).as_ref()
+            );
         }
         connection.execute_batch("CREATE TABLE Worldbook(id INTEGER,activeBranchId INTEGER);
             CREATE TABLE NarrativeBranch(id INTEGER,worldbookId INTEGER,key TEXT,headNodeId INTEGER);

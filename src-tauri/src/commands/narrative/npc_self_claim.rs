@@ -110,8 +110,13 @@ pub(super) fn remove_unsupported(reply: &str, quotes: &[String]) -> Option<Strin
             clause_end += 1;
         }
         let (cut_from, cut_to) = if clause_start > 0 && !is_sentence_end(text[clause_start - 1]) {
-            // 句中小句：连同前面的逗号一起删，保留后面的标点
-            (clause_start - 1, clause_end)
+            // 句中小句：连同前面的逗号一起删，保留后面的标点；破折号「——」整段删，
+            // 否则会留下「一大片—，还能细看什么」这样的半截
+            let mut from = clause_start - 1;
+            while from > 0 && text[from] == '—' && text[from - 1] == '—' {
+                from -= 1;
+            }
+            (from, clause_end)
         } else if clause_end < text.len() && !is_sentence_end(text[clause_end]) {
             // 句首小句：连同后面的逗号一起删
             (clause_start, clause_end + 1)
@@ -205,6 +210,11 @@ mod tests {
         assert_eq!(
             remove_unsupported("内容我不知道。这页我之前没见过、没经手。你问修复台。", &quote("这页我之前没见过、没经手")).unwrap(),
             "内容我不知道。你问修复台。"
+        );
+        // 真实 654：破折号后的小句被删时整段「——」一起删
+        assert_eq!(
+            remove_unsupported("“草压得平平的，石头堆跟前一大片——我找羊跑得急，还能细看什么？”", &quote("我找羊跑得急")).unwrap(),
+            "“草压得平平的，石头堆跟前一大片，还能细看什么？”"
         );
         assert!(remove_unsupported("我不碰页片。", &quote("我不碰页片")).is_none());
         assert!(remove_unsupported("内容我不知道。", &quote("不在原文")).is_none());
