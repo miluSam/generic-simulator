@@ -91,6 +91,14 @@ fn is_sentence_end(c: char) -> bool {
     matches!(c, '。' | '！' | '？' | '!' | '?' | '\n')
 }
 
+/// 只起个话题、后面要接说法的小句：指代收尾或语气词收尾
+fn is_dangling_topic(clause: &str) -> bool {
+    let clause = clause.trim();
+    ["这些", "那些", "这个", "那个", "这事", "那事", "的话", "啊", "呀", "嘛"]
+        .iter()
+        .any(|ending| clause.ends_with(ending))
+}
+
 /// 删去引用所在的那一小句（以标点为界），保留句末标点。删完为空则返回 None，交给调用方保留原台词。
 pub(super) fn remove_unsupported(reply: &str, quotes: &[String]) -> Option<String> {
     let mut text: Vec<char> = reply.chars().collect();
@@ -116,7 +124,23 @@ pub(super) fn remove_unsupported(reply: &str, quotes: &[String]) -> Option<Strin
             while from > 0 && text[from] == '—' && text[from - 1] == '—' {
                 from -= 1;
             }
-            (from, clause_end)
+            // 删的是句末小句、前一小句只是起话题的片段（「狼啊牲口啊这些」）时，
+            // 剩下的不成句，连前一小句一起删
+            let sentence_tail = clause_end == text.len() || is_sentence_end(text[clause_end]);
+            let mut topic_start = from;
+            while topic_start > 0 && !is_clause_end(text[topic_start - 1]) {
+                topic_start -= 1;
+            }
+            let topic: String = text[topic_start..from].iter().collect();
+            if sentence_tail && text[from] != '—' && is_dangling_topic(&topic) {
+                if topic_start > 0 && !is_sentence_end(text[topic_start - 1]) {
+                    (topic_start - 1, clause_end)
+                } else {
+                    (topic_start, (clause_end + 1).min(text.len()))
+                }
+            } else {
+                (from, clause_end)
+            }
         } else if clause_end < text.len() && !is_sentence_end(text[clause_end]) {
             // 句首小句：连同后面的逗号一起删
             (clause_start, clause_end + 1)
@@ -215,6 +239,24 @@ mod tests {
         assert_eq!(
             remove_unsupported("“草压得平平的，石头堆跟前一大片——我找羊跑得急，还能细看什么？”", &quote("我找羊跑得急")).unwrap(),
             "“草压得平平的，石头堆跟前一大片，还能细看什么？”"
+        );
+        // 真实 702：句末小句删掉后只剩起话题的片段，整句一起删
+        assert_eq!(
+            remove_unsupported(
+                "东边那条道上倒是清静，没碰上什么事。狼啊牲口啊这些，我这一路还真没瞧见。",
+                &quote("我这一路还真没瞧见")
+            )
+            .unwrap(),
+            "东边那条道上倒是清静，没碰上什么事。"
+        );
+        assert_eq!(
+            remove_unsupported("我没见着狼，北坡那些啊，我那天没去过。你问巴图。", &quote("我那天没去过")).unwrap(),
+            "我没见着狼。你问巴图。"
+        );
+        // 前一小句本身成句时只删被引用的小句
+        assert_eq!(
+            remove_unsupported("我没见着狼，我这一路还真没瞧见。", &quote("我这一路还真没瞧见")).unwrap(),
+            "我没见着狼。"
         );
         assert!(remove_unsupported("我不碰页片。", &quote("我不碰页片")).is_none());
         assert!(remove_unsupported("内容我不知道。", &quote("不在原文")).is_none());
