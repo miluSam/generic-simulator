@@ -30,9 +30,21 @@ pub struct NpcClueRequest {
     pub required_reply_text: String,
     pub required_information: Option<String>,
     pub npc_reply: String,
+    /// 玩家本轮对这位 NPC 说的话，只用来理解回答里的省略与指代（「是您换的吗？」「是我换的」），
+    /// 本身不是证据。没有时不出现在序列化结果里，旧存档的待复核绑定保持不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_line: Option<String>,
 }
 
 impl NpcClueRequest {
+    pub fn with_player_line(mut self, line: Option<&str>) -> Self {
+        self.player_line = line
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.chars().take(500).collect());
+        self
+    }
+
     /// 交谈目标的语义判定门槛。NPC 原话逐字包含锚点时用 0.85，其余仍是 0.90。
     /// 2026-10-17 校准（24 条都逐字含锚点，`npc_clue_calibration_live_tests.rs`）：
     /// 该算的 0.89–0.96，否认/反问/转述/假设/只说一半最高 0.33；同一段真实台词
@@ -940,6 +952,7 @@ pub fn pending_npc_clue_request(
         required_reply_text: clue.anchor.to_string(),
         required_information: owned_disclosable_fact(&clue),
         npc_reply: reply.to_string(),
+        player_line: None,
     })
 }
 
@@ -1382,7 +1395,9 @@ fn objective_evidence(
             let reply = full_reply;
             let anchor = text(objective, "requiredReplyText");
             let anchor_match = if let Some(decision) = turn.npc_clue_decision {
-                let expected = pending_npc_clue_request(context, Some(action), full_reply)?;
+                // 玩家那句话只是判定时的上下文，随判定一起带回；其余字段仍须与本轮逐一对上
+                let expected = pending_npc_clue_request(context, Some(action), full_reply)?
+                    .with_player_line(decision.request.player_line.as_deref());
                 if decision.request != expected
                     || expected.task_key != task.entity_key
                     || expected.objective_id != text(objective, "id")
@@ -3135,6 +3150,31 @@ mod tests {
         let mut empty_anchor = request.clone();
         empty_anchor.required_reply_text = "  ".into();
         assert_eq!(empty_anchor.acceptance_threshold(), 0.90);
+    }
+
+    #[test]
+    fn a_judgment_made_with_the_player_line_still_binds_this_turn() {
+        // 茶馆世界：「是您换的吗？」「是我换的。」判定带着玩家这句话，结果仍要对上本轮目标、人物与原话
+        let context = location_object_clue_context();
+        let talk = action(&context, "talk_witness");
+        let reply = "对，交接记录就在那儿。";
+        let request = pending_npc_clue_request(&context, Some(&talk), reply).unwrap()
+            .with_player_line(Some("  交接记录是放在堤岸仓库靠门的柜子里吗？ "));
+        assert_eq!(request.player_line.as_deref(), Some("交接记录是放在堤岸仓库靠门的柜子里吗？"));
+        let completes = |request: &NpcClueRequest, reply: &str| {
+            let decision = NpcClueDecision { request: request.clone(), probability: 0.93, model: "jev-test".into() };
+            let mut evidence = turn(&talk, Some(reply), None);
+            evidence.npc_clue_decision = Some(&decision);
+            !prepare_story_progression(&context, &evidence).unwrap().changes.is_empty()
+        };
+        assert!(completes(&request, reply));
+        // 判定的是另一段原话时仍不算
+        assert!(!completes(&request, "对，交接记录就在那儿。别声张。"));
+        // 空白的玩家话不带上
+        assert!(pending_npc_clue_request(&context, Some(&talk), reply).unwrap().with_player_line(Some(" ")).player_line.is_none());
+        // 没有玩家话时序列化结果与旧版一致（旧存档的待复核绑定照常对上）
+        let plain = pending_npc_clue_request(&context, Some(&talk), reply).unwrap();
+        assert!(serde_json::to_value(&plain).unwrap().get("playerLine").is_none());
     }
 
     #[test]

@@ -1308,6 +1308,7 @@ where
             .trim();
         if let Some(request) =
             pending_npc_clue_request(&action_context, selected_action.as_ref(), reply)
+                .map(|request| request.with_player_line(input.custom_input.as_deref()))
         {
             super::turn_phase::report(super::turn_phase::REVIEWING);
             match npc_clue_decision::verify_npc_clue(&paths, model, &request, audit).await {
@@ -2048,7 +2049,8 @@ where
         // utterance. Never infer a source from log time or replay NPC effects.
         if story_outcome.changes.is_empty() {
             if let Some(request) = original_npc_reply.as_deref().and_then(|reply|
-                pending_npc_clue_request(&action_context, selected_action.as_ref(), reply)) {
+                pending_npc_clue_request(&action_context, selected_action.as_ref(), reply)
+                    .map(|request| request.with_player_line(input.custom_input.as_deref()))) {
                 planning["npcCluePending"] = json!({"version":1,"request":request,
                     "action":selected_action.as_ref().map(|action|action.to_prompt_value()),
                     "status": if npc_clue_decision.is_none() { "LEXICAL_UNCONFIRMED" }

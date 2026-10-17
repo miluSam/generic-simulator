@@ -126,6 +126,7 @@ fn live_npc_clue_threshold_calibration_20261017() -> Result<(), String> {
             required_reply_text: clue.into(),
             required_information: Some((*info).into()),
             npc_reply: (*reply).into(),
+            player_line: None,
         };
         let started = Instant::now();
         let result = tauri::async_runtime::block_on(evaluate_jev(

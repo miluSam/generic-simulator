@@ -336,8 +336,10 @@ fn load(db: &Connection, world: i64, branch: i64, source: i64) -> Result<Stored,
         return Err("原交谈行动目前不可用或不唯一，请保持人物与当前目标一致".into());
     }
     let action = candidates.into_iter().next().unwrap();
+    // 玩家那句话取自宿主当时保存的待复核绑定，与当时判定用的上下文一致
     let request = pending_npc_clue_request(&context, Some(&action), reply)
-        .ok_or("当前下一目标不再是这位人物的待核验线索")?;
+        .ok_or("当前下一目标不再是这位人物的待核验线索")?
+        .with_player_line(planning["npcCluePending"]["request"]["playerLine"].as_str());
     let task = context
         .entities
         .iter()

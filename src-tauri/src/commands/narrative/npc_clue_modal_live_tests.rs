@@ -95,6 +95,7 @@ fn replay_cases(source: &Value) -> Vec<ReplayCase> {
         required_reply_text: source["requiredClue"].as_str().unwrap().into(),
         required_information: Some(source["requiredInformation"].as_str().unwrap().into()),
         npc_reply: source["npcReply"].as_str().unwrap().into(),
+        player_line: None,
     };
     let mut denies_possibility = request.clone();
     denies_possibility.npc_reply =
