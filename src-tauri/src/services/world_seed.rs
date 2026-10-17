@@ -608,6 +608,8 @@ pub(crate) fn prepare_world_seed(
     // Definitions of earlier mandatory steps, not earned findings. Nothing in
     // this preflight list is persisted as observation evidence at world creation.
     let mut earlier_inspections = Vec::new();
+    // 已在前面章节作为答案揭示过的具体值：后面的章节不应再揭示一遍
+    let mut revealed_values: Vec<(String, String, usize)> = Vec::new();
     let normalize_finding = |value: &str| {
         value
             .chars()
@@ -630,7 +632,26 @@ pub(crate) fn prepare_world_seed(
             text(value.get("description")).ok_or_else(|| "初始任务缺少描述".to_string())?;
         // Presence is intentional authoring: null or malformed results must not
         // silently turn into a legacy task without an earned result.
-        let chapter = value.get("chapter").map(authored_chapter).transpose()?;
+        // 说明是第几章，作者才知道改哪一章
+        let chapter = value
+            .get("chapter")
+            .map(authored_chapter)
+            .transpose()
+            .map_err(|error| format!("第 {} 章「{name}」：{error}", quests.len() + 1))?;
+        // 风脊站：作者把第二章记录本里的「十月十二日」也写进第一章的材料和答案，两章揭示同一件事，
+        // 核验在两份重复材料之间推理到输出上限。
+        if let Some(values) = chapter.as_ref().and_then(|chapter| chapter["answer"]["values"].as_array()) {
+            let number = quests.len() + 1;
+            for entry in values {
+                let (Some(value), Some(finding)) = (entry["value"].as_str().map(str::trim), entry["findingId"].as_str()) else { continue };
+                if value.is_empty() { continue; }
+                // 后面章节沿用前面已取得的同一份材料累积作答是允许的；两份不同材料揭示同一个值才是重复
+                if let Some((_, earlier_source, earlier)) = revealed_values.iter().find(|(seen, source, _)| seen == value && source != finding) {
+                    return Err(format!("第 {number} 章「{name}」：答案「{value}」（材料 {finding}）第 {earlier} 章已经由材料 {earlier_source} 揭示过。同一件事只在一章里查到：把它从其中一章的调查材料和答案里删掉（多半是较早那章提前写进了后面才该查到的内容），那一章改问自己材料里的事"));
+                }
+                revealed_values.push((value.to_string(), finding.to_string(), number));
+            }
+        }
         let entries = value
             .get("objectives")
             .and_then(Value::as_array)
@@ -1848,6 +1869,34 @@ mod tests {
         assert!(prepare_world_seed(&ends_at_arrival, "茶馆", true)
             .unwrap_err()
             .contains("仅到达地点"));
+    }
+
+    #[test]
+    fn an_empty_chapter_answer_says_which_chapter_and_how_to_fix_it() {
+        // 风脊站：作者五轮都交回空的 values，提示只有「必须包含具体值」
+        let mut authored = initial_result_draft();
+        authored["initialQuest"]["chapter"]["answer"] = json!({"version":1,"status":"PARTIAL",
+            "values":[],"remainingUnknowns":["还不知道"]});
+        let name = authored["initialQuest"]["name"].as_str().unwrap().to_string();
+        let error = prepare_world_seed(&authored, "茶馆", true).unwrap_err();
+        assert!(error.starts_with(&format!("第 1 章「{name}」：")), "{error}");
+        assert!(error.contains("把 question 改成本章材料能回答的问题"), "{error}");
+    }
+
+    #[test]
+    fn the_same_answer_value_from_two_different_materials_is_rejected() {
+        // 风脊站：第一章材料也写上第二章记录本里的「十月十二日」，两章各自揭示同一个值
+        let mut authored = initial_result_draft();
+        let value = |finding: &str, quote: &str| json!({"key":"parcels","label":"包裹数","value":"包裹三件","findingId":finding,"quote":quote});
+        authored["initialQuest"]["chapter"]["answer"] = json!({"version":1,"status":"ANSWERED",
+            "values":[value("page-one","纸页第七行写着：包裹三件，签收栏空白。")],"remainingUnknowns":[]});
+        authored["initialQuest"]["nextQuest"]["chapter"] = json!({"question":"药铺的记录写着什么？","resolution":"药铺的记录也记着同样的件数。",
+            "nextHook":"再比对","answer":{"version":1,"status":"ANSWERED",
+                "values":[value("page-two","药铺账上也写着：包裹三件。")],"remainingUnknowns":[]}});
+        authored["initialQuest"]["nextQuest"]["objectives"] = json!([{"id":"other-look","kind":"INSPECT","targetName":"药铺",
+            "description":"查看药铺账本","authoredFinding":{"id":"page-two","title":"药铺账本","content":"药铺账上也写着：包裹三件。"}}]);
+        let error = prepare_world_seed(&authored, "茶馆", true).unwrap_err();
+        assert!(error.contains("第 1 章已经由材料 page-one 揭示过"), "{error}");
     }
 
     #[test]

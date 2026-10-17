@@ -285,10 +285,25 @@ pub(crate) fn validate_plan_chapter_with_prior(
     locations: &[(String, String)],
     prior_findings: &[Value],
 ) -> Result<(), String> {
-    super::story_answers::validate_answer_bindings_with_prior(chapter, objectives, prior_findings)?;
     let question_id = chapter
         .get("answer")
         .and_then(|answer| answer.get("questionId"));
+    // 章节挂上的解答问题要靠后面章节的材料才答得了时，两条引用规则会轮流报错，作者在两边来回改
+    // （风脊站：第一章挂了「空白是哪几天」，计划指定的记录本材料第二章才查到，连改五轮）。先把这件事说清。
+    if let (Some(plan), Some(id)) = (plan, question_id.and_then(Value::as_str)) {
+        if let Some(question) = plan["questions"].as_array().and_then(|questions| questions.iter().find(|q| q["id"] == id)) {
+            let materials = question["materials"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let reachable = |material: &Value| {
+                objectives.iter().any(|objective| objective["authoredFinding"]["id"] == material["id"])
+                    || prior_findings.iter().any(|finding| finding["id"] == material["id"])
+            };
+            if !materials.is_empty() && !materials.iter().any(reachable) {
+                let ids = materials.iter().filter_map(|material| material["id"].as_str()).collect::<Vec<_>>().join("、");
+                return Err(format!("本章挂了解答问题 {id}，但解答计划为它指定的材料（{ids}）既不在本章调查里，也没在前面的章节取得，本章答不了这个问题：把这个问题和解答放到调查这些材料的那一章；本章去掉 questionId，改问本章材料能回答的问题"));
+            }
+        }
+    }
+    super::story_answers::validate_answer_bindings_with_prior(chapter, objectives, prior_findings)?;
     let Some(plan) = plan else {
         return if question_id.is_some() {
             Err("章节引用的解答计划不存在".into())
@@ -318,7 +333,9 @@ pub(crate) fn validate_plan_chapter_with_prior(
         .find(|q| q["id"] == id)
         .ok_or("章节引用的解答问题不存在")?;
     if chapter["question"] != question["question"] {
-        return Err("章节问题与固定解答计划不一致".into());
+        // 只说「不一致」时作者猜了两轮。问题文字是作者自己写的，原样给出两边
+        return Err(format!("章节问题与解答计划 {id} 不一致，两边要逐字相同：解答计划写「{}」，本章写「{}」；把本章 question 改成计划里的写法，或同时修改解答计划的 question",
+            question["question"].as_str().unwrap_or_default(), chapter["question"].as_str().unwrap_or_default()));
     }
     let answer = &chapter["answer"];
     let values = answer["values"].as_array().ok_or("章节具体答案无效")?;
@@ -346,7 +363,14 @@ pub(crate) fn validate_plan_chapter_with_prior(
             .unwrap()
             .iter()
             .find(|material| material["id"] == value["findingId"])
-            .ok_or("章节答案未引用该问题的固定揭示材料")?;
+            .ok_or_else(|| {
+                // 只说「未引用固定揭示材料」时作者来回改了四轮（风脊站）。点出是哪个字段、引用了什么、
+                // 计划允许哪些材料；只用内部 id，不回显材料原文
+                let allowed = question["materials"].as_array().unwrap().iter()
+                    .filter_map(|material| material["id"].as_str()).collect::<Vec<_>>().join("、");
+                format!("章节答案「{}」引用的材料 {} 不是解答计划为这个问题指定的材料（计划指定：{allowed}）；请改为引用计划里的材料，或修改解答计划",
+                    value["key"].as_str().unwrap_or_default(), value["findingId"].as_str().unwrap_or("（空）"))
+            })?;
         let current = objectives
             .iter()
             .filter(|o| o["authoredFinding"]["id"] == material["id"])
@@ -360,6 +384,19 @@ pub(crate) fn validate_plan_chapter_with_prior(
             ([], [finding]) => check_prior_material(finding, material, locations)?,
             _ => return Err("章节答案必须唯一引用本章调查或已实际取得的固定材料".into()),
         }
+    }
+    // 计划里的字段本章材料已经写明，答案却漏了它还标部分解答（风脊站第二章漏了「字迹换了个人写」）：
+    // 核验在「算不算答完」上推理到输出上限两次都没有结论。本地直接点出漏的字段。
+    let reachable_text = objectives.iter().map(|o| &o["authoredFinding"]["content"])
+        .chain(prior_findings.iter().map(|finding| &finding["content"]))
+        .filter_map(Value::as_str).collect::<Vec<_>>();
+    if let Some(missed) = fixed_values.iter().find(|fixed| {
+        !values.iter().any(|value| value["key"] == fixed["key"])
+            && fixed["value"].as_str().is_some_and(|text| !text.trim().is_empty()
+                && reachable_text.iter().any(|content| content.contains(text)))
+    }) {
+        return Err(format!("解答计划的「{}」在本章材料里已经写明，本章答案却没写：把它写进 values（引用写明它的材料）；问题里材料答不了的部分请收窄问题",
+            missed["key"].as_str().unwrap_or_default()));
     }
     Ok(())
 }
@@ -629,7 +666,9 @@ mod tests {
         assert!(validate_plan_chapter(Some(&plan), &partial, &objectives, &locations).is_err());
         partial["answer"]["status"] = json!("PARTIAL");
         partial["answer"]["remainingUnknowns"] = json!(["书名尚未取得"]);
-        validate_plan_chapter(Some(&plan), &partial, &objectives, &locations).unwrap();
+        // 书名就写在本章材料里，却说「尚未取得」：点出漏写的字段（风脊站核验为此推理到输出上限）
+        let error = validate_plan_chapter(Some(&plan), &partial, &objectives, &locations).unwrap_err();
+        assert!(error.contains("「book」在本章材料里已经写明"), "{error}");
         // 字段全给了还标部分解答：问题问多了，本地先拦下，不送去核验
         let mut overasked = chapter.clone();
         overasked["answer"]["status"] = json!("PARTIAL");
@@ -649,6 +688,11 @@ mod tests {
         changed[0]["authoredFinding"]["content"] = json!("编号写全，但没有实际给出数字。");
         assert!(validate_plan_chapter(Some(&plan), &chapter, &changed, &locations).is_err());
         assert!(validate_plan_chapter(Some(&plan), &chapter, &objectives, &[]).is_err());
+        // 计划指定的材料这一章没调查、前面也没取得：直接说本章答不了，把问题挪到调查那份材料的章节
+        let mut elsewhere = objectives.clone();
+        elsewhere[0]["authoredFinding"]["id"] = json!("other-site");
+        let error = validate_plan_chapter(Some(&plan), &chapter, &elsewhere, &locations).unwrap_err();
+        assert!(error.contains("本章答不了这个问题") && error.contains("本章去掉 questionId"), "{error}");
     }
 
     /// 真实调用 584 的两种改写：标点不同、轻微缩写；quote 是材料原句。

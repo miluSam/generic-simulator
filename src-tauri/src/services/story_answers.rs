@@ -29,7 +29,13 @@ pub(crate) fn parse_answer(value: &Value) -> Result<Value, String> {
         .contains(&key.as_str())
     }) || value["version"].as_u64() != Some(1)
     {
-        return Err("章节解答版本或字段不受支持".into());
+        let unsupported = object.keys().filter(|key| !["version", "questionId", "status", "values", "remainingUnknowns"].contains(&key.as_str()))
+            .map(String::as_str).collect::<Vec<_>>().join("、");
+        return Err(if unsupported.is_empty() {
+            "章节解答须写 version:1".to_string()
+        } else {
+            format!("章节解答版本或字段不受支持：只能有 version、questionId、status、values、remainingUnknowns，多了 {unsupported}")
+        });
     }
     if object.contains_key("questionId") {
         bounded(value, "questionId", 100)?;
@@ -42,7 +48,9 @@ pub(crate) fn parse_answer(value: &Value) -> Result<Value, String> {
         .as_array()
         .ok_or("章节解答 values 必须为数组")?;
     if values.is_empty() || values.len() > 8 {
-        return Err("章节解答必须包含 1 至 8 项具体值".into());
+        // 只说「必须包含具体值」时作者连改五轮都还是空数组（风脊站：第一章问的是记录本空白，本章
+        // 只调查观测场，材料答不了）。说清值从哪来，答不了时该改问题。
+        return Err("章节解答必须包含 1 至 8 项具体值：从本章调查材料（authoredFinding 原文）里摘取能回答 chapter.question 的内容；本章材料回答不了这个问题时，把 question 改成本章材料能回答的问题".into());
     }
     let mut keys = HashSet::new();
     for entry in values {
@@ -113,7 +121,12 @@ pub(crate) fn validate_answer_bindings_with_prior(
             .filter(|finding| finding["id"] == value["findingId"])
             .collect::<Vec<_>>();
         if matches.len() + prior.len() != 1 {
-            return Err("章节解答必须唯一引用本章调查材料或已取得的历史调查材料".into());
+            let here = objectives.iter().filter_map(|objective| objective["authoredFinding"]["id"].as_str())
+                .collect::<Vec<_>>().join("、");
+            return Err(format!("章节解答必须唯一引用本章调查材料或已取得的历史调查材料：「{}」引用的 {} {}（本章调查材料：{}）",
+                value["key"].as_str().unwrap_or_default(), value["findingId"].as_str().unwrap_or("（空）"),
+                if matches.len() + prior.len() == 0 { "不在其中" } else { "对应了不止一份材料" },
+                if here.is_empty() { "无".to_string() } else { here }));
         }
         let finding = if let Some(objective) = matches.first() {
             if objective["kind"] != "INSPECT" {
@@ -570,6 +583,11 @@ mod tests {
         }
         assert!(validate_answer_bindings(&json!({}), &original).is_ok());
         assert!(validate_answer_bindings(&json!({"answer":null}), &original).is_err());
+        // 说明是哪个字段、引用了什么、本章能引用什么（风脊站作者来回改了四轮）
+        let mut elsewhere = chapter.clone();
+        elsewhere["answer"]["values"][0]["findingId"] = json!("logbook");
+        let error = validate_answer_bindings(&elsewhere, &original).unwrap_err();
+        assert!(error.contains("「number」引用的 logbook 不在其中（本章调查材料：page）"), "{error}");
     }
 
     #[test]
