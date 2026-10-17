@@ -169,9 +169,9 @@ function hasCompoundActions(text: string): boolean {
 /** An explicit confirmation may bind an investigation's focus to a real site,
  * never turn a denied/questioned action or another positive step into consent.
  * Negative limits remain in the submitted original text. */
-const APPROACH_CLAUSE = /^(?:走到|走近|走过去|凑到|凑近|挪到|蹲到|站到|靠到)[^，,。]{0,10}?(?:边|旁|前|跟前|边上|旁边|附近|那儿|那里|门口|门前|门外|门边)$/;
-const LOOKING_POSTURE = /^(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|凑近(?:些|点)?)(?:来|去)?/;
-const POSTURE_CLAUSE = /^(?:(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|凑近(?:些|点)?)(?:来|去)?|(?:顺着|沿着)?[^，,。]{0,8}?(?:往前|往里)?走了?(?:几|两|一)步)$/;
+const APPROACH_CLAUSE = /^(?:走到|走近|走过去|凑到|凑近|挪到|蹲到|站到|靠到)[^，,。]{0,10}?(?:边|旁|前|跟前|边上|旁边|附近|那儿|那里|门口|门前|门外|门边|墙角|角落|门后)$/;
+const LOOKING_POSTURE = /^(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?/;
+const POSTURE_CLAUSE = /^(?:(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?|(?:顺着|沿着)?[^，,。]{0,8}?(?:往前|往里)?走了?(?:几|两|一)步)$/;
 
 export function canConfirmInspectionInput(input: string, model: SceneInteractionModel, targetKey: string): boolean {
   if (sceneFreeInputBlockReason(model)) return false;
@@ -201,7 +201,7 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
   }
   first = first.replace(/^(?:只|仅)/, "").replace(LOOKING_POSTURE, "").replace(/^(?:仔细|认真|细细|好好)地?/, "")
     // 「看看柜肚里有什么」是要看，不是在问
-    .replace(/(?<=^(?:观察|查看|检查|调查|看看|看一看|翻看).+?)(?:里|上|下)?(?:都)?(?:有|留下了?|留着|放着|搁着)(?:些)?什么(?:东西)?$/, "");
+    .replace(/(?<=^(?:观察|查看|检查|调查|看看|看一看|翻看).+?)(?:里|上|下)?(?:都)?(?:有|留下了?|留着|放着|搁着|沾着?了?|写着?了?|剩下?了?)(?:些)?什么(?:东西)?$/, "");
   // Reading a carried archive can already be a distinct SELF action. The new
   // “翻看” form therefore needs an explicit, unambiguous current place here;
   // this confirmation path does not expand automatic action inference.
