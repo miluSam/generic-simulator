@@ -38,7 +38,7 @@
     {"name":"溪边","description":"一条浅浅的小溪，两岸是湿软的泥地。","connections":["帐篷前","松林边"],"unlocked":true},
     {"name":"松林边","description":"草场尽头的一片松林，林边风小一些。","connections":["帐篷前","溪边"],"unlocked":true}
   ],
-  "initialState":{"location":"帐篷前","task":"寻找小羊的去向","taskContext":"先问问巴叔怎么找，再到溪边试着唤羊。","resources":[],"flags":[]},
+  "initialState":{"location":"帐篷前","task":"寻找小羊的去向","taskContext":"雷声刚过，帐篷外的羊圈门开着一道缝，刚满月的那只小羊不见了，天黑前得弄清它去了哪儿。巴叔就在帐篷前。先问问巴叔怎么找，再到溪边试着唤羊。","resources":[],"flags":[]},
   "initialQuest": {
     "name":"寻找小羊的去向","description":"问清唤羊的办法，再到溪边吹响铜哨听回应。","unlockLocations":[],
     "objectives":[

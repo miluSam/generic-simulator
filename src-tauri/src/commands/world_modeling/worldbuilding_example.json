@@ -38,7 +38,7 @@
     {"name":"记录架","description":"墙边的木架上有按年份收放的登记簿。","connections":["样本台","门廊"],"unlocked":true},
     {"name":"门廊","description":"临水的门廊可用来短暂休息。","connections":["样本台","记录架"],"unlocked":true}
   ],
-  "initialState":{"location":"样本台","task":"辨认纸签","taskContext":"先向阿禾了解纸签的情况，再尝试辨认字迹。","resources":[],"flags":[]},
+  "initialState":{"location":"样本台","task":"辨认纸签","taskContext":"你站在靠窗的样本台前，托盘里压着一张字迹很淡的旧纸签，它对应哪份登记还不清楚。阿禾就在桌边整理样本。先向阿禾了解纸签的情况，再尝试辨认字迹。","resources":[],"flags":[]},
   "initialQuest": {
     "name":"辨认纸签","description":"问清纸签状况，并用检验灯观察上面的痕迹。","unlockLocations":[],
     "objectives":[

@@ -150,6 +150,16 @@ fn new_world_review_request(draft: &Value) -> Result<AuthoringReviewRequest, Str
     AuthoringReviewRequest::new(draft.clone(), json!({"kind":"NEW_WORLD"}))
 }
 
+/// 玩家只看到核验的概括说明；作者若也只拿到概括就得猜是哪句，草原世界因此连续多轮修订
+/// （真实 618 的理由很具体：把北坡材料里的「石头堆附近」写成巴图原话、问题含「往哪儿赶」却标
+/// ANSWERED）。修订轮按当前草案逐字找回上一次核验的具体问题，只放进作者提示，不经过前端。
+fn previous_review_findings(connection: &Connection, current_draft: Option<&Value>) -> Vec<Value> {
+    current_draft
+        .and_then(|draft| new_world_review_request(draft).ok())
+        .map(|request| authoring_review::rejected_findings_for(connection, &request))
+        .unwrap_or_default()
+}
+
 /// AI creation accepts only the exact draft covered by a persisted approval.
 /// Manual imports remain explicit and do not inherit an AI review claim.
 fn prepare_worldbook_payload_for_creation(
@@ -610,6 +620,7 @@ pub async fn generate_worldbuilding_dialogue_turn(
                 world_defaults.0.as_str(),
                 world_defaults.1.as_str(),
                 current_draft.as_ref(),
+                &previous_review_findings(&connection, current_draft.as_ref()),
                 input.user_message.as_str(),
             ),
         }));
@@ -757,6 +768,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
                     world_defaults.0.as_str(),
                     world_defaults.1.as_str(),
                     current_draft.as_ref(),
+                    &previous_review_findings(&connection, current_draft.as_ref()),
                     input.user_message.as_str(),
                 ),
             }));
@@ -1122,9 +1134,14 @@ fn block_worldbuilding_creation(dialogue: &mut WorldbuildingDialogueTurnDto, iss
             dialogue.missing_fields.push(issue.clone());
         }
     }
+    // 每条说明自带句号，拼接前去掉，避免「……线索。；……。。」
+    let joined = issues
+        .iter()
+        .map(|issue| issue.trim_end_matches('。'))
+        .collect::<Vec<_>>()
+        .join("；");
     dialogue.assistant_reply.push_str(&format!(
-        "\n\n创建前还需处理：{}。草案已保留，未自动修改或重发。",
-        issues.join("；")
+        "\n\n创建前还需处理：{joined}。草案已保留，未自动修改或重发。"
     ));
 }
 
@@ -2120,7 +2137,7 @@ worldDraft 必须是实际的非空完整对象。保留本轮未修改的用户
 - world: name（具体名称）、summary、tone、background、timeScale、coreConflict。coreConflict 含 description/history/stakes/keyFactions。geography 和 factions 提供实际地点和群体；rules/keyEvents/worldSecrets 按需，可为空。秘密在草案中保存但不在公开回复中透露。
 - playableActor: name/role/biography/motivation、species/bodyForm/currentForm/desiredForm/selfConcept、tags、initialStatus、stats、initialResources。身份愿望直接写入身份字段；stats 使用本世界已声明属性，物品按下面统一合同填写。
 - supportingActors: 至少一人，每人 name/role/biography/agenda/initialLocation/knownFacts；独立议程可以是日常动机。本人知识、公开资料、未知与秘密分清。
-- locations、initialQuest、initialState 按下方可执行合同填写；initialState 必须有 location/task/taskContext/resources/flags，数值资源放人物属性。本轮提供了固定 worldSkillBlueprint 时，省略 worldSkillBlueprint、payloadSchema、actionTemplates，宿主会逐值绑定已确认规则后检查和审核完整草案；不能输出空对象或自行修改规则。只有未提供玩法蓝图时才自行填写 payloadSchema、actionTemplates。
+- locations、initialQuest、initialState 按下方可执行合同填写；initialState 必须有 location/task/taskContext/resources/flags，数值资源放人物属性。taskContext 是玩家进入世界读到的第一段文字：先用一两句写此刻身在何处、眼前有什么、为什么要做这件事（只写开场已知、可见的内容，与地点描述和人物资料一致，不提前透露调查结果），最后一句点出眼下第一件事。本轮提供了固定 worldSkillBlueprint 时，省略 worldSkillBlueprint、payloadSchema、actionTemplates，宿主会逐值绑定已确认规则后检查和审核完整草案；不能输出空对象或自行修改规则。只有未提供玩法蓝图时才自行填写 payloadSchema、actionTemplates。
 
 {initial_graph}
 
@@ -2145,6 +2162,7 @@ fn build_worldbuilding_dialogue_user_prompt(
     world_name: &str,
     genre: &str,
     current_draft: Option<&Value>,
+    review_findings: &[Value],
     user_message: &str,
 ) -> String {
     let draft_text = current_draft
@@ -2154,7 +2172,7 @@ fn build_worldbuilding_dialogue_user_prompt(
         .filter(|draft| draft.is_object())
         .map(collect_missing_world_fields)
         .unwrap_or_default();
-    let revision_feedback = if diagnostics.is_empty() {
+    let mut revision_feedback = if diagnostics.is_empty() {
         String::new()
     } else {
         format!(
@@ -2162,9 +2180,27 @@ fn build_worldbuilding_dialogue_user_prompt(
             serde_json::to_string(&diagnostics).unwrap_or_default()
         )
     };
+    if !review_findings.is_empty() {
+        revision_feedback.push_str(&format!(
+            "\n上一轮作者核验对当前草案指出的具体问题（path 指向草案字段，quote 是被指出的原文，reason 是理由；\
+             修订时逐条处理；玩家只看到了概括说明，回复里不要复述材料原文或未来章节内容）：{}\n",
+            Value::Array(review_findings.to_vec())
+        ));
+    }
     let theme_note = example_theme_note(current_draft, user_message);
+    // 只传占位名「新世界」时模型会原样抄进 world.name，建出来的世界只能截简介当名字
+    // （草原世界叫「十二岁的放羊孩子小禾独自」）。草案还没有真名时明确请它起一个。
+    let drafted_name = current_draft
+        .and_then(|draft| draft.pointer("/world/name"))
+        .and_then(Value::as_str)
+        .filter(|name| !is_placeholder_world_name(name));
+    let name_line = if is_placeholder_world_name(world_name) && drafted_name.is_none() {
+        "世界名：尚未命名。请按题材和基调在 world.name 起一个2–8字的具体名称（像书名或地名），不要写「新世界」这类占位词".to_string()
+    } else {
+        format!("世界名：{}", drafted_name.unwrap_or(world_name))
+    };
     format!(
-        "世界名：{world_name}\n题材：{genre}\n当前世界草案：{draft_text}\n{revision_feedback}{theme_note}\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
+        "{name_line}\n题材：{genre}\n当前世界草案：{draft_text}\n{revision_feedback}{theme_note}\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
         user_message.trim()
     )
 }
@@ -2218,6 +2254,10 @@ fn finalize_worldbuilding_dialogue_with_audit(
     match extract_json_payload(content) {
         Ok(mut payload) => {
             if let Some(draft) = payload.get_mut("worldDraft").filter(|draft| draft.is_object()) {
+                let hoisted = hoist_misplaced_draft_keys(draft);
+                if hoisted > 0 {
+                    log::warn!("共创草案有 {hoisted} 个键因括号错位落在下一层，已原样挪回后照常校验");
+                }
                 let requoted = crate::services::world_answer_plan::repair_quotes_from_values(draft);
                 if requoted > 0 {
                     log::warn!("共创章节答案有 {requoted} 处 quote 抄错字，已换成逐字出现在材料中的答案值后照常校验");
@@ -2298,6 +2338,45 @@ fn close_unbalanced_json_tail(content: &str) -> Option<(String, usize)> {
     let closed: String = text.chars().chain(stack.into_iter().rev()).collect();
     serde_json::from_str::<Value>(&closed).ok()?;
     Some((closed, added))
+}
+
+const QUEST_LEVEL_KEYS: [&str; 6] = ["name", "description", "objectives", "unlockLocations", "chapter", "nextQuest"];
+const DRAFT_LEVEL_KEYS: [&str; 6] = ["meta", "world", "playableActor", "supportingActors", "locations", "initialState"];
+
+/// 深层嵌套里少写的 `}` 不一定在结尾（真实调用 611：第二章 answer 后少一个 `}`，结尾补全后
+/// `nextQuest` 落进 chapter、`initialState` 落进 initialQuest）。只处理明确属于上一层的键：
+/// 上一层还没有就原样挪回去，已有就丢掉下一层这份（它在下一层本就非法，多半是修订前草案
+/// 合并留下的旧副本）。不改任何值；处理后照常完整校验。返回处理了几个键。
+fn hoist_misplaced_draft_keys(draft: &mut Value) -> usize {
+    fn hoist(from: &mut Value, to: &mut serde_json::Map<String, Value>, keys: &[&str], present: &[&str]) -> usize {
+        let Some(from) = from.as_object_mut() else { return 0 };
+        let mut moved = 0;
+        for key in keys {
+            if let Some(value) = from.remove(*key) {
+                if !to.contains_key(*key) && !present.contains(key) {
+                    to.insert((*key).to_string(), value);
+                }
+                moved += 1;
+            }
+        }
+        moved
+    }
+    let Some(root) = draft.as_object_mut() else { return 0 };
+    let present: Vec<&str> = DRAFT_LEVEL_KEYS.into_iter().filter(|key| root.contains_key(*key)).collect();
+    let mut lifted = serde_json::Map::new();
+    let mut moved = 0;
+    let mut quest = root.get_mut("initialQuest");
+    while let Some(current) = quest.filter(|q| q.is_object()) {
+        if let Some(mut chapter) = current.get_mut("chapter").map(std::mem::take) {
+            let keys = QUEST_LEVEL_KEYS.into_iter().filter(|key| *key != "chapter").collect::<Vec<_>>();
+            moved += hoist(&mut chapter, current.as_object_mut().expect("checked object"), &keys, &[]);
+            current["chapter"] = chapter;
+        }
+        moved += hoist(current, &mut lifted, &DRAFT_LEVEL_KEYS, &present);
+        quest = current.get_mut("nextQuest");
+    }
+    root.extend(lifted);
+    moved
 }
 
 /// 输入很模糊时，共创助手先追问一句是正常的共创步骤（真实调用546/550：「来一个有点神秘的小故事」
@@ -2398,6 +2477,9 @@ fn parse_worldbuilding_dialogue_response(
     // Readiness validates exactly the draft returned to the create command.
     let mut world_draft = current_draft.cloned().unwrap_or_else(|| json!({}));
     merge_json_value(&mut world_draft, model_draft);
+    // 修订前的草案若带着括号错位留下的键，深合并会一直保留它们（真实 614 在 611 之后格式已正确，
+    // 仍报「章节结果只能包含…」），合并后再整理一次。
+    hoist_misplaced_draft_keys(&mut world_draft);
     let changed_blueprint = current_draft
         .and_then(|draft| draft.get("worldSkillBlueprint"))
         .is_some_and(|blueprint| world_draft.get("worldSkillBlueprint") != Some(blueprint));
@@ -3111,7 +3193,7 @@ mod worldbuilding_dialogue_tests {
         // 已有任务草案后不再提醒，避免推翻用户已认可的设定
         let drafted = json!({"initialQuest":{"name":"找小羊"}});
         assert!(example_theme_note(Some(&drafted), "我想在草原上放羊").is_empty());
-        assert!(build_worldbuilding_dialogue_user_prompt("草原", "放牧", None, "我想在草原上放羊").contains("题材提醒"));
+        assert!(build_worldbuilding_dialogue_user_prompt("草原", "放牧", None, &[], "我想在草原上放羊").contains("题材提醒"));
     }
 
     #[test]
@@ -3309,6 +3391,7 @@ mod worldbuilding_dialogue_tests {
             "用户世界",
             "自由",
             Some(&draft),
+            &[],
             "请整理这些关联",
         );
         for diagnostic in collect_missing_world_fields(&draft) {
@@ -3317,9 +3400,39 @@ mod worldbuilding_dialogue_tests {
         assert!(prompt.contains("请整理这些关联"));
         assert_eq!(draft, original);
         let fresh =
-            build_worldbuilding_dialogue_user_prompt("新设定", "自由", None, "创造一个世界");
+            build_worldbuilding_dialogue_user_prompt("新设定", "自由", None, &[], "创造一个世界");
         assert!(!fresh.contains("当前草案的本地创建检查"));
         assert!(!fresh.contains("岸边记录站"));
+    }
+
+    #[test]
+    fn previous_review_findings_go_into_the_author_prompt_only() {
+        let draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+        let findings = [json!({ "path": "/initialQuest/chapter/resolution", "quote": "原句甲", "reason": "理由乙" })];
+        let prompt = build_worldbuilding_dialogue_user_prompt("用户世界", "自由", Some(&draft), &findings, "按问题修正");
+        assert!(prompt.contains("上一轮作者核验对当前草案指出的具体问题"));
+        assert!(prompt.contains("理由乙") && prompt.contains("/initialQuest/chapter/resolution"));
+        let plain = build_worldbuilding_dialogue_user_prompt("用户世界", "自由", Some(&draft), &[], "按问题修正");
+        assert!(!plain.contains("上一轮作者核验"));
+    }
+
+    #[test]
+    fn a_placeholder_world_name_asks_the_author_for_a_real_one() {
+        let fresh = build_worldbuilding_dialogue_user_prompt("新世界", "自由", None, &[], "我想在草原上放羊");
+        assert!(fresh.contains("尚未命名") && !fresh.starts_with("世界名：新世界"));
+        let unnamed = json!({ "world": { "name": "新世界" } });
+        assert!(build_worldbuilding_dialogue_user_prompt("新世界", "自由", Some(&unnamed), &[], "继续").contains("尚未命名"));
+        let named = json!({ "world": { "name": "北坡牧歌" } });
+        assert!(build_worldbuilding_dialogue_user_prompt("新世界", "自由", Some(&named), &[], "继续").starts_with("世界名：北坡牧歌"));
+    }
+
+    #[test]
+    fn previous_review_findings_lookup_is_empty_without_a_review() {
+        let draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+        // 新会话（库里没有对这份草案的核验）找不到任何问题
+        let database = crate::db::open_ephemeral_database().unwrap();
+        assert!(previous_review_findings(&database, Some(&draft)).is_empty());
+        assert!(previous_review_findings(&database, None).is_empty());
     }
 
     #[test]
@@ -3906,6 +4019,38 @@ mod worldbuilding_dialogue_tests {
         assert!(close_unbalanced_json_tail(r#"{"a":{"b":{"c":{"d":1"#).is_none());
         assert!(close_unbalanced_json_tail(r#"["a""#).is_none());
         assert!(close_unbalanced_json_tail(r#"{"a":1,}"#).is_none());
+    }
+
+    #[test]
+    fn hoists_keys_that_a_misplaced_brace_pushed_one_level_down() {
+        // 真实 611 的形状：第二章 answer 后少一个 `}`，结尾补全后键落进下一层
+        let mut draft = json!({
+            "world": {},
+            "initialQuest": {
+                "name": "一", "objectives": [],
+                "chapter": { "question": "q", "resolution": "r", "nextHook": "h" },
+                "nextQuest": {
+                    "name": "二", "objectives": [],
+                    "chapter": { "question": "q", "resolution": "r", "nextHook": "h", "answer": {}, "nextQuest": null }
+                },
+                "initialState": { "location": "营地" }
+            }
+        });
+        assert_eq!(hoist_misplaced_draft_keys(&mut draft), 2);
+        assert_eq!(draft["initialState"], json!({ "location": "营地" }));
+        assert!(draft["initialQuest"].get("initialState").is_none());
+        let second = &draft["initialQuest"]["nextQuest"];
+        assert!(second["chapter"].get("nextQuest").is_none());
+        assert_eq!(second["nextQuest"], Value::Null);
+        // 上一层已有同名键时不覆盖，只丢掉下一层这份旧副本
+        let mut kept = json!({
+            "initialState": { "location": "甲" },
+            "initialQuest": { "initialState": { "location": "乙" }, "nextQuest": null,
+                "chapter": { "question": "q", "nextQuest": { "name": "旧" } } }
+        });
+        assert_eq!(hoist_misplaced_draft_keys(&mut kept), 2);
+        assert_eq!(kept["initialState"]["location"], "甲");
+        assert_eq!(kept["initialQuest"], json!({ "nextQuest": null, "chapter": { "question": "q" } }));
     }
 
     #[test]

@@ -202,7 +202,7 @@ fn natural_dog_dialogue_and_prompt_example_complete_all_three_design_stages() {
     ];
     let author_messages = vec![
         json!({"role":"system","content":"WORLD_AUTHOR_ONLY_SYSTEM"}),
-        json!({"role":"user","content":build_worldbuilding_dialogue_user_prompt("新世界","自由",None,"我想当小狗狗")}),
+        json!({"role":"user","content":build_worldbuilding_dialogue_user_prompt("新世界","自由",None,&[],"我想当小狗狗")}),
     ];
     let (turn, _) = runtime()
         .block_on(execute_world_design_audited(

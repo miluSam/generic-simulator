@@ -49,7 +49,7 @@ import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
 import { createChapterPreparation, PREPARE_DELAY_MS, preparationScope, readPrepareSetting, writePrepareSetting } from "@app/components/chapter-preparation";
 import { emptyWorldCreationSession, restoreWorldCreation, reviewedWorldCreation, serializeWorldCreation, WORLD_CREATION_PHASE_LABEL, WORLD_CREATION_STORAGE_KEY, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
-import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE } from "@app/components/WorldDraftRevisionCard";
+import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE, withoutListedIssues } from "@app/components/WorldDraftRevisionCard";
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
 import { createWorldCreationCommit } from "@app/components/world-creation-commit";
@@ -3468,7 +3468,8 @@ function WorldCreationPanel({
               role={msg.role === "user" ? "user" : "assistant"}
               title={msg.role === "user" ? "你" : "世界构建助手"}
             >
-              {msg.content}
+              {index === visibleMessages.length - 1 && msg.role === "assistant" && !isSubmitting && session.missingFields.length > 0
+                ? withoutListedIssues(msg.content) : msg.content}
             </DialogueBubble>
           ))}
           {streamingText ? (

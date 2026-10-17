@@ -355,6 +355,12 @@ fn rejected_or_unavailable_review_keeps_the_draft_without_claiming_readiness() {
             assert!(!serialized
                 .to_string()
                 .contains("MOCK_REVIEW_REASON_NOT_FOR_UI"));
+            // 具体理由不经过前端，但下一轮作者能按同一份草案找回
+            let findings = super::previous_review_findings(&database, Some(&draft));
+            assert_eq!(
+                findings.iter().any(|f| f["reason"] == "MOCK_REVIEW_REASON_NOT_FOR_UI"),
+                matches!(reply, ReviewReply::Reject)
+            );
             let rejected_id = database
                 .query_row("SELECT MAX(id) FROM LlmCallLog", [], |row| {
                     row.get::<_, i64>(0)

@@ -44,6 +44,12 @@ export function worldDraftRevisionRequest(missing: string[]): string {
   return ["请只修正草案中的这些问题，其余设定保持不变：", ...missing.map((field) => `- ${field}`)].join("\n");
 }
 
+/** 宿主把待调整项也附在助手回复末尾（下一轮作为对话历史给模型看）；下方卡片已逐条列出时，
+ *  最后一条回复里不再重复这一段。 */
+export function withoutListedIssues(content: string): string {
+  return content.replace(/\n\n创建前还需(?:要补充|处理)：[\s\S]*$/, "").trimEnd() || content;
+}
+
 /** Authoring-only hints; this component never executes a creation or model call. */
 /** 核验没能完成（推理用尽额度、连接失败）不是草案的问题，不该让 AI 去改草案 */
 export const REVIEW_UNAVAILABLE_PREFIX = "创作依据核验未能完成";

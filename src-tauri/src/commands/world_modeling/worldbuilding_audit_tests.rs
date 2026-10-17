@@ -94,7 +94,7 @@ fn messages() -> Vec<Value> {
     vec![
         json!({"role":"system","content":build_worldbuilding_dialogue_system_prompt(Some("自定义作者约束"),"构建完整草案")}),
         json!({"role":"assistant","content":"上一轮明确尚未确定年代。"}),
-        json!({"role":"user","content":build_worldbuilding_dialogue_user_prompt("雨巷书店","日常",Some(&json!({"world":{"name":"已有草案"}})),"保留人物设定，先整理地点")}),
+        json!({"role":"user","content":build_worldbuilding_dialogue_user_prompt("雨巷书店","日常",Some(&json!({"world":{"name":"已有草案"}})),&[],"保留人物设定，先整理地点")}),
     ]
 }
 

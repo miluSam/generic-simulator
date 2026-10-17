@@ -328,6 +328,11 @@ pub(crate) fn validate_plan_chapter_with_prior(
     if answer["status"] == "ANSWERED" && values.len() != fixed_values.len() {
         return Err("章节仍缺固定答案字段，不能标记已回答".into());
     }
+    // 计划字段全给了却标「部分解答」，说明问题问的比计划能答的多（真实 624/625：问题含「往哪儿赶」，
+    // 计划只有痕迹新旧与去向）。作者核验会在「算不算答完」之间反复推理，两次都耗尽 32768 输出没有结论。
+    if answer["status"] == "PARTIAL" && !fixed_values.is_empty() && values.len() == fixed_values.len() {
+        return Err("章节已给出解答计划的全部答案字段，却标为部分解答；问题若还有答不上的部分，请收窄问题，或在解答计划里补上对应字段与材料".into());
+    }
     for value in values {
         let fixed = fixed_values
             .iter()
@@ -625,6 +630,12 @@ mod tests {
         partial["answer"]["status"] = json!("PARTIAL");
         partial["answer"]["remainingUnknowns"] = json!(["书名尚未取得"]);
         validate_plan_chapter(Some(&plan), &partial, &objectives, &locations).unwrap();
+        // 字段全给了还标部分解答：问题问多了，本地先拦下，不送去核验
+        let mut overasked = chapter.clone();
+        overasked["answer"]["status"] = json!("PARTIAL");
+        overasked["answer"]["remainingUnknowns"] = json!(["今天往哪儿赶还没定"]);
+        let error = validate_plan_chapter(Some(&plan), &overasked, &objectives, &locations).unwrap_err();
+        assert!(error.contains("收窄问题"), "{error}");
         for (field, value) in [
             ("value", "2024-0712-99"),
             ("label", "实际收件事实"),

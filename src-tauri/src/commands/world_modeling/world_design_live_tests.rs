@@ -88,7 +88,7 @@ fn explicit_live_world_design_uses_isolated_fixture_once() {
             .map(|skill| skill.user_prompt.as_str())
             .unwrap_or("根据用户提供的信息，构建一个完整的世界观草案。"),
     );
-    let user = build_worldbuilding_dialogue_user_prompt(&name, "自由", None, user_message);
+    let user = build_worldbuilding_dialogue_user_prompt(&name, "自由", None, &[], user_message);
     let mut phases = Vec::new();
     let mut phase = |name: &str, checkpoint: Option<Value>| {
         phases.push(json!({"phase":name,"checkpoint":checkpoint}))

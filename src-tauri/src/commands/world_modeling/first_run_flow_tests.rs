@@ -109,7 +109,7 @@ fn first_chat_to_blueprint_reviewed_world_to_author_opening_uses_only_three_remo
         skill.system_prompt.as_deref(),
         skill.user_prompt.as_str(),
     );
-    let user = build_worldbuilding_dialogue_user_prompt("桂雨镇", "悬疑", None, brief);
+    let user = build_worldbuilding_dialogue_user_prompt("桂雨镇", "悬疑", None, &[], brief);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { emptyWorldCreationSession, enterCreatedWorld, restoreWorldCreation, reviewedWorldCreation, serializeWorldCreation, worldCreationSessionReducer, worldInputAfterReview } from "@app/components/world-creation-session";
-import { WorldDraftRevisionCard } from "@app/components/WorldDraftRevisionCard";
+import { WorldDraftRevisionCard, withoutListedIssues } from "@app/components/WorldDraftRevisionCard";
 import type { WorldbuildingDialogueTurn } from "@app/tauri/types";
 
 const turn = (name: string): WorldbuildingDialogueTurn => ({ assistantReply: `${name}的世界草案`, worldDraft: { world: { name } }, readyToCreate: true, missingFields: [], authoringReviewId: 7 });
@@ -161,5 +161,15 @@ describe("world creation session", () => {
     await enterCreatedWorld({ worldbookId: 10, retire: () => {}, isCurrent: () => true,
       reload: async () => { throw Error("offline refresh"); }, enter });
     expect(enter).toHaveBeenCalledWith(10, expect.stringContaining("世界已创建；列表刷新失败"));
+  });
+});
+
+describe("assistant reply next to the issue card", () => {
+  it("drops only the trailing issue paragraph the card already lists", () => {
+    const issues = "\n\n创建前还需处理：第 1 章 · 阶段归纳：……。草案已保留，未自动修改或重发。";
+    expect(withoutListedIssues(`改好了。${issues}`)).toBe("改好了。");
+    expect(withoutListedIssues("改好了。\n\n创建前还需要补充：可创建的世界草案。")).toBe("改好了。");
+    expect(withoutListedIssues("正文里提到创建前还需处理的事也保留")).toBe("正文里提到创建前还需处理的事也保留");
+    expect(withoutListedIssues(issues)).toBe(issues);
   });
 });
