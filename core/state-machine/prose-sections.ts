@@ -59,12 +59,13 @@ function bigrams(text: string): string[] {
  *  结局也常把几句发现并成一句再加个开头（「你自己上坡看了，……，看样子不像放了好几天的。」），
  *  整句算重合度会漏掉，所以按小句比：重合的小句去掉；剩下的不到整句三分之一时整句不显示。
  *  前几轮的正文（earlier）只用来去掉整句重复：短小句和久远正文碰巧共用的字太多，按小句比会误删。
+ *  同一轮里按小句比用 0.7：结局常把发现缩写一遍（「门框下沿有一道浅划痕」对「门框下沿的木头上有一道浅浅的划痕」只有 0.78）。
  *  带疑问词的小句写的是还不知道的事（「窄道是什么踩出来的」），不当作重复。 */
 function unseenSentences(text: string, shown: string, earlier: string): string {
   if (!shown && !earlier) return text;
-  const overlap = (seen: Set<string>, part: string) => {
+  const overlap = (seen: Set<string>, part: string, threshold = 0.8) => {
     const pairs = bigrams(part);
-    return pairs.length === 0 || pairs.filter((pair) => seen.has(pair)).length / pairs.length >= 0.8;
+    return pairs.length === 0 || pairs.filter((pair) => seen.has(pair)).length / pairs.length >= threshold;
   };
   const near = new Set(bigrams(shown));
   const all = new Set(bigrams(`${earlier}\n${shown}`));
@@ -74,7 +75,7 @@ function unseenSentences(text: string, shown: string, earlier: string): string {
     if (!shown) return sentence;
     const end = /[。！？]$/.test(sentence) ? sentence.slice(-1) : "";
     const clauses = sentence.slice(0, sentence.length - end.length).split(/[，；]/);
-    const fresh = clauses.filter((clause) => QUESTION.test(clause) || !overlap(near, clause));
+    const fresh = clauses.filter((clause) => QUESTION.test(clause) || !overlap(near, clause, 0.7));
     if (fresh.length === clauses.length) return sentence;
     const kept = fresh.join("，");
     return [...kept.replace(PUNCTUATION, "")].length * 3 < [...sentence.replace(PUNCTUATION, "")].length ? "" : kept + end;

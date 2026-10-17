@@ -86,8 +86,8 @@ export function currentInputActionFeedback(inference: InteractionInference | nul
 
 /** Compact only text already visible in this node's prose; keep the persisted
  * summary and journal unchanged, including any additional summary information. */
-// 「与老周交谈」「从营地前往矮丘」这类只复述本轮行动的摘要，正文已经写了，不再挂「叙述摘要」重复一遍
-const ACTION_ECHO = /^(?:与.{1,12}(?:交谈|说话)|从.{1,12}(?:前往|来到|回到).{1,12})。?$/u;
+// 「与老周交谈」「从营地前往矮丘」「原话复核确认…」这类只复述本轮行动的摘要，正文或提示已经写了，不再挂「叙述摘要」重复一遍
+const ACTION_ECHO = /^(?:与.{1,12}(?:交谈|说话)|从.{1,12}(?:前往|来到|回到).{1,12}|原话复核确认，目标进度已更新)。?$/u;
 
 export function turnProgressPresentation(progress: NarrativeProgress, prose = "") {
   const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();

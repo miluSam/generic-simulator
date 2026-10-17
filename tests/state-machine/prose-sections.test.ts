@@ -70,6 +70,17 @@ describe("prose sections", () => {
     expect(proseSections(prose).story).toContain("草被踩贴");
   });
 
+  it("drops a resolution that only abbreviates the finding just shown", () => {
+    // 真实茶馆世界第二章：结局把茶库门的发现缩写一遍
+    const prose = [
+      "你在天井仔细查看了一番。",
+      "调查发现：茶库门\n茶库门上的锁是旧铜锁，锁身有新的擦痕，门框下沿的木头上有一道浅浅的划痕，像是被什么东西别过。门缝里透出一股陈茶和樟木混着的味道。划痕是不是新近留下的，从门框上看不出来。",
+      "阶段结局：陈老先生说前几天早上他来得早，看见茶库那边门开着一条缝。你到天井看了茶库门，门框下沿有一道浅划痕，门缝里有陈茶和樟木的味道。两道痕迹是谁弄的，眼下都没有凭据。",
+    ].join("\n\n");
+    expect(proseSections(prose).story.split("\n\n").at(-1))
+      .toBe("陈老先生说前几天早上他来得早，看见茶库那边门开着一条缝。两道痕迹是谁弄的，眼下都没有凭据。");
+  });
+
   it("keeps clauses that state what is still unknown", () => {
     // 真实矮丘：只按小句比时「窄道是什么踩出来的」被当成重复，留下半截「这点还看不出来。」
     const prose = "你在矮丘仔细查看了一番。\n\n调查发现：矮丘坡上的窄道\n坡的西南面有一条被踩出来的窄道，顺着坡往西边去。\n\n阶段结局：窄道是什么踩出来的，这点还看不出来。";

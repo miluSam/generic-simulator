@@ -834,6 +834,7 @@ describe("play feedback", () => {
     expect(turnProgressPresentation(progress, "货物已经到达。").summary).toBe(progress.summary);
     expect(turnProgressPresentation({ summary: "与老周交谈", changes: [{ kind: "OBJECTIVE_COMPLETED", label: "完成目标：问老周" }] }).summary).toBe("");
     expect(turnProgressPresentation({ summary: "从营地前往矮丘。", changes: [{ kind: "OBJECTIVE_COMPLETED", label: "完成目标：前往矮丘" }] }).summary).toBe("");
+    expect(turnProgressPresentation({ summary: "原话复核确认，目标进度已更新", changes: [{ kind: "OBJECTIVE_COMPLETED", label: "完成目标：问师傅" }] }).summary).toBe("");
     expect(turnProgressPresentation({ summary: "完成调查", changes: [{ kind: "OBJECTIVE_COMPLETED", label: "完成目标：调查大厅" }] }).title).toBe("本轮结果");
   });
   it("shows only actual completed objectives and the first pending public description", () => {
