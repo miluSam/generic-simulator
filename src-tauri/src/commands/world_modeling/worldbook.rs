@@ -2284,6 +2284,11 @@ fn finalize_worldbuilding_dialogue_with_audit(
             log::warn!("共创 JSON 正常结束但末尾缺少 {added} 个闭合符号，已在本地补全后照常校验");
             finalize_worldbuilding_dialogue_with_audit(&closed, working_draft, current_draft)
         }
+        Err(_) if drop_extra_json_tail(content).is_some() => {
+            let (complete, dropped) = drop_extra_json_tail(content).expect("checked above");
+            log::warn!("共创 JSON 已完整结束，末尾多出 {dropped} 个闭合符号，已在本地去掉后照常校验");
+            finalize_worldbuilding_dialogue_with_audit(&complete, working_draft, current_draft)
+        }
         Err(_) => {
             // Raw output may contain unpublished secrets or partial internal fields.
             // Preserve it only in the call audit, never expose it as a chat reply.
@@ -2338,6 +2343,23 @@ fn close_unbalanced_json_tail(content: &str) -> Option<(String, usize)> {
     let closed: String = text.chars().chain(stack.into_iter().rev()).collect();
     serde_json::from_str::<Value>(&closed).ok()?;
     Some((closed, added))
+}
+
+/// 与缺尾相反：整段对象已经完整结束，后面只多出至多 3 个 `}`/`]`（真实调用 718：5789 字草案
+/// 结构完全正确，结尾多写一个 `}`）。只去掉这些多余符号，不改任何内容；结果仍走完整校验与审核。
+fn drop_extra_json_tail(content: &str) -> Option<(String, usize)> {
+    let text = content.trim();
+    if !text.starts_with('{') {
+        return None;
+    }
+    let mut values = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+    values.next()?.ok()?.as_object()?;
+    let end = values.byte_offset();
+    let extra: Vec<char> = text[end..].chars().filter(|c| !c.is_whitespace()).collect();
+    if extra.is_empty() || extra.len() > 3 || extra.iter().any(|c| !matches!(c, '}' | ']')) {
+        return None;
+    }
+    Some((text[..end].to_string(), extra.len()))
 }
 
 const QUEST_LEVEL_KEYS: [&str; 6] = ["name", "description", "objectives", "unlockLocations", "chapter", "nextQuest"];
@@ -4006,6 +4028,23 @@ mod worldbuilding_dialogue_tests {
             assert!(matches!(failure, Some(WorldbuildingCallFailure::Output)), "{raw}");
             assert_eq!(turn.missing_fields, vec!["可创建的世界草案".to_string()]);
         }
+    }
+
+    #[test]
+    fn drops_only_extra_closers_after_a_complete_object() {
+        assert_eq!(drop_extra_json_tail("{\"a\":{\"b\":[1]}}}"), Some(("{\"a\":{\"b\":[1]}}".into(), 1)));
+        assert_eq!(drop_extra_json_tail(" {\"a\":\"}\"} ] } \n").map(|(_, n)| n), Some(2));
+        // 已经有效、多出其它内容、多得太多、对象本身不完整或不是对象：一律不动
+        assert!(drop_extra_json_tail("{\"a\":1}").is_none());
+        assert!(drop_extra_json_tail("{\"a\":1} trailing").is_none());
+        assert!(drop_extra_json_tail("{\"a\":1}}}}}").is_none());
+        assert!(drop_extra_json_tail("{\"a\":[1}}").is_none());
+        assert!(drop_extra_json_tail("[1]]").is_none());
+        // 草案多一个 `}` 时照常进入校验，不再整轮作废
+        let raw = format!("{}}}", json!({"assistantReply":"我先想想。"}));
+        let (turn, failure) = finalize_worldbuilding_dialogue_with_audit(&raw, template(), None);
+        assert!(!matches!(failure, Some(WorldbuildingCallFailure::Json)));
+        assert!(!turn.assistant_reply.contains("格式不完整"));
     }
 
     #[test]
