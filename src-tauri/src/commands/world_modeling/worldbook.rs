@@ -2199,8 +2199,17 @@ fn build_worldbuilding_dialogue_user_prompt(
     } else {
         format!("世界名：{}", drafted_name.unwrap_or(world_name))
     };
+    // 「按这些问题修正」时作者每轮都整份重写（风脊站 6600 多字），结尾括号写错，改动落不到原处，
+    // 同一问题连报五轮。这种轮次只写要改的部分，宿主按当前草案深合并。
+    let closing = if current_draft.is_some()
+        && user_message.trim_start().starts_with(world_gameplay_design::FIX_ONLY_REVISION_PREFIX)
+    {
+        "这一轮只修正上面列出的问题：worldDraft 只写需要改动的顶层部分及其中改动的字段（例如只改第一章就只写 initialQuest.chapter，未改的 objectives、nextQuest 省略），没写的部分宿主按当前草案原样保留；不要整份重写。"
+    } else {
+        "请继续和用户共创世界，并返回更新后的完整 worldDraft。"
+    };
     format!(
-        "{name_line}\n题材：{genre}\n当前世界草案：{draft_text}\n{revision_feedback}{theme_note}\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
+        "{name_line}\n题材：{genre}\n当前世界草案：{draft_text}\n{revision_feedback}{theme_note}\n本轮用户输入：{}\n\n{closing}",
         user_message.trim()
     )
 }
@@ -2648,10 +2657,23 @@ fn value_at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     Some(current)
 }
 
+const WHOLE_VALUE_KEYS: [&str; 2] = ["answer", "authoredFinding"];
+
 fn merge_json_value(target: &mut Value, source: &Value) {
     match (target, source) {
         (Value::Object(target_map), Value::Object(source_map)) => {
             for (key, source_value) in source_map {
+                // 章节解答与调查材料是整体：作者交回新的就整份替换。逐字段合并会留下作者已去掉的
+                // questionId（风脊站：第一章改问本章能答的问题，旧 questionId 被合并保留，又连报五轮）。
+                if WHOLE_VALUE_KEYS.contains(&key.as_str()) && source_value.is_object() {
+                    let mut whole = source_value.clone();
+                    // 合同版本号不是作者要改的内容，省略时沿用原值
+                    if let (Some(version), None) = (target_map.get(key).and_then(|old| old.get("version")).cloned(), whole.get("version")) {
+                        whole["version"] = version;
+                    }
+                    target_map.insert(key.clone(), whole);
+                    continue;
+                }
                 match target_map.get_mut(key) {
                     Some(target_value) => merge_json_value(target_value, source_value),
                     None => {
@@ -3436,6 +3458,39 @@ mod worldbuilding_dialogue_tests {
         assert!(prompt.contains("理由乙") && prompt.contains("/initialQuest/chapter/resolution"));
         let plain = build_worldbuilding_dialogue_user_prompt("用户世界", "自由", Some(&draft), &[], "按问题修正");
         assert!(!plain.contains("上一轮作者核验"));
+    }
+
+    #[test]
+    fn fix_only_rounds_ask_for_just_the_changed_parts_and_keep_the_rest() {
+        let current = json!({"world":{"name":"风脊站","summary":"山脊气象站"},
+            "initialQuest":{"name":"第一天","description":"观测","objectives":[{"id":"a"}],
+                "chapter":{"question":"旧问题"},"nextQuest":{"name":"第二天"}}});
+        let fix = format!("{}：\n- 第 1 章：缺具体值", world_gameplay_design::FIX_ONLY_REVISION_PREFIX);
+        let prompt = build_worldbuilding_dialogue_user_prompt("风脊站", "日常", Some(&current), &[], &fix);
+        assert!(prompt.contains("只写需要改动的顶层部分"));
+        assert!(!prompt.contains("返回更新后的完整 worldDraft"));
+        let normal = build_worldbuilding_dialogue_user_prompt("风脊站", "日常", Some(&current), &[], "加一个钓鱼玩法");
+        assert!(normal.contains("返回更新后的完整 worldDraft"));
+        // 只交回改动的章节时，其余部分按当前草案保留
+        let payload = json!({"assistantReply":"改好了。","readyToCreate":false,"missingFields":[],
+            "worldDraft":{"initialQuest":{"chapter":{"question":"新问题"}}}});
+        let turn = parse_worldbuilding_dialogue_response(payload, json!({}), Some(&current));
+        assert_eq!(turn.world_draft["initialQuest"]["chapter"]["question"], "新问题");
+        assert_eq!(turn.world_draft["initialQuest"]["objectives"], current["initialQuest"]["objectives"]);
+        assert_eq!(turn.world_draft["initialQuest"]["nextQuest"], current["initialQuest"]["nextQuest"]);
+        assert_eq!(turn.world_draft["world"], current["world"]);
+        // 章节解答整份替换：作者去掉的 questionId 不会被合并留下
+        let mut answered = current.clone();
+        answered["initialQuest"]["chapter"]["answer"] = json!({"version":1,"questionId":"later","status":"PARTIAL",
+            "values":[],"remainingUnknowns":["x"]});
+        let payload = json!({"assistantReply":"改好了。","readyToCreate":false,"missingFields":[],
+            "worldDraft":{"initialQuest":{"chapter":{"answer":{"version":1,"status":"ANSWERED",
+                "values":[{"key":"k"}],"remainingUnknowns":[]}}}}});
+        let turn = parse_worldbuilding_dialogue_response(payload, json!({}), Some(&answered));
+        let answer = &turn.world_draft["initialQuest"]["chapter"]["answer"];
+        assert!(answer.get("questionId").is_none(), "{answer}");
+        assert_eq!(answer["status"], "ANSWERED");
+        assert_eq!(turn.world_draft["initialQuest"]["chapter"]["question"], "旧问题");
     }
 
     #[test]
