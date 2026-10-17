@@ -633,6 +633,48 @@ pub async fn generate_worldbuilding_dialogue_turn(
     }
 }
 
+/// 作者核验没能完成（如推理用尽输出上限、连接失败）时，草案本身没有问题。原先只能整轮重发：
+/// 再走一遍玩法设计与世界构建，模型还可能改坏已经没问题的草案。这里只对原草案重新核验一次：
+/// 先做与正常回合相同的本地完整性检查，再调用同一核验；创建时后端仍按原草案逐字核对凭据。不自动重试。
+#[tauri::command]
+pub async fn retry_worldbuilding_review(
+    state: State<'_, AppState>,
+    draft_json: String,
+) -> Result<WorldbuildingDialogueTurnDto, String> {
+    let paths = state.current_paths()?;
+    let mut connection = Connection::open(&paths.database_path)
+        .map_err(|error| format!("打开数据库失败：{error}"))?;
+    let draft = parse_optional_json_object(Some(draft_json.as_str())).ok_or("草案不是有效的 JSON 对象")?;
+    let skill = load_world_generation_skill(&connection)?;
+    let model = skill
+        .as_ref()
+        .and_then(|s| s.model.clone())
+        .or_else(|| load_default_chat_model(&connection).ok().flatten())
+        .ok_or("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。")?;
+    let mut dialogue = reviewable_draft_turn(draft);
+    if dialogue.ready_to_create {
+        review_worldbuilding_draft(&mut connection, &model, &paths.encryption_key_path, &mut dialogue).await;
+    }
+    Ok(dialogue)
+}
+
+/// 重新核验前的本地检查：缺字段时不调用模型，直接把缺口告诉玩家。
+fn reviewable_draft_turn(draft: Value) -> WorldbuildingDialogueTurnDto {
+    let missing_fields = collect_missing_world_fields(&draft);
+    let ready_to_create = missing_fields.is_empty();
+    WorldbuildingDialogueTurnDto {
+        assistant_reply: if ready_to_create {
+            "草案没有改动，已重新提交检查。".into()
+        } else {
+            format!("这份草案还不完整，暂时不能检查：{}。", missing_fields.join("、"))
+        },
+        ready_to_create,
+        missing_fields,
+        world_draft: draft,
+        authoring_review_id: None,
+    }
+}
+
 #[tauri::command]
 pub async fn stream_worldbuilding_dialogue_turn(
     app: AppHandle,
@@ -2015,7 +2057,7 @@ fn world_seed_prompt_contract() -> &'static str {
 - 获取线索的 TALK 目标先写该 NPC 自己的 knownFacts，再从其中一条原文逐字复制连续短语到 requiredReplyText（最多32字，如“接收簿”）；这里是创作时的引用绑定，不可改写成语义相似的另一句话。人物后续对白可以自然表达。本人不知道的事不能成为必说线索，worldSecrets 或别人的事实不能代替本人知识。knownFacts 必须是平铺字符串数组，每条≤512字。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
 - 整条初始任务链至少安排一处真正有产出的地点 INSPECT。需要得到具体材料的每项调查，必须在该目标上写 authoredFinding:{id,title,content}，完整给出届时能观察到的材料/痕迹（id≤100字、title≤120字、content≤1200字）。含发现的任务必须有 chapter:{question,resolution,nextHook}（分别≤300/1200/500字），有 chapter 的任务也必须有真实 finding，最后一个目标须为调查或交谈。chapter 可归纳本任务调查材料及固定前序任务实际取得的材料，不能借未来任务定义提前获得发现。带 authoredFinding 的 INSPECT 只能绑定地点，不能绑定任务自身；汇总答案由 chapter.answer 给出，不再造“回答问题”等 TASK 调查或重复的 final-answer 发现。只有实际完成调查才揭示材料，完成整项任务才给出阶段结局；公开任务及目标描述也不得提前写出编号、姓名等未取得的具体值，可写“已取得的编号”，不能将具体值提前写进 assistantReply、开场或地点描述。
-- 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。结局只归纳到本任务完成时实际取得的本章与前序材料，保留原范围；nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
+- 发现只表示观察到了材料，不保证材料所述为真；人物原话也不能写成已证实世界真相。日常题材里由所见作出的判断很自然，但要写成角色的判断而不是事实：写「水边没见到蹄印，看样子羊群这两天没往这边来」，不写「没有蹄印，说明羊群没被赶过来」；没看到某样东西，只能说没看到。结局只归纳到本任务完成时实际取得的本章与前序材料，保留原范围；nextHook 是未验证线索。不要承诺无规则支持的修复、换零件、测量数值、获得物品或系统恢复；单纯扣资源的工具动作不会自动产生这些结果。新发现 id/内容不重复，不允许在 authoredFinding/chapter 中夹带状态修改字段。
 - 章节调查承诺得到编号、姓名、书名、数量等具体内容时，给 chapter 增加 answer:{version:1,questionId?:计划问题id,status:"ANSWERED"|"PARTIAL",values:[{key,label,value,findingId,quote}],remainingUnknowns:[文字]}。values 1至8项，value必须是实际具体值并逐字位于quote（直接从quote里摘词，不改写、不加字：quote「灶台边地上有个浅口食盆」时value可写「浅口食盆」，不能写「厨房灶台边的食盆」），quote逐字引用本章或固定前序任务的 INSPECT authoredFinding.content；前序引用只声明依赖，运行时须先实际完成该前序调查，不能创建时当作已取得。不是“编号写全了”“可以看见书名”等承诺。ANSWERED无剩余未知；PARTIAL明确列出还缺什么。回答范围是观察材料所载内容，不等于材料讲的事真实发生；TALK不能代替调查材料，不要求重复调查前章材料。
 - 对围绕固定谜底、编号或归属展开的世界，在 world.answerPlan 保存有界私有计划：{version:1,questions:[{id,question,values:[{key,label,value}],materials:[{id,title,content,locationName}]}]}。问题最多8个、每个答案字段最多8个、揭示材料最多12份；id/key最多80字，label最多100字，value最多500字，question最多300字，材料title/content最多120/1200字。locationName引用已有地点，每个具体值必须逐字出现在至少一份材料中。创作时固定实际答案与全文材料，后续不能临时改号或补造对应关系。它不进入NPC知识、开场或公开描述，也不是玩家已知事实。
 - 章节回答某个计划问题时，在answer加questionId引用它，并原样使用该question；value/label及被引用材料的id/title/content/地点必须与固定计划完全一致。ANSWERED必须覆盖该问题全部字段，PARTIAL只陈述取得的部分及未知。每项值须绑定本章可执行 INSPECT 或固定前序任务实际取得的 INSPECT 材料及逐字quote；例如前章 PARTIAL 取得 A，后章新增 B 后用原 findingId 引用 A 并给出 ANSWERED A+B。私有答案本身不能直接当公开证据，也不能以无 answer 的结局文字替代结构化答案。无关旁支允许不关联questionId；不得借此改写或绕过已有固定答案。没有写 world.answerPlan 时，所有 answer 都不要写 questionId；写了 questionId，就必须在 world.answerPlan.questions 中有同 id 的问题。
@@ -2120,9 +2162,38 @@ fn build_worldbuilding_dialogue_user_prompt(
             serde_json::to_string(&diagnostics).unwrap_or_default()
         )
     };
+    let theme_note = example_theme_note(current_draft, user_message);
     format!(
-        "世界名：{world_name}\n题材：{genre}\n当前世界草案：{draft_text}\n{revision_feedback}\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
+        "世界名：{world_name}\n题材：{genre}\n当前世界草案：{draft_text}\n{revision_feedback}{theme_note}\n本轮用户输入：{}\n\n请继续和用户共创世界，并返回更新后的完整 worldDraft。",
         user_message.trim()
+    )
+}
+
+/// 用户题材与某个内置示例相近时（例如「草原上放羊」对上牧场示例），模型会连核心事件一起照搬
+/// （真实587：又是「走失的小羊羔」+ 循蹄印找去向）。题材本身是用户要的，不能回避；
+/// 这里只在还没有任务草案的首轮点名那个示例的核心事件，要求换一个。不进入固定系统提示，不影响前缀缓存。
+const EXAMPLE_THEMES: &[(&[&str], &str)] = &[
+    (&["档案", "登记", "记录站", "编号", "纸签", "资料室"],
+        "示例一的核心事件是「按纸签编号核对登记簿、用检验灯读出褪色字迹」"),
+    (&["牧", "羊", "草原", "放牧"],
+        "示例二的核心事件是「循声音和蹄印找回走失的小羊、答出它的去向」"),
+];
+
+fn example_theme_note(current_draft: Option<&Value>, user_message: &str) -> String {
+    if current_draft.and_then(|draft| draft.get("initialQuest")).is_some_and(Value::is_object) {
+        return String::new();
+    }
+    let events: Vec<&str> = EXAMPLE_THEMES
+        .iter()
+        .filter(|(words, _)| words.iter().any(|word| user_message.contains(word)))
+        .map(|(_, event)| *event)
+        .collect();
+    if events.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n题材提醒：用户的题材与内置示例相近。{}。保留用户要的题材，但开局事件、要追问的问题、线索类型和答案都换成别的，不要再写这个核心事件或它的变体；同一题材里还有很多别的日常事、麻烦和小秘密可写。\n",
+        events.join("；")
     )
 }
 
@@ -2145,7 +2216,21 @@ fn finalize_worldbuilding_dialogue_with_audit(
     Option<WorldbuildingCallFailure>,
 ) {
     match extract_json_payload(content) {
-        Ok(payload) => {
+        Ok(mut payload) => {
+            if let Some(draft) = payload.get_mut("worldDraft").filter(|draft| draft.is_object()) {
+                let requoted = crate::services::world_answer_plan::repair_quotes_from_values(draft);
+                if requoted > 0 {
+                    log::warn!("共创章节答案有 {requoted} 处 quote 抄错字，已换成逐字出现在材料中的答案值后照常校验");
+                }
+                let aligned = crate::services::world_answer_plan::align_answer_values_to_quotes(draft);
+                if aligned > 0 {
+                    log::warn!("共创答案值有 {aligned} 处轻微改写，已在本地换成章节引用的材料原句后照常校验");
+                }
+                let dropped = crate::services::world_answer_plan::drop_question_ids_without_plan(draft);
+                if dropped > 0 {
+                    log::warn!("共创草案没有解答计划，已去掉 {dropped} 个悬空的章节 questionId 后照常校验");
+                }
+            }
             let has_draft = authored_dialogue_draft(&payload).is_some();
             let claims_ready = payload.get("readyToCreate").and_then(Value::as_bool) == Some(true);
             let clarifying = !has_draft && is_clarifying_turn(&payload);
@@ -2319,7 +2404,10 @@ fn parse_worldbuilding_dialogue_response(
     if let Some(blueprint) = current_draft.and_then(|draft| draft.get("worldSkillBlueprint")) {
         world_draft["worldSkillBlueprint"] = blueprint.clone();
     }
-    let mut missing_fields = collect_missing_world_fields(&world_draft);
+    // 助手带着半成品草案向玩家提问时，缺字段只是还没谈到，不是问题；列出「世界势力」等
+    // 只会让玩家以为出错，且会把提问挤离回复末尾。下一轮的本地检查仍会把缺口告诉模型。
+    let asking = is_clarifying_turn(&payload);
+    let mut missing_fields = if asking { Vec::new() } else { collect_missing_world_fields(&world_draft) };
     if changed_blueprint || changed_rules {
         missing_fields.push("世界作者改写了本轮固定玩法蓝图，请明确修订后再创建".into());
     }
@@ -3013,6 +3101,19 @@ mod worldbuilding_dialogue_tests {
     }
 
     #[test]
+    fn same_theme_first_drafts_are_told_which_example_event_to_avoid() {
+        let blueprint_only = json!({"worldSkillBlueprint":{}});
+        let note = example_theme_note(Some(&blueprint_only), "我想在草原上当一个放羊的孩子");
+        assert!(note.contains("走失的小羊") && !note.contains("纸签"));
+        assert!(example_theme_note(None, "旧档案室里的一盒磁带").contains("纸签编号"));
+        assert!(example_theme_note(None, "我想当太空货船的值班员").is_empty());
+        // 已有任务草案后不再提醒，避免推翻用户已认可的设定
+        let drafted = json!({"initialQuest":{"name":"找小羊"}});
+        assert!(example_theme_note(Some(&drafted), "我想在草原上放羊").is_empty());
+        assert!(build_worldbuilding_dialogue_user_prompt("草原", "放牧", None, "我想在草原上放羊").contains("题材提醒"));
+    }
+
+    #[test]
     fn prompt_example_passes_real_creation_with_cumulative_answers_and_one_owned_resource() {
         let draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
         let turn =
@@ -3501,6 +3602,34 @@ mod worldbuilding_dialogue_tests {
 
     fn response(draft: Value) -> String {
         json!({"assistantReply": "世界已整理好。", "readyToCreate": true, "missingFields": [], "worldDraft": draft}).to_string()
+    }
+
+    #[test]
+    fn a_review_retry_checks_completeness_locally_before_calling_the_model() {
+        let incomplete = reviewable_draft_turn(json!({"playableActor":{"name":"小禾"}}));
+        assert!(!incomplete.ready_to_create && incomplete.authoring_review_id.is_none());
+        assert!(incomplete.missing_fields.iter().any(|field| field == "世界名称"));
+        assert!(incomplete.assistant_reply.contains("暂时不能检查"));
+        let complete = reviewable_draft_turn(authored_world());
+        assert!(complete.ready_to_create, "{:?}", complete.missing_fields);
+        assert_eq!(complete.world_draft, authored_world(), "the draft is reviewed exactly as it is");
+        assert!(complete.authoring_review_id.is_none(), "readiness is not approval");
+    }
+
+    #[test]
+    fn a_partial_draft_that_ends_with_a_question_waits_for_the_player() {
+        let question = "你想让这个孩子是独自放羊，还是家里还有个大人一起？";
+        let partial = json!({"playableActor":{"name":"小禾","role":"放羊的孩子"}});
+        let content = json!({"assistantReply": question, "readyToCreate": false, "missingFields": [], "worldDraft": partial}).to_string();
+        let (turn, failure) = finalize_worldbuilding_dialogue_with_audit(&content, template(), None);
+        assert!(failure.is_none());
+        assert_eq!(turn.assistant_reply, question, "the question stays last, with no missing-field list appended");
+        assert!(turn.missing_fields.is_empty() && !turn.ready_to_create);
+        assert_eq!(turn.world_draft["playableActor"]["name"], "小禾", "the partial draft is kept");
+        // 不是提问时照常列出缺口
+        let statement = json!({"assistantReply": "先这样定下来。", "readyToCreate": false, "worldDraft": partial}).to_string();
+        let (turn, _) = finalize_worldbuilding_dialogue_with_audit(&statement, template(), None);
+        assert!(turn.missing_fields.iter().any(|field| field == "世界名称"));
     }
 
     #[test]

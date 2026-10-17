@@ -91,7 +91,10 @@ export function worldCreationSessionReducer(state: WorldCreationSession, action:
       return { ...state, blueprint, draft: JSON.stringify({ ...draft, worldSkillBlueprint: blueprint }, null, 2),
         ready: false, authoringReviewId: null, request: { ...state.request, phase: "BLUEPRINT_READY" } };
     }
-    if (action.type === "request_error") return { ...state, notice: action.message, request: { ...state.request, status: "FAILED", streamingText: "" } };
+    // 失败的这一轮没有回复：撤回刚加入的发言（原文仍在输入框），免得再次发送后对话里出现两遍
+    if (action.type === "request_error") return { ...state, notice: action.message,
+      messages: state.messages.at(-1)?.role === "user" ? state.messages.slice(0, -1) : state.messages,
+      request: { ...state.request, status: "FAILED", streamingText: "" } };
     const reviewed = worldCreationSessionReducer({ ...state, request: { ...state.request, status: "SUCCEEDED", streamingText: "" } }, { type: "turn", epoch: action.epoch,
       turn: action.turn, submittedInput: action.submittedInput });
     return { ...reviewed, notice: null, request: { ...state.request, status: "SUCCEEDED", streamingText: "" } };
@@ -104,6 +107,48 @@ export function worldCreationSessionReducer(state: WorldCreationSession, action:
     authoringReviewId: Number.isSafeInteger(action.turn.authoringReviewId) && action.turn.authoringReviewId! > 0 ? action.turn.authoringReviewId! : null };
   return { ...next, input: action.submittedInput === undefined ? state.input
     : worldInputAfterReview(state.input, next, action.submittedInput) };
+}
+
+/** 共创中途关闭应用会丢掉整段对话与草案（每轮都调用过模型）。只保存已落定的部分；
+ * 进行中的请求无法续上，不保存。审核凭据可以保留：创建时后端仍按原草案逐字核对凭据。 */
+export const WORLD_CREATION_STORAGE_KEY = "eden.world-creation.v1";
+
+export function serializeWorldCreation(session: WorldCreationSession): string | null {
+  if (session.createdWorldId !== null || (!session.messages.length && !session.draft && !session.input.trim())) return null;
+  const running = session.request?.status === "RUNNING";
+  return JSON.stringify({ version: 1, messages: session.messages, input: session.input, draft: session.draft,
+    ready: running ? false : session.ready, missingFields: session.missingFields,
+    authoringReviewId: running ? null : session.authoringReviewId, interrupted: running });
+}
+
+export function restoreWorldCreation(raw: string | null): WorldCreationSession {
+  const empty = emptyWorldCreationSession();
+  if (!raw) return empty;
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const messages = Array.isArray(data.messages) ? data.messages.filter((message): message is WorldbuildingDialogueMessage =>
+      Boolean(message) && typeof message === "object" && ["user", "assistant"].includes((message as WorldbuildingDialogueMessage).role)
+      && typeof (message as WorldbuildingDialogueMessage).content === "string") : [];
+    if (data.version !== 1 || (data.draft !== null && typeof data.draft !== "string")) return empty;
+    let draft = data.draft as string | null;
+    let blueprint: WorldSkillBlueprint | null = null;
+    if (draft !== null) {
+      try { blueprint = draftBlueprint(JSON.parse(draft)); } catch { draft = null; }
+    }
+    let input = typeof data.input === "string" ? data.input : "";
+    let notice: string | null = null;
+    // 关闭时请求还在进行：那一轮没有结果，撤回它的发言并放回输入框，由玩家决定是否再发
+    if (data.interrupted === true && messages.at(-1)?.role === "user") {
+      const unsent = messages.pop()!.content;
+      if (!input.trim()) input = unsent;
+      notice = "上次发送时应用已关闭，那一轮没有完成；草案保持发送前的样子，原输入已放回输入框，可再次发送。";
+    }
+    const review = Number(data.authoringReviewId);
+    return { ...empty, messages, input, draft, blueprint, notice,
+      ready: data.ready === true && draft !== null,
+      missingFields: Array.isArray(data.missingFields) ? data.missingFields.filter((field): field is string => typeof field === "string") : [],
+      authoringReviewId: Number.isSafeInteger(review) && review > 0 && draft !== null ? review : null };
+  } catch { return empty; }
 }
 
 /** Only the reviewed draft returned in this session may use the AI creation route. */

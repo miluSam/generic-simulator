@@ -107,12 +107,160 @@ pub(crate) fn parse_answer_plan(definition: &Value) -> Result<Option<Value>, Str
                     .unwrap()
                     .contains(value["value"].as_str().unwrap())
             }) {
-                return Err("解答计划具体答案必须在至少一份揭示材料中逐字出现".into());
+                // 只点出内部 key，帮助修订定位，不回显答案或材料（与章节答案校验一致）
+                return Err(format!(
+                    "解答计划具体答案必须在至少一份揭示材料中逐字出现（{}：value 需直接摘自材料原文，材料没写明的内容不能作为答案）",
+                    value["key"].as_str().unwrap_or("?")
+                ));
             }
         }
         questions.push(json!({"id":id,"question":text(question,"question",300)?,"values":values,"materials":materials}));
     }
     Ok(Some(json!({"version":1,"questions":questions})))
+}
+
+/// 共创作者常把答案值轻微改写（标点「，」写成「、」，或「靠近水的一圈」缩成「近水一圈」），
+/// 但同一字段的章节答案已逐字摘了材料原句作 quote（真实调用 584）。仅当：该值不在本问题任何材料中、
+/// 引用它的每个章节答案值都与计划一致、quote 一致且逐字出现在 findingId 指向的本问题材料里时，
+/// 才把计划值与这些章节值统一换成 quote。换后答案就是材料原文，没有放宽「逐字出现」规则；
+/// 其余情况保持原样交给正常校验报错。返回对齐的字段数。
+pub(crate) fn align_answer_values_to_quotes(draft: &mut Value) -> usize {
+    let mut chapters = Vec::new();
+    let mut quest = draft.pointer("/initialQuest").cloned();
+    let mut path = String::from("/initialQuest");
+    while let Some(current) = quest.filter(Value::is_object) {
+        chapters.push(format!("{path}/chapter/answer"));
+        path.push_str("/nextQuest");
+        quest = current.get("nextQuest").cloned();
+    }
+    let Some(questions) = draft.pointer("/world/answerPlan/questions").and_then(Value::as_array).cloned() else {
+        return 0;
+    };
+    let mut replacements = Vec::new();
+    for (qi, question) in questions.iter().enumerate() {
+        let (Some(id), Some(values), Some(materials)) = (
+            question["id"].as_str(),
+            question["values"].as_array(),
+            question["materials"].as_array(),
+        ) else {
+            continue;
+        };
+        let content_of = |finding: &Value| {
+            materials
+                .iter()
+                .find(|material| material["id"] == *finding)
+                .and_then(|material| material["content"].as_str())
+        };
+        for (vi, value) in values.iter().enumerate() {
+            let (Some(key), Some(planned)) = (value["key"].as_str(), value["value"].as_str()) else {
+                continue;
+            };
+            if materials.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains(planned))) {
+                continue;
+            }
+            let mut uses = Vec::new();
+            let mut quote: Option<&str> = None;
+            let mut consistent = true;
+            for answer_path in &chapters {
+                let Some(answer) = draft.pointer(answer_path) else { continue };
+                if answer["questionId"].as_str() != Some(id) {
+                    continue;
+                }
+                for (ai, entry) in answer["values"].as_array().into_iter().flatten().enumerate() {
+                    if entry["key"].as_str() != Some(key) {
+                        continue;
+                    }
+                    let entry_quote = entry["quote"].as_str().map(str::trim).filter(|q| !q.is_empty());
+                    let grounded = entry_quote
+                        .zip(content_of(&entry["findingId"]))
+                        .is_some_and(|(q, content)| content.contains(q));
+                    if entry["value"].as_str() != Some(planned) || !grounded
+                        || quote.is_some_and(|q| Some(q) != entry_quote)
+                    {
+                        consistent = false;
+                    }
+                    quote = quote.or(entry_quote);
+                    uses.push(format!("{answer_path}/values/{ai}/value"));
+                }
+            }
+            if let (true, false, Some(quote)) = (consistent, uses.is_empty(), quote) {
+                uses.push(format!("/world/answerPlan/questions/{qi}/values/{vi}/value"));
+                replacements.push((uses, quote.to_string()));
+            }
+        }
+    }
+    for (paths, quote) in &replacements {
+        for path in paths {
+            if let Some(slot) = draft.pointer_mut(path) {
+                *slot = json!(quote);
+            }
+        }
+    }
+    replacements.len()
+}
+
+/// 章节答案的 quote 抄错了字（真实：材料「不像放了好几天的样子」，quote 写成「好几年」），
+/// 而 value 本身逐字出现在 findingId 指向的材料里。此时把 quote 换成 value：quote 仍是材料原文、
+/// 仍包含 value，两条逐字规则都不放宽。材料取自本草案各章的 authoredFinding 与 answerPlan。
+/// 返回修正的个数；value 也不在材料里时不动，交给正常校验报错。
+pub(crate) fn repair_quotes_from_values(draft: &mut Value) -> usize {
+    let mut contents: Vec<(String, String)> = Vec::new();
+    for question in draft.pointer("/world/answerPlan/questions").and_then(Value::as_array).into_iter().flatten() {
+        for material in question["materials"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(content)) = (material["id"].as_str(), material["content"].as_str()) {
+                contents.push((id.into(), content.into()));
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    let mut path = String::from("/initialQuest");
+    while let Some(quest) = draft.pointer(&path).filter(|q| q.is_object()) {
+        for objective in quest["objectives"].as_array().into_iter().flatten() {
+            let finding = &objective["authoredFinding"];
+            if let (Some(id), Some(content)) = (finding["id"].as_str(), finding["content"].as_str()) {
+                contents.push((id.into(), content.into()));
+            }
+        }
+        paths.push(format!("{path}/chapter/answer/values"));
+        path.push_str("/nextQuest");
+    }
+    let mut repaired = 0;
+    for values_path in paths {
+        for entry in draft.pointer_mut(&values_path).and_then(Value::as_array_mut).into_iter().flatten() {
+            let (Some(id), Some(value), Some(quote)) =
+                (entry["findingId"].as_str(), entry["value"].as_str(), entry["quote"].as_str())
+            else {
+                continue;
+            };
+            let mut sources = contents.iter().filter(|(cid, _)| cid == id).map(|(_, c)| c.as_str());
+            let Some(content) = sources.next() else { continue };
+            // 同一 id 有不同原文时不猜
+            if sources.any(|other| other != content) || content.contains(quote) || value.trim().is_empty() || !content.contains(value) {
+                continue;
+            }
+            entry["quote"] = json!(value);
+            repaired += 1;
+        }
+    }
+    repaired
+}
+
+/// 草案根本没有 answerPlan 时，章节答案上的 questionId 指向不存在的东西（真实调用 535、587），
+/// 合同已写明此时不写 questionId 但模型仍会写。去掉它后章节答案仍按自己的调查材料逐字校验，
+/// 不会少验任何东西；有 answerPlan 时一律不动，引用错误照常报错。返回去掉的个数。
+pub(crate) fn drop_question_ids_without_plan(draft: &mut Value) -> usize {
+    if draft.pointer("/world/answerPlan").is_some_and(|plan| !plan.is_null()) {
+        return 0;
+    }
+    let mut removed = 0;
+    let mut quest = draft.get_mut("initialQuest");
+    while let Some(current) = quest.filter(|q| q.is_object()) {
+        if let Some(answer) = current.pointer_mut("/chapter/answer").and_then(Value::as_object_mut) {
+            removed += usize::from(answer.remove("questionId").is_some());
+        }
+        quest = current.get_mut("nextQuest");
+    }
+    removed
 }
 
 /// Bind a chapter to a private question without making private material public.
@@ -490,6 +638,94 @@ mod tests {
         changed[0]["authoredFinding"]["content"] = json!("编号写全，但没有实际给出数字。");
         assert!(validate_plan_chapter(Some(&plan), &chapter, &changed, &locations).is_err());
         assert!(validate_plan_chapter(Some(&plan), &chapter, &objectives, &[]).is_err());
+    }
+
+    /// 真实调用 584 的两种改写：标点不同、轻微缩写；quote 是材料原句。
+    fn drifted_draft() -> Value {
+        let material = "靠东边石墙下有一只半大的羊羔趴着不动，耳朵耷拉。靠近水的一圈泥地被踩得稀烂。";
+        let answer = |quote_lamb: &str| json!({"version":1,"questionId":"pen","status":"ANSWERED","remainingUnknowns":[],"values":[
+            {"key":"lamb","label":"羊羔","value":"一只半大的羊羔趴着不动、耳朵耷拉","findingId":"pen-check","quote":quote_lamb},
+            {"key":"mud","label":"泥地","value":"近水一圈泥地被踩得稀烂","findingId":"pen-check","quote":"靠近水的一圈泥地被踩得稀烂"}]});
+        json!({
+            "locations":[{"name":"羊圈"}],
+            "world":{"answerPlan":{"version":1,"questions":[{"id":"pen","question":"羊圈怎么样？",
+                "values":[{"key":"lamb","label":"羊羔","value":"一只半大的羊羔趴着不动、耳朵耷拉"},
+                          {"key":"mud","label":"泥地","value":"近水一圈泥地被踩得稀烂"}],
+                "materials":[{"id":"pen-check","title":"羊圈","content":material,"locationName":"羊圈"}]}]}},
+            "initialQuest":{"chapter":{"answer":answer("有一只半大的羊羔趴着不动，耳朵耷拉")},
+                "nextQuest":{"chapter":{"answer":answer("有一只半大的羊羔趴着不动，耳朵耷拉")},"nextQuest":null}}
+        })
+    }
+
+    #[test]
+    fn drifted_values_align_to_their_verbatim_quotes_everywhere() {
+        let mut d = drifted_draft();
+        assert!(parse_answer_plan(&d).is_err());
+        assert_eq!(align_answer_values_to_quotes(&mut d), 2);
+        parse_answer_plan(&d).unwrap();
+        let lamb = "有一只半大的羊羔趴着不动，耳朵耷拉";
+        assert_eq!(d["world"]["answerPlan"]["questions"][0]["values"][0]["value"], lamb);
+        for chapter in ["/initialQuest/chapter", "/initialQuest/nextQuest/chapter"] {
+            assert_eq!(d.pointer(chapter).unwrap()["answer"]["values"][0]["value"], lamb);
+            assert_eq!(d.pointer(chapter).unwrap()["answer"]["values"][1]["value"], "靠近水的一圈泥地被踩得稀烂");
+        }
+        assert_eq!(align_answer_values_to_quotes(&mut d), 0, "already verbatim values are untouched");
+    }
+
+    #[test]
+    fn alignment_refuses_ungrounded_or_conflicting_quotes() {
+        // quote 不在材料里：不改
+        let mut d = drifted_draft();
+        d["initialQuest"]["nextQuest"]["chapter"]["answer"]["values"][0]["quote"] = json!("羊羔已经病了");
+        d["initialQuest"]["chapter"]["answer"]["values"][0]["quote"] = json!("羊羔已经病了");
+        assert_eq!(align_answer_values_to_quotes(&mut d), 1);
+        assert_eq!(d["world"]["answerPlan"]["questions"][0]["values"][0]["value"], "一只半大的羊羔趴着不动、耳朵耷拉");
+        assert!(parse_answer_plan(&d).is_err());
+        // 两章 quote 不一致：不改
+        let mut d = drifted_draft();
+        d["initialQuest"]["nextQuest"]["chapter"]["answer"]["values"][0]["quote"] = json!("耳朵耷拉");
+        assert_eq!(align_answer_values_to_quotes(&mut d), 1);
+        assert!(parse_answer_plan(&d).is_err());
+        // 章节值与计划值不一致：不改
+        let mut d = drifted_draft();
+        d["initialQuest"]["chapter"]["answer"]["values"][1]["value"] = json!("泥地很烂");
+        assert_eq!(align_answer_values_to_quotes(&mut d), 1);
+        assert_eq!(d["world"]["answerPlan"]["questions"][0]["values"][1]["value"], "近水一圈泥地被踩得稀烂");
+        // 没有任何章节引用：不改
+        let mut d = drifted_draft();
+        d["initialQuest"] = Value::Null;
+        assert_eq!(align_answer_values_to_quotes(&mut d), 0);
+    }
+
+    #[test]
+    fn a_mistyped_quote_is_replaced_by_its_verbatim_value() {
+        let mut d = json!({
+            "world":{},
+            "initialQuest":{"objectives":[{"authoredFinding":{"id":"grass","content":"草叶还带着一点湿气，不像放了好几天的样子。"}}],
+                "chapter":{"answer":{"values":[
+                    {"key":"when","value":"不像放了好几天的样子","findingId":"grass","quote":"不像放了好几年的样子"},
+                    {"key":"ok","value":"湿气","findingId":"grass","quote":"还带着一点湿气"},
+                    {"key":"bad","value":"放了三天","findingId":"grass","quote":"放了三天了"}]}},
+                "nextQuest":null}
+        });
+        assert_eq!(repair_quotes_from_values(&mut d), 1);
+        let values = &d["initialQuest"]["chapter"]["answer"]["values"];
+        assert_eq!(values[0]["quote"], "不像放了好几天的样子");
+        assert_eq!(values[1]["quote"], "还带着一点湿气", "a correct quote is untouched");
+        assert_eq!(values[2]["quote"], "放了三天了", "a value missing from the material is left for validation to reject");
+    }
+
+    #[test]
+    fn dangling_question_ids_are_dropped_only_when_there_is_no_plan() {
+        let answer = json!({"version":1,"questionId":"lamb-trail","status":"PARTIAL","values":[],"remainingUnknowns":["去向未知"]});
+        let mut d = json!({"world":{},"initialQuest":{"chapter":{"answer":answer},"nextQuest":{"chapter":{"answer":answer},"nextQuest":null}}});
+        assert_eq!(drop_question_ids_without_plan(&mut d), 2);
+        assert!(d.pointer("/initialQuest/chapter/answer/questionId").is_none());
+        assert!(d.pointer("/initialQuest/nextQuest/chapter/answer/questionId").is_none());
+        assert_eq!(d["initialQuest"]["chapter"]["answer"]["status"], "PARTIAL");
+        let mut planned = drifted_draft();
+        assert_eq!(drop_question_ids_without_plan(&mut planned), 0);
+        assert_eq!(planned["initialQuest"]["chapter"]["answer"]["questionId"], "pen");
     }
 
     #[test]

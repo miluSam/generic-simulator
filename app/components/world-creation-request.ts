@@ -14,7 +14,11 @@ type Dependencies = {
   listen: (eventName: string, receive: (payload: StreamProgress) => void) => Promise<() => void>;
   invoke: (input: StreamWorldbuildingDialogueTurnInput) => Promise<string>;
   decodeChunk: (raw: string) => string;
+  /** 只重新核验原草案；缺省时不提供该操作 */
+  reviewAgain?: (draftJson: string) => Promise<WorldbuildingDialogueTurn>;
 };
+
+export const WORLD_REVIEW_RETRY_INPUT = "重新检查这份草案";
 
 /** Owned by App, not the creation page. Navigation only changes the view; reset
  * stops receiving, never claims to cancel an already-dispatched provider call. */
@@ -43,6 +47,29 @@ export function createWorldCreationRequest(deps: Dependencies) {
   }
   return {
     invalidate() { if (active) close(active); },
+    /** 核验没能完成时只重新核验原草案：与普通发送共用同一请求生命周期（阶段、失败、迟到结果、离开会话）。 */
+    async retryReview(): Promise<boolean> {
+      const state = deps.read(), database = deps.databaseKey(), draft = state.draft;
+      if (!deps.reviewAgain || active || state.request?.status === "RUNNING" || state.creation?.status === "RUNNING"
+        || state.createdWorldId !== null || !database || !draft) return false;
+      const request: Request = { epoch: state.epoch, database, id: deps.requestId(), closed: false, raw: "", blueprintReceived: false, release: null, timer: null };
+      active = request;
+      const submittedInput = WORLD_REVIEW_RETRY_INPUT;
+      deps.dispatch({ type: "request_start", epoch: request.epoch, requestId: request.id, submittedInput });
+      deps.dispatch({ type: "request_phase", epoch: request.epoch, requestId: request.id, phase: "REVIEWING" });
+      try {
+        const turn = await deps.reviewAgain(draft);
+        if (!current(request)) { close(request); return false; }
+        if (!turn || typeof turn.assistantReply !== "string" || typeof turn.readyToCreate !== "boolean"
+          || !turn.worldDraft || typeof turn.worldDraft !== "object" || Array.isArray(turn.worldDraft)) { fail(request, INVALID); return false; }
+        deps.dispatch({ type: "request_done", epoch: request.epoch, requestId: request.id, turn, submittedInput });
+        close(request);
+        return true;
+      } catch (error) {
+        fail(request, worldCreationErrorMessage(error));
+        return false;
+      }
+    },
     async start(): Promise<boolean> {
       const state = deps.read(), database = deps.databaseKey(), submittedInput = state.input;
       if (active || state.request?.status === "RUNNING" || state.creation?.status === "RUNNING" || state.createdWorldId !== null || !database || !submittedInput.trim()) return false;

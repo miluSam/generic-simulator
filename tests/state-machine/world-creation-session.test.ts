@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { emptyWorldCreationSession, enterCreatedWorld, reviewedWorldCreation, worldCreationSessionReducer, worldInputAfterReview } from "@app/components/world-creation-session";
+import { emptyWorldCreationSession, enterCreatedWorld, restoreWorldCreation, reviewedWorldCreation, serializeWorldCreation, worldCreationSessionReducer, worldInputAfterReview } from "@app/components/world-creation-session";
 import { WorldDraftRevisionCard } from "@app/components/WorldDraftRevisionCard";
 import type { WorldbuildingDialogueTurn } from "@app/tauri/types";
 
@@ -64,6 +64,44 @@ describe("world creation session", () => {
     expect(html).not.toContain("<button");
     session = worldCreationSessionReducer(session, { type: "reset" });
     expect(worldCreationSessionReducer(session, { type: "turn", epoch: 0, turn: turn("迟到审核") })).toBe(session);
+  });
+  it("treats a draft that ends with the assistant's question as waiting for the player, not as a failure", () => {
+    const asking = { ...turn("草原"), assistantReply: "先问一句：你希望这孩子是男孩还是女孩？", readyToCreate: false, authoringReviewId: undefined };
+    const session = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: asking });
+    const html = renderToStaticMarkup(createElement(WorldDraftRevisionCard, { session }));
+    expect(html).toContain("回答上面的问题就能继续");
+    expect(html).not.toContain("尚未完成创建审核");
+    const statement = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: { ...asking, assistantReply: "草案已经写好。" } });
+    expect(renderToStaticMarkup(createElement(WorldDraftRevisionCard, { session: statement }))).toContain("尚未完成创建审核");
+  });
+  it("takes a failed send back out of the conversation so a resend is not shown twice", () => {
+    let session = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "input", epoch: 0, value: "我想放羊" });
+    session = worldCreationSessionReducer(session, { type: "request_start", epoch: 0, requestId: "r1", submittedInput: "我想放羊" });
+    session = worldCreationSessionReducer(session, { type: "request_error", epoch: 0, requestId: "r1", message: "无法连接模型服务" });
+    expect(session.messages).toEqual([]);
+    expect(session).toMatchObject({ input: "我想放羊", notice: "无法连接模型服务" });
+    session = worldCreationSessionReducer(session, { type: "request_start", epoch: 0, requestId: "r2", submittedInput: "我想放羊" });
+    expect(session.messages.filter((message) => message.content === "我想放羊")).toHaveLength(1);
+  });
+  it("survives an app restart, but never revives a half-finished request or a created world", () => {
+    let session = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: turn("草原") });
+    const restored = restoreWorldCreation(serializeWorldCreation(session));
+    expect(restored).toMatchObject({ messages: session.messages, draft: session.draft, ready: true, authoringReviewId: 7, request: null });
+    expect(reviewedWorldCreation(restored)).not.toBeNull();
+
+    session = worldCreationSessionReducer(session, { type: "request_start", epoch: 0, requestId: "r1", submittedInput: "把孩子改成女孩" });
+    const interrupted = restoreWorldCreation(serializeWorldCreation({ ...session, input: "" }));
+    expect(interrupted.messages.at(-1)?.role).toBe("assistant");
+    expect(interrupted.input).toBe("把孩子改成女孩");
+    expect(interrupted).toMatchObject({ ready: false, authoringReviewId: null, request: null });
+    expect(interrupted.notice).toContain("那一轮没有完成");
+
+    expect(serializeWorldCreation(emptyWorldCreationSession())).toBeNull();
+    const created = worldCreationSessionReducer(session, { type: "created", epoch: 0, worldbookId: 3 });
+    expect(serializeWorldCreation(created)).toBeNull();
+    for (const broken of ["not json", JSON.stringify({ version: 2 }), JSON.stringify({ version: 1, draft: "{bad" })]) {
+      expect(restoreWorldCreation(broken)).toMatchObject({ draft: null, ready: false, authoringReviewId: null });
+    }
   });
   it("explains that old ready sessions need review, without exposing a create action", () => {
     const legacy = worldCreationSessionReducer(emptyWorldCreationSession(), { type: "turn", epoch: 0, turn: { ...turn("旧草案"), authoringReviewId: undefined } });

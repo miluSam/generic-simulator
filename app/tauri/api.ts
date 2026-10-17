@@ -108,6 +108,9 @@ export const desktopApi = {
     desktopInvoke<WorldbuildingDialogueTurn>("generate_worldbuilding_dialogue_turn", { input }),
   streamWorldbuildingDialogueTurn: (input: StreamWorldbuildingDialogueTurnInput) =>
     desktopInvoke<string>("stream_worldbuilding_dialogue_turn", { input }),
+  /** 只对原草案重新核验一次（核验没能完成时用），不重新设计或改写草案 */
+  retryWorldbuildingReview: (draftJson: string) =>
+    desktopInvoke<WorldbuildingDialogueTurn>("retry_worldbuilding_review", { draftJson }),
   listModels: () => desktopInvoke<ModelSummary[]>("list_models"),
   saveModel: (input: SaveModelInput) => desktopInvoke<ModelSummary>("save_model", { input }),
   setDefaultChatModel: (modelId: number) => desktopInvoke<ModelSummary>("set_default_chat_model", { modelId }),

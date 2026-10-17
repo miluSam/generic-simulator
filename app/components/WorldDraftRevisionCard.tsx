@@ -45,10 +45,29 @@ export function worldDraftRevisionRequest(missing: string[]): string {
 }
 
 /** Authoring-only hints; this component never executes a creation or model call. */
-export function WorldDraftRevisionCard({ session, onSuggest }: { session: WorldCreationSession; onSuggest?: (request: string) => void }) {
+/** 核验没能完成（推理用尽额度、连接失败）不是草案的问题，不该让 AI 去改草案 */
+export const REVIEW_UNAVAILABLE_PREFIX = "创作依据核验未能完成";
+
+export function WorldDraftRevisionCard({ session, onSuggest, onRetryReview }: {
+  session: WorldCreationSession; onSuggest?: (request: string) => void; onRetryReview?: () => void;
+}) {
   if (!session.draft || session.createdWorldId !== null || reviewedWorldCreation(session)) return null;
   const missing = session.missingFields ?? [];
+  const reviewUnavailable = missing.length > 0 && missing.every((field) => field.startsWith(REVIEW_UNAVAILABLE_PREFIX));
+  if (reviewUnavailable && session.request?.status !== "RUNNING") return <section aria-label="检查没有完成" className="rounded-lg border-l-2 border-[var(--play-warning)] bg-[var(--play-warning-soft)] px-4 py-3 text-xs leading-6 text-[var(--text-secondary)]">
+    <h3 className="font-medium text-[var(--play-warning)]">这次检查没有完成</h3>
+    <p className="mt-1">不代表草案有问题，草案已原样保留。可以只重新检查这份草案：不会重新设计或改写，会再调用一次模型，不会自动重试。</p>
+    {onRetryReview ? <button type="button" className="play-action mt-2" onClick={onRetryReview}>重新检查这份草案</button> : null}
+  </section>;
   const interrupted = session.request?.status === "FAILED" && session.blueprint !== null;
+  // 助手以提问结尾时本轮不送审核，这是在等玩家回答，不是出了问题
+  const last = session.messages.at(-1);
+  const asking = !interrupted && !missing.length && !session.ready && session.request?.status !== "RUNNING"
+    && last?.role === "assistant" && /[？?]\s*$/.test(last.content.trim());
+  if (asking) return <section aria-label="等待你的回答" className="rounded-lg border-l-2 border-[var(--play-accent)] bg-[var(--control-bg)] px-4 py-3 text-xs leading-6 text-[var(--text-secondary)]">
+    <h3 className="font-medium text-[var(--text-primary)]">回答上面的问题就能继续</h3>
+    <p className="mt-1">直接在下方回答，或说「就这样」让助手按现在的设定定稿；定稿后会自动检查，通过就能创建世界。每次发送会调用模型，不会自动重试。</p>
+  </section>;
   return <section aria-label="世界草案待调整" className="rounded-lg border-l-2 border-[var(--play-warning)] bg-[var(--play-warning-soft)] px-4 py-3 text-xs leading-6 text-[var(--text-secondary)]">
     <h3 className="font-medium text-[var(--play-warning)]">{interrupted ? "玩法蓝图已保留，本次共创未完成" : missing.length ? "创建前还需要调整" : "创建前还需要审核"}</h3>
     {missing.length ? <ul className="mt-1 list-inside list-disc space-y-1">{missing.map((field, index) => <li key={index}>{field}</li>)}</ul>

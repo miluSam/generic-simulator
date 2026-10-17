@@ -39,6 +39,50 @@ function harness() {
 
 afterEach(() => vi.useRealTimers());
 
+describe("review-only retry", () => {
+  const unavailable = (): WorldbuildingDialogueTurn => ({ assistantReply: "草案已整理", readyToCreate: false, worldDraft: { world: { name: "草原" } },
+    missingFields: ["创作依据核验未能完成；草稿已保留，请检查模型服务后明确重新发送，未自动重试。"] });
+  function retryHarness(reviewAgain: (draft: string) => Promise<WorldbuildingDialogueTurn>) {
+    let session = emptyWorldCreationSession(), nextId = 0;
+    const dispatch = (action: WorldCreationSessionAction) => { session = worldCreationSessionReducer(session, action); };
+    const controller = createWorldCreationRequest({ read: () => session, dispatch, databaseKey: () => "db", requestId: () => `r-${++nextId}`,
+      invoke: vi.fn(), listen: vi.fn(), decodeChunk: (raw) => raw, reviewAgain });
+    dispatch({ type: "turn", epoch: 0, turn: unavailable() });
+    return { read: () => session, controller };
+  }
+
+  it("offers to review the same draft again instead of asking the AI to rewrite it", () => {
+    const { read } = retryHarness(vi.fn());
+    const html = renderToStaticMarkup(createElement(WorldDraftRevisionCard, { session: read(), onSuggest: () => {}, onRetryReview: () => {} }));
+    expect(html).toContain("这次检查没有完成");
+    expect(html).toContain("重新检查这份草案");
+    expect(html).not.toContain("让 AI 按这些问题修正");
+  });
+
+  it("sends the unchanged draft, shows the review phase, and grants creation only from the new review", async () => {
+    const pending = deferred<WorldbuildingDialogueTurn>();
+    const reviewAgain = vi.fn(() => pending.promise);
+    const { read, controller } = retryHarness(reviewAgain);
+    const draft = read().draft;
+    const started = controller.retryReview();
+    expect(reviewAgain).toHaveBeenCalledWith(draft);
+    expect(read().request).toMatchObject({ status: "RUNNING", phase: "REVIEWING" });
+    expect(await controller.retryReview()).toBe(false);
+    pending.resolve({ assistantReply: "草案没有改动，已重新提交检查。", readyToCreate: true, missingFields: [], worldDraft: { world: { name: "草原" } }, authoringReviewId: 81 });
+    expect(await started).toBe(true);
+    expect(reviewedWorldCreation(read())).toMatchObject({ authoringReviewId: 81 });
+  });
+
+  it("keeps the draft and takes the retry line back out when the retry itself fails", async () => {
+    const { read, controller } = retryHarness(vi.fn(async () => { throw new Error("无法连接模型服务"); }));
+    const before = read();
+    expect(await controller.retryReview()).toBe(false);
+    expect(read().draft).toBe(before.draft);
+    expect(read().messages).toEqual(before.messages);
+    expect(read().request?.status).toBe("FAILED");
+  });
+});
+
 describe("App-owned world creation request", () => {
   it("shows real stages, preserves a blueprint checkpoint across navigation and author failure, and reuses it only on explicit send", async () => {
     const h = harness();

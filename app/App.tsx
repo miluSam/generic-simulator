@@ -47,7 +47,7 @@ import { revealInScrollRegion, scrollReadingToEnd } from "@core/ui/local-scroll"
 import { actorStatusDisplay, type ActorStatusScope } from "@core/state-machine/actor-status-view";
 import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc-profile-editor";
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
-import { emptyWorldCreationSession, reviewedWorldCreation, WORLD_CREATION_PHASE_LABEL, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
+import { emptyWorldCreationSession, restoreWorldCreation, reviewedWorldCreation, serializeWorldCreation, WORLD_CREATION_PHASE_LABEL, WORLD_CREATION_STORAGE_KEY, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
 import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE } from "@app/components/WorldDraftRevisionCard";
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
@@ -376,10 +376,26 @@ export function App() {
   const playSession = useRef(createPlaySessionStore()).current;
   const narrativeHistory = useRef(createNarrativeHistoryStore()).current;
 
-  const [worldCreationSession, dispatchWorldCreation] = useReducer(worldCreationSessionReducer, undefined, emptyWorldCreationSession);
+  // 关闭应用后恢复未完成的共创；记录所属数据库，载入时与当前数据库不符就丢弃
+  const restoredWorldCreation = useRef<{ database: string | null; session: WorldCreationSession } | null>(null);
+  if (restoredWorldCreation.current === null) {
+    let stored: { database?: unknown; session?: unknown } = {};
+    try { stored = JSON.parse(localStorage.getItem(WORLD_CREATION_STORAGE_KEY) ?? "{}"); } catch { /* 存储不可用时从空白开始 */ }
+    restoredWorldCreation.current = { database: typeof stored.database === "string" ? stored.database : null,
+      session: restoreWorldCreation(typeof stored.session === "string" ? stored.session : null) };
+  }
+  const [worldCreationSession, dispatchWorldCreation] = useReducer(worldCreationSessionReducer, undefined, () => restoredWorldCreation.current!.session);
   const worldCreationSessionRef = useRef(worldCreationSession);
   worldCreationSessionRef.current = worldCreationSession;
   const worldCreationDatabaseRef = useRef<string | null>(null);
+  const worldCreationSnapshot = useMemo(() => serializeWorldCreation(worldCreationSession), [worldCreationSession]);
+  useEffect(() => {
+    const database = worldCreationDatabaseRef.current ?? restoredWorldCreation.current?.database ?? null;
+    try {
+      if (worldCreationSnapshot && database) localStorage.setItem(WORLD_CREATION_STORAGE_KEY, JSON.stringify({ database, session: worldCreationSnapshot }));
+      else if (!worldCreationSnapshot) localStorage.removeItem(WORLD_CREATION_STORAGE_KEY);
+    } catch { /* 只影响关闭后能否恢复 */ }
+  }, [worldCreationSnapshot, data.systemState?.databasePath]);
   const worldCreationViewRef = useRef(false);
   worldCreationViewRef.current = activeSection === "worldPlay" && activeWorldbookId === null;
   const databaseSwitchRef = useRef(false);
@@ -393,6 +409,7 @@ export function App() {
     listen: (eventName, receive) => listen<StreamProgress>(eventName, (event) => receive(event.payload)),
     invoke: (input) => desktopApi.streamWorldbuildingDialogueTurn(input),
     decodeChunk: (raw) => extractWorldCreationReply(raw).text,
+    reviewAgain: (draftJson) => desktopApi.retryWorldbuildingReview(draftJson),
   });
   const worldCreationCommitRef = useRef<ReturnType<typeof createWorldCreationCommit> | null>(null);
   if (!worldCreationCommitRef.current) worldCreationCommitRef.current = createWorldCreationCommit({
@@ -472,6 +489,10 @@ export function App() {
       // path field. A changed store must not inherit an old review receipt.
       if (worldCreationDatabaseRef.current !== null && worldCreationDatabaseRef.current !== systemState.databasePath) {
         resetWorldCreation("数据库已切换，原创建会话已结束。原请求仍可能在后台完成，可查看运行观测；不会自动重新发送。");
+      }
+      if (worldCreationDatabaseRef.current === null && restoredWorldCreation.current?.database
+        && restoredWorldCreation.current.database !== systemState.databasePath) {
+        resetWorldCreation();
       }
       worldCreationDatabaseRef.current = systemState.databasePath;
       startTransition(() => {
@@ -783,6 +804,7 @@ export function App() {
               isSessionCurrent={(epoch) => worldCreationSessionRef.current.epoch === epoch}
               onGenerate={() => worldCreationRequestRef.current!.start()}
               onCreate={() => worldCreationCommitRef.current!.start()}
+              onRetryReview={() => worldCreationRequestRef.current!.retryReview()}
               databaseReady={worldCreationDatabaseRef.current !== null}
             />
           ) : null}
@@ -3323,6 +3345,7 @@ function WorldCreationPanel({
   isSessionCurrent,
   onGenerate,
   onCreate,
+  onRetryReview,
   databaseReady,
 }: {
   worldbooks: WorldbookVersionSummary[];
@@ -3332,6 +3355,7 @@ function WorldCreationPanel({
   isSessionCurrent: (epoch: number) => boolean;
   onGenerate: () => Promise<boolean>;
   onCreate: () => Promise<boolean>;
+  onRetryReview: () => Promise<boolean>;
   databaseReady: boolean;
 }) {
   const { messages: worldChatMessages, input: chatInput, epoch } = session;
@@ -3411,7 +3435,7 @@ function WorldCreationPanel({
           {!isSubmitting ? <WorldDraftRevisionCard session={session} onSuggest={(value) => {
             onSessionChange({ type: "input", epoch, value });
             creationInputRef.current?.focus();
-          }} /> : null}
+          }} onRetryReview={databaseReady ? () => void onRetryReview() : undefined} /> : null}
           {reviewedCreation && !isSubmitting ? (
             <div className="world-draft-ready">
               <div><p>世界草案已准备好</p><span>现在进入故事，或在下方继续补充设定。</span></div>
