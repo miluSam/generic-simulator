@@ -739,13 +739,16 @@ mod tests {
         .unwrap();
         // A malformed old task does not turn pure presentation into settlement.
         db.execute("UPDATE SimulationEntity SET payload=json_set(payload,'$.progression','old-invalid-contract') WHERE entityType='TASK'",[]).unwrap();
+        // Windows 时钟精度粗，并行测试可能拿到同一纳秒值；加进程内计数保证目录唯一
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "local-author-opening-{}-{}",
+            "local-author-opening-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("test.sqlite");

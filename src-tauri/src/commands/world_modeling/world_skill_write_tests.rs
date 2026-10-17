@@ -22,12 +22,17 @@ fn input(module_id: i64) -> CreateWorldSkillVersionInput {
     }
 }
 
+/// 生成预留是进程级的、按（版本号，模块）区分；各测试的临时库都用版本 10，
+/// 并行时会看到别的测试的预留而得到「正在生成」。测试内串行调用即可，不影响生产语义。
+static GENERATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn generate(
     db: &mut Connection,
     version: i64,
     key: &str,
     force: bool,
 ) -> Result<WorldSkillModuleDetailDto, String> {
+    let _serial = GENERATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     generate_world_skill_module_in_database(
         db,
         GenerateWorldSkillInput {
