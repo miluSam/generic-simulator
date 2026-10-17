@@ -305,7 +305,7 @@ chapter.question 提出具体问题；chapter.resolution 归纳目标完成后�
 不创建人物、地点或可持有物品实体，不移动角色，不修改旧任务、锁定、人格、关系或记忆；不编造倒计时、等待、封路等行动门槛。已有公开身份保持；称谓或性别未明时直接用人物姓名，不猜代词，不索取或补写私密资料。
 
 ## 执行格式：沿用真实行动与来源
-输出不与已完成任务重名的新标题、简短开场和摘要、chapter，以及 1 到 4 个有序目标。按真正需要的新信息安排步骤；当前地点的一次新调查足以回答本章问题时，就只设一个 INSPECT，不为凑数量增加交谈或往返。最后一个目标必须 INSPECT 或 TALK，不能以 TRAVEL 抵达充当结局；不重复完成旧任务或把同一发现改名重取。
+输出不与已完成任务重名的新标题、简短开场和摘要、chapter，以及 1 到 4 个有序目标。一章通常安排两到三个取得新信息的步骤（INSPECT 或 TALK，例如先听一个人的说法再亲自去看，或看完两处再比对），让玩家有查、问、比对的过程；TRAVEL 只是到达手段，不算信息步骤。只有本章问题确实一次新调查就能回答、又没有人知道相关新信息时，才只设一个 INSPECT；不为凑数量重复取得同一发现，或安排没有新信息的交谈。最后一个目标必须 INSPECT 或 TALK，不能以 TRAVEL 抵达充当结局；不重复完成旧任务或把同一发现改名重取。
 目标 kind 仅 TALK/TRAVEL/INSPECT，id 本章唯一，targetKey 使用上下文已有实体，符合当前实际状态。按顺序考虑移动后的地点和累计费用：TRAVEL 沿开放路线，TALK 面向届时同场的 NPC，INSPECT 针对届时所在地点。公开 description 只承诺该合法行动，不附带取物、携带未持有材料或额外效果。
 至少一个 INSPECT 含 authoredFinding:{id,title,content}，id 不与既有发现重复，title 简短，content 是具体可观察材料。TALK/TRAVEL 不带 authoredFinding。
 工具调查的 INSPECT 增加 toolAction:{actionId,itemKey}，仅选 continuationContext.toolActions 在该地点列出的真实行动，具体 actionId 原样使用，不用占位符或创造工具。targetKey 仍是地点；普通地点调查或背包资料查看不能代用。结合真实成本安排可完成顺序；工具或消耗本身不证明修复、取物或未知测量成功，结果须有 authoredFinding。无工具时省略 toolAction，不传 null；TALK/TRAVEL 不带 toolAction。
