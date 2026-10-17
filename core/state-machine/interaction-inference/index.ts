@@ -38,7 +38,7 @@ type IntentRule = { words: RegExp; types: InteractionTargetType[]; intents: stri
 const intentRules: IntentRule[] = [
   { words: /前往|进入|走到|移动到|去(?!问|询问|追问|提问|发问|找|和|跟|聊天|交谈|打听)/g, types: ["LOCATION"], intents: ["travel", "move"] },
   { words: /询问|追问|提问|发问|问问|问|打听|聊天|交谈|对话|告诉|说|聊/g, types: ["ACTOR"], intents: ["talk", "dialogue", "ask", "chat"] },
-  { words: /调查|查看|观察|检查|追查|研究|看看|看一看/g, types: ["TASK", "LOCATION", "ITEM", "ACTOR"], intents: ["inspect_task", "inspect", "investigate", "observe", "inspect_location"] },
+  { words: /调查|查看|察看|观察|检查|追查|研究|看看|看一看|看一下|瞧瞧/g, types: ["TASK", "LOCATION", "ITEM", "ACTOR"], intents: ["inspect_task", "inspect", "investigate", "observe", "inspect_location"] },
   { words: /使用|拿出|打开|装备|用/g, types: ["ITEM"], intents: ["use_item", "use"] },
   { words: /攻击|袭击|殴打|打倒/g, types: ["ACTOR"], intents: ["attack"] },
   { words: /交易|买卖|购买/g, types: ["ACTOR"], intents: ["trade"] },
@@ -486,6 +486,8 @@ export type PreparedSceneSubmission =
   | { status: "blocked" | "ambiguous"; message: string };
 
 /** The same guard and payload builder is used by typing, choices and buttons. */
+const DIALOGUE_INTENTS = ["talk", "dialogue", "ask", "chat"];
+
 export function prepareSceneSubmission({ input, model, choice, interaction, dialogueTarget, isFirstTurn = false }: {
   input: string;
   model: SceneInteractionModel | null;
@@ -522,6 +524,17 @@ export function prepareSceneSubmission({ input, model, choice, interaction, dial
     const inference = inferSceneInteraction(input, model);
     if (inference.status === "blocked" || inference.status === "ambiguous") return inference;
     if (inference.status === "matched") resolved = inference;
+    // 没对上行动的自由输入由宿主按对话行动执行：人物交谈或世界自带的「说点什么」。当前一个可用的
+    // 对话行动都没有时宿主一定拒绝（草原世界河湾没有人、也没有「说点什么」：「蹲到水边看看泥地上
+    // 有什么印子」只得到「本轮生成未完成」）。在这里就说清楚，不发请求。
+    const canSpeakFreely = model.actionGroups.some((group) => group.actions.some((action) =>
+      action.available && DIALOGUE_INTENTS.includes(action.intent.toLowerCase())));
+    if (!resolved && !canSpeakFreely) {
+      const here = model.actionGroups.find((group) => group.targetType === "LOCATION" && group.targetKey === model.location?.entityKey)
+        ?.actions.find((action) => action.available && action.intent.toLowerCase().startsWith("inspect"));
+      const example = here ? `例如写“${here.label}”或点下方按钮` : "或从下方行动里选一个";
+      return { status: "blocked", message: `这里没有可以交谈的人，这句话也没对上可做的行动。请写明要做的动作（${example}）。草稿已保留。` };
+    }
   }
   return {
     status: "ready",

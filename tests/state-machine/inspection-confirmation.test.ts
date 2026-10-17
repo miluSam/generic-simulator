@@ -14,7 +14,7 @@ function fixture() {
   const model: SceneInteractionModel = { worldbookId: 3, branchId: 38, mode: "FREE_ROAM", freeInputAllowed: true, lockedReason: null,
     location: { entityType: "LOCATION", entityKey: "warehouse", name: "堤岸仓库", status: "ACTIVE", summary: null, payload: {} },
     visibleActors: [], activeEvents: [], exits: [], usableItems: [], actionGroups: [
-      { targetType: "SELF", targetKey: "warehouse", targetName: "堤岸仓库", actions: [action("observe", "观察四周", "SELF"), action("recall", "翻看随身档案", "SELF")] },
+      { targetType: "SELF", targetKey: "warehouse", targetName: "堤岸仓库", actions: [action("observe", "观察四周", "SELF"), action("recall", "翻看随身档案", "SELF"), action("dialogue", "自由交谈", "SELF", "dialogue")] },
       { targetType: "LOCATION", targetKey: "warehouse", targetName: "堤岸仓库", actions: [action("inspect", "检查堤岸仓库", "INTERACT")] },
     ] };
   const journal: StoryJournal = { completed: [], current: { key: "records", name: "检查堤岸仓库的交接记录", completed: 0, total: 1, resolution: null,

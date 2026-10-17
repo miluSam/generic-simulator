@@ -19,7 +19,9 @@ function fixture() {
     location: { entityType: "LOCATION", entityKey: "lab", name: "检测间", status: "ACTIVE", payload: {}, summary: null },
     visibleActors: [], usableItems: [], exits: [], activeEvents: [], actionGroups: [{ targetType: "ITEM", targetKey: candidate.targetEntityKey,
       targetName: candidate.targetName, actions: [{ id: candidate.actionId, kind: candidate.kind, intent: candidate.intent, label: candidate.label,
-        available: true, reasons: [], difficulty: "中" }] }] };
+        available: true, reasons: [], difficulty: "中" }] },
+      { targetType: "SELF", targetKey: "lab", targetName: "检测间", actions: [{ id: "dialogue", kind: "SELF", intent: "dialogue", label: "自由交谈",
+        available: true, reasons: [], difficulty: "低" }] }] };
   return { input, view, preview, model };
 }
 
@@ -72,6 +74,17 @@ describe("explicit AI action confirmation", () => {
     expect(routeUnboundInputSend(inference, true, showOptions)).toBe(false);
     expect(showOptions).not.toHaveBeenCalled();
     expect(prepareSceneSubmission({ input, model })).toMatchObject({ status: "ready", submission: { mode: "DIALOGUE", customInput: input, actionId: null } });
+  });
+
+  it("holds unmatched free text when nobody here can be talked to and the world has no free-talk action", () => {
+    // 草原世界河湾：没有人，世界规则也没有「自由交谈」；宿主会拒绝，提前说明并保留草稿
+    const { model } = fixture(), input = "蹲到水边看看泥地上有什么印子";
+    model.actionGroups = model.actionGroups.filter((group) => group.targetType !== "SELF");
+    model.actionGroups.push({ targetType: "ACTOR", targetKey: "batu", targetName: "巴图",
+      actions: [{ id: "talk", kind: "INTERACT", intent: "talk", label: "与巴图说话", available: false, reasons: ["不在这里"], difficulty: "低" }] });
+    const prepared = prepareSceneSubmission({ input, model });
+    expect(prepared).toMatchObject({ status: "blocked" });
+    expect(prepared.status === "blocked" && prepared.message).toContain("这里没有可以交谈的人");
   });
 
   it("binds the opened options to the exact draft, head and view while giving existing bound actions priority", () => {

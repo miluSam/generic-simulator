@@ -54,14 +54,24 @@ function bigrams(text: string): string[] {
   return chars.slice(1).map((char, index) => chars[index] + char);
 }
 
-/** 章节结局常把刚揭示的发现再抄一遍；已读过的句子不再显示，只留下新的判断。 */
+/** 章节结局常把刚揭示的发现再抄一遍；已读过的句子不再显示，只留下新的判断。
+ *  结局也常把几句发现并成一句再加个开头（「你自己上坡看了，……，看样子不像放了好几天的。」），
+ *  整句算重合度会漏掉，所以按小句比：重合的小句去掉；剩下的不到整句三分之一时整句不显示。 */
 function unseenSentences(text: string, shown: string): string {
   if (!shown) return text;
   const seen = new Set(bigrams(shown));
+  const familiar = (part: string) => {
+    const pairs = bigrams(part);
+    return pairs.length === 0 || pairs.filter((pair) => seen.has(pair)).length / pairs.length >= 0.8;
+  };
   const sentences = text.match(/[^。！？]+[。！？]?/g) ?? [text];
-  return sentences.filter((sentence) => {
-    const pairs = bigrams(sentence);
-    if (pairs.length === 0) return false;
-    return pairs.filter((pair) => seen.has(pair)).length / pairs.length < 0.8;
+  return sentences.map((sentence) => {
+    if (familiar(sentence)) return "";
+    const end = /[。！？]$/.test(sentence) ? sentence.slice(-1) : "";
+    const clauses = sentence.slice(0, sentence.length - end.length).split(/[，；]/);
+    const fresh = clauses.filter((clause) => !familiar(clause));
+    if (fresh.length === clauses.length) return sentence;
+    const kept = fresh.join("，");
+    return [...kept.replace(PUNCTUATION, "")].length * 3 < [...sentence.replace(PUNCTUATION, "")].length ? "" : kept + end;
   }).join("").trim();
 }
