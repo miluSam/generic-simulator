@@ -1179,9 +1179,8 @@ where
             Ok::<_, String>(plan)
         })();
         let plan = checked.map_err(|error| {
-            audit.stage(TurnAuditStage::ContinuationStructure(
-                continuation_revision::structure_issue(&error),
-            ));
+            log::warn!("续章预案未通过本地玩法检查：{error}");
+            audit.reject_continuation_structure(continuation_revision::structure_issue(&error), &error);
             continuation_revision::STRUCTURE_REJECTED.to_string()
         })?;
         audit.stage(TurnAuditStage::Output);

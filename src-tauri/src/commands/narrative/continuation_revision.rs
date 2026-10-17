@@ -121,6 +121,7 @@ fn recover_structure(
     prompt: &str,
     response: &str,
     issue: ContinuationStructureIssue,
+    specific: Option<&str>,
 ) -> Result<RejectedAuthoringReview, String> {
     if [prompt, response]
         .iter()
@@ -146,7 +147,10 @@ fn recover_structure(
     Ok(RejectedAuthoringReview {
         plan,
         sources,
-        issues: json!([{"path":"/plan","code":issue.code(),"reason":issue.message()}]),
+        issues: json!([{"path":"/plan","code":issue.code(),"reason":match specific {
+            Some(specific) => format!("{}具体原因：{specific}", issue.message()),
+            None => issue.message().to_string(),
+        }}]),
         issue_codes: vec![issue.code().into()],
     })
 }
@@ -247,9 +251,11 @@ fn candidate(db: &Connection, id: i64, world: i64, branch: i64) -> Result<Candid
             ContinuationStructureIssue::RepeatsEarnedInformation,
         ]
         .into_iter()
-        .find(|issue| detail.as_deref() == Some(issue.message()))
+        .find(|issue| detail.as_deref().is_some_and(|text| text.starts_with(issue.message())))
         .ok_or(INVALID)?;
-        recover_structure(&prompt, &response, issue)?
+        let specific = detail.as_deref().and_then(|text| text.strip_prefix(issue.message()))
+            .and_then(|rest| rest.strip_prefix("（")).and_then(|rest| rest.strip_suffix("）"));
+        recover_structure(&prompt, &response, issue, specific)?
     } else {
         recover_rejected_review(&prompt, &response).map_err(|_| INVALID)?
     };

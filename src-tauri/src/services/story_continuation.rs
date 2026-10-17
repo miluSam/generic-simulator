@@ -900,6 +900,26 @@ pub fn validate_story_continuation(
 /// The relocated value still passes every ordinary chapter and evidence check.
 /// This compatibility is deliberately outside the shared task-repair validator.
 fn canonicalize_continuation_answer(response: &Value) -> Result<Option<Value>, String> {
+    let relocated = relocate_continuation_answer(response)?;
+    // 标成完整解答却又列出尚未解答的事（真实茶馆世界 771、776 连续两次）：按更保守的
+    // 「部分解答」处理，列出的未知照常保留；其余检查不变。只改本地副本，审计原文不动。
+    let answer = relocated.as_ref().unwrap_or(response).pointer("/chapter/answer");
+    let overclaims = answer.is_some_and(|answer| {
+        answer["status"] == "ANSWERED"
+            && answer["remainingUnknowns"].as_array().is_some_and(|unknowns| {
+                !unknowns.is_empty()
+                    && unknowns.iter().all(|text| text.as_str().is_some_and(|text| !text.trim().is_empty()))
+            })
+    });
+    if !overclaims {
+        return Ok(relocated);
+    }
+    let mut canonical = relocated.unwrap_or_else(|| response.clone());
+    canonical["chapter"]["answer"]["status"] = json!("PARTIAL");
+    Ok(Some(canonical))
+}
+
+fn relocate_continuation_answer(response: &Value) -> Result<Option<Value>, String> {
     let Some(answer) = response.get("answer") else {
         return Ok(None);
     };

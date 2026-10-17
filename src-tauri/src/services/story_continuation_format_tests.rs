@@ -139,3 +139,26 @@ fn legacy_task_repair_does_not_accept_the_continuation_only_layout_alias() {
         .unwrap_err()
         .contains("未许可字段"));
 }
+
+#[test]
+fn an_answered_chapter_that_lists_unknowns_is_treated_as_partial() {
+    // 真实茶馆世界 771、776：标成完整解答又列出「谁留下的看不出」，连续两次被本地检查拒掉
+    let context = tests::context();
+    let mut overclaimed = answered_response();
+    overclaimed["chapter"]["answer"]["remainingUnknowns"] = json!(["签字的人是谁，纸上看不出"]);
+    let original = overclaimed.clone();
+    let canonical = canonicalize_continuation_answer(&overclaimed).unwrap().unwrap();
+    assert_eq!(canonical["chapter"]["answer"]["status"], "PARTIAL");
+    assert_eq!(canonical["chapter"]["answer"]["remainingUnknowns"], original["chapter"]["answer"]["remainingUnknowns"]);
+    let plan = validate_story_continuation(&context, 45, &overclaimed).unwrap();
+    let progression = &plan.state_proposal["entities"][0]["payload"]["progression"];
+    assert_eq!(progression["chapter"]["answer"]["status"], "PARTIAL");
+    assert_eq!(overclaimed, original, "raw call audit must retain the actual response");
+    // 同时放错位置也一样处理
+    let misplaced_overclaim = misplaced(original.clone());
+    assert_eq!(canonicalize_continuation_answer(&misplaced_overclaim).unwrap().unwrap()["chapter"]["answer"]["status"], "PARTIAL");
+    // 列出的未知是空文字时不猜，照旧拒绝
+    let mut blank = answered_response();
+    blank["chapter"]["answer"]["remainingUnknowns"] = json!(["  "]);
+    assert!(validate_story_continuation(&context, 45, &blank).is_err());
+}

@@ -376,6 +376,17 @@ impl NarrativeCallAudit {
         }
     }
 
+    /// 续章预案未通过本地玩法检查：原先只记一句总括，玩家点「修订这份预案」时作者也只拿到这句，
+    /// 只能猜（真实茶馆世界 771）。把本地校验的具体原因（宿主自己的文字）附在续章调用上，修订时交给作者。
+    pub(crate) fn reject_continuation_structure(&mut self, issue: ContinuationStructureIssue, detail: &str) {
+        self.stage(TurnAuditStage::ContinuationStructure(issue));
+        if let Some(call) = self.calls.iter_mut().rev()
+            .find(|call| call.metadata.skill_key == "story.continuation" && call.response.is_some())
+        {
+            call.failure_detail = Some(detail.chars().take(400).collect());
+        }
+    }
+
     /// Keep only recognized status codes/categories, never the original error
     /// text (which an adapter could accidentally decorate with a URL or body).
     pub(crate) fn provider_failure(&mut self, id: usize, error: &str) {

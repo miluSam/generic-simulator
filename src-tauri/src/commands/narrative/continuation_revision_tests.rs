@@ -385,7 +385,7 @@ fn structural_recovery_rejects_old_output_errors_and_untrusted_or_incomplete_bas
             recover_structure(
                 &format!("{prefix}\n{input}"),
                 &response,
-                ContinuationStructureIssue::Invalid
+                ContinuationStructureIssue::Invalid, None
             )
             .is_err(),
             "case {mutate}"
@@ -398,12 +398,12 @@ fn structural_recovery_rejects_old_output_errors_and_untrusted_or_incomplete_bas
         format!("{response}\n[审计内容已截断]"),
         format!("```json\n{response}\n```"),
     ] {
-        assert!(recover_structure(&prompt, &bad, ContinuationStructureIssue::Invalid).is_err());
+        assert!(recover_structure(&prompt, &bad, ContinuationStructureIssue::Invalid, None).is_err());
     }
     assert!(recover_structure(
         &format!("{prompt}\n[审计内容已截断]"),
         &response,
-        ContinuationStructureIssue::Invalid
+        ContinuationStructureIssue::Invalid, None
     )
     .is_err());
     let db = database(saved.clone());
@@ -427,7 +427,7 @@ fn structural_recovery_rejects_old_output_errors_and_untrusted_or_incomplete_bas
     assert!(recover_structure(
         "old system\n{}",
         &fake_output.to_string(),
-        ContinuationStructureIssue::Invalid
+        ContinuationStructureIssue::Invalid, None
     )
     .is_err());
 }
@@ -449,9 +449,16 @@ fn structural_basis_matches_the_real_writer_and_review_source_projections() {
         &raw,
         &json!({"title":"unpublished"}).to_string(),
         ContinuationStructureIssue::Invalid,
+        None,
     )
     .unwrap();
     assert_eq!(recovered.sources, with_private);
+    // 本地校验的具体原因随修订交给作者，不再只有一句总括
+    let specific = recover_structure(&raw, &json!({"title":"unpublished"}).to_string(),
+        ContinuationStructureIssue::Invalid, Some("章节解答引用的材料不在本章调查结果中")).unwrap();
+    let reason = specific.issues[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with(ContinuationStructureIssue::Invalid.message()));
+    assert!(reason.ends_with("具体原因：章节解答引用的材料不在本章调查结果中"));
     let candidate = Candidate {
         id: 11,
         version: Some(2),
