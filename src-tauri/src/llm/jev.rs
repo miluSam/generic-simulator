@@ -210,8 +210,7 @@ async fn evaluate(
     if let Some(key) = decrypt_if_present(&model.api_key, key_path)? {
         request = request.bearer_auth(key);
     }
-    let response = request
-        .send()
+    let response = super::send_before_reaching_provider(request)
         .await
         .map_err(|error| jev_transport_error(&error))?;
     if !response.status().is_success() {

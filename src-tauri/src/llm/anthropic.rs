@@ -191,8 +191,7 @@ pub(super) async fn call(
     params: Option<Value>,
     key_path: &Path,
 ) -> Result<ModelCallResult, String> {
-    let response = request(model, messages, params, key_path, false)?
-        .send()
+    let response = super::send_before_reaching_provider(request(model, messages, params, key_path, false)?)
         .await
         .map_err(|error| transport_error(&error))?;
     if !response.status().is_success() {
@@ -290,8 +289,7 @@ pub(super) async fn stream<F>(
 where
     F: FnMut(String) + Send,
 {
-    let response = request(model, messages, params, key_path, true)?
-        .send()
+    let response = super::send_before_reaching_provider(request(model, messages, params, key_path, true)?)
         .await
         .map_err(|error| transport_error(&error))?;
     if !response.status().is_success() {

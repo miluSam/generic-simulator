@@ -344,6 +344,31 @@ fn request_timeout(params: Option<&Value>) -> Duration {
     }
 }
 
+/// 连接阶段失败（代理建立隧道失败、TCP/TLS 握手失败）时请求还没送到提供方，不会产生调用或计费，
+/// 就地再连至多两次。2026-10-17 实测本机代理约四分之一的调用在 5 秒内断在这一步，玩家只能手动重送。
+/// 已经送出请求之后的任何失败（超时、读响应中断、HTTP 错误）仍按原规则不重试。
+pub(crate) async fn send_before_reaching_provider(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut request = request;
+    for attempt in 0.. {
+        let spare = request.try_clone();
+        match request.send().await {
+            Err(error) if error.is_connect() && !error.is_timeout() && attempt < CONNECT_RETRIES => {
+                let Some(next) = spare else { return Err(error) };
+                log::warn!("模型连接未建立（请求尚未送出），{}毫秒后重新连接", CONNECT_RETRY_DELAY_MS * (attempt + 1));
+                tokio::time::sleep(Duration::from_millis(CONNECT_RETRY_DELAY_MS * (attempt + 1))).await;
+                request = next;
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
+const CONNECT_RETRIES: u64 = 2;
+const CONNECT_RETRY_DELAY_MS: u64 = 800;
+
 pub(super) fn transport_error(error: &reqwest::Error) -> String {
     transport_error_after(error, LLM_REQUEST_TIMEOUT)
 }
@@ -404,8 +429,7 @@ async fn call_chat_completions(
         request = request.bearer_auth(key);
     }
 
-    let response = request
-        .send()
+    let response = send_before_reaching_provider(request)
         .await
         .map_err(|error| transport_error_after(&error, timeout))?;
 
@@ -509,8 +533,7 @@ where
         request = request.bearer_auth(key);
     }
 
-    let response = request
-        .send()
+    let response = send_before_reaching_provider(request)
         .await
         .map_err(|error| transport_error(&error))?;
 
@@ -947,5 +970,80 @@ mod protocol_tests {
         );
         assert_eq!(proxy["temperature"], 0.7);
         assert_eq!(proxy["max_tokens"], 100);
+    }
+}
+
+#[cfg(test)]
+mod connect_retry_tests {
+    use super::send_before_reaching_provider;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{atomic::{AtomicUsize, Ordering}, Arc},
+        thread,
+        time::Duration,
+    };
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    fn serve(listener: TcpListener, status: &'static str, count: Arc<AtomicUsize>, requests: usize) {
+        thread::spawn(move || {
+            for _ in 0..requests {
+                let Ok((mut socket, _)) = listener.accept() else { return };
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 4096];
+                let _ = socket.read(&mut buffer);
+                let _ = write!(socket, "HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}");
+            }
+        });
+    }
+
+    #[test]
+    fn reconnects_when_the_service_was_not_reachable_yet() {
+        // 端口先空着（连接被拒，请求没送出），稍后才开始监听
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let count = Arc::new(AtomicUsize::new(0));
+        let served = count.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            serve(TcpListener::bind(("127.0.0.1", port)).unwrap(), "200 OK", served, 1);
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = runtime()
+            .block_on(send_before_reaching_provider(client.post(format!("http://127.0.0.1:{port}/")).body("{}")))
+            .unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn never_resends_a_request_the_service_already_received() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(AtomicUsize::new(0));
+        serve(listener, "500 Internal Server Error", count.clone(), 3);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = runtime()
+            .block_on(send_before_reaching_provider(client.post(format!("http://127.0.0.1:{port}/")).body("{}")))
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 500);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn gives_up_after_two_reconnects() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let started = std::time::Instant::now();
+        let error = runtime()
+            .block_on(send_before_reaching_provider(client.post(format!("http://127.0.0.1:{port}/")).body("{}")))
+            .unwrap_err();
+        assert!(error.is_connect());
+        // 两次重连分别等 0.8 秒、1.6 秒
+        assert!(started.elapsed() >= Duration::from_millis(2400));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

@@ -182,8 +182,7 @@ async fn send(
     if let Some(key) = key.filter(|value| !value.trim().is_empty()) {
         request = request.bearer_auth(key);
     }
-    let response = request
-        .send()
+    let response = super::send_before_reaching_provider(request)
         .await
         .map_err(|error| transport_error(&error))?;
     if !response.status().is_success() {
