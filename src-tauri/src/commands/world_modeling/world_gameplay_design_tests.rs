@@ -1,5 +1,6 @@
 //! Loopback tests of the production blueprint -> author -> review path.
 use super::worldbuilding_authoring_tests::{blueprint_author_review_server, ReviewReply};
+use super::world_gameplay_design::{is_fix_only_revision, FIX_ONLY_REVISION_PREFIX};
 use super::*;
 
 pub(super) fn blueprint_world() -> (Value, Value) {
@@ -456,6 +457,41 @@ fn author_can_omit_preserved_rules_and_review_receives_complete_creatable_draft(
     assert_eq!(calls[1].2.as_deref(), Some(raw.as_str()));
     assert!(calls.iter().all(|(_, error, _)| error.is_none()));
     no_creation(&db);
+}
+
+#[test]
+fn fix_only_revision_keeps_the_checked_blueprint_without_redesigning() {
+    let mut db = crate::db::open_ephemeral_database().unwrap();
+    let (blueprint, mut draft) = blueprint_world();
+    draft["worldSkillBlueprint"] = blueprint.clone();
+    let raw = json!({"assistantReply":"改好了。","readyToCreate":true,"missingFields":[],"worldDraft":draft}).to_string();
+    // 序列里第一个回复给作者：不应再有玩法设计调用
+    let (url, server) = blueprint_author_review_server(raw, None, false, Some(ReviewReply::Approve));
+    let fix = format!("{FIX_ONLY_REVISION_PREFIX}：\n- 第 1 章 · 阶段归纳：请限定观察范围。");
+    let (turn, _) = runtime()
+        .block_on(execute_world_design_audited(
+            &mut db,
+            model(url),
+            vec![json!({"role":"user","content":fix})],
+            vec![json!({"role":"user","content":fix})],
+            None,
+            Path::new("unused"),
+            json!({}),
+            Some(draft.clone()),
+            None::<fn(String)>,
+            None,
+        ))
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(turn.world_draft["worldSkillBlueprint"], blueprint);
+    assert!(turn.ready_to_create, "{:?}", turn.missing_fields);
+    let calls = audit(&db);
+    assert!(calls.iter().all(|(skill, _, _)| skill != "meta.world_skill_blueprint"), "{calls:?}");
+
+    // 普通修订（可能要改玩法）照常重新设计
+    assert!(!is_fix_only_revision(&[json!({"role":"user","content":"加一个钓鱼玩法"})]));
+    assert!(is_fix_only_revision(&[json!({"role":"user","content":format!("  {FIX_ONLY_REVISION_PREFIX}：\n- x\n另外茶馆名字别改")})]));
 }
 
 #[test]

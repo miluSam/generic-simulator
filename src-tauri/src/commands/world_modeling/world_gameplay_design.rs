@@ -55,6 +55,17 @@ fn inspiration_hint(dialogue: &[Value], current_draft: Option<&Value>) -> Option
     }))
 }
 
+/// 前端「让 AI 按这些问题修正」填入的固定开头；玩家可以在后面补充，但开头声明了其余设定不变。
+pub(super) const FIX_ONLY_REVISION_PREFIX: &str = "请只修正草案中的这些问题，其余设定保持不变";
+
+pub(super) fn is_fix_only_revision(dialogue: &[Value]) -> bool {
+    dialogue
+        .last()
+        .filter(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .is_some_and(|text| text.trim_start().starts_with(FIX_ONLY_REVISION_PREFIX))
+}
+
 async fn generate_blueprint(
     connection: &mut Connection,
     author_model: &ResolvedModelConfig,
@@ -155,14 +166,27 @@ where
     if let Some(emit) = on_phase.as_mut() {
         emit("blueprint_started", None);
     }
-    let blueprint = generate_blueprint(
-        connection,
-        &model,
-        &blueprint_dialogue,
-        current_draft.as_ref(),
-        encryption_key_path,
-    )
-    .await?;
+    // 「按这些问题修正」只改草案内容、规则保持不变：沿用已通过检查的蓝图，不再重新设计玩法。
+    // 原先每轮修正都重跑一次蓝图（约10秒、一次计费调用、又一次断连机会），结果与上一轮相同。
+    let kept = current_draft
+        .as_ref()
+        .and_then(|draft| draft.get("worldSkillBlueprint"))
+        .filter(|_| is_fix_only_revision(&blueprint_dialogue))
+        .filter(|blueprint| world_blueprint::validate(blueprint).is_ok())
+        .cloned();
+    let blueprint = match kept {
+        Some(blueprint) => blueprint,
+        None => {
+            generate_blueprint(
+                connection,
+                &model,
+                &blueprint_dialogue,
+                current_draft.as_ref(),
+                encryption_key_path,
+            )
+            .await?
+        }
+    };
     // This checkpoint grants no creation receipt. The UI may preserve it even
     // when a later provider call fails, and only an explicit send revises it.
     if let Some(emit) = on_phase.as_mut() {

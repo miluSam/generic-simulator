@@ -39,7 +39,8 @@ export function WorldBlueprintCard({ session }: { session: WorldCreationSession 
   </details>;
 }
 
-/** 把待调整项整理成一段修正请求，供玩家确认后自行发送。 */
+/** 把待调整项整理成一段修正请求，供玩家确认后自行发送。
+ *  开头一句与后端 FIX_ONLY_REVISION_PREFIX 一致：后端据此沿用已有玩法蓝图，不再重新设计。 */
 export function worldDraftRevisionRequest(missing: string[]): string {
   return ["请只修正草案中的这些问题，其余设定保持不变：", ...missing.map((field) => `- ${field}`)].join("\n");
 }
