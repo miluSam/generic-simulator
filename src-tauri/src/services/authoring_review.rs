@@ -1023,8 +1023,13 @@ async fn execute_review_with_params(
     outcome
 }
 
+/// 推理会占用输出额度：16384 时约1/9的核验把额度全用在推理上、没有结论（真实598），
+/// 玩家只能把整轮共创重发一遍。同一请求用 32768 重放时官方接口接受，用了20789个输出、107秒给出结论。
+/// 只是上限，不需要时不会多用；核验规则与推理设置不变。
+const REVIEW_MAX_OUTPUT_TOKENS: u32 = 32768;
+
 fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
-    let mut params = interactive_json_params(model, None, 16384)?.unwrap_or_else(|| json!({}));
+    let mut params = interactive_json_params(model, None, REVIEW_MAX_OUTPUT_TOKENS)?.unwrap_or_else(|| json!({}));
     let values = params.as_object_mut().ok_or(UNAVAILABLE)?;
     // Author plans are reviewed once before publication, not on ordinary player
     // actions. The official model's low reasoning mode distinguished finite
@@ -1157,3 +1162,7 @@ mod presentation_tests;
 #[cfg(test)]
 #[path = "authoring_review_gold_tests.rs"]
 mod gold_tests;
+
+#[cfg(test)]
+#[path = "authoring_review_limit_live_tests.rs"]
+mod limit_live_tests;

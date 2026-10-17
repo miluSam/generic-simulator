@@ -842,7 +842,7 @@ fn dedicated_review_uses_reasoning_only_on_the_existing_official_model_allowlist
     official.api_url = "https://api.deepseek.com".into();
     let params = review_params(&official).unwrap().unwrap();
     assert_eq!(params["thinking"], json!({"type":"enabled"}));
-    assert_eq!(params["max_tokens"], 16384);
+    assert_eq!(params["max_tokens"], 32768);
     assert_eq!(params["reasoning_effort"], "low");
     for (url, name, protocol) in [
         ("https://proxy.invalid", "deepseek-flash", "openai-chat"),

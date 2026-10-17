@@ -330,11 +330,29 @@ pub(super) fn http_status_error(status: u16) -> String {
     format!("模型调用失败：{status} {detail}")
 }
 
+/// 允许长输出的请求（作者核验把上限提到 32768，带推理时实测要107秒）在默认120秒内会被切断；
+/// 只按本次请求的 max_tokens 放宽到300秒，其余调用不变。
+const LLM_LONG_OUTPUT_TIMEOUT: Duration = Duration::from_secs(300);
+const LONG_OUTPUT_TOKENS: u64 = 16384;
+
+fn request_timeout(params: Option<&Value>) -> Duration {
+    let max_tokens = params.and_then(|params| params.get("max_tokens")).and_then(Value::as_u64);
+    if max_tokens.is_some_and(|tokens| tokens > LONG_OUTPUT_TOKENS) {
+        LLM_LONG_OUTPUT_TIMEOUT
+    } else {
+        LLM_REQUEST_TIMEOUT
+    }
+}
+
 pub(super) fn transport_error(error: &reqwest::Error) -> String {
+    transport_error_after(error, LLM_REQUEST_TIMEOUT)
+}
+
+fn transport_error_after(error: &reqwest::Error, timeout: Duration) -> String {
     if error.is_timeout() {
         format!(
             "模型请求超时（{}秒），请稍后重试或检查模型响应速度",
-            LLM_REQUEST_TIMEOUT.as_secs()
+            timeout.as_secs()
         )
     } else if error.is_connect() {
         "无法连接到模型服务，请检查 API 地址与网络".to_string()
@@ -366,6 +384,7 @@ async fn call_chat_completions(
 ) -> Result<ModelCallResult, ModelCallFailure> {
     let api_key = decrypt_if_present(&model.api_key, encryption_key_path)?;
     let endpoint = build_chat_completions_endpoint(model.api_url.as_str())?;
+    let timeout = request_timeout(params.as_ref());
     let body = build_request_body(
         model.name.as_str(),
         model.api_url.as_str(),
@@ -375,7 +394,7 @@ async fn call_chat_completions(
     );
     let client = model_client_builder(model)?
         .connect_timeout(LLM_CONNECT_TIMEOUT)
-        .timeout(LLM_REQUEST_TIMEOUT)
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| transport_error(&error))?;
@@ -388,13 +407,18 @@ async fn call_chat_completions(
     let response = request
         .send()
         .await
-        .map_err(|error| transport_error(&error))?;
+        .map_err(|error| transport_error_after(&error, timeout))?;
 
     if !response.status().is_success() {
         return Err(http_status_error(response.status().as_u16()).into());
     }
 
-    let parsed = read_response_json(response, "解析模型响应失败：服务未返回兼容的 JSON").await?;
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| transport_error_after(&error, timeout))?;
+    let parsed: Value = serde_json::from_slice(&body)
+        .map_err(|_| "解析模型响应失败：服务未返回兼容的 JSON".to_string())?;
     let prompt_tokens = parsed
         .get("usage")
         .and_then(|usage| usage.get("prompt_tokens"))
@@ -728,6 +752,14 @@ fn value_to_template_text(value: &Value) -> String {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+
+    #[test]
+    fn only_long_output_requests_get_the_longer_timeout() {
+        assert_eq!(request_timeout(None), LLM_REQUEST_TIMEOUT);
+        assert_eq!(request_timeout(Some(&json!({"max_tokens":16384}))), LLM_REQUEST_TIMEOUT);
+        assert_eq!(request_timeout(Some(&json!({"max_tokens":32768}))), LLM_LONG_OUTPUT_TIMEOUT);
+        assert_eq!(request_timeout(Some(&json!({"temperature":0}))), LLM_REQUEST_TIMEOUT);
+    }
 
     fn model(url: &str, protocol: Option<&str>) -> ResolvedModelConfig {
         ResolvedModelConfig {
