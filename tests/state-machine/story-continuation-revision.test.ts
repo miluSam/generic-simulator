@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { desktopApi } from "@app/tauri/api";
 import type { NarrativeGenerationStatus, StoryContinuationRevisionDto } from "@app/tauri/types";
 import { StoryContinuationRevisionCard, StoryContinuationRevisionPanel } from "@app/components/StoryContinuationRevisionPanel";
-import { createContinuationRevisionReader, prepareContinuationRevision, continuationRevisionIssues,
+import { continuationRevisionStillRelevant, createContinuationRevisionReader, prepareContinuationRevision, continuationRevisionIssues,
   type ContinuationRevisionView, type ContinuationRevisionState } from "@core/state-machine/story-continuation-revision";
 import { buildStoryContinuationSubmission, narrativeFailureKind, narrativeFailureMessage } from "@core/state-machine/play-feedback";
 import { createPlaySessionStore, reconcilePlayReceipt } from "@core/state-machine/play-session";
@@ -62,6 +62,13 @@ describe("explicit continuation revision recovery", () => {
     expect(html).toContain("不能直接修订"); expect(html).not.toContain("<button");
   });
 
+
+  it("stops showing a rejected plan once the story has moved past where it was drafted", () => {
+    // 真实白鸥角灯塔：第一章末被拒的预案，第二章打完仍在章末说「旧预案不能直接修订」
+    expect(continuationRevisionStillRelevant(candidate({ canRevise: false, sourceNodeId: 370 }), view)).toBe(false);
+    expect(continuationRevisionStillRelevant(candidate({ canRevise: false }), view)).toBe(true);
+    expect(continuationRevisionStillRelevant(candidate(), view)).toBe(true);
+  });
   it("drops delayed replies after navigation or a newer read, even on return to the same branch", async () => {
     const old = deferred<StoryContinuationRevisionDto | null>(), fresh = deferred<StoryContinuationRevisionDto | null>();
     const states: ContinuationRevisionState[] = [];

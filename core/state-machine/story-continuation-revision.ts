@@ -66,3 +66,9 @@ export function createContinuationRevisionReader(read: (view: ContinuationRevisi
     },
   };
 }
+
+/** 被拒预案是从更早的进度写的（白鸥角灯塔：第一章末被拒的预案，第二章打完仍挂在章末）：剧情已经
+ *  往前走，它既不能修订也不再相关，不显示。同一进度下只是不能修订的照常说明原因。 */
+export function continuationRevisionStillRelevant(candidate: StoryContinuationRevisionDto, view: ContinuationRevisionView): boolean {
+  return candidate.canRevise || candidate.sourceNodeId === view.headNodeId;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import type { StoryContinuationRevisionDto } from "@app/tauri/types";
-import { continuationRevisionIssues, createContinuationRevisionReader, sameContinuationRevisionView,
+import { continuationRevisionIssues, continuationRevisionStillRelevant, createContinuationRevisionReader, sameContinuationRevisionView,
   type ContinuationRevisionState, type ContinuationRevisionView } from "@core/state-machine/story-continuation-revision";
 
 export function StoryContinuationRevisionCard({ candidate, disabled, currentWorldbookVersionId, onRevise }: {
@@ -55,6 +55,7 @@ export function StoryContinuationRevisionPanel({ view, disabled, currentWorldboo
     <p role="status">{state.message}</p>
     <button type="button" className="play-link" disabled={disabled} onClick={() => void reader.load(view)}>重新读取预案</button>
   </div>;
-  if (state.status !== "ready" || !sameContinuationRevisionView(state.view, view)) return null;
+  if (state.status !== "ready" || !sameContinuationRevisionView(state.view, view)
+    || !continuationRevisionStillRelevant(state.candidate, view)) return null;
   return <StoryContinuationRevisionCard candidate={state.candidate} disabled={disabled} currentWorldbookVersionId={currentWorldbookVersionId} onRevise={() => void revise()} />;
 }
