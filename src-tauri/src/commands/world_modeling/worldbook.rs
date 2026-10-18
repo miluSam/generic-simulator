@@ -2323,6 +2323,17 @@ fn finalize_worldbuilding_dialogue_response(
     finalize_worldbuilding_dialogue_with_audit(content, working_draft, current_draft).0
 }
 
+/// 答案 value / quote / 计划值与材料原文之间的本地修整（只换成材料里逐字存在的原句，不新增说法）。
+fn repair_answer_quotes(draft: &mut Value) {
+    use crate::services::world_answer_plan as plan;
+    let requoted = plan::repair_quotes_from_values(draft);
+    let chapter = plan::align_chapter_values_to_quotes(draft);
+    let aligned = plan::align_answer_values_to_quotes(draft);
+    if requoted + chapter + aligned > 0 {
+        log::warn!("共创答案与材料原句不一致：quote 抄错 {requoted} 处、答案值改写 {chapter} 处、计划值改写 {aligned} 处，已换成材料原句后照常校验");
+    }
+}
+
 fn finalize_worldbuilding_dialogue_with_audit(
     content: &str,
     working_draft: Value,
@@ -2579,6 +2590,8 @@ fn parse_worldbuilding_dialogue_response(
     // Readiness validates exactly the draft returned to the create command.
     let mut world_draft = current_draft.cloned().unwrap_or_else(|| json!({}));
     merge_json_value(&mut world_draft, model_draft);
+    // 修正轮作者只交回改动部分，材料原文不在其中；答案值与引用的本地修整要在合并后的完整草案上再做一次
+    repair_answer_quotes(&mut world_draft);
     // 修订前的草案若带着括号错位留下的键，深合并会一直保留它们（真实 614 在 611 之后格式已正确，
     // 仍报「章节结果只能包含…」），合并后再整理一次。
     hoist_misplaced_draft_keys(&mut world_draft);
@@ -3566,6 +3579,29 @@ mod worldbuilding_dialogue_tests {
         assert!(answer.get("questionId").is_none(), "{answer}");
         assert_eq!(answer["status"], "ANSWERED");
         assert_eq!(turn.world_draft["initialQuest"]["chapter"]["question"], "旧问题");
+    }
+
+    #[test]
+    fn a_paraphrased_answer_value_in_a_partial_fix_is_aligned_after_merging() {
+        // 灯塔：修正轮只交回第一章答案，value 写成概括、quote 是材料原句；材料只在合并后的草案里
+        let current = json!({"initialQuest":{"name":"缺页","objectives":[{"id":"look","kind":"INSPECT",
+            "authoredFinding":{"id":"torn-edge","title":"撕痕","content":"缺页前后的日期是三月十六和三月十八，中间空了一天。"}}],
+            "chapter":{"question":"缺的是哪一天？","resolution":"前后日期之间空了一天。","nextHook":"再找找"}}});
+        let payload = json!({"assistantReply":"改好了。","readyToCreate":false,"missingFields":[],
+            "worldDraft":{"initialQuest":{"chapter":{"answer":{"version":1,"status":"ANSWERED","remainingUnknowns":[],
+                "values":[{"key":"date-gap","label":"缺页的那一天","value":"三月十六和三月十八中间那一天",
+                    "findingId":"torn-edge","quote":"缺页前后的日期是三月十六和三月十八，中间空了一天"}]}}}}});
+        let turn = parse_worldbuilding_dialogue_response(payload, json!({}), Some(&current));
+        let value = &turn.world_draft["initialQuest"]["chapter"]["answer"]["values"][0];
+        assert_eq!(value["value"], value["quote"]);
+        // quote 不是材料原句时不动，交给正常校验报错
+        let mut wrong = current.clone();
+        wrong["initialQuest"]["objectives"][0]["authoredFinding"]["content"] = json!("另一段材料。");
+        let payload = json!({"assistantReply":"改好了。","readyToCreate":false,"missingFields":[],
+            "worldDraft":{"initialQuest":{"chapter":{"answer":{"version":1,"status":"ANSWERED","remainingUnknowns":[],
+                "values":[{"key":"date-gap","label":"缺页的那一天","value":"中间那一天","findingId":"torn-edge","quote":"不在材料里的话"}]}}}}});
+        let turn = parse_worldbuilding_dialogue_response(payload, json!({}), Some(&wrong));
+        assert_eq!(turn.world_draft["initialQuest"]["chapter"]["answer"]["values"][0]["value"], "中间那一天");
     }
 
     #[test]

@@ -119,6 +119,64 @@ pub(crate) fn parse_answer_plan(definition: &Value) -> Result<Option<Value>, Str
     Ok(Some(json!({"version":1,"questions":questions})))
 }
 
+/// 章节答案的 value 不是 quote 里的原文（作者写成自己的概括，灯塔：「三月十六和三月十八中间那一天」），
+/// 而 quote 确实逐字出自草案里的调查材料时，把 value 换成 quote 本身——材料原句一定符合「值逐字
+/// 出自引用」，也不新增任何说法。答案挂着计划问题时，计划里同 key 的值若也不在任何材料里，一并换成
+/// 同一句。返回改动的条数。
+pub(crate) fn align_chapter_values_to_quotes(draft: &mut Value) -> usize {
+    let mut materials = Vec::new();
+    fn collect(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(content) = map.get("authoredFinding").and_then(|f| f["content"].as_str()) {
+                    out.push(content.to_string());
+                }
+                map.values().for_each(|item| collect(item, out));
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            _ => {}
+        }
+    }
+    collect(draft, &mut materials);
+    let plan_materials = draft.pointer("/world/answerPlan/questions").and_then(Value::as_array).into_iter().flatten()
+        .flat_map(|question| question["materials"].as_array().into_iter().flatten())
+        .filter_map(|material| material["content"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    materials.extend(plan_materials.iter().cloned());
+    let mut path = String::from("/initialQuest");
+    let mut changed = 0;
+    let mut plan_updates = Vec::new();
+    while draft.pointer(&path).is_some_and(Value::is_object) {
+        let question = draft.pointer(&format!("{path}/chapter/answer/questionId")).and_then(Value::as_str).map(str::to_string);
+        if let Some(values) = draft.pointer_mut(&format!("{path}/chapter/answer/values")).and_then(Value::as_array_mut) {
+            for entry in values {
+                let (Some(value), Some(quote)) = (entry["value"].as_str(), entry["quote"].as_str()) else { continue };
+                if quote.trim().is_empty() || quote.contains(value) || !materials.iter().any(|content| content.contains(quote)) {
+                    continue;
+                }
+                let quote = quote.to_string();
+                if let (Some(question), Some(key)) = (&question, entry["key"].as_str()) {
+                    plan_updates.push((question.clone(), key.to_string(), quote.clone()));
+                }
+                entry["value"] = json!(quote);
+                changed += 1;
+            }
+        }
+        path.push_str("/nextQuest");
+    }
+    for (question, key, quote) in plan_updates {
+        let Some(questions) = draft.pointer_mut("/world/answerPlan/questions").and_then(Value::as_array_mut) else { break };
+        for planned in questions.iter_mut().filter(|q| q["id"] == question.as_str())
+            .flat_map(|q| q["values"].as_array_mut().into_iter().flatten())
+            .filter(|v| v["key"] == key.as_str())
+        {
+            if planned["value"].as_str().is_some_and(|text| !plan_materials.iter().any(|content| content.contains(text))) {
+                planned["value"] = json!(quote);
+            }
+        }
+    }
+    changed
+}
+
 /// 共创作者常把答案值轻微改写（标点「，」写成「、」，或「靠近水的一圈」缩成「近水一圈」），
 /// 但同一字段的章节答案已逐字摘了材料原句作 quote（真实调用 584）。仅当：该值不在本问题任何材料中、
 /// 引用它的每个章节答案值都与计划一致、quote 一致且逐字出现在 findingId 指向的本问题材料里时，
