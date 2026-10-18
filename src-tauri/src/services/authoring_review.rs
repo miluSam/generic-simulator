@@ -873,6 +873,15 @@ pub(crate) struct AuthoringReviewOutcome {
 }
 
 impl AuthoringReviewOutcome {
+    /// 核验指出的具体原文（字段、原文、理由），供只改片段的修订使用；不进入前端
+    pub(crate) fn findings(&self) -> Vec<Value> {
+        self.verdict.as_ref().map(|verdict| verdict.issues.iter()
+            .filter(|issue| !issue.quote.trim().is_empty())
+            .map(|issue| json!({"path": issue.path.strip_prefix("/plan").unwrap_or(&issue.path),
+                "code": issue.code, "quote": issue.quote, "reason": issue.reason}))
+            .collect()).unwrap_or_default()
+    }
+
     pub(crate) fn issue_messages(&self) -> Vec<String> {
         match &self.verdict {
             Some(verdict) => verdict

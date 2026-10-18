@@ -273,10 +273,11 @@ fn run_reviewed_turn(
             && claim["kind"] == "AUTHORED_INITIAL_PLACEMENT"));
     assert_eq!(
         database
-            .query_row("SELECT COUNT(*) FROM LlmCallLog", [], |row| row
+            .query_row("SELECT COUNT(*) FROM LlmCallLog WHERE skillKey<>'story.authoring_span_repair'", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
-        2
+        2,
+        "被拒时另有一次自动措辞修订，单独计"
     );
     assert_eq!(database.query_row("SELECT COUNT(*) FROM LlmCallLog WHERE worldbookId IS NOT NULL OR worldbookVersionId IS NOT NULL OR branchId IS NOT NULL",[],|row|row.get::<_,i64>(0)).unwrap(),0);
     let author_response: String = database
@@ -471,4 +472,65 @@ fn frozen_review_at_original_prompt_limit_still_creates_the_exact_world_without_
             .unwrap(),
         1
     );
+}
+
+#[test]
+fn a_rejected_wording_is_repaired_in_place_and_approved_without_the_author() {
+    // 风脊站：核验指出具体原文后，只改那段再核验，不让作者整份重写
+    let mut database = crate::db::open_ephemeral_database().unwrap();
+    let draft = super::worldbuilding_dialogue_tests::authored_world();
+    // 模拟核验挑的是第一处 /resolution 原文
+    fn first_resolution(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => map.get("resolution").and_then(Value::as_str).map(str::to_string)
+                .or_else(|| map.values().find_map(first_resolution)),
+            Value::Array(items) => items.iter().find_map(first_resolution),
+            _ => None,
+        }
+    }
+    let resolution = first_resolution(&draft).unwrap();
+    let raw = json!({"assistantReply":"世界草案已整理。","readyToCreate":true,"missingFields":[],"worldDraft":draft}).to_string();
+    let edits = json!({"edits":[{"quote":resolution,"replacement":format!("{resolution}具体经过还说不准。")}]}).to_string();
+    let (url, worker) = worldbuilding_sequence_server(vec![
+        MockReply::Content(raw, false),
+        MockReply::Review(ReviewReply::Reject),
+        MockReply::Content(edits, false),
+        MockReply::Review(ReviewReply::Approve),
+    ]);
+    let model = ResolvedModelConfig {
+        network_mode: Some("DIRECT".into()),
+        name: "author-review-loopback".into(),
+        provider: Some("local-test".into()),
+        api_url: url,
+        api_key: None,
+        protocol: Some("openai-chat".into()),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (turn, _) = runtime
+        .block_on(execute_worldbuilding_dialogue_audited(
+            &mut database,
+            model,
+            vec![json!({"role":"user","content":"只为隔离测试整理完整世界。"})],
+            None,
+            Path::new("unused"),
+            json!({}),
+            None,
+            None::<fn(String)>,
+        ))
+        .unwrap();
+    let requests = worker.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(turn.ready_to_create, "{:?}", turn.missing_fields);
+    assert!(turn.authoring_review_id.is_some());
+    assert!(first_resolution(&turn.world_draft).unwrap().ends_with("具体经过还说不准。"));
+    assert!(turn.assistant_reply.contains("1 处措辞已自动改好"));
+    // 修订请求只带核验的发现与草案，不带规则；核验通过的就是改过的这一份
+    let repair: Value = serde_json::from_str(requests[2]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap_or_else(|| panic!("{}", requests[2]))).unwrap();
+    assert_eq!(repair["findings"][0]["quote"], resolution);
+    assert!(repair["draft"].get("actionTemplates").is_none());
+    let reviewed: Value = serde_json::from_str(requests[3]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap()).unwrap();
+    assert_eq!(reviewed["plan"], turn.world_draft);
+    let id = turn.authoring_review_id.unwrap();
+    assert!(prepare_worldbook_payload_for_creation(&database,
+        creation_input(&turn.world_draft, Some(id), "AI_REVIEWED_JSON"), "悬疑").is_ok());
 }

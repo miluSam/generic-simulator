@@ -80,9 +80,10 @@ export function createWorldCreationRequest(deps: Dependencies) {
       try {
         const release = await deps.listen(eventName, (payload) => {
           if (!current(request) || payload.requestId !== request.id) return;
-          if (payload.stage === "blueprint_started" || payload.stage === "world_authoring" || payload.stage === "world_review") {
+          if (payload.stage === "blueprint_started" || payload.stage === "world_authoring" || payload.stage === "world_review" || payload.stage === "world_repair") {
             deps.dispatch({ type: "request_phase", epoch: request.epoch, requestId: request.id,
-              phase: payload.stage === "blueprint_started" ? "DESIGNING" : payload.stage === "world_authoring" ? "AUTHORING" : "REVIEWING" });
+              phase: payload.stage === "blueprint_started" ? "DESIGNING" : payload.stage === "world_authoring" ? "AUTHORING"
+                : payload.stage === "world_repair" ? "REPAIRING" : "REVIEWING" });
           } else if (payload.stage === "blueprint_ready") {
             try {
               const blueprint = readWorldSkillBlueprint(JSON.parse(payload.content ?? ""));

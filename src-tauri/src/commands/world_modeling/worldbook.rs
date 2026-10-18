@@ -8,6 +8,8 @@ use tauri::{AppHandle, Emitter, State};
 
 #[path = "world_gameplay_design.rs"]
 mod world_gameplay_design;
+#[path = "authoring_span_repair.rs"]
+mod authoring_span_repair;
 #[cfg(test)]
 use world_gameplay_design::execute_worldbuilding_dialogue_audited;
 use world_gameplay_design::{execute_world_design_audited, WorldbuildingPhaseCallback};
@@ -664,7 +666,8 @@ pub async fn retry_worldbuilding_review(
         .ok_or("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。")?;
     let mut dialogue = reviewable_draft_turn(draft);
     if dialogue.ready_to_create {
-        review_worldbuilding_draft(&mut connection, &model, &paths.encryption_key_path, &mut dialogue).await;
+        // 「重新检查」承诺不改写草案：只核验，不自动修订措辞
+        review_worldbuilding_draft(&mut connection, &model, &paths.encryption_key_path, &mut dialogue, None).await;
     }
     Ok(dialogue)
 }
@@ -1114,7 +1117,7 @@ where
         if let Some(emit) = on_phase.as_mut() {
             emit("world_review", None);
         }
-        review_worldbuilding_draft(connection, &model, encryption_key_path, &mut dialogue).await;
+        review_worldbuilding_draft(connection, &model, encryption_key_path, &mut dialogue, Some(&mut on_phase)).await;
     }
     let serialized = serde_json::to_string(&dialogue)
         .map_err(|_| "格式化世界共创结果失败；原始响应已记录，请查看运行观测")?;
@@ -1141,41 +1144,83 @@ fn block_worldbuilding_creation(dialogue: &mut WorldbuildingDialogueTurnDto, iss
         .collect::<Vec<_>>()
         .join("；");
     dialogue.assistant_reply.push_str(&format!(
-        "\n\n创建前还需处理：{joined}。草案已保留，未自动修改或重发。"
+        "\n\n创建前还需处理：{joined}。草案已保留。"
     ));
 }
+
+/// 核验指出的措辞问题自动只改那几段、再核验，最多两轮；两轮仍不过才交给玩家。每轮多一次修订调用和一次核验。
+const AUTO_SPAN_REPAIR_ROUNDS: usize = 2;
 
 async fn review_worldbuilding_draft(
     connection: &mut Connection,
     model: &ResolvedModelConfig,
     encryption_key_path: &Path,
     dialogue: &mut WorldbuildingDialogueTurnDto,
+    mut auto_repair: Option<&mut WorldbuildingPhaseCallback<'_>>,
 ) {
-    let request = match new_world_review_request(&dialogue.world_draft) {
-        Ok(request) => request,
-        Err(_) => {
-            block_worldbuilding_creation(
-                dialogue,
-                vec!["草案无法形成完整的作者核验请求，请检查章节与材料或精简草案".into()],
-            );
+    let mut repaired_spans = 0;
+    for round in 0..=AUTO_SPAN_REPAIR_ROUNDS {
+        let request = match new_world_review_request(&dialogue.world_draft) {
+            Ok(request) => request,
+            Err(_) => {
+                block_worldbuilding_creation(
+                    dialogue,
+                    vec!["草案无法形成完整的作者核验请求，请检查章节与材料或精简草案".into()],
+                );
+                return;
+            }
+        };
+        let outcome = authoring_review::execute_review(model, &request, encryption_key_path).await;
+        let call_id = match outcome.save(connection, model, None) {
+            Ok(call_id) => call_id,
+            Err(_) => {
+                block_worldbuilding_creation(
+                    dialogue,
+                    vec!["作者核验记录保存失败，当前不能创建世界，请先检查运行观测".into()],
+                );
+                return;
+            }
+        };
+        if outcome.approved {
+            dialogue.authoring_review_id = Some(call_id);
+            if repaired_spans > 0 {
+                dialogue.assistant_reply.push_str(&format!("
+
+（核验指出的 {repaired_spans} 处措辞已自动改好。）"));
+            }
             return;
         }
-    };
-    let outcome = authoring_review::execute_review(model, &request, encryption_key_path).await;
-    let call_id = match outcome.save(connection, model, None) {
-        Ok(call_id) => call_id,
-        Err(_) => {
-            block_worldbuilding_creation(
-                dialogue,
-                vec!["作者核验记录保存失败，当前不能创建世界，请先检查运行观测".into()],
-            );
+        let findings = outcome.findings();
+        let Some(emit) = auto_repair.as_mut().filter(|_| round < AUTO_SPAN_REPAIR_ROUNDS && !findings.is_empty()) else {
+            block_worldbuilding_creation(dialogue, outcome.issue_messages());
+            if repaired_spans > 0 {
+                dialogue.assistant_reply.push_str(&format!("（已自动调整 {repaired_spans} 处措辞，仍有上面这些问题。）"));
+            }
             return;
+        };
+        if let Some(emit) = emit.as_mut() {
+            emit("world_repair", None);
         }
-    };
-    if outcome.approved {
-        dialogue.authoring_review_id = Some(call_id);
-    } else {
-        block_worldbuilding_creation(dialogue, outcome.issue_messages());
+        match authoring_span_repair::repair_reviewed_spans(connection, model, encryption_key_path, &dialogue.world_draft, &findings).await {
+            Ok((repaired, applied)) if applied > 0 => {
+                // 改过的草案必须仍通过全部本地检查，才拿去再核验
+                let missing = collect_missing_world_fields(&repaired);
+                dialogue.world_draft = repaired;
+                if !missing.is_empty() {
+                    dialogue.missing_fields = Vec::new();
+                    block_worldbuilding_creation(dialogue, missing);
+                    return;
+                }
+                repaired_spans += applied;
+                if let Some(emit) = emit.as_mut() {
+                    emit("world_review", None);
+                }
+            }
+            _ => {
+                block_worldbuilding_creation(dialogue, outcome.issue_messages());
+                return;
+            }
+        }
     }
 }
 
@@ -2069,7 +2114,7 @@ fn world_seed_prompt_contract() -> &'static str {
 - initialState.location 必须精确引用某个已解锁场景。supportingActors 每人必须有 initialLocation 精确引用场景，勿把异地角色都放在主角旁边。
 - 同一待调查物件/材料在开场、地点描述、NPC完整说法与调查目标中的指代和位置要一致：主角在甲地时“眼前这盒”不能又无说明地成为乙地待查的同一盒。若是不同相似物、远处可见、旧说法或人物误信，明确对象/时点/说法归属，不替人物把猜测当世界事实。普通背景物无需逐件建实体。TRAVEL只移动人物，不能靠“带过去”补造持有、取物或搬运权限；让目标在真实可调查地点已有，或只承诺现有规则确能完成的转移。
 - initialQuest 为 {name,description,objectives:[{id,kind,targetName,description,requiredReplyText?,authoredFinding?,toolAction?}],chapter?:{question,resolution,nextHook,answer?},unlockLocations:[场景名],nextQuest?:同结构}。initialState.task 必须等于 initialQuest.name。
-- 至少两项任务通过 nextQuest 衔接，各自 objectives 合起来至少三步有序且可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点；任务名称与目标 id 唯一，不要求每个目标都拆成一项任务。不要只有“追寻真相”等无法验证的大目标，也不要让整条任务只能聊天。
+- 建世界时只写第一章：initialQuest 是一项任务，nextQuest 写 null；objectives 2 至 4 步有序且可完成的小目标，例如交谈获得线索 → 到达线索地点 → 观察地点，名称与目标 id 唯一。后面的章节在游玩时按玩家的进度一章一章续写，不在这里预写；还没揭开的谜底与后面才查到的材料可以放进 world.answerPlan，第一章不要提前写进调查材料、问题或答案。不要只有“追寻真相”等无法验证的大目标，也不要让整章只能聊天。
 - kind 只允许 TALK、TRAVEL、INSPECT。TALK.targetName 是某个 supportingActor.name；TRAVEL.targetName 是地点名；INSPECT.targetName 是本任务名（检查任务）或地点名（观察地点）。不要写数据库 ID。
 - 获取线索的 TALK 目标先写该 NPC 自己的 knownFacts，再从其中一条原文逐字复制连续短语到 requiredReplyText（最多32字，如“接收簿”）；这里是创作时的引用绑定，不可改写成语义相似的另一句话。人物后续对白可以自然表达。本人不知道的事不能成为必说线索，worldSecrets 或别人的事实不能代替本人知识。knownFacts 必须是平铺字符串数组，每条≤512字。第一项交谈目标应为开场同地可交谈角色。
 - unlockLocations 只能引用已存在且有路线的场景，可先设 unlocked:false，完成当前任务才解锁。后续任务目标需能够在前序步骤解锁后到达。公开任务描述不能泄露 NPC 私密动机或世界谜底。
@@ -3216,9 +3261,9 @@ mod worldbuilding_dialogue_tests {
         assert_eq!(turn.world_draft, draft);
         let prepared = prepare_template_worldbook(Some(draft.to_string())).unwrap();
         let quests = &prepared.world_seed.quests;
-        assert_eq!(quests.len(), 2);
+        // 只写第一章，后面的章节游玩时续写
+        assert_eq!(quests.len(), 1);
         assert_eq!(quests[0].chapter.as_ref().unwrap()["answer"]["status"], "PARTIAL");
-        assert_eq!(quests[1].chapter.as_ref().unwrap()["answer"]["status"], "ANSWERED");
         // 两个示例不能共用题材元素，否则失去“只借鉴结构”的意义
         for anchor in ["记录站", "纸签", "登记", "检验灯", "编号"] {
             assert!(!WORLDBUILDING_EXAMPLE_PASTURE.contains(anchor), "{anchor}");
@@ -3242,7 +3287,11 @@ mod worldbuilding_dialogue_tests {
 
     #[test]
     fn prompt_example_passes_real_creation_with_cumulative_answers_and_one_owned_resource() {
-        let draft: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+        // 给作者看的示例只写第一章；两章累积作答仍受支持，用旧的两章示例作夹具验证
+        let example: Value = serde_json::from_str(WORLDBUILDING_EXAMPLE).unwrap();
+        assert!(example["initialQuest"]["nextQuest"].is_null());
+        assert!(finalize_worldbuilding_dialogue_response(&response(example.clone()), template(), None).ready_to_create);
+        let draft: Value = serde_json::from_str(include_str!("worldbuilding_two_chapter_fixture.json")).unwrap();
         let turn =
             finalize_worldbuilding_dialogue_response(&response(draft.clone()), template(), None);
         assert!(turn.ready_to_create, "{:?}", turn.missing_fields);

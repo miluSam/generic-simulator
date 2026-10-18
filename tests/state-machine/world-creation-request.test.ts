@@ -127,7 +127,7 @@ describe("App-owned world creation request", () => {
     expect(html).toContain("行动与属性设计");
     expect(html).not.toMatch(/<details[^>]*\sopen(?:=|\s|>)/);
     expect(html).not.toContain("<button");
-    expect(WORLD_CREATION_COST_NOTICE).toMatch(/先设计玩法.*再构建世界.*按需审核.*三个阶段.*计费.*不会自动重试/);
+    expect(WORLD_CREATION_COST_NOTICE).toMatch(/先设计玩法.*再构建世界.*按需审核.*自动只改那几句再审，最多两次.*计费/);
     h.dispatch({ type: "create_start", epoch: 0, requestId: "illegal-create" });
     expect(h.read().creation).toBeNull();
     expect(reviewedWorldCreation(h.read())).toBeNull();

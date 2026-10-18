@@ -1,6 +1,6 @@
 import { reviewedWorldCreation, WORLD_CREATION_PHASE_LABEL, type WorldCreationSession } from "./world-creation-session";
 
-export const WORLD_CREATION_COST_NOTICE = "每次发送会调用模型：先设计玩法，再构建世界，并按需审核，最多三个阶段，按用量计费；不会自动重试。";
+export const WORLD_CREATION_COST_NOTICE = "每次发送会调用模型：先设计玩法，再构建世界，并按需审核；审核指出的措辞问题会自动只改那几句再审，最多两次。按用量计费；模型已收到的请求不会自动重发。";
 
 export function WorldCreationRequestStatus({ session }: { session: WorldCreationSession }) {
   const running = session.request?.status === "RUNNING";

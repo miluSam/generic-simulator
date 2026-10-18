@@ -1,8 +1,8 @@
 import type { WorldbuildingDialogueMessage, WorldbuildingDialogueTurn, WorldSkillBlueprint } from "../tauri/types";
 
-export type WorldCreationPhase = "WAITING" | "DESIGNING" | "BLUEPRINT_READY" | "AUTHORING" | "REVIEWING";
+export type WorldCreationPhase = "WAITING" | "DESIGNING" | "BLUEPRINT_READY" | "AUTHORING" | "REVIEWING" | "REPAIRING";
 export const WORLD_CREATION_PHASE_LABEL: Record<WorldCreationPhase, string> = {
-  WAITING: "准备共创", DESIGNING: "设计玩法", BLUEPRINT_READY: "玩法蓝图已保留", AUTHORING: "构建世界", REVIEWING: "审核世界草案",
+  WAITING: "准备共创", DESIGNING: "设计玩法", BLUEPRINT_READY: "玩法蓝图已保留", AUTHORING: "构建世界", REVIEWING: "审核世界草案", REPAIRING: "按审核意见调整措辞",
 };
 
 /** Shape validation is for checkpoint display, never an action or creation grant. */
