@@ -611,6 +611,16 @@ describe("non-executing narration in the captured world 13 / branch 33 scene", (
     expect(prepareSceneSubmission({ input, model }).status).not.toBe("ready");
   });
 
+  it("lists what can be done here when a chore sentence matches nothing", () => {
+    // 真实灯塔：「我先用擦镜布把透镜擦干净，再点上灯」只得到「当前没有匹配的日常行动」
+    const model = groundingScene();
+    // 物品本身没有「使用」动作（灯塔的擦镜布要靠「擦镜」这个动作用）
+    model.actionGroups = model.actionGroups.filter((group) => !(group.targetType === "ITEM" && group.targetKey === "handheld_diagnostic"));
+    const result = prepareSceneSubmission({ input: "我先用手持诊断仪把灰擦掉", model });
+    expect(result.status).not.toBe("ready");
+    if (result.status !== "ready") expect(result.message, result.message).toMatch(/这里能做的有：.+一次做一件/);
+  });
+
   it("sends an unnamed question to the only person who can talk here", () => {
     // 真实茶馆世界：灶间只有周师傅，「师傅早。今天先做什么？……那把壶还没找着吗？」里的「找」
     // 原先被当成动作、又因「没」被挡下，只能花钱让 AI 匹配

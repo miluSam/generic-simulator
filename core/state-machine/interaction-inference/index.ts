@@ -306,6 +306,15 @@ function chooseRoutine(candidates: SceneInteraction[]): InteractionInference {
 
 /** Bind ordinary text to the same authored action as its button. Never invent
  * an action from a verb, or discard unavailable candidates in favor of chat. */
+/** 这里能做的日常动作（按钮上的字）。对不上时把它们列出来，玩家知道该点哪个、怎么写（灯塔：
+ *  「我先用擦镜布把透镜擦干净，再点上灯」只得到「当前没有匹配的日常行动」）。 */
+function choresHint(model: SceneInteractionModel): string {
+  const labels = [...new Set(model.actionGroups.filter((group) => group.targetType === "SELF" || group.targetType === "ITEM")
+    .flatMap((group) => group.actions.filter((action) => action.available && !["dialogue", "talk", "ask", "chat"].includes(action.intent.toLowerCase()))
+      .map((action) => action.label)))].slice(0, 6);
+  return labels.length ? `这里能做的有：${labels.join("、")}。一次做一件，点下方按钮或直接写其中一个。` : "";
+}
+
 function inferRoutineInteraction(text: string, model: SceneInteractionModel, mentions: Mention[]): InteractionInference | null {
   // An addressed NPC keeps the whole utterance, including suggestions to rest
   // or eat. This must run before matching names of the player's own actions.
@@ -354,7 +363,7 @@ function inferRoutineInteraction(text: string, model: SceneInteractionModel, men
     return { status: "blocked", message: "这句话是否现在执行尚不明确，请明确本次动作；询问、暂缓或有前置步骤时不会直接结算。" };
   }
   if (hasCompoundActions(command)) {
-    return { status: "ambiguous", message: "请明确一次要执行的一个行动；问题或多个连续行动不会一起结算。" };
+    return { status: "ambiguous", message: `请明确一次要执行的一个行动；多个连续行动不会一起结算。${choresHint(model)}` };
   }
   if (exact.length) return chooseRoutine(exact);
   const intents = routineIntents[verb!];
@@ -367,8 +376,10 @@ function inferRoutineInteraction(text: string, model: SceneInteractionModel, men
       && text.slice(mention.end, targets[0].start).includes("的"))) {
       return { status: "blocked", message: "描述中的物品归属不明确，不能用自己的同名物品代替他人物品。请明确选择当前持有的物品。" };
     }
-    return chooseRoutine(ordinary.filter(({ group, action }) => group.targetType === "ITEM"
-      && group.targetKey === targets[0].entity.entityKey && intents.includes(action.intent.toLowerCase())));
+    const forItem = ordinary.filter(({ group, action }) => group.targetType === "ITEM"
+      && group.targetKey === targets[0].entity.entityKey && intents.includes(action.intent.toLowerCase()));
+    if (!forItem.length) return { status: "blocked", message: `没有直接使用「${targets[0].entity.name}」的行动。${choresHint(model)}` };
+    return chooseRoutine(forItem);
   }
   const candidates = ordinary.filter(({ group, action }) => group.targetType === "SELF" && intents.includes(action.intent.toLowerCase()));
   const waiting = verb === "等待" || verb === "等候";
@@ -387,7 +398,7 @@ function inferRoutineInteraction(text: string, model: SceneInteractionModel, men
   if (named.length) return chooseRoutine(named);
   const remainder = command.slice(verb!.length);
   if (!/^(?:一下|一会儿?|会儿?|片刻|一阵|吧|一下吧)*$/.test(remainder)) {
-    return { status: "blocked", message: "这次描述未匹配明确的日常行动，请选择对应动作，避免操作错误对象。" };
+    return { status: "blocked", message: `这次描述未匹配明确的日常行动，请选择对应动作，避免操作错误对象。${choresHint(model)}` };
   }
   return chooseRoutine(candidates);
 }
