@@ -173,7 +173,8 @@ const APPROACH_CLAUSE = /^(?:走到|走近|走过去|凑到|凑近|挪到|蹲到
 const LOOKING_POSTURE = /^(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?/;
 const POSTURE_CLAUSE = /^(?:(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?|(?:顺着|沿着)?[^，,。]{0,8}?(?:往前|往里)?走了?(?:几|两|一)步)$/;
 
-const OPEN_CLAUSE = /^(?:轻轻)?(?:拉开|打开|掀开|翻开|揭开|推开)(.{2,12})$/;
+const PREPARE_CLAUSE = /^(?:把[^，,。]{1,12}?(?:翻到|翻开|摊开|摊在|拿起来?|捧起来?|拿近|凑近)[^，,。]{0,10})$/;
+const OPEN_CLAUSE =/^(?:轻轻)?(?:拉开|打开|掀开|翻开|揭开|推开)(.{2,12})$/;
 
 export function canConfirmInspectionInput(input: string, model: SceneInteractionModel, targetKey: string, stepDescription = ""): boolean {
   if (sceneFreeInputBlockReason(model)) return false;
@@ -189,8 +190,11 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
     const opened = OPEN_CLAUSE.exec(actionCommand(clause))?.[1].replace(/的/g, "");
     return Boolean(opened) && stepDescription.replace(/的/g, "").includes(opened!);
   };
+  // 「我把日志翻到缺页那里，仔细看看……」：翻到、摊开、拿起是看之前的准备（白鸥角灯塔第五章原先
+  // 交给了普通旁白，这一步没完成）
   while (clauses.length > 1 && (APPROACH_CLAUSE.test(actionCommand(clauses[0]))
-      || POSTURE_CLAUSE.test(actionCommand(clauses[0])) || opensStepObject(clauses[0]))
+      || POSTURE_CLAUSE.test(actionCommand(clauses[0])) || opensStepObject(clauses[0])
+      || PREPARE_CLAUSE.test(actionCommand(clauses[0])))
     && mentionsIn(clauses[0], model).every((mention) => isDoorway(clauses[0], mention)
       || mention.entity.entityKey === model.location?.entityKey)) {
     clauses = clauses.slice(1);
