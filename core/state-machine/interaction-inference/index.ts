@@ -208,6 +208,9 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
     explicitCurrentPlace = true;
   }
   first = first.replace(/^(?:只|仅)/, "").replace(LOOKING_POSTURE, "").replace(/^(?:仔细|认真|细细|好好)地?/, "")
+    // 「把木箱底下那堆旧纸翻一翻」：动词在后的把字句（白鸥角灯塔第三章：原先当成普通旁白，写了一大段
+    // 「字迹看不清」，这一步却没有完成）
+    .replace(/^把(.{2,20}?)(?:都|仔细|好好)?(翻一翻|翻翻|看一看|看看|查看一下|检查一下|翻看一下)$/, "$2$1")
     // 「看看柜肚里有什么」是要看，不是在问
     .replace(/(?<=^(?:观察|查看|检查|调查|看看|看一看|翻看|翻一翻|翻翻).+?)(?:里|上|下)?(?:都)?(?:有|留下了?|留着|放着|搁着|沾着?了?|写着?了?|剩下?了?)(?:些)?什么(?:东西)?$/, "");
   // Reading a carried archive can already be a distinct SELF action. The new

@@ -226,6 +226,16 @@ describe("explicit investigation input confirmation", () => {
     // 这一步没写要打开的东西，不算
     expect(inspectionInputOptions("我推开窗户，看看外面有什么", journal, model)).toEqual([]);
   });
+
+  it("understands looking at something phrased with 把", () => {
+    // 真实白鸥角灯塔第三章：「我蹲下来，把木箱底下那堆旧纸翻一翻」当成普通旁白，这一步没完成
+    const { model, journal } = fixture();
+    journal.current!.objectives[0].description = "翻看堤岸仓库里堆着的旧纸。";
+    for (const input of ["我蹲下来，把木箱底下那堆旧纸翻一翻", "把那堆旧纸仔细看看"]) {
+      expect(inspectionInputOptions(input, journal, model).map((option) => option.action.id), input).toEqual(["inspect"]);
+    }
+    for (const input of ["别把旧纸翻一翻", "把旧纸搬走"]) expect(inspectionInputOptions(input, journal, model), input).toEqual([]);
+  });
   it("never redirects another named person, object or place into the current goal", () => {
     const { model, journal } = fixture();
     model.exits.push({ entityType: "LOCATION", entityKey: "pier", name: "旧码头", status: "LOCKED", summary: null, payload: {} });
