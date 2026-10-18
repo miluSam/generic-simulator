@@ -306,7 +306,7 @@ chapter.question 提出具体问题；chapter.resolution 归纳目标完成后�
 
 ## 执行格式：沿用真实行动与来源
 输出不与已完成任务重名的新标题、简短开场和摘要、chapter，以及 1 到 4 个有序目标。一章通常安排两到三个取得新信息的步骤（INSPECT 或 TALK，例如先听一个人的说法再亲自去看，或看完两处再比对），让玩家有查、问、比对的过程；TRAVEL 只是到达手段，不算信息步骤。只有本章问题确实一次新调查就能回答、又没有人知道相关新信息时，才只设一个 INSPECT；不为凑数量重复取得同一发现，或安排没有新信息的交谈。最后一个目标必须 INSPECT 或 TALK，不能以 TRAVEL 抵达充当结局；不重复完成旧任务或把同一发现改名重取。
-目标 kind 仅 TALK/TRAVEL/INSPECT，id 本章唯一，targetKey 使用上下文已有实体，符合当前实际状态。按顺序考虑移动后的地点和累计费用：TRAVEL 沿开放路线，TALK 面向届时同场的 NPC，INSPECT 针对届时所在地点。公开 description 只承诺该合法行动，不附带取物、携带未持有材料或额外效果。
+目标 kind 仅 TALK/TRAVEL/INSPECT，id 本章唯一，targetKey 使用上下文已有实体，符合当前实际状态。按顺序考虑移动后的地点和累计费用：TRAVEL 沿开放路线，TALK 面向届时同场的 NPC，INSPECT 针对届时所在地点。公开 description 只承诺该合法行动，不附带取物、携带未持有材料或额外效果。无 toolAction 的 INSPECT 只靠观察该地点完成：description 写在那里能看到的东西，不写玩家背包里的随身物品（玩家会直接翻那件物品），也不写成点灯、擦镜这类另一个日常动作（玩家点那个动作不算完成）。
 至少一个 INSPECT 含 authoredFinding:{id,title,content}，id 不与既有发现重复，title 简短，content 是具体可观察材料。TALK/TRAVEL 不带 authoredFinding。
 工具调查的 INSPECT 增加 toolAction:{actionId,itemKey}，仅选 continuationContext.toolActions 在该地点列出的真实行动，具体 actionId 原样使用，不用占位符或创造工具。targetKey 仍是地点；普通地点调查或背包资料查看不能代用。结合真实成本安排可完成顺序；工具或消耗本身不证明修复、取物或未知测量成功，结果须有 authoredFinding。无工具时省略 toolAction，不传 null；TALK/TRAVEL 不带 toolAction。
 TALK 必填 requiredReplyText，使用该 NPC 本人 knownFacts 中原样包含的连续短标签，最多 32 字，不借用他人知识；无合适的新信息则不安排交谈目标。earnedTalkFacts 标明已完成目标核验的原命题，不能改用其中另一短标签再次设为关卡；heardNpcStatements 中其它已经讲过的信息也应自然承接，不能换个任务名让玩家重复询问。同一NPC仍可以回应确实不同的新问题。TALK公开description的承诺必须与该标签匹配的完整本人事实一致，不能要求其确认不知道的数量、去向、身份或原因。开放问题可保留未知；“了解其说法”不等于“确认另一个答案”，本章新材料也不自动成为 NPC 已知。TRAVEL/INSPECT 省略 requiredReplyText。
@@ -658,5 +658,70 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+/// 续章也做建世界时的调查目标检查（白鸥角灯塔第二章：「查看工具间里的擦镜布和灯油罐」，两件都在
+/// 玩家背包里）：调查目标要看的是随身物品，或写成了另一个日常动作。
+pub(super) fn check_inspect_goals(
+    context: &RuntimeActionResolverContext,
+    actions: &[crate::services::state_machine::RuntimeResolvedAction],
+    objectives: &[Value],
+) -> Result<(), String> {
+    let player = context.entities.iter().find(|entity| entity.entity_key == context.player_entity_key);
+    let carried = context.entities.iter()
+        .filter(|item| item.entity_type == "ITEM" && player.is_some_and(|player| context.relations.iter().any(|relation|
+            relation.relation_type == "ACTOR_OWNS_ITEM" && relation.from_entity_id == player.id && relation.to_entity_id == item.id)))
+        .map(|item| item.name.as_str())
+        .filter(|name| name.chars().count() >= 2)
+        .collect::<Vec<_>>();
+    let chores = actions.iter()
+        .filter(|action| matches!(action.kind.as_str(), "SELF" | "ITEM") && !action.id.starts_with("host:") && !action.is_dialogue_action
+            && !matches!(action.intent.as_str(), "inspect" | "inspect_location" | "observe" | "investigate" | "dialogue" | "rest" | "read_logbook" | "recall"))
+        .map(|action| action.target_item_name.as_deref().map_or(action.label.clone(), |item| action.label.replace(item, "")))
+        .filter(|label| label.chars().count() >= 2)
+        .collect::<Vec<_>>();
+    for objective in objectives {
+        if objective["kind"] != "INSPECT" || objective.get("toolAction").is_some() {
+            continue;
+        }
+        let place = context.entities.iter()
+            .find(|entity| objective["targetKey"].as_str() == Some(entity.entity_key.as_str()))
+            .map_or("那个地点", |entity| entity.name.as_str());
+        let description = objective["description"].as_str().unwrap_or_default();
+        if let Some(problem) = crate::services::world_seed::inspect_goal_problem(description, place, &carried, &chores) {
+            return Err(format!("本章{problem}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod inspect_goal_tests {
+    use super::*;
+
+    #[test]
+    fn a_continuation_inspect_goal_about_a_carried_item_or_another_action_is_flagged() {
+        // 白鸥角灯塔第二章：「查看工具间里的擦镜布和灯油罐」，两件都在玩家背包里
+        let mut context = crate::services::story_continuation::tests::context();
+        let player = context.entities.iter().find(|entity| entity.entity_key == context.player_entity_key).unwrap().clone();
+        let mut cloth = player.clone();
+        (cloth.id, cloth.entity_type, cloth.entity_key, cloth.name) = (90, "ITEM".into(), "cloth".into(), "擦镜布".into());
+        context.entities.push(cloth);
+        let mut owns = context.relations[0].clone();
+        (owns.id, owns.relation_type, owns.from_entity_id, owns.to_entity_id) = (90, "ACTOR_OWNS_ITEM".into(), player.id, 90);
+        context.relations.push(owns);
+        let mut light = crate::services::state_machine::resolve_dynamic_actions(&context).into_iter().next().unwrap();
+        (light.id, light.label, light.intent, light.kind, light.is_dialogue_action) = ("light".into(), "点灯".into(), "light_lamp".into(), "SELF".into(), false);
+        let goal = |description: &str| vec![json!({"id":"look","kind":"INSPECT","targetKey":"square","description":description})];
+        let check = |description: &str| check_inspect_goals(&context, std::slice::from_ref(&light), &goal(description));
+        let carried = check("查看广场上的擦镜布").unwrap_err();
+        assert!(carried.contains("「擦镜布」在玩家身上") && carried.contains("「广场」"), "{carried}");
+        assert!(check("在广场点一次灯").unwrap_err().contains("「点灯」这个动作"));
+        assert!(check("看看点亮后的广场").is_ok());
+        // 绑定了物品动作的调查目标不算
+        let mut bound = goal("查看广场上的擦镜布");
+        bound[0]["toolAction"] = json!({"itemKey":"cloth"});
+        assert!(check_inspect_goals(&context, &[], &bound).is_ok());
     }
 }

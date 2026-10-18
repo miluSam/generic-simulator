@@ -861,13 +861,9 @@ pub(crate) fn prepare_world_seed(
                 continue;
             }
             let description = objective["description"].as_str().unwrap_or_default();
-            if let Some(item) = carried.iter().find(|item| description.contains(*item)) {
-                return Err(format!("第 {number} 章目标「{description}」要看的「{item}」在玩家身上，玩家会直接翻看那件物品，不会去观察「{}」：让要查的东西放在那个地点（不要同时是随身物品），或改用 toolAction 绑定翻看这件物品的动作", objective["targetName"].as_str().unwrap_or("那个地点")));
-            }
-            // 已写成观察的（「看看点亮后的灯室」）不算
-            let observing = ["看看", "查看", "观察", "检查", "翻看"].iter().any(|verb| description.contains(verb));
-            if let Some(label) = chores.iter().find(|label| !observing && names_action(description, label)) {
-                return Err(format!("第 {number} 章目标「{description}」要做的是「{label}」这个动作，但调查目标只能靠观察地点完成，玩家点「{label}」不会算完成：改写成观察（例如「看看点亮后的灯室」），或用 toolAction 绑定能完成它的物品动作"));
+            let place = objective["targetName"].as_str().unwrap_or("那个地点");
+            if let Some(problem) = inspect_goal_problem(description, place, &carried, &chores) {
+                return Err(format!("第 {number} 章{problem}"));
             }
         }
         quest = current.get("nextQuest").filter(|value| value.is_object());
@@ -1116,6 +1112,19 @@ fn contains_fact(value: &Value, anchor: &str) -> bool {
 }
 
 /// 目标描述里按顺序出现动作名的每个字，且相隔不远（「点一次灯」对「点灯」）。
+/// 调查目标（没有绑定 toolAction）只能靠观察地点完成。描述要看的是玩家随身物品，或写的是另一个
+/// 日常动作时，玩家会去翻物品、点那个动作，不会算完成。建世界与续章共用。
+pub(crate) fn inspect_goal_problem(description: &str, place: &str, carried: &[&str], chores: &[String]) -> Option<String> {
+    if let Some(item) = carried.iter().find(|item| description.contains(**item)) {
+        return Some(format!("目标「{description}」要看的「{item}」在玩家身上，玩家会直接翻看那件物品，不会去观察「{place}」：让要查的东西放在那个地点（不要同时是随身物品），或改用 toolAction 绑定翻看这件物品的动作"));
+    }
+    // 已写成观察的（「看看点亮后的灯室」）不算
+    let observing = ["看看", "查看", "观察", "检查", "翻看"].iter().any(|verb| description.contains(verb));
+    chores.iter().find(|label| !observing && names_action(description, label)).map(|label| {
+        format!("目标「{description}」要做的是「{label}」这个动作，但调查目标只能靠观察地点完成，玩家点「{label}」不会算完成：改写成观察（例如「看看点亮后的灯室」），或用 toolAction 绑定能完成它的物品动作")
+    })
+}
+
 fn names_action(description: &str, label: &str) -> bool {
     let text = description.chars().collect::<Vec<_>>();
     let wanted = label.chars().collect::<Vec<_>>();

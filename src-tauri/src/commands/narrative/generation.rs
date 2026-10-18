@@ -1177,6 +1177,11 @@ where
                 &locations,
                 &prior_findings,
             )?;
+            story_continuation::check_inspect_goals(
+                &action_context,
+                &available_actions,
+                progression["objectives"].as_array().ok_or("续章缺少目标")?,
+            )?;
             Ok::<_, String>(plan)
         })();
         let plan = checked.map_err(|error| {
