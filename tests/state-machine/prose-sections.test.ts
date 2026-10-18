@@ -43,6 +43,18 @@ describe("prose sections", () => {
     expect(hook).toBe("归还日期栏为什么空着。");
   });
 
+
+  it("drops a sentence that points back at resolution sentences already dropped", () => {
+    // 真实白鸥角灯塔第二章：发现上一轮已读过，结局只剩「这些只说明……」挂在鲁伯的话后面
+    const earlier = "工作台上摊着一块洗得发白的擦镜布，一角浸着洗不掉的旧油渍，摸上去还有点潮。旁边木匣里放着灯油罐，壶嘴下垫着一小块布；罐身刻着一道浅横痕，油面正好停在痕的位置。";
+    const prose = [
+      "点灯时间和天气，两样都别落下。",
+      "阶段结局：擦镜布摊在工作台上，洗得发白，一角浸着洗不掉的旧油渍，摸上去还有点潮；灯油罐收在旁边的木匣里，壶嘴下垫着一小块布，罐身刻着一道浅横痕，油面正好停在痕的位置。这些只说明家什现在放在哪、看着怎样，还看不出这罐油今晚够点几次。",
+    ].join("\n\n");
+    expect(proseSections(prose, earlier).story).toBe("点灯时间和天气，两样都别落下。");
+    // 前一句还在时照常显示
+    expect(proseSections(prose).story).toContain("这些只说明");
+  });
   it("drops resolution clauses that merge several finding sentences into one", () => {
     // 草原世界第一章：结局把三句发现并成一句、只多了「你自己上坡看了」「看样子」
     const prose = [

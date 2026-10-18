@@ -71,7 +71,17 @@ function unseenSentences(text: string, shown: string, earlier: string): string {
   const near = new Set(bigrams(shown));
   const all = new Set(bigrams(`${earlier}\n${shown}`));
   const sentences = text.match(/[^。！？]+[。！？]?/g) ?? [text];
+  // 「这些只说明家什现在放在哪……」指着前一句说话；前一句已去掉时它也不显示（白鸥角灯塔第二章：
+  // 结局的发现都已读过，只剩这句挂在鲁伯的话后面，看不出「这些」指什么）
+  let previousDropped = false;
   return sentences.map((sentence) => {
+    const result = freshPart(sentence);
+    const dangling = previousDropped && BACK_REFERENCE.test(sentence.trim());
+    previousDropped = !result || dangling;
+    return dangling ? "" : result;
+  }).join("").trim();
+
+  function freshPart(sentence: string): string {
     if (overlap(all, sentence)) return "";
     const end = /[。！？]$/.test(sentence) ? sentence.slice(-1) : "";
     const clauses = sentence.slice(0, sentence.length - end.length).split(/[，；]/);
@@ -80,8 +90,10 @@ function unseenSentences(text: string, shown: string, earlier: string): string {
     if (fresh.length === clauses.length) return sentence;
     const kept = fresh.join("，");
     return [...kept.replace(PUNCTUATION, "")].length * 3 < [...sentence.replace(PUNCTUATION, "")].length ? "" : kept + end;
-  }).join("").trim();
+  }
 }
+
+const BACK_REFERENCE = /^(?:这些|这都|这只|以上|上述|它们)/;
 
 const QUESTION = /什么|谁|哪|怎么|为什么|(?<!好)几[只个处道天]|多少|是否|有没有/;
 
