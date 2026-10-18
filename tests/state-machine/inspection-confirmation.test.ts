@@ -198,6 +198,23 @@ describe("explicit investigation input confirmation", () => {
     expect(inspectionInputOptions("我翻一翻铁皮柜里的交接记录", journal, model).map((option) => option.action.id)).toEqual(["inspect"]);
   });
 
+
+  it("looks at the objects the current step itself names, even when they are carried", () => {
+    // 真实白鸥角灯塔第二章：这一步是「查看工具间里的擦镜布和灯油罐」，两件都在背包里；
+    // 玩家写「我看看桌上的擦镜布和灯油罐」原先什么都匹配不上
+    const { model, journal } = fixture();
+    journal.current!.objectives[0].description = "查看堤岸仓库里的擦镜布和灯油罐。";
+    for (const [key, name] of [["cloth", "擦镜布"], ["oil", "灯油罐"], ["log", "灯塔日志"]]) {
+      model.usableItems.push({ entityType: "ITEM", entityKey: key, name, status: "ACTIVE", summary: null, payload: {} });
+      model.actionGroups.push({ targetType: "ITEM", targetKey: key, targetName: name, actions: [
+        { id: `inspect_${key}`, label: `查看${name}的已有资料`, kind: "ITEM", intent: "recall", difficulty: "低", available: true, reasons: [] }] });
+    }
+    for (const input of ["我看看桌上的擦镜布和灯油罐", "仔细查看擦镜布"]) {
+      expect(inspectionInputOptions(input, journal, model).map((option) => option.action.id), input).toEqual(["inspect"]);
+    }
+    // 这一步没写的物件仍不借道调查
+    expect(inspectionInputOptions("看看灯塔日志", journal, model)).toEqual([]);
+  });
   it("never redirects another named person, object or place into the current goal", () => {
     const { model, journal } = fixture();
     model.exits.push({ entityType: "LOCATION", entityKey: "pier", name: "旧码头", status: "LOCKED", summary: null, payload: {} });

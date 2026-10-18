@@ -173,7 +173,7 @@ const APPROACH_CLAUSE = /^(?:走到|走近|走过去|凑到|凑近|挪到|蹲到
 const LOOKING_POSTURE = /^(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?/;
 const POSTURE_CLAUSE = /^(?:(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?|(?:顺着|沿着)?[^，,。]{0,8}?(?:往前|往里)?走了?(?:几|两|一)步)$/;
 
-export function canConfirmInspectionInput(input: string, model: SceneInteractionModel, targetKey: string): boolean {
+export function canConfirmInspectionInput(input: string, model: SceneInteractionModel, targetKey: string, stepDescription = ""): boolean {
   if (sceneFreeInputBlockReason(model)) return false;
   const text = withoutQuotedInstructions(normalize(input), model);
   let clauses = text.split(/[，,。.!！；;]/).map((clause) => clause.trim()).filter(Boolean);
@@ -212,8 +212,12 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
   if (/然后|接着|之后|之前|以前|以后|再|顺便|同时|前往|进入|离开|移动|走到|拿出|拿走|取走|打开|关闭|使用|喝|吃|询问|追问|攻击|交易/.test(focus)) return false;
   if (explicitCurrentPlace && /修理|修复|替换|启动|操作|写入|签字/.test(focus)) return false;
   const allowedKeys = new Set([targetKey, model.location?.entityKey]);
-  // 「靠茶库那面墙根」只拿相邻地点当方位，看的仍是这里；「茶库里」才是别处
+  // 「靠茶库那面墙根」只拿相邻地点当方位，看的仍是这里；「茶库里」才是别处。
+  // 这一步本身写明要看的物件（灯塔：「查看工具间里的擦镜布和灯油罐」），点名它就是在看这一步
+  const stepItem = (mention: Mention) => mention.type === "ITEM"
+    && interactionEntityNames(mention.entity).some((name) => stepDescription.includes(name));
   if (mentionsIn(first, model).some((mention) => !(mention.type === "LOCATION" && /^(?:那面|这面|那边|这边|一侧|的?门|的?墙|旁|边)/.test(first.slice(mention.end)))
+    && !stepItem(mention)
     && (!allowedKeys.has(mention.entity.entityKey) || !["LOCATION", "TASK"].includes(mention.type)))) return false;
   return clauses.slice(1).every((clause) => {
     if (/^(?:到此为止|看完停下|随后停下|只看不动)$/.test(clause)) return true;

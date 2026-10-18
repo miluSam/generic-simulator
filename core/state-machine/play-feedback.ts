@@ -604,7 +604,7 @@ export function inspectionInputOptions(input: string, journal: StoryJournal, mod
       taskKey: journal.current.key, objectiveId: objective.id, input, ...(view ? { view: { ...view } } : {}) }];
   }
   if (!model || !journal.current || objective?.kind !== "INSPECT" || !objective.targetKey
-    || !canConfirmInspectionInput(input, model, objective.targetKey)) return [];
+    || !canConfirmInspectionInput(input, model, objective.targetKey, objective.description)) return [];
   // 说的明明是本章后面那一步要看的东西（夜航渡：当前要翻票根，玩家写「看看皮箱的锁扣」），
   // 不拿它去完成眼前这一步、给出另一份材料
   const overlap = (description: string) => {
