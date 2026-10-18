@@ -719,6 +719,8 @@ mod inspect_goal_tests {
         assert!(carried.contains("「擦镜布」在玩家身上") && carried.contains("「广场」"), "{carried}");
         assert!(check("在广场点一次灯").unwrap_err().contains("「点灯」这个动作"));
         assert!(check("看看点亮后的广场").is_ok());
+        // 真实灯塔第五章：读记载里提到点灯，不是去点灯
+        assert!(check("翻开日志三月里那几页，逐行看天气和点灯的记载").is_ok());
         // 绑定了物品动作的调查目标不算
         let mut bound = goal("查看广场上的擦镜布");
         bound[0]["toolAction"] = json!({"itemKey":"cloth"});

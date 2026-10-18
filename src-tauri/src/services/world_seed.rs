@@ -1118,8 +1118,8 @@ pub(crate) fn inspect_goal_problem(description: &str, place: &str, carried: &[&s
     if let Some(item) = carried.iter().find(|item| description.contains(**item)) {
         return Some(format!("目标「{description}」要看的「{item}」在玩家身上，玩家会直接翻看那件物品，不会去观察「{place}」：让要查的东西放在那个地点（不要同时是随身物品），或改用 toolAction 绑定翻看这件物品的动作"));
     }
-    // 已写成观察的（「看看点亮后的灯室」）不算
-    let observing = ["看看", "查看", "观察", "检查", "翻看"].iter().any(|verb| description.contains(verb));
+    // 已写成看、读、翻查的（「看看点亮后的灯室」「逐行看天气和点灯的记载」）不算做那个动作
+    let observing = ["看", "读", "翻", "查", "观察", "记载", "记录"].iter().any(|verb| description.contains(verb));
     chores.iter().find(|label| !observing && names_action(description, label)).map(|label| {
         format!("目标「{description}」要做的是「{label}」这个动作，但调查目标只能靠观察地点完成，玩家点「{label}」不会算完成：改写成观察（例如「看看点亮后的灯室」），或用 toolAction 绑定能完成它的物品动作")
     })
