@@ -3,7 +3,7 @@
 //! 不重试、不写业务数据。
 //!
 //! YIDIAN_AUTHOR_REVIEW_GOLD=RUN_GOLD_SET_ONCE
-//! YIDIAN_AUTHOR_REVIEW_GOLD_VARIANT=PRODUCTION | PREVIOUS_PRODUCTION
+//! YIDIAN_AUTHOR_REVIEW_GOLD_VARIANT=PRODUCTION | PREVIOUS_PRODUCTION | RECHECK
 //! YIDIAN_AUTHOR_REVIEW_GOLD_PARAMS=（可选）DEFAULT | LOW_16384 | NON_THINKING_8192
 //! YIDIAN_AUTHOR_REVIEW_DATABASE=<.codex-tmp/desktop-smoke 下的数据库只读副本>
 //! YIDIAN_AUTHOR_REVIEW_KEY_PATH=<已有密钥文件绝对路径>
@@ -134,7 +134,19 @@ fn variant_request(case: &Value, variant: &str) -> Result<AuthoringReviewRequest
     match variant {
         "PRODUCTION" => AuthoringReviewRequest::new(plan, sources),
         "PREVIOUS_PRODUCTION" => AuthoringReviewRequest::new_previous(plan, sources),
-        _ => Err("未知金标准变体；仅允许 PRODUCTION 或 PREVIOUS_PRODUCTION".into()),
+        // 复核范围对照：应拒稿以金标准问题所在字段为改动，应批准稿以第一处阶段归纳为改动；
+        // 范围扩到所在章节，与生产的自动措辞修订复核相同
+        "RECHECK" => {
+            let request = AuthoringReviewRequest::new(plan, sources)?;
+            let mut seeds = case["goldIssues"].as_array().into_iter().flatten()
+                .filter_map(|issue| issue["path"].as_str().map(str::to_string)).collect::<BTreeSet<_>>();
+            if seeds.is_empty() {
+                seeds.extend(request.claim_paths().into_iter().find(|path| path.ends_with("/resolution")));
+            }
+            let required = recheck_paths(&request.claim_paths(), &seeds);
+            request.with_recheck(0, required)
+        }
+        _ => Err("未知金标准变体；仅允许 PRODUCTION、PREVIOUS_PRODUCTION 或 RECHECK".into()),
     }
 }
 

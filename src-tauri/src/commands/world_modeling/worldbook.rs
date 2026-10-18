@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Instant;
 
@@ -1159,8 +1159,24 @@ async fn review_worldbuilding_draft(
     mut auto_repair: Option<&mut WorldbuildingPhaseCallback<'_>>,
 ) {
     let mut repaired_spans = 0;
+    // 第一次完整核验（被拒时）：之后的复核只看相对它改动过的字段与所在章节
+    let mut base: Option<(i64, Value)> = None;
+    let mut flagged = BTreeSet::new();
     for round in 0..=AUTO_SPAN_REPAIR_ROUNDS {
-        let request = match new_world_review_request(&dialogue.world_draft) {
+        let full = new_world_review_request(&dialogue.world_draft);
+        let recheck = match (&base, &full) {
+            (Some((base_id, base_plan)), Ok(full)) => {
+                let claims = full.claim_paths().into_iter().collect::<BTreeSet<_>>();
+                let changed = authoring_review::changed_plan_paths(base_plan, &dialogue.world_draft);
+                // 改到不是核验字段的地方（名称、id 等）时不缩范围，整份重审
+                changed.iter().all(|path| claims.contains(path)).then(|| {
+                    let seeds = changed.into_iter().chain(flagged.iter().cloned()).collect::<BTreeSet<_>>();
+                    AuthoringReviewRequest::new_world_recheck(dialogue.world_draft.clone(), *base_id, &seeds).ok()
+                }).flatten()
+            }
+            _ => None,
+        };
+        let request = match recheck.map(Ok).unwrap_or(full) {
             Ok(request) => request,
             Err(_) => {
                 block_worldbuilding_creation(
@@ -1191,6 +1207,10 @@ async fn review_worldbuilding_draft(
             return;
         }
         let findings = outcome.findings();
+        flagged.extend(findings.iter().filter_map(|finding| finding["path"].as_str().map(|path| format!("/plan{path}"))));
+        if base.is_none() && outcome.has_verdict() {
+            base = Some((call_id, dialogue.world_draft.clone()));
+        }
         let Some(emit) = auto_repair.as_mut().filter(|_| round < AUTO_SPAN_REPAIR_ROUNDS && !findings.is_empty()) else {
             block_worldbuilding_creation(dialogue, outcome.issue_messages());
             if repaired_spans > 0 {

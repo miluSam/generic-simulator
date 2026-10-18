@@ -530,7 +530,17 @@ fn a_rejected_wording_is_repaired_in_place_and_approved_without_the_author() {
     assert!(repair["draft"].get("actionTemplates").is_none());
     let reviewed: Value = serde_json::from_str(requests[3]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap()).unwrap();
     assert_eq!(reviewed["plan"], turn.world_draft);
+    // 复核只看改动过的字段及其所在章节，并注明依据的完整核验
+    let first: Value = serde_json::from_str(requests[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap()).unwrap();
+    assert!(reviewed["recheck"]["basedOnReviewCallId"].as_i64().is_some());
+    let scoped = reviewed["requiredPaths"].as_array().unwrap().len();
+    assert!(scoped > 0 && scoped < first["requiredPaths"].as_array().unwrap().len(), "{scoped}");
     let id = turn.authoring_review_id.unwrap();
     assert!(prepare_worldbook_payload_for_creation(&database,
         creation_input(&turn.world_draft, Some(id), "AI_REVIEWED_JSON"), "悬疑").is_ok());
+    // 复核范围外的字段被改过，就不能沿用完整核验的结论
+    let mut outside = turn.world_draft.clone();
+    outside["world"]["summary"] = json!("复核之后才改的简介。");
+    assert!(prepare_worldbook_payload_for_creation(&database,
+        creation_input(&outside, Some(id), "AI_REVIEWED_JSON"), "悬疑").is_err());
 }

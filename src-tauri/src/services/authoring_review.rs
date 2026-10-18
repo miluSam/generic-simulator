@@ -873,6 +873,10 @@ pub(crate) struct AuthoringReviewOutcome {
 }
 
 impl AuthoringReviewOutcome {
+    pub(crate) fn has_verdict(&self) -> bool {
+        self.verdict.is_some()
+    }
+
     /// 核验指出的具体原文（字段、原文、理由），供只改片段的修订使用；不进入前端
     pub(crate) fn findings(&self) -> Vec<Value> {
         self.verdict.as_ref().map(|verdict| verdict.issues.iter()
@@ -1127,7 +1131,7 @@ pub(crate) fn verify_new_world_receipt(
         return Ok(());
     }
     let current = AuthoringReviewRequest::new(plan.clone(), sources)?;
-    verify_receipt(db, call_id, &current, None)
+    verify_receipt(db, call_id, &current, None).or_else(|error| verify_new_world_recheck(db, call_id, plan).map_err(|_| error))
 }
 
 /// Exact canonical prompt comparison binds ALL plan and source fields (and this
@@ -1176,6 +1180,122 @@ pub(crate) fn verify_receipt(
         }
     }
     Err("创作核验记录与当前草稿不一致，请重新发送修订要求完成核验；本次未创建世界".into())
+}
+
+/// 自动措辞修订后的复核说明：只核对改动过的字段与它们所在的章节，其余沿用上一轮完整核验。
+const RECHECK_NOTE: &str = "本次是复核：上一轮完整核验之后，只有部分字段的措辞被改过。requiredPaths 只列出改动过的字段，以及它们所在章节的全部字段；只核对这些字段，plan 的其余部分仅作上下文（已在上一轮完整核验中检查过，不再报告）。reviewedPaths 与 issues 的 path 只能取自 requiredPaths。";
+
+/// `/plan/initialQuest(/nextQuest)*`：字段所在的章节；不在任务链里的字段没有章节。
+fn chapter_of(path: &str) -> Option<&str> {
+    let root = "/plan/initialQuest";
+    if !path.starts_with(&format!("{root}/")) {
+        return None;
+    }
+    let mut end = root.len();
+    while path[end..].starts_with("/nextQuest/") {
+        end += "/nextQuest".len();
+    }
+    Some(&path[..end])
+}
+
+/// 复核范围：种子字段本身，加上与任一种子同一章节的全部字段；保持原有顺序。
+pub(crate) fn recheck_paths(claims: &[String], seeds: &BTreeSet<String>) -> Vec<String> {
+    let chapters = seeds.iter().filter_map(|seed| chapter_of(seed)).collect::<BTreeSet<_>>();
+    claims
+        .iter()
+        .filter(|path| seeds.contains(*path) || chapter_of(path).is_some_and(|chapter| chapters.contains(chapter)))
+        .cloned()
+        .collect()
+}
+
+/// 两份草案之间不同的叶子（以 `/plan` 开头的 JSON Pointer）；结构不同时报出容器本身。
+pub(crate) fn changed_plan_paths(before: &Value, after: &Value) -> Vec<String> {
+    fn walk(before: &Value, after: &Value, path: String, out: &mut Vec<String>) {
+        match (before, after) {
+            (Value::Object(a), Value::Object(b)) => {
+                let keys = a.keys().chain(b.keys()).collect::<BTreeSet<_>>();
+                for key in keys {
+                    let child = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                    match (a.get(key), b.get(key)) {
+                        (Some(x), Some(y)) => walk(x, y, child, out),
+                        _ => out.push(child),
+                    }
+                }
+            }
+            (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+                for (index, (x, y)) in a.iter().zip(b).enumerate() {
+                    walk(x, y, format!("{path}/{index}"), out);
+                }
+            }
+            (x, y) if x == y => {}
+            _ => out.push(path),
+        }
+    }
+    let mut out = Vec::new();
+    walk(before, after, "/plan".into(), &mut out);
+    out
+}
+
+impl AuthoringReviewRequest {
+    /// 新世界草案的复核请求：plan 与来源和完整核验相同，只把 requiredPaths 收窄到改动过的字段及其章节。
+    pub(crate) fn new_world_recheck(plan: Value, base_review_call_id: i64, seeds: &BTreeSet<String>) -> Result<Self, String> {
+        let request = Self::new(plan, json!({"kind":"NEW_WORLD"}))?;
+        let required = recheck_paths(&request.claim_paths(), seeds);
+        if required.is_empty() {
+            return Err(UNAVAILABLE.into());
+        }
+        request.with_recheck(base_review_call_id, required)
+    }
+
+    pub(crate) fn claim_paths(&self) -> Vec<String> {
+        self.input["claims"].as_array().into_iter().flatten()
+            .filter_map(|claim| claim["path"].as_str().map(str::to_string)).collect()
+    }
+
+    fn with_recheck(mut self, base_review_call_id: i64, required: Vec<String>) -> Result<Self, String> {
+        self.input["requiredPaths"] = json!(required);
+        self.input["recheck"] = json!({"basedOnReviewCallId": base_review_call_id, "scope": "CHANGED_FIELDS_AND_THEIR_CHAPTERS"});
+        let previous = self.messages[0]["content"].as_str().ok_or(UNAVAILABLE)?;
+        self.messages[0]["content"] = json!(format!("{previous}\n{RECHECK_NOTE}"));
+        self.messages[1]["content"] = json!(self.input.to_string());
+        self.prompt = serde_json::to_string(&self.messages).map_err(|_| UNAVAILABLE)?;
+        if self.prompt.chars().count() > MAX_PROMPT_CHARS {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(self)
+    }
+}
+
+/// 复核通过的凭据：复核本身对这份草案逐字成立且通过；它所依据的完整核验对当时的草案逐字成立；
+/// 两份草案的所有差异、以及完整核验指出的全部问题，都落在复核范围之内。范围外的字段与完整核验
+/// 看到的逐字相同，所以沿用那一轮的结论。
+fn verify_new_world_recheck(db: &Connection, call_id: i64, plan: &Value) -> Result<(), String> {
+    let load = |id: i64, approved_only: bool| -> Option<(String, String)> {
+        db.query_row("SELECT skill,response FROM LlmCallLog WHERE id=?1 AND worldbookId IS NULL AND worldbookVersionId IS NULL AND branchId IS NULL AND worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey=?2 AND skillVersion=1 AND response IS NOT NULL AND (errorType IS NULL OR (?3=0 AND errorType='AUTHORING_REVIEW_REJECTED'))",
+            params![id, SKILL, if approved_only {1} else {0}], |row| Ok((row.get(0)?, row.get(1)?))).optional().ok().flatten()
+    };
+    let input_of = |prompt: &str| -> Option<Value> {
+        let messages: Vec<Value> = serde_json::from_str(prompt).ok()?;
+        serde_json::from_str(messages.get(1)?["content"].as_str()?).ok()
+    };
+    let fail = || "创作核验记录与当前草稿不一致，请重新发送修订要求完成核验；本次未创建世界".to_string();
+    let (prompt, response) = load(call_id, true).ok_or_else(fail)?;
+    let input = input_of(&prompt).ok_or_else(fail)?;
+    let base_id = input["recheck"]["basedOnReviewCallId"].as_i64().ok_or_else(fail)?;
+    let required = input["requiredPaths"].as_array().ok_or_else(fail)?
+        .iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    let recheck = AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"}))?.with_recheck(base_id, required.clone())?;
+    if recheck.prompt != prompt || !parse_verdict(&recheck, &response).is_ok_and(|verdict| verdict.approved) {
+        return Err(fail());
+    }
+    let (base_prompt, base_response) = load(base_id, false).ok_or_else(fail)?;
+    let base_plan = input_of(&base_prompt).ok_or_else(fail)?["plan"].clone();
+    let base = AuthoringReviewRequest::new(base_plan.clone(), json!({"kind":"NEW_WORLD"}))?;
+    let base_verdict = (base.prompt == base_prompt).then(|| parse_verdict(&base, &base_response).ok()).flatten().ok_or_else(fail)?;
+    let scope = required.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let covered = changed_plan_paths(&base_plan, plan).iter().all(|path| scope.contains(path.as_str()))
+        && base_verdict.issues.iter().all(|issue| scope.contains(issue.path.as_str()));
+    covered.then_some(()).ok_or_else(fail)
 }
 
 #[cfg(test)]

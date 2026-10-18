@@ -936,3 +936,27 @@ fn new_world_receipts_approved_under_v1_criteria_still_create_after_the_v2_upgra
         "reason":"测试"}]));
     assert!(recover_rejected_review(&v1.prompt, &rejected.to_string()).is_ok());
 }
+
+#[test]
+fn recheck_scope_is_the_changed_fields_plus_their_chapters() {
+    let claims = [
+        "/plan/world/summary",
+        "/plan/initialQuest/chapter/resolution",
+        "/plan/initialQuest/objectives/0/authoredFinding/content",
+        "/plan/initialQuest/nextQuest/chapter/resolution",
+        "/plan/initialQuest/nextQuest/objectives/0/description",
+    ].map(String::from);
+    let seeds = BTreeSet::from(["/plan/initialQuest/nextQuest/chapter/resolution".to_string()]);
+    assert_eq!(recheck_paths(&claims, &seeds), vec![
+        "/plan/initialQuest/nextQuest/chapter/resolution".to_string(),
+        "/plan/initialQuest/nextQuest/objectives/0/description".to_string(),
+    ]);
+    // 章节外的字段只带它自己
+    let seeds = BTreeSet::from(["/plan/world/summary".to_string()]);
+    assert_eq!(recheck_paths(&claims, &seeds), vec!["/plan/world/summary".to_string()]);
+
+    let before = json!({"world":{"summary":"甲","name":"站"},"list":[1,2]});
+    let after = json!({"world":{"summary":"乙","name":"站"},"list":[1,2,3],"extra":true});
+    assert_eq!(changed_plan_paths(&before, &after), vec!["/plan/extra", "/plan/list", "/plan/world/summary"]);
+    assert!(changed_plan_paths(&before, &before).is_empty());
+}
