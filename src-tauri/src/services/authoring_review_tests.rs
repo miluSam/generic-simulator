@@ -960,3 +960,10 @@ fn recheck_scope_is_the_changed_fields_plus_their_chapters() {
     assert_eq!(changed_plan_paths(&before, &after), vec!["/plan/extra", "/plan/list", "/plan/world/summary"]);
     assert!(changed_plan_paths(&before, &before).is_empty());
 }
+
+#[test]
+fn answer_plan_copies_do_not_force_a_full_review() {
+    assert!(recheck_exempt("/plan/world/answerPlan/questions/0/materials/0/content"));
+    assert!(!recheck_exempt("/plan/world/summary"));
+    assert!(!recheck_exempt("/plan/initialQuest/chapter/resolution"));
+}

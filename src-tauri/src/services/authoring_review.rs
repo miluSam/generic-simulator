@@ -1185,6 +1185,12 @@ pub(crate) fn verify_receipt(
 /// 自动措辞修订后的复核说明：只核对改动过的字段与它们所在的章节，其余沿用上一轮完整核验。
 const RECHECK_NOTE: &str = "本次是复核：上一轮完整核验之后，只有部分字段的措辞被改过。requiredPaths 只列出改动过的字段，以及它们所在章节的全部字段；只核对这些字段，plan 的其余部分仅作上下文（已在上一轮完整核验中检查过，不再报告）。reviewedPaths 与 issues 的 path 只能取自 requiredPaths。";
 
+/// 解答计划的私有材料不是核验字段，但本地规则要求它与章节里的调查材料逐字相同（那些材料是核验
+/// 字段）：措辞修订同步改动它时，不因此退回整份重审。
+pub(crate) fn recheck_exempt(path: &str) -> bool {
+    path.starts_with("/plan/world/answerPlan/")
+}
+
 /// `/plan/initialQuest(/nextQuest)*`：字段所在的章节；不在任务链里的字段没有章节。
 fn chapter_of(path: &str) -> Option<&str> {
     let root = "/plan/initialQuest";
@@ -1293,7 +1299,7 @@ fn verify_new_world_recheck(db: &Connection, call_id: i64, plan: &Value) -> Resu
     let base = AuthoringReviewRequest::new(base_plan.clone(), json!({"kind":"NEW_WORLD"}))?;
     let base_verdict = (base.prompt == base_prompt).then(|| parse_verdict(&base, &base_response).ok()).flatten().ok_or_else(fail)?;
     let scope = required.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    let covered = changed_plan_paths(&base_plan, plan).iter().all(|path| scope.contains(path.as_str()))
+    let covered = changed_plan_paths(&base_plan, plan).iter().all(|path| scope.contains(path.as_str()) || recheck_exempt(path))
         && base_verdict.issues.iter().all(|issue| scope.contains(issue.path.as_str()));
     covered.then_some(()).ok_or_else(fail)
 }

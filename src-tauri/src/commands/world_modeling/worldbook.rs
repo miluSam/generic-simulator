@@ -1175,8 +1175,9 @@ async fn review_worldbuilding_draft(
                 let claims = full.claim_paths().into_iter().collect::<BTreeSet<_>>();
                 let changed = authoring_review::changed_plan_paths(base_plan, &dialogue.world_draft);
                 // 改到不是核验字段的地方（名称、id 等）时不缩范围，整份重审
-                changed.iter().all(|path| claims.contains(path)).then(|| {
-                    let seeds = changed.into_iter().chain(flagged.iter().cloned()).collect::<BTreeSet<_>>();
+                changed.iter().all(|path| claims.contains(path) || authoring_review::recheck_exempt(path)).then(|| {
+                    let seeds = changed.into_iter().filter(|path| claims.contains(path))
+                        .chain(flagged.iter().cloned()).collect::<BTreeSet<_>>();
                     AuthoringReviewRequest::new_world_recheck(dialogue.world_draft.clone(), *base_id, &seeds).ok()
                 }).flatten()
             }
