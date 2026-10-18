@@ -840,6 +840,39 @@ pub(crate) fn prepare_world_seed(
             }
         }
     }
+    // 调查目标只能靠「观察/查看地点」完成。描述却写成要做世界里的另一个动作（灯塔：「在灯室点一次灯」，
+    // 而「点灯」是单独的按钮），玩家点那个动作不会算完成。没有用 toolAction 绑定时在这里说清。
+    let chores = draft["actionTemplates"].as_array().into_iter().flatten()
+        .filter(|template| matches!(template["kind"].as_str(), Some("SELF" | "ITEM"))
+            && !matches!(template["intent"].as_str(), Some("inspect" | "inspect_location" | "observe" | "investigate" | "dialogue" | "rest" | "read_logbook")))
+        .filter_map(|template| template["labelTemplate"].as_str())
+        .map(|label| label.replace("{itemName}", "").replace("{targetName}", ""))
+        .filter(|label| label.chars().count() >= 2)
+        .collect::<Vec<_>>();
+    // 同理：调查目标说的是玩家随身带着的物品（灯塔：日志在玩家背包里，目标却是「观察日志架」），玩家会
+    // 直接翻那件物品，而不是去观察地点
+    let carried = draft.pointer("/playableActor/initialResources").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|item| item["name"].as_str()).filter(|name| name.chars().count() >= 2).collect::<Vec<_>>();
+    let mut quest = draft.get("initialQuest").filter(|value| value.is_object());
+    let mut number = 1;
+    while let Some(current) = quest {
+        for objective in current["objectives"].as_array().into_iter().flatten() {
+            if objective["kind"] != "INSPECT" || objective.get("toolAction").is_some() {
+                continue;
+            }
+            let description = objective["description"].as_str().unwrap_or_default();
+            if let Some(item) = carried.iter().find(|item| description.contains(*item)) {
+                return Err(format!("第 {number} 章目标「{description}」要看的「{item}」在玩家身上，玩家会直接翻看那件物品，不会去观察「{}」：让要查的东西放在那个地点（不要同时是随身物品），或改用 toolAction 绑定翻看这件物品的动作", objective["targetName"].as_str().unwrap_or("那个地点")));
+            }
+            // 已写成观察的（「看看点亮后的灯室」）不算
+            let observing = ["看看", "查看", "观察", "检查", "翻看"].iter().any(|verb| description.contains(verb));
+            if let Some(label) = chores.iter().find(|label| !observing && names_action(description, label)) {
+                return Err(format!("第 {number} 章目标「{description}」要做的是「{label}」这个动作，但调查目标只能靠观察地点完成，玩家点「{label}」不会算完成：改写成观察（例如「看看点亮后的灯室」），或用 toolAction 绑定能完成它的物品动作"));
+            }
+        }
+        quest = current.get("nextQuest").filter(|value| value.is_object());
+        number += 1;
+    }
     // 建世界只需要第一章（后面的章节在游玩时续写）：一次要写对的内容少一半。风脊站修了三十多轮，
     // 卡住的几乎都在第二章。第一章仍须是有先后步骤的真实任务。
     let total_objectives: usize = quests.iter().map(|quest| quest.objectives.len()).sum();
@@ -1080,6 +1113,25 @@ fn contains_fact(value: &Value, anchor: &str) -> bool {
         Value::Object(fields) => fields.values().any(|value| contains_fact(value, anchor)),
         _ => false,
     }
+}
+
+/// 目标描述里按顺序出现动作名的每个字，且相隔不远（「点一次灯」对「点灯」）。
+fn names_action(description: &str, label: &str) -> bool {
+    let text = description.chars().collect::<Vec<_>>();
+    let wanted = label.chars().collect::<Vec<_>>();
+    let window = wanted.len() + 2;
+    (0..text.len()).any(|start| {
+        if text[start] != wanted[0] {
+            return false;
+        }
+        let mut next = 1;
+        for ch in text.iter().skip(start + 1).take(window - 1) {
+            if next < wanted.len() && *ch == wanted[next] {
+                next += 1;
+            }
+        }
+        next == wanted.len()
+    })
 }
 
 #[cfg(test)]
@@ -1884,6 +1936,25 @@ mod tests {
         let error = prepare_world_seed(&authored, "茶馆", true).unwrap_err();
         assert!(error.starts_with(&format!("第 1 章「{name}」：")), "{error}");
         assert!(error.contains("把 question 改成本章材料能回答的问题"), "{error}");
+    }
+
+    #[test]
+    fn an_inspect_goal_that_names_another_action_is_flagged() {
+        // 灯塔：「在灯室点一次灯」是调查目标，「点灯」却是单独的按钮，点了不算完成
+        let mut authored = initial_result_draft();
+        authored["actionTemplates"] = json!([{"id":"light_the_lamp","kind":"SELF","intent":"operate_lighthouse","labelTemplate":"点灯"}]);
+        authored["initialQuest"]["objectives"][0]["description"] = json!("在茶馆点一次灯");
+        let error = prepare_world_seed(&authored, "茶馆", true).unwrap_err();
+        assert!(error.contains("要做的是「点灯」这个动作"), "{error}");
+        // 写成观察就没问题；绑定了 toolAction 的也不管
+        authored["initialQuest"]["objectives"][0]["description"] = json!("看看点亮后的灯室");
+        assert!(!prepare_world_seed(&authored, "茶馆", true).err().unwrap_or_default().contains("这个动作"));
+        assert!(names_action("在灯室点一次灯", "点灯") && !names_action("查看窗边纸页", "点灯"));
+        // 要查的东西在玩家身上
+        authored["playableActor"]["initialResources"] = json!([{"key":"logbook","name":"灯塔日志","quantity":1}]);
+        authored["initialQuest"]["objectives"][0]["description"] = json!("在日志架翻灯塔日志缺页的地方");
+        let error = prepare_world_seed(&authored, "茶馆", true).unwrap_err();
+        assert!(error.contains("「灯塔日志」在玩家身上"), "{error}");
     }
 
     #[test]
