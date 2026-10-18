@@ -4,6 +4,7 @@
 //!
 //! YIDIAN_AUTHOR_REVIEW_GOLD=RUN_GOLD_SET_ONCE
 //! YIDIAN_AUTHOR_REVIEW_GOLD_VARIANT=PRODUCTION | PREVIOUS_PRODUCTION
+//! YIDIAN_AUTHOR_REVIEW_GOLD_PARAMS=（可选）DEFAULT | LOW_16384 | NON_THINKING_8192
 //! YIDIAN_AUTHOR_REVIEW_DATABASE=<.codex-tmp/desktop-smoke 下的数据库只读副本>
 //! YIDIAN_AUTHOR_REVIEW_KEY_PATH=<已有密钥文件绝对路径>
 //! YIDIAN_AUTHOR_REVIEW_REPORT=<.codex-tmp/desktop-smoke 下新的 .json 报告>
@@ -260,7 +261,9 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
     }
     // Explicit test-only routing; do not edit the user's saved configuration.
     model.network_mode = Some("DIRECT".into());
-    let params = review_params(&model)?;
+    // 可选：用测试专用的推理档位对照（2026-10-18 核验太慢，对照关闭推理后判定是否一致）
+    let params_mode = env::var("YIDIAN_AUTHOR_REVIEW_GOLD_PARAMS").ok();
+    let params = review_test_params(&model, params_mode.as_deref())?;
     let report_path = PathBuf::from(required_env("YIDIAN_AUTHOR_REVIEW_REPORT")?);
     if !report_path.is_absolute() || report_path.extension().is_none_or(|ext| ext != "json") {
         return Err("报告需要新的绝对JSON路径".into());
@@ -277,7 +280,7 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
         .create_new(true)
         .open(&report_path)
         .map_err(|_| "报告已存在或无法创建，不覆盖或续跑")?;
-    let mut report = json!({"kind":"AUTHORING_REVIEW_GOLD_RUN","variant":variant,"readOnlyDatabase":true,
+    let mut report = json!({"kind":"AUTHORING_REVIEW_GOLD_RUN","variant":variant,"paramsMode":params_mode,"readOnlyDatabase":true,
         "networkMode":"DIRECT","modelName":model.name,"params":params,"maximumCalls":all.len(),"retries":0,
         "concurrency":CONCURRENCY,"startedAtMs":timestamp_ms(),"cases":[],"summary":null});
     persist_report(&mut file, &report)?;
