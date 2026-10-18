@@ -10,6 +10,8 @@ export type ProseSections = {
   hook: string | null;
 };
 
+const LOOK_LEAD = /^你在[^。\n]{1,20}仔细查看了一番。$/;
+const ACTION_LABEL = /^(?:观察|查看|检查|调查)[^，,。\s]{1,16}$/;
 const FINDING = /^调查发现：(.*)$/;
 const RESOLUTION = /^阶段结局：(.*)$/;
 const HOOK = /^后续线索（待验证）：(.*)$/;
@@ -17,8 +19,15 @@ const ANSWER = /^材料中的(?:部分|具体)解答：$/;
 const CHANGES = /^本次行动的变化：$/;
 
 /** earlier：前几轮已经显示过的正文。结局常把上一轮刚读到的发现再抄一遍，也一并去掉。 */
-export function proseSections(prose: string, earlier = ""): ProseSections {
-  const blocks = prose.split(/\n{2,}/);
+export function proseSections(prose: string, earlier = "", playerLine = ""): ProseSections {
+  let blocks = prose.split(/\n{2,}/);
+  let dropped = false;
+  // 玩家自己写了怎么看（「我拉开工作台的抽屉，看看里面有什么」，就显示在上方），宿主的固定开头
+  // 「你在工具间仔细查看了一番。」读起来像没听见，直接接发现；点按钮「观察工具间」时照常保留
+  if (blocks.length > 1 && LOOK_LEAD.test(blocks[0].trim()) && playerLine.trim() && !ACTION_LABEL.test(playerLine.trim())) {
+    blocks = blocks.slice(1);
+    dropped = true;
+  }
   const story: string[] = [];
   let hook: string | null = null;
   let structured = false;
@@ -45,7 +54,7 @@ export function proseSections(prose: string, earlier = ""): ProseSections {
     story.push(block);
   }
   // 没有任何结构化段落时原样返回，避免改动模型写的普通正文
-  return structured ? { story: story.join("\n\n"), hook } : { story: prose, hook: null };
+  return structured ? { story: story.join("\n\n"), hook } : { story: dropped ? blocks.join("\n\n") : prose, hook: null };
 }
 
 const PUNCTUATION = /[\s，。、；：！？“”‘’（）《》,.;:!?"'()\-—]/g;

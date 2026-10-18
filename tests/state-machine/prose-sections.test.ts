@@ -55,6 +55,19 @@ describe("prose sections", () => {
     // 前一句还在时照常显示
     expect(proseSections(prose).story).toContain("这些只说明");
   });
+
+  it("skips the generic look lead when the player wrote how they looked", () => {
+    // 真实白鸥角灯塔第三章：玩家写「我拉开工作台的抽屉，看看里面有什么」，正文却以「你在工具间仔细查看了一番。」开头
+    const prose = "你在工具间仔细查看了一番。\n\n工作台抽屉里放着几截削短的铅笔。";
+    expect(proseSections(prose, "", "我拉开工作台的抽屉，看看里面有什么").story).toBe("工作台抽屉里放着几截削短的铅笔。");
+    // 点按钮「观察工具间」、没有输入、或只有开头一段时照常
+    expect(proseSections(prose, "", "观察工具间").story).toBe(prose);
+    expect(proseSections(prose).story).toBe(prose);
+    expect(proseSections("你在工具间仔细查看了一番。", "", "我看看").story).toBe("你在工具间仔细查看了一番。");
+    // 结构化正文也一样
+    const structured = "你在工具间仔细查看了一番。\n\n调查发现：抽屉\n抽屉里有铅笔。";
+    expect(proseSections(structured, "", "我拉开抽屉看看").story).toBe("抽屉里有铅笔。");
+  });
   it("drops resolution clauses that merge several finding sentences into one", () => {
     // 草原世界第一章：结局把三句发现并成一句、只多了「你自己上坡看了」「看样子」
     const prose = [

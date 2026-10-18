@@ -2370,7 +2370,7 @@ function ChatPanel({
                           // 原话复核的说明不是故事，作为轻提示；结局与前几轮已读到的发现重复的句子不再显示
                           const recheck = node.nodeType === "NPC_CLUE_RECHECK" ? recheckNote(node.prosePreview) : null;
                           const earlier = timelineNodes.slice(Math.max(0, nodeIndex - 4), nodeIndex).map((previous) => previous.prosePreview).join("\n");
-                          const { story, hook } = proseSections(recheck ? recheck.rest : node.prosePreview, earlier);
+                          const { story, hook } = proseSections(recheck ? recheck.rest : node.prosePreview, earlier, node.inputText ?? "");
                           const typing = node.id === typewriterNodeId;
                           return <>
                             {recheck?.note ? <p className="play-system-note">{recheck.note}</p> : null}
