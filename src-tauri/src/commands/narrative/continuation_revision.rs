@@ -461,6 +461,7 @@ fn current_sources_for_version(
         &action_context,
         origin(world, version, branch, head, None),
         crate::commands::narrative::chapter_answer_source::load(db, world, version)?
+            .map(|source| source.without_rejected_questions(db, branch)).transpose()?
             .as_ref()
             .and_then(|source| source.plan()),
     )?;

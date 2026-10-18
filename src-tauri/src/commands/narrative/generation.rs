@@ -461,6 +461,7 @@ where
     audit.worldbook_version_id = runtime_version_id;
     let chapter_answer_source = if continuing_story {
         chapter_answer_source::load(&connection, input.worldbook_id, runtime_version_id)?
+            .map(|source| source.without_rejected_questions(&connection, branch.id)).transpose()?
     } else { None };
     let private_answer_plan = chapter_answer_source.as_ref().and_then(|source| source.plan());
     let latest_node = load_latest_node(&connection, input.worldbook_id, branch.id)?;

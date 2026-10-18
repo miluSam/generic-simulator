@@ -107,3 +107,27 @@ fn private_projection_is_exact_when_present_and_absent_keeps_old_source_value() 
         .remove("authorPrivateAnswerPlan");
     assert_eq!(sources, old);
 }
+
+#[test]
+fn a_question_whose_fixed_content_review_rejected_on_this_branch_is_no_longer_given_to_the_author() {
+    let db = database();
+    let reject = |branch: i64, path: &str, quote: &str| {
+        let response = json!({"approved":false,"issues":[{"path":path,"code":"IDENTITY_UNSUPPORTED","quote":quote,"reason":"示例"}]});
+        db.execute("INSERT INTO LlmCallLog(worldbookId,worldbookVersionId,branchId,worldSkillModuleKey,skillKey,modelName,skill,response,errorType)
+            VALUES(1,11,?1,'AUTHORING_REVIEW','story.authoring_evidence_review','m','p',?2,'AUTHORING_REVIEW_REJECTED')",
+            params![branch, response.to_string()]).unwrap();
+    };
+    let filtered = |branch: i64| load(&db, 1, Some(11)).unwrap().unwrap().without_rejected_questions(&db, branch).unwrap();
+    // 只指结局措辞、或在别的分支被拒，都不动计划
+    reject(5, "/plan/chapter/resolution", "该栏编号为七月-0712");
+    reject(6, "/plan/objectives/1/authoredFinding/content", "该栏编号为七月-0712");
+    assert_eq!(filtered(5).plan(), Some(&plan("七月-0712")));
+    // 本分支核验指材料原文越界：这个问题不再交给作者
+    reject(5, "/plan/objectives/1/authoredFinding/content", "编号为七月-0712");
+    let source = filtered(5);
+    assert_eq!(source.plan(), None);
+    assert!(source.validate_baseline(&db).is_ok(), "作者版本本身不变");
+    // 固定答案值被指越界也一样
+    reject(7, "/plan/chapter/answer/values/0/value", "七月-0712");
+    assert_eq!(filtered(7).plan(), None);
+}

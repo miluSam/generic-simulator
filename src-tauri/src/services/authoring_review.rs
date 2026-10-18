@@ -1177,36 +1177,6 @@ fn review_test_params(
     }
 }
 
-/// 找回对这份草案（逐字相同的核验请求）最近一次被拒核验的具体问题：字段、原文、理由。
-/// 只供下一轮作者修订使用，不显示给玩家（理由会引用材料与未来章节）。未经世界作用域的新世界
-/// 核验才会匹配；找不到、记录不完整或那次其实通过了都返回空，不影响本轮。
-pub(crate) fn rejected_findings_for(db: &Connection, request: &AuthoringReviewRequest) -> Vec<Value> {
-    let response: Option<String> = db
-        .query_row(
-            "SELECT response FROM LlmCallLog WHERE worldbookId IS NULL AND worldSkillModuleKey='AUTHORING_REVIEW' \
-             AND skillKey=?1 AND skill=?2 AND response IS NOT NULL ORDER BY id DESC LIMIT 1",
-            params![SKILL, request.prompt],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let Some(verdict) = response.and_then(|text| parse_verdict(request, &text).ok()) else {
-        return Vec::new();
-    };
-    verdict
-        .issues
-        .iter()
-        .map(|issue| {
-            json!({
-                "path": issue.path.strip_prefix("/plan").unwrap_or(&issue.path),
-                "quote": issue.quote,
-                "reason": issue.reason,
-            })
-        })
-        .collect()
-}
-
 /// Creation alone may use an already approved frozen contract before building
 /// the larger current projection. A new review still uses `new` and its full
 /// limits. Neither a failed match nor an oversized draft triggers a model call.
