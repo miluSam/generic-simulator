@@ -201,12 +201,12 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
   }
   first = first.replace(/^(?:只|仅)/, "").replace(LOOKING_POSTURE, "").replace(/^(?:仔细|认真|细细|好好)地?/, "")
     // 「看看柜肚里有什么」是要看，不是在问
-    .replace(/(?<=^(?:观察|查看|检查|调查|看看|看一看|翻看).+?)(?:里|上|下)?(?:都)?(?:有|留下了?|留着|放着|搁着|沾着?了?|写着?了?|剩下?了?)(?:些)?什么(?:东西)?$/, "");
+    .replace(/(?<=^(?:观察|查看|检查|调查|看看|看一看|翻看|翻一翻|翻翻).+?)(?:里|上|下)?(?:都)?(?:有|留下了?|留着|放着|搁着|沾着?了?|写着?了?|剩下?了?)(?:些)?什么(?:东西)?$/, "");
   // Reading a carried archive can already be a distinct SELF action. The new
   // “翻看” form therefore needs an explicit, unambiguous current place here;
   // this confirmation path does not expand automatic action inference.
   const verb = (explicitCurrentPlace ? /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查|翻看)/
-    : /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查)/).exec(first);
+    : /^(?:观察|查看|检查|调查|看看|看一看|核对|翻查|翻一翻|翻翻)/).exec(first);
   if (!verb || !first.slice(verb[0].length).trim() || isUnconfirmedAction(first) || hasCompoundActions(clauses.join("，"))) return false;
   const focus = first.slice(verb[0].length);
   if (/然后|接着|之后|之前|以前|以后|再|顺便|同时|前往|进入|离开|移动|走到|拿出|拿走|取走|打开|关闭|使用|喝|吃|询问|追问|攻击|交易/.test(focus)) return false;

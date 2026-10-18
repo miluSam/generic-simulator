@@ -605,6 +605,15 @@ export function inspectionInputOptions(input: string, journal: StoryJournal, mod
   }
   if (!model || !journal.current || objective?.kind !== "INSPECT" || !objective.targetKey
     || !canConfirmInspectionInput(input, model, objective.targetKey)) return [];
+  // 说的明明是本章后面那一步要看的东西（夜航渡：当前要翻票根，玩家写「看看皮箱的锁扣」），
+  // 不拿它去完成眼前这一步、给出另一份材料
+  const overlap = (description: string) => {
+    const pairs = (text: string) => { const chars = [...text.replace(/[s，。、；：！？“”‘’（）]/gu, "")]; return new Set(chars.slice(1).map((char, index) => chars[index] + char)); };
+    const wanted = pairs(input);
+    return [...pairs(description)].filter((pair) => wanted.has(pair)).length;
+  };
+  const later = journal.current.objectives.filter((item) => item !== objective && item.status !== "completed" && item.kind === "INSPECT");
+  if (overlap(objective.description) === 0 && later.some((item) => overlap(item.description) > 0)) return [];
   const inferred = inferSceneInteraction(input, model);
   if (inferred.status === "matched" && (inferred.group.targetType !== "SELF"
     || !["inspect", "observe", "investigate", "inspect_location"].includes(inferred.action.intent.toLowerCase()))) return [];

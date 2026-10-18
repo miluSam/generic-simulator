@@ -188,6 +188,16 @@ describe("explicit investigation input confirmation", () => {
     expect(inspectionInputOptions(input, initial.journal, initial.model)).toEqual([]);
   });
 
+  it("does not spend the current step on what a later step looks at", () => {
+    // 真实夜航渡：当前要翻票根，玩家写「看看皮箱的锁扣」，结果给出了票根的材料
+    const { model, journal } = fixture();
+    journal.current!.objectives.push({ id: "inspect-box", kind: "INSPECT", targetKey: "warehouse", description: "看看门边那只木箱的封条。",
+      status: "pending", heardClue: null, actionExcerpt: null, source: null, observedFinding: null });
+    expect(inspectionInputOptions("我蹲下来，仔细看看木箱的封条", journal, model)).toEqual([]);
+    // 说的是眼前这一步的东西照常调查；「翻一翻」也算
+    expect(inspectionInputOptions("我翻一翻铁皮柜里的交接记录", journal, model).map((option) => option.action.id)).toEqual(["inspect"]);
+  });
+
   it("never redirects another named person, object or place into the current goal", () => {
     const { model, journal } = fixture();
     model.exits.push({ entityType: "LOCATION", entityKey: "pier", name: "旧码头", status: "LOCKED", summary: null, payload: {} });
