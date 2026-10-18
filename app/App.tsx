@@ -1639,7 +1639,7 @@ function ChatPanel({
   const chapterKeyRef = useRef(chapterKey);
   useEffect(() => {
     if (clearsDraftOnNewChapter(chapterKeyRef.current, chapterKey, inputInference)) setChatInput("");
-    chapterKeyRef.current = chapterKey;
+    if (chapterKey) chapterKeyRef.current = chapterKey;
     // 只在章节变化时判断，草稿本身的修改不触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapterKey]);
