@@ -111,6 +111,14 @@ pub(crate) fn validate(value: &Value) -> Result<(), String> {
     for raw in actions {
         let action: ActionTemplate = serde_json::from_value(raw.clone())
             .map_err(|_| "玩法蓝图动作包含未支持的条件、效果或格式".to_string())?;
+        // 与建世界时的规则一致：CONSUME_ITEM 只消耗所选的随身物品。原先蓝图检查放过、建世界才报错，
+        // 「按问题修正」又沿用这份蓝图，作者改不了规则（灯塔：light_the_lamp 连报五轮）
+        if action.effects.iter().any(|effect| effect.effect_type == crate::models::ActionEffectType::ConsumeItem
+            && (action.kind != crate::models::ActionTemplateKind::Item || effect.resource.is_some()
+                || effect.amount.is_none_or(|amount| amount <= 0)))
+        {
+            return Err(format!("玩法蓝图动作 {} 的 CONSUME_ITEM 只能用于 ITEM 动作，amount 须为正整数且不能带 resource", action.id));
+        }
         if action.id.trim().is_empty()
             || action.name.trim().is_empty()
             || action.intent.trim().is_empty()
@@ -222,5 +230,23 @@ mod tests {
         let mut without_templates = json!({});
         ensure_free_input_action(&mut without_templates);
         assert_eq!(without_templates, json!({}));
+    }
+}
+
+#[cfg(test)]
+mod consume_item_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn consume_item_outside_item_actions_is_rejected_at_the_blueprint_stage() {
+        // 灯塔：SELF 动作「点灯」写了 CONSUME_ITEM，蓝图检查放过、建世界时才报错，修正轮又沿用
+        let blueprint = |kind: &str| json!({"version":1,"name":"灯塔","experience":"点灯擦镜。",
+            "narrativeGuidance":[],"npcGuidance":[],"progressionGuidance":[],"stageDirections":[],"payloadSchema":{},
+            "actionTemplates":[{"id":"light_the_lamp","name":"点灯","intent":"use_item","kind":kind,"labelTemplate":"点灯",
+                "isDialogueAction":false,"preconditions":[],"effects":[{"type":"CONSUME_ITEM","amount":1}]}]});
+        let error = validate(&blueprint("SELF")).unwrap_err();
+        assert!(error.contains("light_the_lamp") && error.contains("只能用于 ITEM 动作"), "{error}");
+        validate(&blueprint("ITEM")).unwrap();
     }
 }
