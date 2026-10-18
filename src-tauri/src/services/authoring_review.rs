@@ -1298,6 +1298,64 @@ fn verify_new_world_recheck(db: &Connection, call_id: i64, plan: &Value) -> Resu
     covered.then_some(()).ok_or_else(fail)
 }
 
+/// 某份草案最近一次被拒的核验，及其所依据的完整核验。玩家修正轮之后的核验以它为基准只审改动处，
+/// 作者修订提示也从这里取被拒的具体原文与理由（完整核验与复核都能找回）。
+pub(crate) struct RejectedReviewChain {
+    pub base_id: i64,
+    pub base_plan: Value,
+    /// 完整核验与之后复核指出过的全部字段（`/plan` 开头）
+    pub flagged: BTreeSet<String>,
+    /// 最近一次被拒的具体问题（字段不含 `/plan` 前缀），只给作者
+    pub latest_findings: Vec<Value>,
+}
+
+pub(crate) fn latest_rejected_chain(db: &Connection, plan: &Value) -> Option<RejectedReviewChain> {
+    let input_of = |prompt: &str| -> Option<Value> {
+        let messages: Vec<Value> = serde_json::from_str(prompt).ok()?;
+        serde_json::from_str(messages.get(1)?["content"].as_str()?).ok()
+    };
+    let findings = |verdict: &Verdict| verdict.issues.iter().map(|issue| json!({
+        "path": issue.path.strip_prefix("/plan").unwrap_or(&issue.path),
+        "quote": issue.quote, "reason": issue.reason})).collect::<Vec<_>>();
+    let full_verdict = |prompt: &str, response: &str, plan: &Value| -> Option<Verdict> {
+        let request = AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})).ok()?;
+        (request.prompt == prompt).then(|| parse_verdict(&request, response).ok()).flatten()
+    };
+    let mut rows = db.prepare("SELECT id,skill,response FROM LlmCallLog WHERE worldbookId IS NULL AND worldbookVersionId IS NULL AND branchId IS NULL \
+        AND worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey=?1 AND skillVersion=1 AND response IS NOT NULL \
+        AND (errorType IS NULL OR errorType='AUTHORING_REVIEW_REJECTED') ORDER BY id DESC LIMIT 20").ok()?;
+    let candidates = rows.query_map(params![SKILL], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+        .ok()?.filter_map(Result::ok).collect::<Vec<_>>();
+    for (id, prompt, response) in &candidates {
+        let Some(input) = input_of(prompt) else { continue };
+        if &input["plan"] != plan {
+            continue;
+        }
+        let Some(base_id) = input["recheck"]["basedOnReviewCallId"].as_i64() else {
+            let verdict = full_verdict(prompt, response, plan)?;
+            if verdict.approved {
+                return None;
+            }
+            return Some(RejectedReviewChain { base_id: *id, base_plan: plan.clone(),
+                flagged: verdict.issues.iter().map(|issue| issue.path.clone()).collect(), latest_findings: findings(&verdict) });
+        };
+        let required = input["requiredPaths"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        let recheck = AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})).ok()?.with_recheck(base_id, required).ok()?;
+        let verdict = (recheck.prompt == *prompt).then(|| parse_verdict(&recheck, response).ok()).flatten()?;
+        if verdict.approved {
+            return None;
+        }
+        let (base_prompt, base_response): (String, String) = db.query_row(
+            "SELECT skill,response FROM LlmCallLog WHERE id=?1 AND worldbookId IS NULL AND worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey=?2 AND response IS NOT NULL",
+            params![base_id, SKILL], |row| Ok((row.get(0)?, row.get(1)?))).ok()?;
+        let base_plan = input_of(&base_prompt)?["plan"].clone();
+        let base_verdict = full_verdict(&base_prompt, &base_response, &base_plan)?;
+        let flagged = base_verdict.issues.iter().chain(&verdict.issues).map(|issue| issue.path.clone()).collect();
+        return Some(RejectedReviewChain { base_id, base_plan, flagged, latest_findings: findings(&verdict) });
+    }
+    None
+}
+
 #[cfg(test)]
 #[path = "authoring_review_tests.rs"]
 mod tests;

@@ -544,3 +544,58 @@ fn a_rejected_wording_is_repaired_in_place_and_approved_without_the_author() {
     assert!(prepare_worldbook_payload_for_creation(&database,
         creation_input(&outside, Some(id), "AI_REVIEWED_JSON"), "悬疑").is_err());
 }
+
+#[test]
+fn a_player_fix_round_reviews_only_what_changed_since_the_rejected_review() {
+    let mut database = crate::db::open_ephemeral_database().unwrap();
+    let draft = super::worldbuilding_dialogue_tests::authored_world();
+    fn first_resolution(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => map.get("resolution").and_then(Value::as_str).map(str::to_string)
+                .or_else(|| map.values().find_map(first_resolution)),
+            Value::Array(items) => items.iter().find_map(first_resolution),
+            _ => None,
+        }
+    }
+    let model = |url: String| ResolvedModelConfig {
+        network_mode: Some("DIRECT".into()), name: "author-review-loopback".into(),
+        provider: Some("local-test".into()), api_url: url, api_key: None, protocol: Some("openai-chat".into()),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    // 第一轮：完整核验被拒；自动修订给的原文不在草案里，改不了，交给玩家
+    let raw = json!({"assistantReply":"世界草案已整理。","readyToCreate":true,"missingFields":[],"worldDraft":draft}).to_string();
+    let (url, worker) = worldbuilding_sequence_server(vec![
+        MockReply::Content(raw, false),
+        MockReply::Review(ReviewReply::Reject),
+        MockReply::Content(json!({"edits":[{"quote":"草案里没有这句","replacement":"x"}]}).to_string(), false),
+    ]);
+    let (first, _) = runtime.block_on(execute_worldbuilding_dialogue_audited(&mut database, model(url),
+        vec![json!({"role":"user","content":"整理世界"})], None, Path::new("unused"), json!({}), None, None::<fn(String)>)).unwrap();
+    worker.join().unwrap();
+    assert!(!first.ready_to_create);
+    let rejected_id: i64 = database.query_row("SELECT MAX(id) FROM LlmCallLog WHERE skillKey='story.authoring_evidence_review'", [], |r| r.get(0)).unwrap();
+    // 作者修订提示能找回被拒的具体原文
+    assert!(!super::previous_review_findings(&database, Some(&first.world_draft)).is_empty());
+
+    // 第二轮：玩家按「修正」，作者改了被指出的阶段归纳；核验只看改动处及其章节
+    let mut fixed = first.world_draft.clone();
+    let resolution = first_resolution(&fixed).unwrap();
+    let text = fixed.to_string().replacen(&resolution, &format!("{resolution}具体经过还说不准。"), 1);
+    fixed = serde_json::from_str(&text).unwrap();
+    let raw = json!({"assistantReply":"改好了。","readyToCreate":true,"missingFields":[],"worldDraft":fixed}).to_string();
+    let (url, worker) = worldbuilding_sequence_server(vec![
+        MockReply::Content(raw, false),
+        MockReply::Review(ReviewReply::Approve),
+    ]);
+    let (second, _) = runtime.block_on(execute_worldbuilding_dialogue_audited(&mut database, model(url),
+        vec![json!({"role":"user","content":"请只修正草案中的这些问题，其余设定保持不变"})], None, Path::new("unused"),
+        json!({}), Some(first.world_draft.clone()), None::<fn(String)>)).unwrap();
+    let requests = worker.join().unwrap();
+    assert!(second.ready_to_create, "{:?}", second.missing_fields);
+    let reviewed: Value = serde_json::from_str(requests[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap()).unwrap();
+    assert_eq!(reviewed["recheck"]["basedOnReviewCallId"], json!(rejected_id));
+    assert!(reviewed["requiredPaths"].as_array().unwrap().len() < reviewed["claims"].as_array().unwrap().len());
+    let id = second.authoring_review_id.unwrap();
+    assert!(prepare_worldbook_payload_for_creation(&database,
+        creation_input(&second.world_draft, Some(id), "AI_REVIEWED_JSON"), "悬疑").is_ok());
+}

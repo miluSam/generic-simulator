@@ -156,9 +156,10 @@ fn new_world_review_request(draft: &Value) -> Result<AuthoringReviewRequest, Str
 /// （真实 618 的理由很具体：把北坡材料里的「石头堆附近」写成巴图原话、问题含「往哪儿赶」却标
 /// ANSWERED）。修订轮按当前草案逐字找回上一次核验的具体问题，只放进作者提示，不经过前端。
 fn previous_review_findings(connection: &Connection, current_draft: Option<&Value>) -> Vec<Value> {
+    // 完整核验与只审改动处的复核都能找回
     current_draft
-        .and_then(|draft| new_world_review_request(draft).ok())
-        .map(|request| authoring_review::rejected_findings_for(connection, &request))
+        .and_then(|draft| authoring_review::latest_rejected_chain(connection, draft))
+        .map(|chain| chain.latest_findings)
         .unwrap_or_default()
 }
 
@@ -667,7 +668,7 @@ pub async fn retry_worldbuilding_review(
     let mut dialogue = reviewable_draft_turn(draft);
     if dialogue.ready_to_create {
         // 「重新检查」承诺不改写草案：只核验，不自动修订措辞
-        review_worldbuilding_draft(&mut connection, &model, &paths.encryption_key_path, &mut dialogue, None).await;
+        review_worldbuilding_draft(&mut connection, &model, &paths.encryption_key_path, &mut dialogue, None, None).await;
     }
     Ok(dialogue)
 }
@@ -1037,6 +1038,8 @@ async fn execute_worldbuilding_dialogue_with_phase<F>(
 where
     F: FnMut(String) + Send,
 {
+    // 本轮之前的草案：它若刚被核验拒过，本轮核验以那次完整核验为基准只审改动处
+    let previous_draft = current_draft.clone();
     let request_params = worldbuilding_json_params(&model, request_params)?;
     let mut receipt = WorldbuildingCallReceipt {
         // Capture the actual role/content messages, including the current draft
@@ -1117,7 +1120,7 @@ where
         if let Some(emit) = on_phase.as_mut() {
             emit("world_review", None);
         }
-        review_worldbuilding_draft(connection, &model, encryption_key_path, &mut dialogue, Some(&mut on_phase)).await;
+        review_worldbuilding_draft(connection, &model, encryption_key_path, &mut dialogue, Some(&mut on_phase), previous_draft.as_ref()).await;
     }
     let serialized = serde_json::to_string(&dialogue)
         .map_err(|_| "格式化世界共创结果失败；原始响应已记录，请查看运行观测")?;
@@ -1157,11 +1160,14 @@ async fn review_worldbuilding_draft(
     encryption_key_path: &Path,
     dialogue: &mut WorldbuildingDialogueTurnDto,
     mut auto_repair: Option<&mut WorldbuildingPhaseCallback<'_>>,
+    previous_draft: Option<&Value>,
 ) {
     let mut repaired_spans = 0;
-    // 第一次完整核验（被拒时）：之后的复核只看相对它改动过的字段与所在章节
-    let mut base: Option<(i64, Value)> = None;
-    let mut flagged = BTreeSet::new();
+    // 基准完整核验（被拒时）：之后的复核只看相对它改动过的字段与所在章节。玩家修正轮沿用修正前
+    // 那份草案最近一次被拒的核验链；没有就等本轮第一次完整核验。
+    let chain = previous_draft.and_then(|draft| authoring_review::latest_rejected_chain(connection, draft));
+    let mut flagged = chain.as_ref().map(|chain| chain.flagged.clone()).unwrap_or_default();
+    let mut base: Option<(i64, Value)> = chain.map(|chain| (chain.base_id, chain.base_plan));
     for round in 0..=AUTO_SPAN_REPAIR_ROUNDS {
         let full = new_world_review_request(&dialogue.world_draft);
         let recheck = match (&base, &full) {
