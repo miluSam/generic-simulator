@@ -49,19 +49,7 @@
       "answer":{"version":1,"questionId":"lamb-trail","status":"PARTIAL",
         "values":[{"key":"direction","label":"去向","value":"东边的松林","findingId":"creek-prints","quote":"小蹄印朝着东边的松林延伸"}],
         "remainingUnknowns":["小羊最后停留的位置尚未找到。"]}},
-    "nextQuest": {
-      "name":"林边的草窝","description":"向青禾打听林边的情况，再查看背风的地方。","unlockLocations":[],
-      "objectives":[
-        {"id":"ask-herbalist","kind":"TALK","targetName":"青禾","description":"问青禾松林边哪里背风、适合藏身。","requiredReplyText":"老松树"},
-        {"id":"inspect-pine-edge","kind":"INSPECT","targetName":"松林边","description":"查看松林边倒下的树附近。","authoredFinding":{"id":"pine-nest","title":"松林边的草窝","content":"松林边缘横着一棵倒下的老松树，倒下的老松树后面的草被压出一个小窝，窝里留着几撮白色羊毛。窝边没有看到小羊本身。"}}
-      ],
-      "chapter":{"question":"走失的小羊往哪个方向去了，最后停在哪里？","resolution":"前次在溪边看到蹄印朝着东边的松林，这次在倒下的老松树后面找到了压出的草窝和白色羊毛。草窝说明小羊在这里停过，但它现在是否还在附近仍未确定。","nextHook":"天色渐暗，可以在林边再唤一次，或回帐篷前告诉巴叔找到的痕迹。",
-        "answer":{"version":1,"questionId":"lamb-trail","status":"ANSWERED",
-          "values":[{"key":"direction","label":"去向","value":"东边的松林","findingId":"creek-prints","quote":"小蹄印朝着东边的松林延伸"},
-            {"key":"place","label":"停留处","value":"倒下的老松树后面","findingId":"pine-nest","quote":"倒下的老松树后面的草被压出一个小窝"}],
-          "remainingUnknowns":[]}},
-      "nextQuest":null
-    }
+    "nextQuest": null
   },
   "actionTemplates": [
     {"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},

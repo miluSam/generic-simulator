@@ -6,7 +6,7 @@ fn request() -> AuthoringReviewRequest {
 
 fn cumulative_world_plan() -> Value {
     serde_json::from_str(include_str!(
-        "../commands/world_modeling/worldbuilding_example.json"
+        "../commands/world_modeling/worldbuilding_two_chapter_fixture.json"
     ))
     .unwrap()
 }

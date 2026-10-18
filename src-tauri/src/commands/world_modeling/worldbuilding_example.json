@@ -49,19 +49,7 @@
       "answer":{"version":1,"questionId":"label-and-date","status":"PARTIAL",
         "values":[{"key":"number","label":"纸签编号","value":"E3","findingId":"label-mark","quote":"纸签左上角可辨出字符‘E3’"}],
         "remainingUnknowns":["同编号登记栏目所记日期尚未取得。"]}},
-    "nextQuest": {
-      "name":"核对登记栏目","description":"询问登记方式，再查看与纸签编号相同的栏目。","unlockLocations":[],
-      "objectives":[
-        {"id":"ask-register","kind":"TALK","targetName":"阿岚","description":"询问阿岚接收记录如何查找。","requiredReplyText":"接收簿"},
-        {"id":"inspect-register","kind":"INSPECT","targetName":"记录架","description":"翻看登记簿中的相关栏目。","authoredFinding":{"id":"register-column","title":"接收簿的一栏","content":"接收簿中有一栏编号写着‘E3’，日期写着‘五月十一日’，数量栏留空。这一栏未填写交接者姓名，也没有描述样本外观。"}}
-      ],
-      "chapter":{"question":"纸签编号和同编号登记栏目所记日期是什么？","resolution":"前次观察取得纸签编号‘E3’，本次取得同编号登记栏所记日期五月十一日，数量与交接者姓名未填。编号相同还不足以证明它与纸签属于同一次接收，当前只能记录这些文字。","nextHook":"为何有栏目留空仍未查清，可以继续向现有人物了解登记习惯。",
-        "answer":{"version":1,"questionId":"label-and-date","status":"ANSWERED",
-          "values":[{"key":"number","label":"纸签编号","value":"E3","findingId":"label-mark","quote":"纸签左上角可辨出字符‘E3’"},
-            {"key":"date","label":"栏目所记日期","value":"五月十一日","findingId":"register-column","quote":"日期写着‘五月十一日’"}],
-          "remainingUnknowns":[]}},
-      "nextQuest":null
-    }
+    "nextQuest": null
   },
   "actionTemplates": [
     {"id":"talk_{targetKey}","name":"与人物交谈","intent":"talk","kind":"INTERACT","targetEntityType":"ACTOR","labelTemplate":"与{targetName}交谈","isDialogueAction":false,"preconditions":[{"type":"SAME_LOCATION"}],"effects":[]},

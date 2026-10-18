@@ -840,8 +840,11 @@ pub(crate) fn prepare_world_seed(
             }
         }
     }
-    if (strict || structured) && quests.len() < 2 {
-        return Err("缺少有明确完成目标和后续步骤的初始任务链".into());
+    // 建世界只需要第一章（后面的章节在游玩时续写）：一次要写对的内容少一半。风脊站修了三十多轮，
+    // 卡住的几乎都在第二章。第一章仍须是有先后步骤的真实任务。
+    let total_objectives: usize = quests.iter().map(|quest| quest.objectives.len()).sum();
+    if (strict || structured) && (quests.is_empty() || total_objectives < 2) {
+        return Err("缺少有明确完成目标的第一章：至少两步有序目标".into());
     }
     if let Some(first) = quests.first() {
         if text(draft.pointer("/initialState/task")).as_deref() != Some(first.name.as_str()) {
