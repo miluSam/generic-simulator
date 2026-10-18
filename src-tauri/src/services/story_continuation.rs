@@ -1067,7 +1067,14 @@ pub(crate) fn validate_task_authoring(
         let id = required_text(objective, "id", 80)?;
         let kind = required_text(objective, "kind", 16)?;
         let target_key = required_text(objective, "targetKey", 160)?;
-        let description = required_text(objective, "description", 300)?;
+        // 移动目标的描述之后一律改写成「前往某地」：作者漏写时不因此整份退回（白鸥角灯塔第五章）
+        let description = if kind == "TRAVEL"
+            && objective["description"].as_str().is_none_or(|text| text.trim().is_empty())
+        {
+            "前往".to_string()
+        } else {
+            required_text(objective, "description", 300)?
+        };
         if !seen_ids.insert(id.clone()) || !seen_targets.insert(signature(objective)) {
             return Err("续章目标重复".into());
         }
@@ -1789,6 +1796,21 @@ pub(crate) mod tests {
             "normalization must not rewrite the raw author response"
         );
         assert_eq!(context.entities[0].payload["attributes"]["energy"], 3);
+    }
+
+    #[test]
+    fn a_travel_goal_without_description_is_named_after_its_destination() {
+        // 白鸥角灯塔第五章：两个 TRAVEL 目标漏写 description，整份退回
+        let context = context();
+        let mut missing = response();
+        missing["objectives"][1].as_object_mut().unwrap().remove("description");
+        let plan = validate_story_continuation(&context, 45, &missing).unwrap();
+        let expected = validate_story_continuation(&context, 45, &response()).unwrap();
+        assert_eq!(plan.state_proposal, expected.state_proposal);
+        // 调查与交谈目标仍须写明
+        let mut inspect = response();
+        inspect["objectives"][0]["description"] = json!("");
+        assert!(validate_story_continuation(&context, 45, &inspect).is_err());
     }
 
     #[test]
