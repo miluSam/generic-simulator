@@ -2,7 +2,7 @@ import type { Dispatch, PointerEvent, ReactNode, SetStateAction } from "react";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import { inferSceneInteraction, isNpcDialogueInteraction, prepareSceneSubmission, sceneFreeInputBlockReason, type SceneInteraction } from "@core/state-machine/interaction-inference";
-import { buildStoryContinuationSubmission, choiceHasAmbiguousTarget, currentObjectiveActions, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeNoExecutionFeedback, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
+import { buildStoryContinuationSubmission, clearsDraftOnNewChapter, choiceHasAmbiguousTarget, currentObjectiveActions, inspectionInputOptions, interactionKey, itemRecordActions, itemRecordInputOption, narrativeErrorMessage, narrativeFailureMessage, narrativeNoExecutionFeedback, narrativeOutcomeMessage, narrativeReadiness, npcDialogueTargets, prepareInspectionSubmission, prepareItemRecordSubmission, resolveChoiceInteraction, singleInspectionInputOption, storyChapterFeedback, storyJournal, visibleNarrativeChoices, type InspectionInputOption, type ItemRecordInputOption, type NarrativeHistoryLoad } from "@core/state-machine/play-feedback";
 import { resolveCurrentBranch } from "@core/state-machine/active-branch";
 import { extractWorldCreationReply } from "@core/state-machine/world-creation-stream";
 import { buildOpeningSubmission, canExpandAuthorOpening, isAuthorOpening } from "@core/state-machine/author-opening";
@@ -1635,6 +1635,14 @@ function ChatPanel({
   }, [objectiveActions, quickChoices, sceneInteractions]);
   const inputInference = useMemo(() => chatInput.trim() && !dialogueTarget
     ? inferSceneInteraction(chatInput, sceneInteractions) : null, [chatInput, dialogueTarget, sceneInteractions]);
+  const chapterKey = journal.current?.key ?? null;
+  const chapterKeyRef = useRef(chapterKey);
+  useEffect(() => {
+    if (clearsDraftOnNewChapter(chapterKeyRef.current, chapterKey, inputInference)) setChatInput("");
+    chapterKeyRef.current = chapterKey;
+    // 只在章节变化时判断，草稿本身的修改不触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapterKey]);
   // A saved local read is a turn, so it must not replace the formal opening.
   // timelineNodes is empty until this exact world's/branch's history is loaded.
   const recordActions = useMemo(() => readiness === "ready" && timelineNodes.length > 0

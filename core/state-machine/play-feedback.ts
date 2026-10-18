@@ -736,3 +736,11 @@ export function visibleNarrativeChoices(choices: NarrativeChoice[], model: Scene
     return [{ ...choice, difficulty: action.difficulty, available: action.available, reasons: [...action.reasons] }];
   });
 }
+
+/** 新章节开启时，输入框里上一章留下、已经对不上任何行动的草稿要清掉（白鸥角灯塔：第二章开头还显示
+ *  第一章的「当前没有与“灯塔日志”及这次意图匹配的行动」）。还能匹配或没判断过的草稿照常保留。 */
+export function clearsDraftOnNewChapter(previousChapterKey: string | null, chapterKey: string | null,
+  inference: InteractionInference | null): boolean {
+  return Boolean(previousChapterKey && chapterKey && previousChapterKey !== chapterKey)
+    && (inference?.status === "blocked" || inference?.status === "ambiguous");
+}
