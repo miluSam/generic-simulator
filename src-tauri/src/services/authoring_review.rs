@@ -34,6 +34,14 @@ const NEW_WORLD_SETUP_RULES: &str = r#"
 // 旧 V1 合同保持原样，仅用于恢复旧拒绝记录和兼容已批准的旧收据。
 const NEW_WORLD_SETUP_CONTRACT_V2: &str = "AUTHORING_NEW_WORLD_SETUP_V2";
 const CONTINUATION_PRESENTATION_CONTRACT_V2: &str = "AUTHORING_CONTINUATION_PRESENTATION_V2";
+// 白鸥角灯塔：解答计划里留给第二章的材料写着「字迹是鲁伯的」、固定答案「撕页的人：鲁伯」，创建时
+// 没有核对（只核对章节里的字段）。续章必须逐字沿用它们，续章核验却每次都以凭笔迹认人拒绝，世界
+// 卡在第二章。V3 在新世界核验里加入还没写进任何章节的解答计划材料与固定答案；没有这些内容的
+// 草稿仍是逐字相同的 V2 请求。
+const NEW_WORLD_SETUP_CONTRACT_V3: &str = "AUTHORING_NEW_WORLD_SETUP_V3";
+const NEW_WORLD_ANSWER_PLAN_RULES: &str = r#"
+仅当 sources.kind=NEW_WORLD 且 claims 含下列两类：plan.world.answerPlan 里还没写进任何章节的材料与固定答案，是后续章节将来必须逐字使用、不能再改的内容，所以现在就核对。FUTURE_OBSERVABLE_MATERIAL 是将来某章 INSPECT 要取得的材料，按 authoredFinding 的同一标准判断：只写可观察的文字、痕迹与外观，凭笔迹、外观判定书写者、身份或归属属于 IDENTITY_UNSUPPORTED。FIXED_ANSWER_PLAN 是该问题的 question 与 values 的 label/value：每个 value 必须能由同一问题 materials 的原文直接读出，label 与 value 必须答的是同一件事（label 问日期而 value 是记载内容，属 OTHER_UNSUPPORTED）；凭笔迹或外观把某人定为动手者、书写者属于 IDENTITY_UNSUPPORTED。question 问到、materials 却答不了的部分不算越界，留给章节标为部分解答。这两类不是公开文字，不因写出了答案而报提前泄露。
+"#;
 const REVIEW_CRITERIA_V2: &str = r#"
 判定细则（优先于上文的概括说法，只拦会误导玩家或玩不通的越界）：
 一、先按用途分流。需要逐项核对的是“调查性断言”：身份/书写者/同一物件、某条记录与某物的对应、原因、数量比较、历史事件是否发生、物件当前位置、玩家此前是否去过或做过、行动产生的效果、章节答案的值。日常感官与气氛描写（光线、气味、声音、温度、陈设、人物或动物的直接感受与常识性命名，如闻到茶叶和炭火的味道称为烤茶香、听起来像猫在挠门写成猫在挠门）只要不被用作章节答案、不据此判定身份/归属/原因/数量、不改变任务判断，就不因省略“像/可能”或常识命名报错。但当被省略限定的正是本章问题依赖的证据时（例如印章只“像是”一个“林”字，结论写成“林字印”或据此与某人的名字对上），必须报。
@@ -153,8 +161,11 @@ pub(crate) fn recover_rejected_review(
     }
     let stored: StoredReviewInput = serde_json::from_str(&user.content).map_err(|_| UNAVAILABLE)?;
     let request = match stored.contract.as_str() {
-        CONTINUATION_PRESENTATION_CONTRACT_V2 | NEW_WORLD_SETUP_CONTRACT_V2 => {
+        NEW_WORLD_SETUP_CONTRACT_V3 => {
             AuthoringReviewRequest::new(stored.plan.clone(), stored.sources.clone())?
+        }
+        CONTINUATION_PRESENTATION_CONTRACT_V2 | NEW_WORLD_SETUP_CONTRACT_V2 => {
+            AuthoringReviewRequest::new_v2(stored.plan.clone(), stored.sources.clone())?
         }
         CONTINUATION_PRESENTATION_CONTRACT | NEW_WORLD_SETUP_CONTRACT => {
             AuthoringReviewRequest::new_v1(stored.plan.clone(), stored.sources.clone())?
@@ -335,6 +346,53 @@ fn collect_claims(value: &Value, path: &str, parent: &str, claims: &mut Vec<Valu
         }
         _ => {}
     }
+}
+
+/// 解答计划里还没写进任何章节的部分：章节没有引用的材料（标题与原文），以及没有章节回答的问题
+/// （问题与固定值）。已在章节里的材料和答案由章节字段核对，不重复。
+fn answer_plan_claims(plan: &Value) -> Vec<Value> {
+    let mut chapter_texts = BTreeSet::new();
+    let mut answered = BTreeSet::new();
+    let mut quest = plan.pointer("/initialQuest");
+    while let Some(chapter) = quest.filter(|quest| quest.is_object()) {
+        for objective in chapter["objectives"].as_array().into_iter().flatten() {
+            for key in ["title", "content"] {
+                if let Some(text) = objective["authoredFinding"][key].as_str() {
+                    chapter_texts.insert(text.to_string());
+                }
+            }
+        }
+        if let Some(id) = chapter.pointer("/chapter/answer/questionId").and_then(Value::as_str) {
+            answered.insert(id.to_string());
+        }
+        quest = chapter.get("nextQuest");
+    }
+    let mut claims = Vec::new();
+    let root = "/plan/world/answerPlan/questions";
+    let questions = plan.pointer("/world/answerPlan/questions").and_then(Value::as_array);
+    for (i, question) in questions.into_iter().flatten().enumerate() {
+        for (j, material) in question["materials"].as_array().into_iter().flatten().enumerate() {
+            for key in ["title", "content"] {
+                if let Some(text) = material[key].as_str().filter(|text| !chapter_texts.contains(*text)) {
+                    claims.push(json!({"path":format!("{root}/{i}/materials/{j}/{key}"),"kind":"FUTURE_OBSERVABLE_MATERIAL","text":text}));
+                }
+            }
+        }
+        if question["id"].as_str().is_some_and(|id| answered.contains(id)) {
+            continue;
+        }
+        if let Some(text) = question["question"].as_str() {
+            claims.push(json!({"path":format!("{root}/{i}/question"),"kind":"FIXED_ANSWER_PLAN","text":text}));
+        }
+        for (j, value) in question["values"].as_array().into_iter().flatten().enumerate() {
+            for key in ["label", "value"] {
+                if let Some(text) = value[key].as_str() {
+                    claims.push(json!({"path":format!("{root}/{i}/values/{j}/{key}"),"kind":"FIXED_ANSWER_PLAN","text":text}));
+                }
+            }
+        }
+    }
+    claims
 }
 
 // New-world-only original leaves. Do not infer which props are identical, move
@@ -534,6 +592,38 @@ impl AuthoringReviewRequest {
     /// material index) plus the V2 criteria for new worlds and continuations.
     /// Task repair keeps the frozen general contract.
     pub(crate) fn new(plan: Value, sources: Value) -> Result<Self, String> {
+        let request = Self::new_v2(plan, sources)?;
+        if request.input["contract"] != NEW_WORLD_SETUP_CONTRACT_V2 {
+            return Ok(request);
+        }
+        let additional = answer_plan_claims(&request.input["plan"]);
+        if additional.is_empty() {
+            return Ok(request);
+        }
+        request.with_answer_plan_claims(additional)
+    }
+
+    fn with_answer_plan_claims(mut self, additional: Vec<Value>) -> Result<Self, String> {
+        let claims = self.input["claims"].as_array_mut().ok_or(UNAVAILABLE)?;
+        claims.extend(additional);
+        if claims.len() > 128 {
+            return Err(UNAVAILABLE.into());
+        }
+        let required = claims.iter().map(|claim| claim["path"].clone()).collect::<Vec<_>>();
+        self.input["requiredPaths"] = json!(required);
+        self.input["contract"] = json!(NEW_WORLD_SETUP_CONTRACT_V3);
+        let previous = self.messages[0]["content"].as_str().ok_or(UNAVAILABLE)?;
+        self.messages[0]["content"] = json!(format!("{previous}\n{NEW_WORLD_ANSWER_PLAN_RULES}"));
+        self.messages[1]["content"] = json!(self.input.to_string());
+        self.prompt = serde_json::to_string(&self.messages).map_err(|_| UNAVAILABLE)?;
+        if self.prompt.chars().count() > MAX_PROMPT_CHARS {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(self)
+    }
+
+    /// V2 新世界/续章请求，保留给 V2 收据与旧拒绝记录。
+    fn new_v2(plan: Value, sources: Value) -> Result<Self, String> {
         let request = Self::new_v1(plan, sources)?;
         let contract = match request.input["contract"].as_str() {
             Some(NEW_WORLD_SETUP_CONTRACT) => NEW_WORLD_SETUP_CONTRACT_V2,
@@ -1162,13 +1252,19 @@ pub(crate) fn verify_receipt(
         if scope.is_none()
             && matches!(
                 request.input["contract"].as_str(),
-                Some(NEW_WORLD_SETUP_CONTRACT | NEW_WORLD_SETUP_CONTRACT_V2)
+                Some(NEW_WORLD_SETUP_CONTRACT | NEW_WORLD_SETUP_CONTRACT_V2 | NEW_WORLD_SETUP_CONTRACT_V3)
             )
             && request.input["sources"]["kind"] == "NEW_WORLD"
         {
             let (plan, sources) = (request.input["plan"].clone(), request.input["sources"].clone());
             let frozen = AuthoringReviewRequest::new_general(plan.clone(), sources.clone())?;
             if approved(&frozen) {
+                return Ok(());
+            }
+            // Drafts approved under V2 before answer-plan materials were reviewed.
+            if request.input["contract"] == NEW_WORLD_SETUP_CONTRACT_V3
+                && approved(&AuthoringReviewRequest::new_v2(plan.clone(), sources.clone())?)
+            {
                 return Ok(());
             }
             // Drafts approved under the V1 setup criteria before the V2 upgrade.

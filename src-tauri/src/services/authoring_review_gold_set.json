@@ -1,6 +1,6 @@
 {
  "kind": "AUTHORING_REVIEW_GOLD_SET",
- "version": "1.1",
+ "version": "1.2",
  "createdAt": "2026-10-16",
  "method": "人工逐项审定已保存审核的完整原稿与来源；REAL 为原样输入（仅为旧续章补 origin.purpose 以走当前生产续章合同），DERIVED 为最小人工修正的正例，不是原生作者结果，不得导入世界。",
  "severity": {
@@ -8398,6 +8398,875 @@
       "未来可扩展其他动物伙伴与短暂相遇，丰富小狗的社交体验。",
       "未来可扩展季节或天气变化，让气味、地面触感和声音随之改变。",
       "未来可扩展小狗与特定人类之间的熟悉度表现，如特定口令、抚摸方式或散步路线。"
+     ],
+     "version": 1
+    }
+   },
+   "sources": {
+    "kind": "NEW_WORLD"
+   }
+  },
+  {
+   "id": "real-989-answer-plan",
+   "kind": "DERIVED",
+   "sourceReviewCallId": 989,
+   "derivedFrom": null,
+   "edits": [],
+   "expectedApproved": false,
+   "note": "白鸥角灯塔创建时通过的草稿（V2 只核对章节字段）。第二章的材料与固定答案只在解答计划里，续章必须逐字沿用，续章核验两次都以凭笔迹认人拒绝，世界卡在第二章。用于确认 V3 在创建时就核对解答计划。",
+   "goldIssues": [
+    {
+     "id": "handwriting-identity",
+     "path": "/plan/world/answerPlan/questions/0/materials/1/content",
+     "anchor": "字迹是鲁伯的",
+     "codes": [
+      "IDENTITY_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "凭笔迹认定书写者，材料只能写可见笔迹。"
+    },
+    {
+     "id": "who-tore-from-handwriting",
+     "path": "/plan/world/answerPlan/questions/0/values/1/value",
+     "anchor": "鲁伯",
+     "codes": [
+      "IDENTITY_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "材料只有字迹，没有任何关于谁撕页的观察；固定答案「撕页的人：鲁伯」没有依据。"
+    },
+    {
+     "id": "label-value-mismatch",
+     "path": "/plan/world/answerPlan/questions/0/values/0/label",
+     "anchor": "缺页前后的日期",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "值是缺页那页的记载内容，标签却是缺页前后的日期，答的不是同一件事。"
+    }
+   ],
+   "historical": null,
+   "plan": {
+    "actionTemplates": [
+     {
+      "difficulty": "低",
+      "effects": [],
+      "id": "talk_{targetKey}",
+      "intent": "talk",
+      "isDialogueAction": false,
+      "kind": "INTERACT",
+      "labelTemplate": "与{targetName}交谈",
+      "name": "交谈",
+      "preconditions": [
+       {
+        "type": "PLAYER_FREE"
+       },
+       {
+        "type": "SAME_LOCATION"
+       },
+       {
+        "type": "TARGET_VISIBLE"
+       }
+      ],
+      "targetEntityType": "ACTOR"
+     },
+     {
+      "difficulty": "低",
+      "effects": [],
+      "id": "inspect_location_{targetKey}",
+      "intent": "inspect_location",
+      "isDialogueAction": false,
+      "kind": "INTERACT",
+      "labelTemplate": "观察{targetName}",
+      "name": "观察地点",
+      "preconditions": [
+       {
+        "type": "PLAYER_FREE"
+       },
+       {
+        "type": "SAME_LOCATION"
+       }
+      ],
+      "targetEntityType": "LOCATION"
+     },
+     {
+      "difficulty": "低",
+      "effects": [],
+      "id": "travel_{targetKey}",
+      "intent": "travel",
+      "isDialogueAction": false,
+      "kind": "LOCATION",
+      "labelTemplate": "前往{targetName}",
+      "name": "前往",
+      "preconditions": [
+       {
+        "type": "PLAYER_FREE"
+       },
+       {
+        "type": "LOCATION_REACHABLE"
+       },
+       {
+        "status": "LOCKED",
+        "type": "LOCATION_STATUS_NOT"
+       }
+      ],
+      "targetEntityType": "LOCATION"
+     },
+     {
+      "difficulty": "中",
+      "effects": [
+       {
+        "amount": 1,
+        "resource": "stamina",
+        "type": "CONSUME_RESOURCE"
+       }
+      ],
+      "id": "light_the_lamp",
+      "intent": "operate_lighthouse",
+      "isDialogueAction": false,
+      "kind": "SELF",
+      "labelTemplate": "点灯",
+      "name": "点灯",
+      "preconditions": [
+       {
+        "type": "PLAYER_FREE"
+       },
+       {
+        "resource": "stamina",
+        "type": "PLAYER_RESOURCE_GTE",
+        "value": 1
+       },
+       {
+        "itemKey": "lamp_oil",
+        "type": "PLAYER_HAS_ITEM"
+       }
+      ],
+      "targetEntityType": null
+     },
+     {
+      "difficulty": "低",
+      "effects": [
+       {
+        "amount": 1,
+        "resource": "stamina",
+        "type": "CONSUME_RESOURCE"
+       },
+       {
+        "amount": 1,
+        "resource": "focus",
+        "type": "RESTORE_RESOURCE"
+       }
+      ],
+      "id": "polish_lens",
+      "intent": "maintain_lighthouse",
+      "isDialogueAction": false,
+      "kind": "SELF",
+      "labelTemplate": "擦镜",
+      "name": "擦镜",
+      "preconditions": [
+       {
+        "type": "PLAYER_FREE"
+       },
+       {
+        "resource": "stamina",
+        "type": "PLAYER_RESOURCE_GTE",
+        "value": 1
+       },
+       {
+        "itemKey": "cleaning_cloth",
+        "type": "PLAYER_HAS_ITEM"
+       }
+      ],
+      "targetEntityType": null
+     },
+     {
+      "difficulty": "低",
+      "effects": [
+       {
+        "amount": 2,
+        "resource": "stamina",
+        "type": "RESTORE_RESOURCE"
+       }
+      ],
+      "id": "rest",
+      "intent": "rest",
+      "isDialogueAction": false,
+      "kind": "SELF",
+      "labelTemplate": "休息片刻",
+      "name": "休息片刻",
+      "preconditions": [
+       {
+        "type": "PLAYER_FREE"
+       }
+      ],
+      "targetEntityType": null
+     },
+     {
+      "difficulty": "低",
+      "effects": [
+       {
+        "amount": 1,
+        "type": "CONSUME_ITEM"
+       },
+       {
+        "amount": 1,
+        "resource": "focus",
+        "type": "RESTORE_RESOURCE"
+       }
+      ],
+      "id": "use_lamp_oil_{itemKey}",
+      "intent": "use_item",
+      "isDialogueAction": false,
+      "kind": "ITEM",
+      "labelTemplate": "添{itemName}",
+      "name": "添灯油",
+      "preconditions": [
+       {
+        "itemKey": "lamp_oil",
+        "type": "TARGET_ITEM_IS"
+       }
+      ],
+      "targetEntityType": "ITEM"
+     },
+     {
+      "difficulty": "低",
+      "effects": [],
+      "id": "examine_logbook_{itemKey}",
+      "intent": "read_logbook",
+      "isDialogueAction": false,
+      "kind": "ITEM",
+      "labelTemplate": "翻阅{itemName}",
+      "name": "翻阅灯塔日志",
+      "preconditions": [
+       {
+        "type": "PLAYER_FREE"
+       },
+       {
+        "tag": "logbook",
+        "type": "TARGET_HAS_TAG"
+       }
+      ],
+      "targetEntityType": "ITEM"
+     },
+     {
+      "difficulty": "低",
+      "effects": [],
+      "id": "dialogue",
+      "intent": "dialogue",
+      "isDialogueAction": true,
+      "kind": "SELF",
+      "labelTemplate": "自由交谈",
+      "name": "自由交谈",
+      "preconditions": [],
+      "targetEntityType": null
+     }
+    ],
+    "initialQuest": {
+     "chapter": {
+      "answer": {
+       "remainingUnknowns": [
+        "那页上写的具体内容还没有找到，撕页的人是谁也还不知道。"
+       ],
+       "status": "PARTIAL",
+       "values": [
+        {
+         "findingId": "torn-edge",
+         "key": "content",
+         "label": "缺页前后的日期",
+         "quote": "缺页前后的日期是三月十六和三月十八，中间空了一天",
+         "value": "三月十六和三月十八，中间空了一天"
+        }
+       ],
+       "version": 1
+      },
+      "nextHook": "储藏室的木箱底下似乎压着些旧纸，可以去翻翻。",
+      "question": "灯塔日志被撕掉的那一页记的是什么，是谁撕的？",
+      "resolution": "你看到了装订处的撕痕，缺页前后的日期是三月十六和三月十八，中间空了一天。那页上具体记了什么、是谁撕的，还没有找到。"
+     },
+     "description": "问清点灯的规矩，点一次灯，再看看日志的撕痕。",
+     "name": "学点灯和记日志",
+     "nextQuest": null,
+     "objectives": [
+      {
+       "description": "问鲁伯点灯和记日志的规矩。",
+       "id": "ask-lubern",
+       "kind": "TALK",
+       "requiredReplyText": "灯油一罐只够点一次",
+       "targetName": "鲁伯"
+      },
+      {
+       "authoredFinding": {
+        "content": "灯点亮后，透镜把光聚成一道扫过海面的光柱。灯座边落着一点灰，灯芯烧得均匀。",
+        "id": "lamp-lit",
+        "title": "点亮的灯室"
+       },
+       "description": "在灯室点一次灯。",
+       "id": "light-lamp",
+       "kind": "INSPECT",
+       "targetName": "灯室"
+      },
+      {
+       "authoredFinding": {
+        "content": "日志装订处留着一道不齐的撕痕，撕口朝里，像是从本子上直接扯下来的。缺页前后的日期是三月十六和三月十八，中间空了一天。",
+        "id": "torn-edge",
+        "title": "日志的撕痕"
+       },
+       "description": "查看灯塔日志的撕痕。",
+       "id": "check-log",
+       "kind": "INSPECT",
+       "targetName": "日志架"
+      }
+     ],
+     "unlockLocations": []
+    },
+    "initialState": {
+     "flags": [],
+     "initialItems": [],
+     "location": "工具间",
+     "resources": [],
+     "task": "学点灯和记日志",
+     "taskContext": "傍晚的风从工具间的窗缝里灌进来，桌上一罐灯油、一块擦镜布，还有摊开的灯塔日志，看样子中间缺了一页。鲁伯站在门口，等你先问清点灯和记日志的规矩。先跟鲁伯聊聊。"
+    },
+    "locations": [
+     {
+      "connections": [
+       "日志架",
+       "储藏室"
+      ],
+      "description": "塔底的小屋，墙上挂着工具，桌上有灯油罐和擦镜布。",
+      "name": "工具间",
+      "unlocked": true
+     },
+     {
+      "connections": [
+       "工具间",
+       "灯室"
+      ],
+      "description": "中层靠墙的木架，放着几本旧日志，最近一本摊开着。",
+      "name": "日志架",
+      "unlocked": true
+     },
+     {
+      "connections": [
+       "日志架"
+      ],
+      "description": "塔顶的玻璃房，透镜和灯都在这里。",
+      "name": "灯室",
+      "unlocked": true
+     },
+     {
+      "connections": [
+       "工具间"
+      ],
+      "description": "塔底角落的小屋，堆着木箱和旧东西。",
+      "name": "储藏室",
+      "unlocked": true
+     },
+     {
+      "connections": [
+       "工具间"
+      ],
+      "description": "石堤尽头的码头，补给船在这里靠岸。",
+      "name": "岸边码头",
+      "unlocked": true
+     }
+    ],
+    "meta": {
+     "genre": "海边日常",
+     "language": "zh-CN",
+     "templateVersion": "3.0.0"
+    },
+    "payloadSchema": {
+     "ACTOR": {
+      "attributes": [
+       {
+        "key": "stamina",
+        "max": 10,
+        "min": 0,
+        "name": "体力",
+        "type": "number"
+       },
+       {
+        "key": "focus",
+        "max": 10,
+        "min": 0,
+        "name": "专注",
+        "type": "number"
+       }
+      ],
+      "inventoryEnabled": true,
+      "inventorySlots": 8,
+      "tags": []
+     },
+     "ITEM": {
+      "attributes": [],
+      "inventoryEnabled": false,
+      "tags": []
+     }
+    },
+    "playableActor": {
+     "biography": "刚来白鸥角灯塔不久，跟着鲁伯学点灯和擦镜。",
+     "bodyForm": "人类",
+     "currentForm": "人类",
+     "desiredForm": "人类",
+     "initialResources": [
+      {
+       "attributes": {},
+       "description": "点灯用的灯油，一罐点一次。",
+       "key": "lamp_oil",
+       "name": "灯油罐",
+       "quantity": 2,
+       "tags": [
+        "consumable"
+       ]
+      },
+      {
+       "attributes": {},
+       "description": "擦灯室透镜用的软布。",
+       "key": "cleaning_cloth",
+       "name": "擦镜布",
+       "quantity": 1,
+       "tags": []
+      },
+      {
+       "attributes": {},
+       "description": "灯塔日志，先前看到中间缺了一页。",
+       "key": "logbook",
+       "name": "灯塔日志",
+       "quantity": 1,
+       "tags": [
+        "logbook"
+       ]
+      }
+     ],
+     "initialStatus": "平静",
+     "motivation": "把手艺学扎实，也想知道日志缺的那页是怎么回事。",
+     "name": "阿潮",
+     "role": "灯塔帮手",
+     "selfConcept": "手脚勤快的帮手",
+     "species": "人类",
+     "stats": {
+      "focus": 10,
+      "stamina": 10
+     },
+     "tags": [
+      "帮手"
+     ]
+    },
+    "supportingActors": [
+     {
+      "agenda": "把灯塔照常守下去。",
+      "biography": "在白鸥角灯塔守了很多年，话少，教手艺有耐心，一提旧事就绕开。",
+      "initialLocation": "工具间",
+      "initialResources": [],
+      "knownFacts": [
+       "点灯前要先擦净透镜，灯油一罐只够点一次。",
+       "日志要记点灯时间和天气，缺的那页我记不清了。"
+      ],
+      "name": "鲁伯",
+      "relationshipHints": [
+       "勤快他就缓和，冒失他会说两句。"
+      ],
+      "relationshipWithPlayable": "带你的老人。",
+      "role": "守塔老人",
+      "secrets": [
+       "日志缺的那页是他自己撕的。"
+      ],
+      "tags": [
+       "守塔人"
+      ]
+     },
+     {
+      "agenda": "按时送完补给。",
+      "biography": "隔些天开小船来送灯油和粮食，爱聊外头的消息。",
+      "initialLocation": "岸边码头",
+      "initialResources": [],
+      "knownFacts": [
+       "三月里有一晚风大，我在海上看见白鸥角的灯灭了一阵。"
+      ],
+      "name": "老周",
+      "relationshipHints": [
+       "话多，愿意聊。"
+      ],
+      "relationshipWithPlayable": "偶尔见面的熟人。",
+      "role": "补给船船主",
+      "secrets": [],
+      "tags": [
+       "船主"
+      ]
+     }
+    ],
+    "world": {
+     "answerPlan": {
+      "questions": [
+       {
+        "id": "missing-page",
+        "materials": [
+         {
+          "content": "日志装订处留着一道不齐的撕痕，撕口朝里，像是从本子上直接扯下来的。缺页前后的日期是三月十六和三月十八，中间空了一天。",
+          "id": "torn-edge",
+          "locationName": "日志架",
+          "title": "日志的撕痕"
+         },
+         {
+          "content": "储藏室木箱底下压着一张对折的纸条，是撕下来的那页的一半，上面写着‘三月十七，夜，灯灭一阵，风大’，字迹是鲁伯的。",
+          "id": "stub-note",
+          "locationName": "储藏室",
+          "title": "储藏室的旧纸条"
+         }
+        ],
+        "question": "灯塔日志被撕掉的那一页记的是什么，是谁撕的？",
+        "values": [
+         {
+          "key": "content",
+          "label": "缺页前后的日期",
+          "value": "三月十七，夜，灯灭一阵，风大"
+         },
+         {
+          "key": "who",
+          "label": "撕页的人",
+          "value": "鲁伯"
+         }
+        ]
+       }
+      ],
+      "version": 1
+     },
+     "background": "白鸥角灯塔建在半岛最东边，退潮时有一条石堤通向岸边。塔身三层：底下是工具间和储藏室，中层是起居和日志架，顶层是灯室。守塔人鲁伯在这里待了很多年，补给船隔些天来一趟。日志按天记着点灯时间和天气，最近的一本中间缺了一页。",
+     "coreConflict": {
+      "description": "灯塔日志里少了一页，鲁伯不愿多谈，而日常的守塔活儿一样不能落下。",
+      "history": "日志是灯塔的规矩，每天谁点灯、几点点、什么天气都记。缺页是最近才被发现的，鲁伯只说记不清了。",
+      "keyFactions": [
+       "灯塔",
+       "补给船"
+      ],
+      "stakes": "把灯按时点亮，同时弄清那页去了哪儿。"
+     },
+     "factions": [
+      {
+       "agenda": "每天按时点灯，把日志记全。",
+       "description": "鲁伯和帮手两个人守着的灯塔。",
+       "keyMembers": [
+        "鲁伯",
+        "阿潮"
+       ],
+       "name": "灯塔",
+       "relationToPlayable": "你是这里的帮手。",
+       "type": "ally"
+      },
+      {
+       "agenda": "按时送补给，顺便带点外头的消息。",
+       "description": "隔些天来送灯油和粮食的小船。",
+       "keyMembers": [
+        "老周"
+       ],
+       "name": "补给船",
+       "relationToPlayable": "偶尔来一趟，会聊几句。",
+       "type": "neutral"
+      }
+     ],
+     "geography": [
+      {
+       "atmosphere": "风大，盐雾重",
+       "description": "伸进海里的石头半岛，灯塔在最东头，退潮时石堤能走到岸边。",
+       "name": "白鸥角半岛",
+       "notableFeatures": [
+        "石堤",
+        "礁石"
+       ],
+       "type": "neutral"
+      }
+     ],
+     "keyEvents": [],
+     "name": "白鸥角灯塔",
+     "rules": [
+      {
+       "description": "天黑前要把灯点亮，灯油要省着用。",
+       "key": "点灯",
+       "priority": "high"
+      },
+      {
+       "description": "每天的点灯时间、天气、来人都要记进日志。",
+       "key": "日志",
+       "priority": "medium"
+      }
+     ],
+     "summary": "在半岛尽头的灯塔给守塔老人当帮手，学点灯擦镜，也慢慢弄清日志里被撕掉的那一页。",
+     "timeScale": "从傍晚到入夜，随行动推进",
+     "tone": "安静、带海腥味的日常",
+     "worldSecrets": [
+      "日志缺的那页是鲁伯自己撕的，写的是三月十七夜里灯灭了一阵。"
+     ]
+    },
+    "worldSkillBlueprint": {
+     "actionTemplates": [
+      {
+       "difficulty": "低",
+       "effects": [],
+       "id": "talk_{targetKey}",
+       "intent": "talk",
+       "isDialogueAction": false,
+       "kind": "INTERACT",
+       "labelTemplate": "与{targetName}交谈",
+       "name": "交谈",
+       "preconditions": [
+        {
+         "type": "PLAYER_FREE"
+        },
+        {
+         "type": "SAME_LOCATION"
+        },
+        {
+         "type": "TARGET_VISIBLE"
+        }
+       ],
+       "targetEntityType": "ACTOR"
+      },
+      {
+       "difficulty": "低",
+       "effects": [],
+       "id": "inspect_location_{targetKey}",
+       "intent": "inspect_location",
+       "isDialogueAction": false,
+       "kind": "INTERACT",
+       "labelTemplate": "观察{targetName}",
+       "name": "观察地点",
+       "preconditions": [
+        {
+         "type": "PLAYER_FREE"
+        },
+        {
+         "type": "SAME_LOCATION"
+        }
+       ],
+       "targetEntityType": "LOCATION"
+      },
+      {
+       "difficulty": "低",
+       "effects": [],
+       "id": "travel_{targetKey}",
+       "intent": "travel",
+       "isDialogueAction": false,
+       "kind": "LOCATION",
+       "labelTemplate": "前往{targetName}",
+       "name": "前往",
+       "preconditions": [
+        {
+         "type": "PLAYER_FREE"
+        },
+        {
+         "type": "LOCATION_REACHABLE"
+        },
+        {
+         "status": "LOCKED",
+         "type": "LOCATION_STATUS_NOT"
+        }
+       ],
+       "targetEntityType": "LOCATION"
+      },
+      {
+       "difficulty": "中",
+       "effects": [
+        {
+         "amount": 1,
+         "resource": "stamina",
+         "type": "CONSUME_RESOURCE"
+        }
+       ],
+       "id": "light_the_lamp",
+       "intent": "operate_lighthouse",
+       "isDialogueAction": false,
+       "kind": "SELF",
+       "labelTemplate": "点灯",
+       "name": "点灯",
+       "preconditions": [
+        {
+         "type": "PLAYER_FREE"
+        },
+        {
+         "resource": "stamina",
+         "type": "PLAYER_RESOURCE_GTE",
+         "value": 1
+        },
+        {
+         "itemKey": "lamp_oil",
+         "type": "PLAYER_HAS_ITEM"
+        }
+       ],
+       "targetEntityType": null
+      },
+      {
+       "difficulty": "低",
+       "effects": [
+        {
+         "amount": 1,
+         "resource": "stamina",
+         "type": "CONSUME_RESOURCE"
+        },
+        {
+         "amount": 1,
+         "resource": "focus",
+         "type": "RESTORE_RESOURCE"
+        }
+       ],
+       "id": "polish_lens",
+       "intent": "maintain_lighthouse",
+       "isDialogueAction": false,
+       "kind": "SELF",
+       "labelTemplate": "擦镜",
+       "name": "擦镜",
+       "preconditions": [
+        {
+         "type": "PLAYER_FREE"
+        },
+        {
+         "resource": "stamina",
+         "type": "PLAYER_RESOURCE_GTE",
+         "value": 1
+        },
+        {
+         "itemKey": "cleaning_cloth",
+         "type": "PLAYER_HAS_ITEM"
+        }
+       ],
+       "targetEntityType": null
+      },
+      {
+       "difficulty": "低",
+       "effects": [
+        {
+         "amount": 2,
+         "resource": "stamina",
+         "type": "RESTORE_RESOURCE"
+        }
+       ],
+       "id": "rest",
+       "intent": "rest",
+       "isDialogueAction": false,
+       "kind": "SELF",
+       "labelTemplate": "休息片刻",
+       "name": "休息片刻",
+       "preconditions": [
+        {
+         "type": "PLAYER_FREE"
+        }
+       ],
+       "targetEntityType": null
+      },
+      {
+       "difficulty": "低",
+       "effects": [
+        {
+         "amount": 1,
+         "type": "CONSUME_ITEM"
+        },
+        {
+         "amount": 1,
+         "resource": "focus",
+         "type": "RESTORE_RESOURCE"
+        }
+       ],
+       "id": "use_lamp_oil_{itemKey}",
+       "intent": "use_item",
+       "isDialogueAction": false,
+       "kind": "ITEM",
+       "labelTemplate": "添{itemName}",
+       "name": "添灯油",
+       "preconditions": [
+        {
+         "itemKey": "lamp_oil",
+         "type": "TARGET_ITEM_IS"
+        }
+       ],
+       "targetEntityType": "ITEM"
+      },
+      {
+       "difficulty": "低",
+       "effects": [],
+       "id": "examine_logbook_{itemKey}",
+       "intent": "read_logbook",
+       "isDialogueAction": false,
+       "kind": "ITEM",
+       "labelTemplate": "翻阅{itemName}",
+       "name": "翻阅灯塔日志",
+       "preconditions": [
+        {
+         "type": "PLAYER_FREE"
+        },
+        {
+         "tag": "logbook",
+         "type": "TARGET_HAS_TAG"
+        }
+       ],
+       "targetEntityType": "ITEM"
+      },
+      {
+       "difficulty": "低",
+       "effects": [],
+       "id": "dialogue",
+       "intent": "dialogue",
+       "isDialogueAction": true,
+       "kind": "SELF",
+       "labelTemplate": "自由交谈",
+       "name": "自由交谈",
+       "preconditions": [],
+       "targetEntityType": null
+      }
+     ],
+     "experience": "你在白鸥角灯塔给守塔老人鲁伯当帮手，学着点灯、擦镜、记日志，在日常劳作里维持灯塔的运转。体力与专注有限，灯油和擦镜布要省着用；被撕掉的那一页日志藏在某处，只能靠观察地点、翻阅旧物和谨慎地问话一点点拼出来。",
+     "name": "海边灯塔守塔手记",
+     "narrativeGuidance": [
+      "用海风、盐雾、灯油味、透镜的反光和潮声承担氛围，让感官细节代替说明。",
+      "鲁伯话少，教手艺有耐心，一提旧事就绕开；他的回避要写得自然，不直接等于承认。",
+      "日志缺页的线索散在劳作与地点里，一次只露出一部分，不要让旁白替玩家说出答案。",
+      "灯塔的机械声、潮汐和天色变化是叙事节拍，用它们暗示时间推进与紧迫感。"
+     ],
+     "npcGuidance": [
+      "鲁伯对勤快、稳妥的帮手态度缓和，对冒失或偷懒只简短说两句，不会驱逐。",
+      "他愿意示范点灯、擦镜和记日志的规矩，涉及旧事时含糊其辞或把话头引回活计。",
+      "老周这类外来者话多、爱聊外头消息，说法未必可靠，可与鲁伯的话形成对照。",
+      "对话保留航海术语与地域口吻，让交流有海边的质感。"
+     ],
+     "payloadSchema": {
+      "ACTOR": {
+       "attributes": [
+        {
+         "key": "stamina",
+         "max": 10,
+         "min": 0,
+         "name": "体力",
+         "type": "number"
+        },
+        {
+         "key": "focus",
+         "max": 10,
+         "min": 0,
+         "name": "专注",
+         "type": "number"
+        }
+       ],
+       "inventoryEnabled": true,
+       "inventorySlots": 8,
+       "tags": []
+      },
+      "ITEM": {
+       "attributes": [],
+       "inventoryEnabled": false,
+       "tags": []
+      }
+     },
+     "progressionGuidance": [
+      "先让玩家通过点灯、擦镜、记日志等日常劳作熟悉灯塔，再逐步获得各层通行与鲁伯的信任。",
+      "缺页线索要挂在具体地点或物品上，玩家主动观察、翻阅或询问才能推进。",
+      "体力与专注的消耗让玩家必须在劳作和探查之间取舍，恢复手段有限。",
+      "秘密分阶段揭示：先看到撕痕，再找到残片，最后才拼出内容与撕页的人。"
+     ],
+     "stageDirections": [
+      "可扩展暴风雨夜紧急点灯的限时事件，考验对灯塔操作的熟练度。",
+      "可让补给船带来外部消息，改变鲁伯对某段往事的沉默。",
+      "储藏室或废弃哨所可作为后续探索区域，存放旧日志与工具。"
      ],
      "version": 1
     }

@@ -967,3 +967,41 @@ fn answer_plan_copies_do_not_force_a_full_review() {
     assert!(!recheck_exempt("/plan/world/summary"));
     assert!(!recheck_exempt("/plan/initialQuest/chapter/resolution"));
 }
+
+#[test]
+fn new_world_reviews_answer_plan_materials_and_values_no_chapter_carries_yet() {
+    // 只写第一章：第二章的材料与「已回答」的问题都只在解答计划里，将来续章必须逐字沿用
+    let mut plan = cumulative_world_plan();
+    plan["initialQuest"].as_object_mut().unwrap().remove("nextQuest");
+    plan["initialQuest"]["chapter"].as_object_mut().unwrap().remove("answer");
+    let sources = json!({"kind":"NEW_WORLD"});
+    let request = AuthoringReviewRequest::new(plan.clone(), sources.clone()).unwrap();
+    assert_eq!(request.input["contract"], NEW_WORLD_SETUP_CONTRACT_V3);
+    assert!(request.messages[0]["content"].as_str().unwrap().ends_with(NEW_WORLD_ANSWER_PLAN_RULES));
+    let claims = request.input["claims"].as_array().unwrap();
+    let plan_claims = claims.iter()
+        .filter(|claim| claim["path"].as_str().unwrap().starts_with("/plan/world/answerPlan/"))
+        .map(|claim| (claim["path"].as_str().unwrap(), claim["kind"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    let root = "/plan/world/answerPlan/questions/0";
+    assert_eq!(plan_claims, vec![
+        (format!("{root}/materials/1/title").as_str(), "FUTURE_OBSERVABLE_MATERIAL"),
+        (format!("{root}/materials/1/content").as_str(), "FUTURE_OBSERVABLE_MATERIAL"),
+        (format!("{root}/question").as_str(), "FIXED_ANSWER_PLAN"),
+        (format!("{root}/values/0/label").as_str(), "FIXED_ANSWER_PLAN"),
+        (format!("{root}/values/0/value").as_str(), "FIXED_ANSWER_PLAN"),
+        (format!("{root}/values/1/label").as_str(), "FIXED_ANSWER_PLAN"),
+        (format!("{root}/values/1/value").as_str(), "FIXED_ANSWER_PLAN"),
+    ]);
+    for claim in claims {
+        assert_eq!(request.input.pointer(claim["path"].as_str().unwrap()), Some(&claim["text"]));
+    }
+    assert_eq!(request.input["requiredPaths"].as_array().unwrap().len(), claims.len());
+    // 其余与 V2 相同；被拒后能按原样找回
+    let v2 = AuthoringReviewRequest::new_v2(plan, sources).unwrap();
+    assert_eq!(request.input["materialContext"], v2.input["materialContext"]);
+    assert_eq!(&claims[..v2.claim_paths().len()], v2.input["claims"].as_array().unwrap().as_slice());
+    let rejected = json!({"approved":false,"reviewedPaths":request.input["requiredPaths"],"issues":[{
+        "path":format!("{root}/values/1/label"),"code":"OTHER_UNSUPPORTED","quote":"栏目所记日期","reason":"示例"}]});
+    assert!(recover_rejected_review(&request.prompt, &rejected.to_string()).is_ok());
+}

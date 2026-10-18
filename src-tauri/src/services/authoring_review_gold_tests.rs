@@ -5,6 +5,7 @@
 //! YIDIAN_AUTHOR_REVIEW_GOLD=RUN_GOLD_SET_ONCE
 //! YIDIAN_AUTHOR_REVIEW_GOLD_VARIANT=PRODUCTION | PREVIOUS_PRODUCTION | RECHECK
 //! YIDIAN_AUTHOR_REVIEW_GOLD_PARAMS=（可选）DEFAULT | LOW_16384 | NON_THINKING_8192
+//! YIDIAN_AUTHOR_REVIEW_GOLD_CASES=（可选）只回放这些案例 id，逗号分隔
 //! YIDIAN_AUTHOR_REVIEW_DATABASE=<.codex-tmp/desktop-smoke 下的数据库只读副本>
 //! YIDIAN_AUTHOR_REVIEW_KEY_PATH=<已有密钥文件绝对路径>
 //! YIDIAN_AUTHOR_REVIEW_REPORT=<.codex-tmp/desktop-smoke 下新的 .json 报告>
@@ -153,7 +154,7 @@ fn variant_request(case: &Value, variant: &str) -> Result<AuthoringReviewRequest
 #[test]
 fn gold_set_anchors_are_exact_reviewable_paths() {
     let all = cases();
-    assert_eq!(all.len(), 17);
+    assert_eq!(all.len(), 18);
     for case in &all {
         let must = case["goldIssues"]
             .as_array()
@@ -164,7 +165,9 @@ fn gold_set_anchors_are_exact_reviewable_paths() {
         for variant in ["PRODUCTION", "PREVIOUS_PRODUCTION"] {
             let request = variant_request(case, variant).unwrap();
             let required = request.input["requiredPaths"].as_array().unwrap();
-            for gold in case["goldIssues"].as_array().unwrap() {
+            // 上一版生产合同不核对解答计划；这些问题只要求现行合同定位
+            for gold in case["goldIssues"].as_array().unwrap().iter().filter(|gold| variant == "PRODUCTION"
+                || !gold["path"].as_str().unwrap().starts_with("/plan/world/answerPlan/")) {
                 let path = gold["path"].as_str().unwrap();
                 assert!(required.iter().any(|value| value == path), "{} {path}", case["id"]);
                 let text = request.input.pointer(path).and_then(Value::as_str).unwrap();
@@ -249,7 +252,11 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
     let database = existing_absolute_file(&required_env("YIDIAN_AUTHOR_REVIEW_DATABASE")?)?;
     let key = existing_absolute_file(&required_env("YIDIAN_AUTHOR_REVIEW_KEY_PATH")?)?;
     ensure_isolated(&database, &root)?;
-    let all = cases();
+    // 可选：只回放列出的案例（逗号分隔 id），用于新案例或新规则的单项确认
+    let only = env::var("YIDIAN_AUTHOR_REVIEW_GOLD_CASES").ok();
+    let all = cases().into_iter().filter(|case| only.as_deref().is_none_or(|ids| {
+        ids.split(',').any(|id| case["id"] == id.trim())
+    })).collect::<Vec<_>>();
     if all.is_empty() || all.len() > MAX_CALLS {
         return Err("金标准案例数量超出上限".into());
     }
