@@ -900,7 +900,17 @@ pub fn validate_story_continuation(
 /// The relocated value still passes every ordinary chapter and evidence check.
 /// This compatibility is deliberately outside the shared task-repair validator.
 fn canonicalize_continuation_answer(response: &Value) -> Result<Option<Value>, String> {
-    let relocated = relocate_continuation_answer(response)?;
+    // 目标写进了 chapter 里（白鸥角灯塔第五章，后台预备与玩家开启连续两次）：顶层没有 objectives、
+    // 只有 chapter.objectives 时移回顶层，其余检查不变
+    let hoisted = (response.get("objectives").is_none() && response.pointer("/chapter/objectives").is_some_and(Value::is_array))
+        .then(|| {
+            let mut moved = response.clone();
+            let objectives = moved["chapter"].as_object_mut().and_then(|chapter| chapter.remove("objectives"));
+            moved["objectives"] = objectives.unwrap_or(Value::Null);
+            moved
+        });
+    let response = hoisted.as_ref().unwrap_or(response);
+    let relocated = relocate_continuation_answer(response)?.or(hoisted.clone());
     // 标成完整解答却又列出尚未解答的事（真实茶馆世界 771、776 连续两次）：按更保守的
     // 「部分解答」处理，列出的未知照常保留；其余检查不变。只改本地副本，审计原文不动。
     let answer = relocated.as_ref().unwrap_or(response).pointer("/chapter/answer");
@@ -1779,6 +1789,23 @@ pub(crate) mod tests {
             "normalization must not rewrite the raw author response"
         );
         assert_eq!(context.entities[0].payload["attributes"]["energy"], 3);
+    }
+
+    #[test]
+    fn objectives_written_inside_the_chapter_are_moved_back_to_the_top() {
+        // 白鸥角灯塔第五章：后台预备与玩家开启连续两次把 objectives 写进 chapter
+        let context = context();
+        let expected = validate_story_continuation(&context, 45, &response()).unwrap();
+        let mut nested = response();
+        let objectives = nested.as_object_mut().unwrap().remove("objectives").unwrap();
+        nested["chapter"]["objectives"] = objectives;
+        let plan = validate_story_continuation(&context, 45, &nested).unwrap();
+        assert_eq!(plan.task_name, expected.task_name);
+        assert_eq!(plan.current_objective, expected.current_objective);
+        // 两处都有时不猜
+        let mut both = response();
+        both["chapter"]["objectives"] = both["objectives"].clone();
+        assert!(validate_story_continuation(&context, 45, &both).is_err());
     }
 
     #[test]
