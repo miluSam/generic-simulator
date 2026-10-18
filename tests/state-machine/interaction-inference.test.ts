@@ -720,3 +720,19 @@ describe("the native locked-location scene contract", () => {
     expect(prepareSceneSubmission({ input: label, model })).toMatchObject({ status: "ready", submission: { actionId: "tidy_desk", selectedChoice: label } });
   });
 });
+
+describe("reading a carried item through the world's own reading action", () => {
+  it("matches 翻开…看看 to the item's read action, never the host record view", () => {
+    // 真实白鸥角灯塔：「我翻开灯塔日志看看」得到「当前没有与“灯塔日志”及这次意图匹配的行动」，
+    // 而背包里明明有「翻阅灯塔日志」（intent 是世界自己定义的 read_logbook）
+    const model = fixture();
+    const logbook = entity("ITEM", "logbook", "灯塔日志");
+    model.usableItems.push(logbook);
+    model.actionGroups.push(group(logbook,
+      { ...action("read_logbook", "logbook", "翻阅灯塔日志"), id: "examine_logbook_logbook", kind: "ITEM" },
+      { ...action("recall", "logbook", "查看灯塔日志的已有资料"), id: "host:view_item_record:logbook", kind: "ITEM" }));
+    for (const input of ["我翻开灯塔日志看看", "看看灯塔日志"]) {
+      expect(inferSceneInteraction(input, model), input).toMatchObject({ status: "matched", action: { id: "examine_logbook_logbook" } });
+    }
+  });
+});

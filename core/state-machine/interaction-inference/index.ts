@@ -539,7 +539,13 @@ function inferFromText(input: string, model: SceneInteractionModel | null): Inte
   const allActions = groups.flatMap((group) => group.actions.map((action) => ({ group, action })));
   const intents = verb?.rule.intents ?? (actorGreeting ? ["talk", "dialogue", "ask", "chat"] : []);
   if (!intents.length && allActions.some(({ action }) => action.available)) return { status: "no-match" };
-  const actions = allActions.filter(({ action }) => intents.includes(action.intent.toLowerCase()));
+  let actions = allActions.filter(({ action }) => intents.includes(action.intent.toLowerCase()));
+  // 看、翻一件物品时，世界自己定义的阅读动作（白鸥角灯塔「翻阅灯塔日志」的 intent 是 read_logbook）
+  // 也算；宿主的「查看…的已有资料」不在其内
+  if (!actions.length && type === "ITEM" && verb?.rule.intents.includes("inspect")) {
+    actions = allActions.filter(({ action }) => !action.id.startsWith("host:")
+      && (/^(?:read|examine|inspect|look|study)/.test(action.intent.toLowerCase()) || /^(?:翻阅|阅读|翻看)/.test(action.label)));
+  }
   if (!actions.length) {
     return { status: "blocked", message: `当前没有与“${entity.name}”及这次意图匹配的行动，请选择该目标的可用行动。` };
   }
