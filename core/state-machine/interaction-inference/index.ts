@@ -173,6 +173,8 @@ const APPROACH_CLAUSE = /^(?:走到|走近|走过去|凑到|凑近|挪到|蹲到
 const LOOKING_POSTURE = /^(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?/;
 const POSTURE_CLAUSE = /^(?:(?:弯下腰|弯腰|蹲下身?|俯下身子?|俯身|探身|低下头|抬起头|抬头|仰头|凑近(?:些|点)?)(?:来|去)?|(?:顺着|沿着)?[^，,。]{0,8}?(?:往前|往里)?走了?(?:几|两|一)步)$/;
 
+const OPEN_CLAUSE = /^(?:轻轻)?(?:拉开|打开|掀开|翻开|揭开|推开)(.{2,12})$/;
+
 export function canConfirmInspectionInput(input: string, model: SceneInteractionModel, targetKey: string, stepDescription = ""): boolean {
   if (sceneFreeInputBlockReason(model)) return false;
   const text = withoutQuotedInstructions(normalize(input), model);
@@ -181,8 +183,14 @@ export function canConfirmInspectionInput(input: string, model: SceneInteraction
   // （真实茶馆世界：这句原先只能「查看行动选项」）。挪近的小句不能点名人物、物品或要进去的地点，
   // 只能是「某处门口」这样的站位。
   // 「我蹲下身，仔细看看…」：单独成句的弯腰、蹲下也一样
+  // 「我拉开工作台的抽屉，看看里面有什么」：这一步本身写着要拉开的东西（白鸥角灯塔第三章：
+  // 「拉开工作台抽屉，查看里面的纸边和墨痕」），拉开只是看的前一个动作
+  const opensStepObject = (clause: string) => {
+    const opened = OPEN_CLAUSE.exec(actionCommand(clause))?.[1].replace(/的/g, "");
+    return Boolean(opened) && stepDescription.replace(/的/g, "").includes(opened!);
+  };
   while (clauses.length > 1 && (APPROACH_CLAUSE.test(actionCommand(clauses[0]))
-      || POSTURE_CLAUSE.test(actionCommand(clauses[0])))
+      || POSTURE_CLAUSE.test(actionCommand(clauses[0])) || opensStepObject(clauses[0]))
     && mentionsIn(clauses[0], model).every((mention) => isDoorway(clauses[0], mention)
       || mention.entity.entityKey === model.location?.entityKey)) {
     clauses = clauses.slice(1);

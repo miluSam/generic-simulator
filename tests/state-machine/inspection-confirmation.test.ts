@@ -215,6 +215,17 @@ describe("explicit investigation input confirmation", () => {
     // 这一步没写的物件仍不借道调查
     expect(inspectionInputOptions("看看灯塔日志", journal, model)).toEqual([]);
   });
+
+  it("lets the player open what the current step names before looking inside", () => {
+    // 真实白鸥角灯塔第三章：这一步是「拉开工作台抽屉，查看里面的纸边和墨痕」
+    const { model, journal } = fixture();
+    journal.current!.objectives[0].description = "拉开工作台抽屉，查看里面的纸边和墨痕。";
+    for (const input of ["我拉开工作台的抽屉，看看里面有什么", "拉开工作台抽屉，仔细查看纸边"]) {
+      expect(inspectionInputOptions(input, journal, model).map((option) => option.action.id), input).toEqual(["inspect"]);
+    }
+    // 这一步没写要打开的东西，不算
+    expect(inspectionInputOptions("我推开窗户，看看外面有什么", journal, model)).toEqual([]);
+  });
   it("never redirects another named person, object or place into the current goal", () => {
     const { model, journal } = fixture();
     model.exits.push({ entityType: "LOCATION", entityKey: "pier", name: "旧码头", status: "LOCKED", summary: null, payload: {} });
