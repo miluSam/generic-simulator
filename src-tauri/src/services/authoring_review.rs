@@ -1453,6 +1453,9 @@ fn latest_rejected_chain_with(
     None
 }
 
+#[path = "authoring_review_chapter.rs"]
+pub(crate) mod chapter;
+
 #[path = "authoring_review_model.rs"]
 pub(crate) mod model;
 

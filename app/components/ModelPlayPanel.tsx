@@ -2,13 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
 import type { ModelPlayResultLine, ModelPlayState, ModelPlayTurn } from "@app/tauri/types";
 
-/** 新模型世界的游玩页（架构重设计第 4 阶段）：按钮或确认过的输入由本地结算，结果卡是这一轮的权威事实，叙述只负责描写。 */
+/** 新模型世界的游玩页（架构重设计第 4、5 阶段）：按钮或确认过的输入由本地结算，结果卡是这一轮的权威事实，叙述只负责描写。
+ * 一章结束后可以写一句方向续写下一章；没通过检查时世界不变，问题留给玩家参考再试。 */
 export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
   const [view, setView] = useState<ModelPlayState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
   const [choices, setChoices] = useState<{ text: string; candidates: { id: string; label: string }[] } | null>(null);
+  const [direction, setDirection] = useState("");
+  const [continuing, setContinuing] = useState(false);
+  const [problems, setProblems] = useState<{ note: string; list: string[]; forAuthor: string[] } | null>(null);
   const logEnd = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -39,6 +43,28 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
     }
   }, [busy, view, worldbookId]);
 
+  const continueStory = useCallback(async () => {
+    if (!view || continuing) return;
+    setContinuing(true);
+    setError(null);
+    try {
+      const result = await desktopApi.modelContinueChapter({ worldbookId, direction: direction.trim() || null,
+        previousProblems: problems?.forAuthor ?? [], expectedEvents: view.eventCount });
+      if (result.continued) {
+        setView(result.state);
+        setProblems(null);
+        setDirection("");
+      } else {
+        setProblems({ note: result.note, list: result.problems, forAuthor: result.forAuthor });
+      }
+    } catch (reason) {
+      setError(String(reason));
+      desktopApi.getModelPlayState(worldbookId).then(setView).catch(() => undefined);
+    } finally {
+      setContinuing(false);
+    }
+  }, [continuing, direction, problems, view, worldbookId]);
+
   const understand = useCallback(async () => {
     const line = text.trim();
     if (!line || busy) return;
@@ -56,7 +82,7 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
   return (
     <div className="model-play mx-auto flex h-full max-w-3xl flex-col gap-4 overflow-y-auto px-6 py-6">
       <header>
-        <p className="world-creation-kicker">{chapter.title}</p>
+        <p className="world-creation-kicker">第 {chapter.number} 章 · {chapter.title}</p>
         <h2>{view.name}</h2>
         <p>你是{view.player}，在{view.location.name ?? "未知之处"}{view.held.length ? `；身上带着${view.held.join("、")}` : ""}
           {Object.entries(view.resources).map(([name, amount]) => `；${name} ${amount}`).join("")}</p>
@@ -74,6 +100,12 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
       </section>
 
       <section aria-label="剧情" className="flex flex-col gap-3">
+        {view.earlierChapters.length ? (
+          <details className="text-sm opacity-80">
+            <summary>前情（{view.earlierChapters.length} 章）</summary>
+            {view.earlierChapters.map((earlier, index) => <p key={index} className="mt-1"><strong>第 {index + 1} 章 {earlier.title}</strong>：{earlier.resolution}</p>)}
+          </details>
+        ) : null}
         <p className="whitespace-pre-wrap leading-7">{chapter.opening}</p>
         {view.turns.map((turn) => <TurnView key={turn.id} turn={turn} />)}
         {busy ? <p role="status">正在结算、描写这一轮……</p> : null}
@@ -88,7 +120,20 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
             <ul className="mt-2">{chapter.closing.answer.values.map((value) => <li key={value.label}>{value.label}：{value.value}</li>)}</ul>
           ) : null}
           {chapter.closing.nextHook ? <p className="mt-2">{chapter.closing.nextHook}</p> : null}
-          <p className="mt-2 opacity-70">下一章将在后续阶段接入。</p>
+          <form className="mt-3 flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void continueStory(); }}>
+            <input className="play-input-shell min-w-0 bg-transparent px-3 py-2 outline-none" value={direction} disabled={continuing}
+              placeholder="想让下一章往哪里走？（可以不填）" onChange={(event) => setDirection(event.target.value)} />
+            <button type="submit" className="play-action play-primary self-start rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50" disabled={continuing}>
+              {problems ? "再试一次" : "继续下一章"}
+            </button>
+          </form>
+          {continuing ? <p role="status" className="mt-2">正在写下一章：作者构思、本地检查、核验，通常要一两分钟……</p> : null}
+          {problems && !continuing ? (
+            <div role="alert" className="mt-2 text-sm">
+              <p>{problems.note}</p>
+              {problems.list.length ? <ul className="mt-1 list-disc pl-5">{problems.list.map((line, index) => <li key={index}>{line}</li>)}</ul> : null}
+            </div>
+          ) : null}
         </section>
       ) : null}
 

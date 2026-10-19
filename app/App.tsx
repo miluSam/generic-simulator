@@ -43,10 +43,11 @@ import { ModelPlayPanel } from "@app/components/ModelPlayPanel";
 /** 新模型建世界（架构重设计第 3 阶段，开发中）：只存在本机，默认关 */
 const WORLD_MODEL_TOGGLE_KEY = "yidian.worldModelPreview";
 function readWorldModelToggle(): boolean {
-  try { return localStorage.getItem(WORLD_MODEL_TOGGLE_KEY) === "1"; } catch { return false; }
+  // 默认开（阶段 4 起）；只有明确关掉才记成 "0"
+  try { return localStorage.getItem(WORLD_MODEL_TOGGLE_KEY) !== "0"; } catch { return true; }
 }
 function writeWorldModelToggle(on: boolean) {
-  try { if (on) localStorage.setItem(WORLD_MODEL_TOGGLE_KEY, "1"); else localStorage.removeItem(WORLD_MODEL_TOGGLE_KEY); } catch { /* 只影响开关是否记住 */ }
+  try { if (on) localStorage.removeItem(WORLD_MODEL_TOGGLE_KEY); else localStorage.setItem(WORLD_MODEL_TOGGLE_KEY, "0"); } catch { /* 只影响开关是否记住 */ }
 }
 import { WorldRuntimeDraftEditor } from "@app/components/WorldRuntimeDraftEditor";
 import { ContinuationStageChoice } from "@app/components/ContinuationStageChoice";
@@ -3489,7 +3490,7 @@ function WorldCreationPanel({
             <p className="world-welcome-note">不用一次想完整，从一句话开始就好。</p>
             <label className="world-welcome-note flex items-center justify-center gap-2">
               <input type="checkbox" checked={worldModelOn} onChange={(event) => { setWorldModelOn(event.target.checked); writeWorldModelToggle(event.target.checked); }} />
-              用新的世界模型建立（开发中，建好后暂时只能预览）
+              用新的世界模型建立（关掉则用旧的任务链）
             </label>
           </section> : null}
           {visibleMessages.map((msg, index) => (

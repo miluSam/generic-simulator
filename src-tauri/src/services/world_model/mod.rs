@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod chapter;
+pub(crate) mod continuation;
 pub(crate) mod draft;
 pub(crate) mod play;
 mod engine;

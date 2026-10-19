@@ -20,8 +20,8 @@ pub(crate) trait ReviewSubject: Sync {
 
 pub(crate) enum PipelineOutcome {
     Approved { call_id: i64, repaired: usize },
-    /// 核验仍不通过（或没能完成）：给玩家的说明
-    Rejected { messages: Vec<String>, repaired: usize },
+    /// 核验仍不通过（或没能完成）：给玩家的说明，以及最后一次核验指出的具体问题（给作者重写参考）
+    Rejected { messages: Vec<String>, findings: Vec<Value>, repaired: usize },
     /// 修订后的草案没通过本地检查，或记录无法保存
     Blocked(Vec<String>),
 }
@@ -59,7 +59,7 @@ pub(crate) async fn review_with_repair(
             base = Some((call_id, draft.clone()));
         }
         if round == AUTO_SPAN_REPAIR_ROUNDS || findings.is_empty() {
-            return PipelineOutcome::Rejected { messages: subject.rejection_messages(&outcome), repaired };
+            return PipelineOutcome::Rejected { messages: subject.rejection_messages(&outcome), findings, repaired };
         }
         on_phase("world_repair");
         let apply = |draft: &mut Value, edits: &Value| subject.apply_edits(draft, edits);
@@ -72,7 +72,7 @@ pub(crate) async fn review_with_repair(
                 }
                 Err(issues) => return PipelineOutcome::Blocked(issues),
             },
-            _ => return PipelineOutcome::Rejected { messages: subject.rejection_messages(&outcome), repaired },
+            _ => return PipelineOutcome::Rejected { messages: subject.rejection_messages(&outcome), findings, repaired },
         }
     }
     unreachable!("最后一轮总会返回")

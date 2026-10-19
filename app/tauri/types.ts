@@ -196,6 +196,8 @@ export type ModelPlayState = {
   resources: Record<string, number>;
   held: string[];
   chapter: {
+    /** 第几章 */
+    number: number;
     title: string;
     opening: string;
     question?: string | null;
@@ -211,7 +213,14 @@ export type ModelPlayState = {
   actions: ModelPlayAction[];
   turns: ModelPlayTurn[];
   eventCount: number;
+  /** 之前各章：标题与收尾 */
+  earlierChapters: { title: string; resolution: string }[];
 };
+
+/** 续章的结果：成了就是新的一章；没成就给出问题，世界不变 */
+export type ModelContinueResult =
+  | { continued: true; state: ModelPlayState; autoFixes: number; repaired: number }
+  | { continued: false; problems: string[]; note: string; forAuthor: string[] };
 
 export type WorldbuildingDialogueTurn = {
   assistantReply: string;

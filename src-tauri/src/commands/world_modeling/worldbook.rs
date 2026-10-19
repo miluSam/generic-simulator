@@ -9,13 +9,15 @@ use tauri::{AppHandle, Emitter, State};
 #[path = "world_gameplay_design.rs"]
 mod world_gameplay_design;
 #[path = "authoring_span_repair.rs"]
-mod authoring_span_repair;
+pub(crate) mod authoring_span_repair;
 #[cfg(test)]
 use world_gameplay_design::execute_worldbuilding_dialogue_audited;
 #[path = "authoring_pipeline.rs"]
 pub(crate) mod authoring_pipeline;
 #[path = "model_worldbuilding.rs"]
 mod model_worldbuilding;
+#[path = "model_continuation.rs"]
+pub(crate) mod model_continuation;
 use world_gameplay_design::{execute_world_design_audited, WorldbuildingPhaseCallback};
 
 use crate::{

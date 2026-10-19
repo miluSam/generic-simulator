@@ -25,12 +25,12 @@ fn run(world: &WorldDef, ids: &[&str]) -> (Vec<Event>, WorldState) {
 fn steps_complete_in_order_as_their_conditions_come_true() {
     let (world, chapter) = mill();
     let (events, _) = run(&world, &["go:millroom", "talk:zhoubo"]);
-    assert_eq!(steps_done(&world, &events, &chapter.steps), 1);
+    assert_eq!(steps_done(&world, &events, 0, &chapter.steps), 1);
     // 先拿柴刀再问周伯也行：第二步的条件早已成立，问完一并算完成
     let (early, _) = run(&world, &["take-sickle", "go:millroom", "talk:zhoubo"]);
-    assert_eq!(steps_done(&world, &early, &chapter.steps), 2);
+    assert_eq!(steps_done(&world, &early, 0, &chapter.steps), 2);
     let (all, _) = run(&world, &["go:millroom", "talk:zhoubo", "go:yard", "take-sickle", "go:sluice", "clear-branches", "raise-gate"]);
-    let progress = chapter_progress(&world, &all, &chapter);
+    let progress = chapter_progress(&world, &all, 0, &chapter);
     assert_eq!(progress["finished"], true);
     assert_eq!(progress["closing"]["resolution"], chapter.resolution);
 }
@@ -64,6 +64,10 @@ fn buttons_show_what_is_here_with_reasons_for_what_cannot_be_done() {
     let clear = actions_here(&world, &at_sluice).into_iter().find(|action| action["id"] == "clear-branches");
     // 柴刀不在身上：显示但做不了
     assert_eq!(clear.unwrap()["available"], false);
+    // 树枝已经砍开：再砍也不会改变什么，按钮不再出现；拉闸门还会改变状态，留着
+    let (_, cleared) = run(&world, &["take-sickle", "go:sluice", "clear-branches"]);
+    let ids = actions_here(&world, &cleared).into_iter().map(|action| action["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(!ids.contains(&"clear-branches".to_string()) && ids.contains(&"raise-gate".to_string()), "{ids:?}");
     // 拿着柴刀回到院子：砍闸口树枝的按钮不跟着柴刀走
     let (_, armed) = run(&world, &["take-sickle"]);
     assert!(actions_here(&world, &armed).iter().all(|action| action["id"] != "clear-branches"));

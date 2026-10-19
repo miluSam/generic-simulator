@@ -1,0 +1,28 @@
+{"chapter": {
+  "id": "ch2", "title": "送面粉",
+  "opening": "水轮又吱呀吱呀地转起来了，闸门拉起，渠水哗哗往下流。周伯说磨好的一袋面粉得赶在天黑前送到村口李婶家。",
+  "steps": [
+    {"id": "s1", "goal": {"type": "HOLDS", "item": "flour"}, "description": "回磨房扛起那袋面粉"},
+    {"id": "s2", "goal": {"type": "ITEM_AT", "item": "flour", "place": {"type": "HELD_BY", "key": "lishen"}}, "description": "把面粉交到李婶手里"}
+  ],
+  "additions": {
+    "entities": [
+      {"key": "village", "kind": "LOCATION", "name": "村口", "description": "老槐树下的几户人家。"},
+      {"key": "lishen", "kind": "ACTOR", "name": "李婶", "location": "village", "description": "系着蓝围裙的妇人。",
+       "profile": {"role": "村民", "biography": "常来磨坊磨面。"}},
+      {"key": "flour", "kind": "ITEM", "name": "面粉袋", "description": "一袋刚磨好的白面。"}
+    ],
+    "routes": [{"from": "yard", "to": "village"}],
+    "actions": [
+      {"id": "take-flour", "verb": "TAKE", "target": "flour", "label": "扛起面粉袋",
+       "effects": [{"type": "MOVE_ITEM", "item": "flour", "to": {"type": "HELD_BY", "key": "xiaoman"}}]},
+      {"id": "give-flour", "verb": "GIVE", "target": "flour", "label": "把面粉交给李婶",
+       "preconditions": [{"type": "AT", "location": "village"}],
+       "effects": [{"type": "MOVE_ITEM", "item": "flour", "to": {"type": "HELD_BY", "key": "lishen"}}]}
+    ],
+    "statements": [{"id": "lishen-thanks", "actor": "lishen", "text": "多亏你跑这一趟，晚饭能蒸馒头了。"}],
+    "items": {"flour": {"type": "AT", "key": "millroom"}}
+  },
+  "resolution": "面粉送到了李婶家。",
+  "nextHook": "李婶提起村里的石桥最近有些晃。"
+}}

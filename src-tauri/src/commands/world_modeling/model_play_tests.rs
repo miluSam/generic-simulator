@@ -11,7 +11,7 @@ fn seeded() -> Connection {
     db.execute("INSERT INTO Worldbook(id,name,sourceType,rawDefinition,activeBranchId) VALUES(1,'河湾磨坊','WORLD_MODEL','{}',1)", []).unwrap();
     let definition = json!({"world": draft.world, "model": draft.model});
     store::save_definition(&db, 1, &definition, None).unwrap();
-    store::append_chapter(&db, 1, 1, &serde_json::to_value(&draft.chapter).unwrap(), "ACTIVE").unwrap();
+    store::append_chapter(&db, 1, 1, &serde_json::to_value(&draft.chapter).unwrap(), "ACTIVE", (0, 0)).unwrap();
     db
 }
 

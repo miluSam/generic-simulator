@@ -14,7 +14,7 @@ use tauri::State;
 
 use crate::app_state::AppState;
 use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, worldbuilding_json_params, ResolvedModelConfig};
-use crate::services::world_model::chapter::{extended_world, Chapter};
+use crate::services::world_model::chapter::{extended_world, Additions, Chapter};
 use crate::services::world_model::play::{
     act, actions_here, chapter_progress, known_context, known_now, narration_violations, result_lines, steps_done,
 };
@@ -42,43 +42,71 @@ fn open(state: &State<'_, AppState>) -> Result<(Connection, std::path::PathBuf),
     Ok((connection, paths.encryption_key_path.clone()))
 }
 
-/// 一个新模型世界此刻的样子：世界定义（含本章新增与标准动作）、当前章节、事件、状态
-struct Loaded {
-    branch_id: i64,
-    world: WorldDef,
-    chapter: Chapter,
-    events: Vec<Event>,
-    state: WorldState,
-    info: Value,
+/// 一个新模型世界此刻的样子：世界定义（含各章新增与标准动作）、当前章节与之前各章、事件、状态
+pub(crate) struct Loaded {
+    pub branch_id: i64,
+    /// 作者写定的世界（不含各章新增与标准动作）
+    pub base: WorldDef,
+    pub world: WorldDef,
+    pub chapter: Chapter,
+    /// 当前章节从第几个事件、第几个回合开始
+    pub start_event: usize,
+    pub start_turn: usize,
+    /// 之前的各章（不含当前章）
+    pub earlier: Vec<Chapter>,
+    pub events: Vec<Event>,
+    pub state: WorldState,
+    /// 存下的定义：world（公开信息与作者秘密）、answerPlan 等
+    pub definition: Value,
 }
 
-fn load(connection: &Connection, worldbook_id: i64) -> Result<Loaded, String> {
+pub(crate) fn load(connection: &Connection, worldbook_id: i64) -> Result<Loaded, String> {
     let definition = store::load_definition(connection, worldbook_id)?.ok_or("这个世界不是新模型世界")?;
     let base: WorldDef = serde_json::from_value(definition["model"].clone()).map_err(|_| "世界模型格式无效")?;
     let branch_id: i64 = connection
         .query_row("SELECT activeBranchId FROM Worldbook WHERE id=?1", [worldbook_id], |row| row.get(0))
         .map_err(|_| "读取世界分支失败")?;
-    let (_, raw, _) = store::load_chapters(connection, worldbook_id, branch_id)?.pop().ok_or("世界还没有章节")?;
-    let chapter: Chapter = serde_json::from_value(raw).map_err(|_| "章节格式无效")?;
-    let world = extended_world(&base, &chapter.additions);
+    let stored = store::load_chapters(connection, worldbook_id, branch_id)?;
+    let current = stored.last().ok_or("世界还没有章节")?;
+    let (start_event, start_turn) = (current.start_event, current.start_turn);
+    let mut chapters = stored.iter().map(|stored| serde_json::from_value::<Chapter>(stored.chapter.clone()).map_err(|_| "章节格式无效".to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let chapter = chapters.pop().ok_or("世界还没有章节")?;
+    // 各章新增的东西都留在世界里
+    let mut additions = Additions::default();
+    for added in chapters.iter().chain(std::iter::once(&chapter)).map(|chapter| &chapter.additions) {
+        additions.entities.extend(added.entities.iter().cloned());
+        additions.routes.extend(added.routes.iter().cloned());
+        additions.actions.extend(added.actions.iter().cloned());
+        additions.materials.extend(added.materials.iter().cloned());
+        additions.statements.extend(added.statements.iter().cloned());
+        additions.items.extend(added.items.iter().map(|(item, place)| (item.clone(), place.clone())));
+        for (key, slots) in &added.slots {
+            additions.slots.entry(key.clone()).or_default().extend(slots.iter().map(|(slot, def)| (slot.clone(), def.clone())));
+        }
+    }
+    let world = extended_world(&base, &additions);
     let events = store::load_events(connection, worldbook_id, branch_id)?;
     let state = WorldState::replay(&world, &events);
-    Ok(Loaded { branch_id, world, chapter, events, state, info: definition["world"].clone() })
+    Ok(Loaded { branch_id, base, world, chapter, start_event, start_turn, earlier: chapters, events, state, definition })
 }
 
 fn name(world: &WorldDef, key: &str) -> String {
     world.entity(key).map_or(key.to_string(), |entity| entity.name.clone())
 }
 
-fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) -> Result<Value, String> {
-    let Loaded { world, chapter, events, state, info, branch_id } = loaded;
+pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) -> Result<Value, String> {
+    let Loaded { world, chapter, events, state, definition, branch_id, start_event, start_turn, earlier, .. } = loaded;
+    let info = &definition["world"];
     let here = world.entity(&state.location);
     let held = state.items.iter().filter(|(_, place)| *place == &Place::HeldBy(world.player.clone()))
         .map(|(item, _)| name(world, item)).collect::<Vec<_>>();
-    let progress = chapter_progress(world, events, chapter);
+    let mut progress = chapter_progress(world, events, *start_event, chapter);
+    progress["number"] = json!(earlier.len() + 1);
     let finished = progress["finished"] == true;
     let actions = if finished { Vec::new() } else { actions_here(world, state) };
-    let turns = store::load_turns(connection, worldbook_id, *branch_id)?.into_iter().map(|turn| {
+    // 只显示本章的回合；之前各章只留标题与收尾
+    let turns = store::load_turns(connection, worldbook_id, *branch_id)?.into_iter().skip(*start_turn).map(|turn| {
         let label = turn.action_id.as_deref().and_then(|id| world.action(id)).map(|action| action.label.clone());
         let mut value = json!(turn);
         value["actionLabel"] = json!(label);
@@ -91,6 +119,7 @@ fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) -> Result<V
         "location": {"name": here.map(|l| &l.name), "description": here.map(|l| &l.description)},
         "resources": state.resources, "held": held,
         "chapter": progress, "actions": actions, "turns": turns, "eventCount": events.len(),
+        "earlierChapters": earlier.iter().map(|chapter| json!({"title": chapter.title, "resolution": chapter.resolution})).collect::<Vec<_>>(),
     }))
 }
 
@@ -290,8 +319,8 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) 
     if loaded.events.len() != input.expected_events {
         return Err("世界状态已经变了，请看最新的画面再操作".into());
     }
-    if chapter_progress(&loaded.world, &loaded.events, &loaded.chapter)["finished"] == true {
-        return Err("这一章已经结束；下一章将在后续阶段接入".into());
+    if chapter_progress(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter)["finished"] == true {
+        return Err("这一章已经结束，可以继续下一章".into());
     }
     let text = input.text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
     let (kind, events, reason, label) = match input.action_id.as_deref() {
@@ -310,8 +339,8 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) 
         after.apply(event);
     }
     let all = loaded.events.iter().cloned().chain(events.iter().cloned()).collect::<Vec<_>>();
-    let before_done = steps_done(&loaded.world, &loaded.events, &loaded.chapter.steps);
-    let after_done = steps_done(&loaded.world, &all, &loaded.chapter.steps);
+    let before_done = steps_done(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter.steps);
+    let after_done = steps_done(&loaded.world, &all, loaded.start_event, &loaded.chapter.steps);
     let completed = loaded.chapter.steps[before_done..after_done].iter().map(|step| step.description.clone()).collect::<Vec<_>>();
     let mut result = result_lines(&loaded.world, &events);
     if let Some(reason) = &reason {

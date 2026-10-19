@@ -109,7 +109,7 @@ pub(crate) fn is_model_world(connection: &Connection, worldbook_id: i64) -> bool
 }
 
 /// 在本分支末尾追加一章
-pub(crate) fn append_chapter(connection: &Connection, worldbook_id: i64, branch_id: i64, chapter: &Value, status: &str) -> Result<i64, String> {
+pub(crate) fn append_chapter(connection: &Connection, worldbook_id: i64, branch_id: i64, chapter: &Value, status: &str, starts: (usize, usize)) -> Result<i64, String> {
     let seq: i64 = connection
         .query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2",
@@ -119,31 +119,44 @@ pub(crate) fn append_chapter(connection: &Connection, worldbook_id: i64, branch_
         .map_err(|_| "读取章节序号失败")?;
     connection
         .execute(
-            "INSERT INTO WorldChapter(worldbookId,branchId,seq,chapter,status) VALUES(?1,?2,?3,?4,?5)",
-            params![worldbook_id, branch_id, seq, chapter.to_string(), status],
+            "INSERT INTO WorldChapter(worldbookId,branchId,seq,chapter,status,startEvent,startTurn) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![worldbook_id, branch_id, seq, chapter.to_string(), status, starts.0 as i64, starts.1 as i64],
         )
         .map_err(|_| "保存章节失败")?;
     Ok(seq)
 }
 
-/// 本分支的全部章节（序号、章节、状态），按顺序
-pub(crate) fn load_chapters(connection: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Vec<(i64, Value, String)>, String> {
+/// 存下的一章：序号、章节、状态，以及它从第几个事件、第几个回合开始（之前的属于前面的章节）
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StoredChapter {
+    pub seq: i64,
+    pub chapter: Value,
+    pub status: String,
+    pub start_event: usize,
+    pub start_turn: usize,
+}
+
+/// 本分支的全部章节，按顺序
+pub(crate) fn load_chapters(connection: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Vec<StoredChapter>, String> {
     let mut statement = connection
-        .prepare("SELECT seq, chapter, status FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2 ORDER BY seq")
+        .prepare("SELECT seq, chapter, status, startEvent, startTurn FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2 ORDER BY seq")
         .map_err(|_| "读取章节失败")?;
     let rows = statement
-        .query_map(params![worldbook_id, branch_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+        .query_map(params![worldbook_id, branch_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?, row.get::<_, i64>(4)?)))
         .map_err(|_| "读取章节失败")?;
     rows.map(|row| {
-        let (seq, text, status) = row.map_err(|_| "读取章节失败")?;
-        Ok((seq, serde_json::from_str(&text).map_err(|_| "章节格式无效")?, status))
+        let (seq, text, status, start_event, start_turn) = row.map_err(|_| "读取章节失败")?;
+        Ok(StoredChapter { seq, chapter: serde_json::from_str(&text).map_err(|_| "章节格式无效")?, status,
+            start_event: start_event.max(0) as usize, start_turn: start_turn.max(0) as usize })
     })
     .collect()
 }
 
 pub(crate) fn snapshot_chapters(connection: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Value, String> {
     let chapters = load_chapters(connection, worldbook_id, branch_id)?;
-    Ok(Value::Array(chapters.into_iter().map(|(seq, chapter, status)| serde_json::json!({"seq": seq, "chapter": chapter, "status": status})).collect()))
+    Ok(Value::Array(chapters.into_iter().map(|stored| serde_json::json!({"seq": stored.seq, "chapter": stored.chapter, "status": stored.status,
+        "startEvent": stored.start_event, "startTurn": stored.start_turn})).collect()))
 }
 
 pub(crate) fn restore_chapters(connection: &Connection, worldbook_id: i64, branch_id: i64, chapters: Option<&Value>) -> Result<(), String> {
@@ -153,10 +166,12 @@ pub(crate) fn restore_chapters(connection: &Connection, worldbook_id: i64, branc
         if !entry["chapter"].is_object() {
             return Err("章节快照格式无效".into());
         }
+        // 第 4 阶段的快照没有起点：那时只有第一章，从 0 开始
+        let (start_event, start_turn) = (entry["startEvent"].as_i64().unwrap_or(0), entry["startTurn"].as_i64().unwrap_or(0));
         connection
             .execute(
-                "INSERT INTO WorldChapter(worldbookId,branchId,seq,chapter,status) VALUES(?1,?2,?3,?4,?5)",
-                params![worldbook_id, branch_id, seq, entry["chapter"].to_string(), status],
+                "INSERT INTO WorldChapter(worldbookId,branchId,seq,chapter,status,startEvent,startTurn) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![worldbook_id, branch_id, seq, entry["chapter"].to_string(), status, start_event, start_turn],
             )
             .map_err(|_| "恢复章节失败")?;
     }

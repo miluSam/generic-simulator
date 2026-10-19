@@ -57,6 +57,7 @@ import type {
   WorldbuildingDialogueTurn,
   WorldModelOverview,
   ModelPlayState,
+  ModelContinueResult,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -125,6 +126,9 @@ export const desktopApi = {
     desktopInvoke<{ id: string; label: string }[]>("match_model_play_input", { worldbookId, text }),
   modelPlayTurn: (input: { worldbookId: number; actionId?: string | null; text?: string | null; expectedEvents: number }) =>
     desktopInvoke<ModelPlayState>("model_play_turn", { input }),
+  /** 上一章结束后续写下一章（作者、本地检查、核验都通过才保存）；direction 是玩家希望的方向 */
+  modelContinueChapter: (input: { worldbookId: number; direction?: string | null; previousProblems?: string[]; expectedEvents: number }) =>
+    desktopInvoke<ModelContinueResult>("model_continue_chapter", { input }),
   /** 只对原草案重新核验一次（核验没能完成时用），不重新设计或改写草案 */
   retryWorldbuildingReview: (draftJson: string) =>
     desktopInvoke<WorldbuildingDialogueTurn>("retry_worldbuilding_review", { draftJson }),

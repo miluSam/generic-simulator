@@ -1655,6 +1655,8 @@ mod tests {
                   seq INTEGER NOT NULL,
                   chapter TEXT NOT NULL,
                   status TEXT NOT NULL DEFAULT 'ACTIVE',
+                  startEvent INTEGER NOT NULL DEFAULT 0,
+                  startTurn INTEGER NOT NULL DEFAULT 0,
                   createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
                   UNIQUE(worldbookId, branchId, seq)
                 );

@@ -25,9 +25,9 @@ const MAX_ACTIONS: usize = 40;
 const MAX_MATERIALS: usize = 24;
 const MAX_STATEMENTS: usize = 40;
 const MAX_PLANNED_QUESTIONS: usize = 6;
-const MAX_MATERIAL_CHARS: usize = 1200;
-const MAX_STATEMENT_CHARS: usize = 300;
-const MAX_OPENING_CHARS: usize = 800;
+pub(crate) const MAX_MATERIAL_CHARS: usize = 1200;
+pub(crate) const MAX_STATEMENT_CHARS: usize = 300;
+pub(crate) const MAX_OPENING_CHARS: usize = 800;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,7 +83,7 @@ fn issue(field: impl Into<String>, message: impl Into<String>) -> Issue {
 }
 
 /// serde 的英文报错换成作者与玩家都看得懂的说法
-fn explain(error: &serde_json::Error) -> String {
+pub(crate) fn explain(error: &serde_json::Error) -> String {
     let text = error.to_string();
     let quoted = |text: &str| text.split('`').nth(1).unwrap_or_default().to_string();
     if text.starts_with("missing field") {
@@ -117,7 +117,7 @@ fn parse_each<T: DeserializeOwned>(value: Option<&Value>, field: &str, required:
 }
 
 /// 枚举值（kind、verb、visibility、type）写成小写时改成大写
-fn uppercase_enums(value: &mut Value) -> bool {
+pub(crate) fn uppercase_enums(value: &mut Value) -> bool {
     match value {
         Value::Object(map) => {
             let mut changed = false;
@@ -141,7 +141,7 @@ fn uppercase_enums(value: &mut Value) -> bool {
 }
 
 /// 作者写的一条路线 = 双向；锁住的只锁去程
-fn expand_routes(authored: Vec<Route>) -> Vec<Route> {
+pub(crate) fn expand_routes(authored: Vec<Route>) -> Vec<Route> {
     let mut routes: Vec<Route> = Vec::new();
     for route in authored {
         let back = Route { from: route.to.clone(), to: route.from.clone(), locked: false };
@@ -365,25 +365,32 @@ fn check_first_chapter(world: &WorldDef, plan: &[PlannedQuestion], chapter: &Cha
     let state = WorldState::initial(world);
     issues.extend(chapter::validate(world, &state, chapter).into_iter()
         .map(|found| issue(format!("chapter.{}", found.field), found.message)));
-    let Some(id) = &chapter.question_id else { return };
+    issues.extend(check_planned_answer(plan, chapter, "chapter."));
+}
+
+/// 章节关联解答计划时：问题原样、答案的值与材料与计划逐项一致（建世界与续章共用）
+pub(crate) fn check_planned_answer(plan: &[PlannedQuestion], chapter: &Chapter, prefix: &str) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let Some(id) = &chapter.question_id else { return issues };
     let Some(planned) = plan.iter().find(|question| &question.id == id) else {
-        issues.push(issue("chapter.questionId", format!("解答计划里没有问题「{id}」")));
-        return;
+        issues.push(issue(format!("{prefix}questionId"), format!("解答计划里没有问题「{id}」")));
+        return issues;
     };
     if chapter.question.as_deref() != Some(planned.question.as_str()) {
-        issues.push(issue("chapter.question", "关联了解答计划的问题时，原样使用计划里的问题"));
+        issues.push(issue(format!("{prefix}question"), "关联了解答计划的问题时，原样使用计划里的问题"));
     }
-    let Some(answer) = &chapter.answer else { return };
+    let Some(answer) = &chapter.answer else { return issues };
     for (index, value) in answer.values.iter().enumerate() {
         let fixed = planned.values.iter().find(|fixed| fixed.label == value.label);
         if fixed.is_none_or(|fixed| fixed.value != value.value || fixed.material != value.material) {
-            issues.push(issue(format!("chapter.answer.values[{index}]"), format!("要与解答计划「{id}」里同标签的值和材料完全一致")));
+            issues.push(issue(format!("{prefix}answer.values[{index}]"), format!("要与解答计划「{id}」里同标签的值和材料完全一致")));
         }
     }
     let labels = answer.values.iter().map(|value| value.label.as_str()).collect::<BTreeSet<_>>();
     if answer.status == AnswerStatus::Answered && planned.values.iter().any(|fixed| !labels.contains(fixed.label.as_str())) {
-        issues.push(issue("chapter.answer.status", "还没答出计划里的全部项，改为 PARTIAL 并写明还缺什么"));
+        issues.push(issue(format!("{prefix}answer.status"), "还没答出计划里的全部项，改为 PARTIAL 并写明还缺什么"));
     }
+    issues
 }
 
 /// 给作者与玩家看的意见文字
@@ -461,7 +468,7 @@ pub(crate) fn replace_in_texts(raw: &mut Value, quote: &str, replacement: &str) 
 /// 逐处替换；替换文字开头若重复了原文紧挨在前面的一段（至少 4 个字），去掉重复。
 /// 真实 1236：原句「电台的指示灯亮稳，跟山下报了个平安」只给了后半句作引文，替换却从前半句写起，
 /// 改完成了「电台的指示灯亮稳，电台的指示灯亮稳，看样子……」。
-fn replace_without_echo(text: &str, quote: &str, replacement: &str) -> String {
+pub(crate) fn replace_without_echo(text: &str, quote: &str, replacement: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(position) = rest.find(quote) {

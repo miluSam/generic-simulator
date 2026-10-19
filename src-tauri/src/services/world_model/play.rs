@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::chapter::{Chapter, Step};
 use super::engine::{availability, WorldState};
 use super::known::{known_facts, Known};
-use super::{EntityDef, EntityKind, Event, Place, Verb, WorldDef};
+use super::{EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef};
 
 /// 交谈：听到这个人物还没听过的全部陈述（第 2 阶段预演也按此计算）
 pub(crate) fn talk_events(world: &WorldDef, state: &WorldState, actor: &str) -> Vec<Event> {
@@ -38,8 +38,10 @@ pub(crate) fn act(world: &WorldDef, state: &WorldState, action_id: &str) -> Resu
 }
 
 /// 每一步是否完成：按事件顺序，当前步骤条件成立就前进（同一时刻可连续完成几步）
-pub(crate) fn steps_done(world: &WorldDef, events: &[Event], steps: &[Step]) -> usize {
-    let mut state = WorldState::initial(world);
+/// 这一章（从第 start 个事件开始）按顺序完成了几步：章前的事件只决定起始状态
+pub(crate) fn steps_done(world: &WorldDef, events: &[Event], start: usize, steps: &[Step]) -> usize {
+    let start = start.min(events.len());
+    let mut state = WorldState::replay(world, &events[..start]);
     let mut done = 0;
     let advance = |state: &WorldState, done: &mut usize| {
         while *done < steps.len() && state.holds_condition(world, &steps[*done].goal) {
@@ -47,7 +49,7 @@ pub(crate) fn steps_done(world: &WorldDef, events: &[Event], steps: &[Step]) -> 
         }
     };
     advance(&state, &mut done);
-    for event in events {
+    for event in &events[start..] {
         state.apply(event);
         advance(&state, &mut done);
     }
@@ -56,6 +58,17 @@ pub(crate) fn steps_done(world: &WorldDef, events: &[Event], steps: &[Step]) -> 
 
 fn name(world: &WorldDef, key: &str) -> String {
     world.entity(key).map_or(key.to_string(), |entity| entity.name.clone())
+}
+
+/// 这个效果此刻做了也不会改变什么
+fn already(state: &WorldState, effect: &EffectKind) -> bool {
+    match effect {
+        EffectKind::SetSlot { entity, slot, value } => state.slot(entity, slot) == Some(value.as_str()),
+        EffectKind::MoveItem { item, to } => state.items.get(item) == Some(to),
+        EffectKind::Reveal { material } => state.revealed.contains(material),
+        EffectKind::Unlock { location } => state.unlocked.contains(location),
+        EffectKind::ConsumeResource { .. } | EffectKind::RestoreResource { .. } | EffectKind::ConsumeItem { .. } => false,
+    }
 }
 
 /// 此刻按钮里显示的动作：目标在身边（物品在身上也算）、或可去的地点、或在场的人。做不了的附原因。
@@ -68,9 +81,16 @@ pub(crate) fn actions_here(world: &WorldDef, state: &WorldState) -> Vec<Value> {
         // 有作用对象时看对象在不在身边（拿着镜头布走到别处，不再显示擦镜片）
         Some(target) => state.location_of(world, action.object.as_ref().unwrap_or(target)).as_deref() == Some(state.location.as_str()),
     }).filter(|action| {
-        // 已经在身上的东西不再显示“拿”
-        let held = Place::HeldBy(world.player.clone());
-        !(action.verb == Verb::Take && action.target.as_ref().is_some_and(|item| state.items.get(item) == Some(&held)))
+        // 做了也不会改变任何事的不再显示（树枝已经锯开，「锯断树枝」就不再出现）；只取得材料的可以再看
+        // 做不了的也一样：效果全都已经是现在的样子（镜片已经擦干净），就不再显示
+        action.effects.iter().all(|effect| matches!(effect.kind, EffectKind::Reveal { .. }))
+            || !action.effects.iter().all(|effect| already(state, &effect.kind))
+    }).filter(|action| {
+        // 已经在身上的不显示“拿”；交到别人手里的也不再显示（一开始就在别人身上的是借东西，照常显示）
+        !(action.verb == Verb::Take && action.target.as_ref().is_some_and(|item| match state.items.get(item) {
+            Some(Place::HeldBy(actor)) => actor == &world.player || world.initial.items.get(item) != state.items.get(item),
+            _ => false,
+        }))
     }).map(|action| {
         let reason = availability(world, state, action).err();
         json!({"id": action.id, "label": action.label, "verb": action.verb, "target": action.target,
@@ -104,6 +124,7 @@ pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
             Event::ItemMoved { item, to, .. } => ("ITEM", match to {
                 Place::HeldBy(actor) if actor == &world.player => format!("拿到了{}", name(world, item)),
                 Place::Gone => format!("{}用掉了", name(world, item)),
+                Place::HeldBy(actor) => format!("{}交给了{}", name(world, item), name(world, actor)),
                 other => format!("{}放到了{}", name(world, item), place_text(world, other)),
             }),
             Event::MaterialRevealed { material } => {
@@ -245,8 +266,8 @@ pub(crate) fn narration_violations(world: &WorldDef, state: &WorldState, narrati
 }
 
 /// 当前章节的进度与收尾
-pub(crate) fn chapter_progress(world: &WorldDef, events: &[Event], chapter: &Chapter) -> Value {
-    let done = steps_done(world, events, &chapter.steps);
+pub(crate) fn chapter_progress(world: &WorldDef, events: &[Event], start: usize, chapter: &Chapter) -> Value {
+    let done = steps_done(world, events, start, &chapter.steps);
     let finished = done == chapter.steps.len();
     json!({
         "title": chapter.title, "opening": chapter.opening, "question": chapter.question,

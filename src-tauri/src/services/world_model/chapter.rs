@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::engine::{availability, execute, WorldState};
-use super::{ActionDef, Condition, EffectKind, EntityDef, EntityKind, Event, Material, Place, Route, Statement, Verb, WorldDef};
+use super::{ActionDef, Condition, EffectKind, EntityDef, EntityKind, Event, Material, Place, Route, SlotDef, Statement, Verb, WorldDef};
 
 /// 每一步最多试这么多个动作（多段移动也算在内，寻路在第 7 阶段）
 const MAX_ACTIONS_PER_STEP: usize = 6;
@@ -70,6 +70,9 @@ pub(crate) struct Additions {
     /// 新物品的位置（只能给本章新增的物品）
     #[serde(default)]
     pub items: BTreeMap<String, Place>,
+    /// 给已有的物件或物品加的新状态：实体 key → 状态名 → 定义（续章用）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slots: BTreeMap<String, BTreeMap<String, SlotDef>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +144,11 @@ fn standard(id: String, verb: Verb, target: &str, label: String) -> ActionDef {
 
 /// 把本章新增的内容并入世界（含标准动作），用来检查与预演。
 pub(crate) fn extended_world(world: &WorldDef, additions: &Additions) -> WorldDef {
+    with_standard_actions(&merged(world, additions))
+}
+
+/// 只并入本章新增的内容（不加标准动作）：给续章作者看的完整世界
+pub(crate) fn merged(world: &WorldDef, additions: &Additions) -> WorldDef {
     let mut merged = world.clone();
     merged.entities.extend(additions.entities.iter().cloned());
     merged.routes.extend(additions.routes.iter().cloned());
@@ -150,7 +158,14 @@ pub(crate) fn extended_world(world: &WorldDef, additions: &Additions) -> WorldDe
     for (item, place) in &additions.items {
         merged.initial.items.entry(item.clone()).or_insert_with(|| place.clone());
     }
-    with_standard_actions(&merged)
+    for (key, slots) in &additions.slots {
+        if let Some(entity) = merged.entities.iter_mut().find(|entity| &entity.key == key) {
+            for (slot, def) in slots {
+                entity.slots.entry(slot.clone()).or_insert_with(|| def.clone());
+            }
+        }
+    }
+    merged
 }
 
 /// 作者常见的格式小错，整理后再检查（只改本地副本）。返回整理后的值与做了哪些整理。

@@ -399,6 +399,8 @@ CREATE TABLE IF NOT EXISTS WorldChapter (
   seq INTEGER NOT NULL,
   chapter TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'ACTIVE',
+  startEvent INTEGER NOT NULL DEFAULT 0,
+  startTurn INTEGER NOT NULL DEFAULT 0,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(worldbookId, branchId, seq)
 );
@@ -477,6 +479,9 @@ fn initialize_database_schema(connection: &Connection) -> Result<(), String> {
     // 2. 列迁移（必须在索引创建之前，因为索引引用 worldbookId 列）
     migrate_default_chat_model(&connection)?;
     migrate_model_network_mode(&connection)?;
+    // 续章（第 5 阶段）：每章从第几个事件、第几个回合开始
+    ensure_column(&connection, "WorldChapter", "startEvent", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&connection, "WorldChapter", "startTurn", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&connection, "NarrativeNode", "branchId", "INTEGER")?;
     ensure_column(&connection, "SimulationState", "branchId", "INTEGER")?;
     ensure_column(&connection, "MemoryEntry", "branchId", "INTEGER")?;

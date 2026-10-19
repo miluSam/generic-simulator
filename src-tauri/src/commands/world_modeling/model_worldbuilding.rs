@@ -16,7 +16,9 @@ const SHOWN_ISSUES: usize = 6;
 const EXAMPLE_PASTURE: &str = include_str!("../../services/world_model/examples/pasture.json");
 const EXAMPLE_MILL: &str = include_str!("../../services/world_model/examples/mill.json");
 
-const CONTRACT: &str = r#"## 世界草案的结构（声明式世界模型）
+const AUTHOR_SKILL: &str = "world_generation_dialogue";
+
+pub(super) const CONTRACT: &str = r#"## 世界草案的结构（声明式世界模型）
 worldDraft = {"modelVersion":2,"meta":{"genre","language"},"world":{...},"model":{...},"answerPlan":[...],"chapter":{...}}。规则不再另写模板：玩家能做的事就是 model.actions 里声明的动作，状态只由动作的效果改变。
 
 ### world
@@ -138,7 +140,7 @@ fn merge_draft(current: Option<&Value>, authored: &Value) -> Value {
     merged
 }
 
-fn parse_payload(content: &str) -> Option<Value> {
+pub(super) fn parse_payload(content: &str) -> Option<Value> {
     extract_json_payload(content).ok()
         .or_else(|| close_unbalanced_json_tail(content).and_then(|(closed, _)| extract_json_payload(&closed).ok()))
         .or_else(|| drop_extra_json_tail(content).and_then(|(complete, _)| extract_json_payload(&complete).ok()))
@@ -152,8 +154,10 @@ fn authored(payload: &Value) -> Option<&Value> {
 }
 
 /// 一次作者调用：第一轮流式（前端显示回复），自动修正轮不流式。调用记录与旧流程同表，标为新模型。
-async fn call_author<F>(
+/// 续章也用它（skill 为 story.continuation）。
+pub(super) async fn call_author<F>(
     connection: &mut Connection,
+    skill: &str,
     model: &ResolvedModelConfig,
     messages: Vec<Value>,
     request_params: Option<Value>,
@@ -208,7 +212,7 @@ where
             Ok(payload)
         }
     };
-    receipt.save_as(connection, model, latency_ms, "world_generation_dialogue", 2, Some("WORLD_MODEL"))?;
+    receipt.save_as(connection, model, latency_ms, skill, 2, Some("WORLD_MODEL"))?;
     result
 }
 
@@ -246,7 +250,7 @@ where
     messages.push(json!({"role": "user", "content": user_prompt(current_draft.as_ref(), &local, &findings, user_message, fix_only)}));
     on_phase("world_authoring");
     let fallback = current_draft.clone().unwrap_or_else(draft::skeleton);
-    let Some(payload) = call_author(connection, &model, messages, params.clone(), encryption_key_path, on_chunk).await? else {
+    let Some(payload) = call_author(connection, AUTHOR_SKILL, &model, messages, params.clone(), encryption_key_path, on_chunk).await? else {
         return Ok(turn("模型已返回，但世界草案格式不完整，暂时不能创建。已有草案已保留；你可以再次发送修订要求，本轮不会自动重试。".into(), fallback, vec!["可创建的世界草案".into()]));
     };
     let reply = payload.get("assistantReply").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
@@ -270,7 +274,7 @@ where
         let prompt = user_prompt(Some(&check.normalized), &issues, &[], "按上面的本地检查问题修正草案", true);
         let mut messages = base_messages[..1].to_vec();
         messages.push(json!({"role": "user", "content": prompt}));
-        let Some(fix) = call_author::<fn(String)>(connection, &model, messages, params.clone(), encryption_key_path, None).await? else { break };
+        let Some(fix) = call_author::<fn(String)>(connection, AUTHOR_SKILL, &model, messages, params.clone(), encryption_key_path, None).await? else { break };
         let Some(part) = authored(&fix) else { break };
         check = check_draft(&merge_draft(Some(&check.normalized), part));
     }
@@ -336,7 +340,7 @@ pub(super) async fn review_model_draft(
                 dialogue.assistant_reply.push_str(&format!("\n\n（核验指出的 {repaired} 处措辞已自动改好。）"));
             }
         }
-        PipelineOutcome::Rejected { messages, repaired } => {
+        PipelineOutcome::Rejected { messages, repaired, .. } => {
             block(dialogue, messages);
             if repaired > 0 {
                 dialogue.assistant_reply.push_str(&format!("（已自动调整 {repaired} 处措辞，仍有上面这些问题。）"));
@@ -437,7 +441,7 @@ pub(super) fn create_model_world(connection: &mut Connection, draft_json: &str, 
     let definition = json!({"meta": draft.meta, "world": draft.world, "model": draft.model, "answerPlan": draft.answer_plan});
     store::save_definition(&transaction, worldbook_id, &definition, Some(call_id))?;
     let chapter = serde_json::to_value(&draft.chapter).map_err(|_| "序列化章节失败")?;
-    store::append_chapter(&transaction, worldbook_id, branch_id, &chapter, "ACTIVE")?;
+    store::append_chapter(&transaction, worldbook_id, branch_id, &chapter, "ACTIVE", (0, 0))?;
     transaction.commit().map_err(|error| format!("提交世界观创建事务失败：{error}"))?;
     Ok(version_id)
 }
@@ -449,7 +453,7 @@ pub(super) fn overview(connection: &Connection, worldbook_id: i64) -> Result<Opt
     let branch: i64 = connection.query_row("SELECT activeBranchId FROM Worldbook WHERE id=?1", [worldbook_id], |row| row.get(0))
         .map_err(|_| "读取世界分支失败")?;
     let chapters = store::load_chapters(connection, worldbook_id, branch)?;
-    let (_, chapter, status) = chapters.last().cloned().ok_or("世界还没有章节")?;
+    let store::StoredChapter { chapter, status, .. } = chapters.last().cloned().ok_or("世界还没有章节")?;
     let name_of = |key: &str| world.entity(key).map_or(key.to_string(), |entity| entity.name.clone());
     let locations = world.entities.iter().filter(|entity| entity.kind == EntityKind::Location)
         .map(|entity| json!({"name": entity.name, "description": entity.description})).collect::<Vec<_>>();

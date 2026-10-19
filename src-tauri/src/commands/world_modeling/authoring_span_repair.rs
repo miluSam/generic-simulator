@@ -11,7 +11,7 @@ pub(super) const SKILL_KEY: &str = "story.authoring_span_repair";
 const SYSTEM: &str = r#"你是世界草案的措辞修订员。作者核验已经逐条指出草案里不合规的原文（quote）和理由（reason）。
 只修改这些原文片段本身：给出替换后的句子，保留原意与上下文衔接，只去掉超出材料的部分——把身份、成因、确定性、时间判断改回可见特征、待核实或人物说法的归属；把旧观察写成现在仍然如此的，改成「先前看到」；把未证实的事写成事实的，改成「看样子」「还说不准」或注明是谁说的。
 不新增事实、人物、物品、地点或线索，不删掉线索本身，不改其它句子。若材料里的某句话被改，答案里引用它的 quote 与 value 也要一致：分别为它们各写一条替换。
-只输出一个 JSON 对象：{"edits":[{"quote":"草案中逐字出现的原文","replacement":"替换后的文字"}]}。quote 必须是草案里逐字存在的连续原文，可以比核验给的片段稍长以便语句通顺；replacement 不能为空。"#;
+只输出一个 JSON 对象：{"edits":[{"quote":"草案中逐字出现的原文","replacement":"替换后的文字"}]}。quote 必须是草案里逐字存在的连续原文，可以比核验给的片段稍长以便语句通顺。开场或公开文字提前写出了玩家此刻还不知道的事（还没听到的话、还没取得的材料、还没发生的安排），改写仍会留下这件事时，把整句删掉：quote 写完整的一句（含句末的。！？），replacement 写空字符串；其它情况 replacement 不能为空。"#;
 
 /// 一次替换：草案里所有逐字出现 `quote` 的字符串都换成 `replacement`（规则字段除外）。
 fn replace_everywhere(value: &mut Value, quote: &str, replacement: &str) -> usize {
@@ -42,7 +42,9 @@ pub(crate) fn apply_span_edits_with(draft: &mut Value, edits: &Value, replace: &
     for edit in edits {
         let (Some(quote), Some(replacement)) = (edit["quote"].as_str(), edit["replacement"].as_str()) else { continue };
         let (quote, replacement) = (quote.trim(), replacement.trim());
-        if quote.chars().count() < 2 || replacement.is_empty() || quote == replacement {
+        // 空替换只用来删掉完整的一句（开场提前写了玩家还不知道的事）
+        let whole_sentence = quote.chars().count() >= 6 && quote.ends_with(['。', '！', '？']);
+        if quote.chars().count() < 2 || (replacement.is_empty() && !whole_sentence) || quote == replacement {
             continue;
         }
         if replace(draft, quote, replacement) > 0 {
