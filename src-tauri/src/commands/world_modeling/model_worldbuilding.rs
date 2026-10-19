@@ -1,0 +1,468 @@
+//! 新模型的世界共创（架构重设计第 3 阶段；默认关，前端开关打开时才走这里）。
+//!
+//! 一轮：作者写出新结构草案 → 本地整理与检查（不通过就把具体问题交回作者自动修一轮，最多两轮，
+//! 不经过玩家）→ 统一创作管线（核验、片段修订、复核）。旧流程的玩法蓝图、动作模板、属性表都不需要：
+//! 规则就是草案里声明的动作与效果。
+use super::authoring_pipeline::{review_with_repair, PipelineOutcome, ReviewSubject};
+use super::*;
+use crate::services::authoring_review::model as model_review;
+use crate::services::world_model::draft::{self, check_draft, issue_lines, MODEL_VERSION};
+
+/// 本地检查不通过时自动交回作者的轮数（每轮一次作者调用，只交回改动的部分）
+const AUTO_LOCAL_FIX_ROUNDS: usize = 2;
+/// 一次最多给玩家看这么多条本地问题
+const SHOWN_ISSUES: usize = 6;
+
+const EXAMPLE_PASTURE: &str = include_str!("../../services/world_model/examples/pasture.json");
+const EXAMPLE_MILL: &str = include_str!("../../services/world_model/examples/mill.json");
+
+const CONTRACT: &str = r#"## 世界草案的结构（声明式世界模型）
+worldDraft = {"modelVersion":2,"meta":{"genre","language"},"world":{...},"model":{...},"answerPlan":[...],"chapter":{...}}。规则不再另写模板：玩家能做的事就是 model.actions 里声明的动作，状态只由动作的效果改变。
+
+### world
+name（2–8 字的具体名称）、summary、tone、background、secrets（作者私有设定数组，不进人物知识与公开文字，可为空）。
+
+### model.entities：世界里的东西，每项 {key,kind,name,aliases?,location?,description,slots?,profile?}
+- key 用小写英文、数字、连字符或下划线，全草案唯一；name 是显示名；aliases 是玩家可能的叫法（「码头」之于「岸边码头」）。
+- kind 只有四种：LOCATION 地点；ACTOR 人物（含玩家）；FIXTURE 场景里固定的物件（灯座、抽屉、木箱、闸门），不能拿走，可以有状态、可以装物品；ITEM 能拿在手里的物品。
+- ACTOR 与 FIXTURE 必须写 location（所在地点的 key）；LOCATION 与 ITEM 不写 location，物品的位置只写在 model.initial.items。
+- 每个地点写一句 description；物件与物品也写一句外观。人物写 profile:{role,biography,agenda?,motivation?}，玩家写 motivation，别人写 agenda（不公开）。
+- slots 是物件或物品会变的状态：{"状态名":{"values":[至少两个取值],"initial":"初始值","visibility":"VISIBLE"|"ON_LOOK"|"HIDDEN"}}。VISIBLE 在场就看得到（灯亮着），ON_LOOK 要看过这个物件才知道（油槽里还剩多少油），HIDDEN 只能经材料或别人说才知道。只给步骤会用到的东西写状态。
+
+### model.routes：[{from,to,locked?}]
+写一条就是双向路线。locked:true 表示进 to 要先开锁（出来不用），要有动作用 UNLOCK 效果打开它。每个地点都要能从开场地点走到。
+
+### model.actions：玩家能做的具体动作，每项 {id,verb,target,object?,label,preconditions?,effects?}
+- verb 只用这些：GO 去某地、LOOK 看、SEARCH 翻找、READ 读、TALK 交谈、USE 用某物、OPERATE 操作物件、TAKE 拿起、PUT 放下、GIVE 给、REST 歇、WAIT 等。target 是对象 key：GO→地点；TALK→人物；LOOK/SEARCH→地点/物件/物品/人物；READ→物品/物件；USE/TAKE/PUT/GIVE→物品；OPERATE→物件；REST/WAIT 不写。USE 的 object 是作用对象（用柴刀砍「闸门」上的树枝）。
+- 宿主已自动提供：前往每个相连地点、与每个非玩家人物交谈、观察所在地点。不要再写这三类；只写针对具体物件、物品的动作。
+- label 是玩家看到的按钮文字，只承诺它的效果真的会做到的事。
+- 动作要做得了：目标在玩家所在地点（物品在身上也算）。preconditions 是额外条件，effects 按顺序执行，每个效果可带 when:[条件] 表示执行到这一步时条件成立才生效。
+- 条件（preconditions、when、步骤 goal 共用）：{"type":"AT","location"}、{"type":"SLOT","entity","slot","value"}、{"type":"HOLDS","item"}、{"type":"ITEM_AT","item","place"}、{"type":"REVEALED","material"}、{"type":"HEARD","statement"}、{"type":"RESOURCE","resource","atLeast"}。
+- 效果：{"type":"SET_SLOT","entity","slot","value"}、{"type":"MOVE_ITEM","item","to":位置}、{"type":"REVEAL","material"}、{"type":"UNLOCK","location"}、{"type":"CONSUME_RESOURCE","resource","amount"}、{"type":"RESTORE_RESOURCE","resource","amount"}、{"type":"CONSUME_ITEM","item"}。没有别的效果；想要的结果做不成就不要写进按钮、步骤与收尾。
+- 位置：{"type":"HELD_BY","key":人物}、{"type":"AT","key":地点}、{"type":"IN","key":物件}。拿起物品用 TAKE + MOVE_ITEM 到玩家身上；一件物品只能有一个位置。
+
+### model.materials：可观察材料 [{id,title,content,holder}]
+纸上的字、痕迹、外观、声音等玩家亲自观察到的内容，只写一次，挂在 holder（某个实体 key）上，只有执行了 REVEAL 它的动作才取得。content ≤1200 字。材料只写看得到、读得到的东西：写出的日期和署名可以照录，但凭笔迹、外观、位置相似不能断定是谁写的、是同一件东西；没看到某样东西只能说没看到；不写原因与身份的结论。材料可以留给后面的章节（暂时没有动作取得它），后面章节再加取得它的动作。
+
+### model.statements：人物会说的话 [{id,actor,text}]
+每条是这个人知道或相信的一件事，用他自己的话，≤300 字。和他交谈就会听到他的全部陈述。陈述只证明他这么说，可以说错；别人的事、他不知道的事不写进他的陈述；玩家没有陈述。
+
+### model.initial：{location:开场地点,resources:{"资源名":数值},items:{物品key:位置}}
+每件物品都要有初始位置。resources 是玩家的数值资源（气力、灯油），只在有动作消耗或要求时才写。
+
+### answerPlan：作者私下固定的答案（解谜题材才写，否则写 []）
+[{id,question,values:[{label,value,material,quote}]}]。每个值引用一份材料 id，quote 逐字取自那份材料的原文，value 逐字取自 quote（直接摘词，不改写）。答案在建世界时就固定，后面的章节逐字使用、不再改。它不进入人物知识、开场或公开描述。
+
+### chapter：第一章
+{id,title,opening,question?,questionId?,steps,answer?,resolution,nextHook?}
+- opening 是玩家进入世界读到的第一段：一两句写此刻身在何处、眼前有什么、为什么要做这件事（只写开场可见的、与地点和物件描述一致的内容），最后一句点出第一件事。≤800 字。
+- steps 2 到 4 步，有序：{id,goal:条件,description}。goal 是这一步做成时成立的条件：听到某人的陈述（HEARD）、取得材料（REVEALED）、拿到物品（HOLDS）、把东西弄成某个状态（SLOT，例如灯座 亮、闸门 通了）、到达某地（AT，只能用在中间步骤）。description ≤80 字，写玩家要做的事，只承诺 goal 真正给出的东西。第一步开场时不能已经成立；每一步都要有动作做得到（宿主会预演，从开场开始按顺序一步步做下去）。
+- 非解谜题材（放羊、修水车、守灯塔）不写 question、questionId、answer，只靠状态目标与收尾。
+- 解谜题材写 question；回答 answerPlan 某个问题时写 questionId，question 原样用计划里的问题；answer:{status:"ANSWERED"|"PARTIAL",values:[{label,value,material,quote}],remainingUnknowns:[]} 只能引用本章步骤取得的材料，值与计划完全一致；没答全就 PARTIAL 并写明还缺什么。
+- resolution 只归纳本章实际取得的材料与听到的陈述（保留是谁说的），不把没取得的材料、secrets 或计划答案当证据；nextHook 是还没验证的下一步线索。
+- 只写这一章和计划会用到的实体，世界保持小：最多 40 个实体、40 个动作、24 份材料。
+"#;
+
+fn example_prompt() -> String {
+    format!(
+        "## 两个完整示例（只借鉴结构，不复制题材）\n两个示例题材、地点、人物、动作和目标类型完全不同：一个循声音和蹄印找走失的小羊（解谜，部分解答，留了一份材料给第二章），一个清理水渠让水轮转起来（非解谜，目标是物件的状态）。按用户的想法从头设计，不要沿用牧场、磨坊、小羊、铜哨、柴刀、闸门等内容。\n示例一：\n{EXAMPLE_PASTURE}\n\n示例二：\n{EXAMPLE_MILL}"
+    )
+}
+
+pub(super) fn system_prompt(base_system_prompt: Option<&str>, base_user_prompt: &str) -> String {
+    format!(
+        r#"{base}
+
+## 平台创作偏好
+以下已发布提示保留设定、风格及非冲突偏好；输出结构以后面的当前合同为准。
+{task}
+
+## 当前任务：世界共创
+你是合作编剧，主动提出具体人物、场景和可执行的小目标。根据用户题材创作，不要求所有世界都有阴谋。一次最多问一个关键问题，信息足够就直接给出完整草案，不反复追问。
+每轮只输出一个 JSON 对象：
+{{"assistantReply":"面向玩家的自然中文回复","readyToCreate":true|false,"missingFields":[],"worldDraft":{{...}}}}
+assistantReply 不谈 JSON、字段等技术术语，只说明公开设定、人物和开场要做的事，不泄露秘密、隐藏议程、材料内容或答案。worldDraft 是完整草案；修订时保留没改的设定并同步更新所有引用。
+
+{contract}
+
+{example}
+
+## 提交前逐项对照
+1. 每个 key 唯一，所有引用（location、target、holder、actor、material、statement、物品位置）都指向草案里存在且类型对的东西。
+2. 每一步从开场开始按顺序做得到：需要的路线、钥匙、物品、资源都安排好了。
+3. 材料只写可观察内容；答案与计划的 quote 逐字取自材料，value 逐字取自 quote。
+4. 按钮、步骤、收尾只承诺效果真正做到的事。"#,
+        base = base_system_prompt.unwrap_or("你是叙事模拟器的世界共创助手。"),
+        task = base_user_prompt,
+        contract = CONTRACT,
+        example = example_prompt(),
+    )
+}
+
+fn user_prompt(current_draft: Option<&Value>, local_issues: &[String], findings: &[Value], user_message: &str, fix_only: bool) -> String {
+    let draft_text = current_draft.map_or_else(|| "null".to_string(), Value::to_string);
+    let mut feedback = String::new();
+    if !local_issues.is_empty() {
+        feedback.push_str(&format!("\n当前草案的本地检查问题（字段：问题）：{}\n", serde_json::to_string(local_issues).unwrap_or_default()));
+    }
+    if !findings.is_empty() {
+        feedback.push_str(&format!(
+            "\n上一轮作者核验对当前草案指出的具体问题（path 指向草案字段，quote 是被指出的原文，reason 是理由；逐条处理；回复里不要复述材料原文或答案）：{}\n",
+            Value::Array(findings.to_vec())
+        ));
+    }
+    let named = current_draft.and_then(|draft| draft.pointer("/world/name")).and_then(Value::as_str)
+        .filter(|name| !is_placeholder_world_name(name));
+    let name_line = match named {
+        Some(name) => format!("世界名：{name}"),
+        None => "世界名：尚未命名。请按题材在 world.name 起一个2–8字的具体名称，不要写「新世界」这类占位词".into(),
+    };
+    let closing = if fix_only {
+        "这一轮只修正上面列出的问题：worldDraft 只写需要改动的顶层部分（world、model、answerPlan、chapter 中的一个或几个），每个写出的部分要完整（例如改了一份材料就写出完整的 model）；没写的部分宿主原样保留。assistantReply 用一句话说明改了什么。"
+    } else {
+        "请继续和用户共创世界，并返回更新后的完整 worldDraft。"
+    };
+    format!("{name_line}\n当前世界草案：{draft_text}\n{feedback}\n本轮用户输入：{}\n\n{closing}", user_message.trim())
+}
+
+/// 作者交回的顶层部分整块替换当前草案的对应部分（模型里的数组不能按位置深合并）
+fn merge_draft(current: Option<&Value>, authored: &Value) -> Value {
+    let mut merged = current.cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    if let (Some(target), Some(source)) = (merged.as_object_mut(), authored.as_object()) {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    merged["modelVersion"] = json!(MODEL_VERSION);
+    merged
+}
+
+fn parse_payload(content: &str) -> Option<Value> {
+    extract_json_payload(content).ok()
+        .or_else(|| close_unbalanced_json_tail(content).and_then(|(closed, _)| extract_json_payload(&closed).ok()))
+        .or_else(|| drop_extra_json_tail(content).and_then(|(complete, _)| extract_json_payload(&complete).ok()))
+        .filter(Value::is_object)
+}
+
+fn authored(payload: &Value) -> Option<&Value> {
+    payload.get("worldDraft").filter(|draft| draft.as_object().is_some_and(|object| {
+        ["world", "model", "answerPlan", "chapter"].iter().any(|key| object.contains_key(*key))
+    }))
+}
+
+/// 一次作者调用：第一轮流式（前端显示回复），自动修正轮不流式。调用记录与旧流程同表，标为新模型。
+async fn call_author<F>(
+    connection: &mut Connection,
+    model: &ResolvedModelConfig,
+    messages: Vec<Value>,
+    request_params: Option<Value>,
+    encryption_key_path: &Path,
+    on_chunk: Option<F>,
+) -> Result<Option<Value>, String>
+where
+    F: FnMut(String) + Send,
+{
+    let mut receipt = WorldbuildingCallReceipt {
+        prompt: serde_json::to_string(&messages).map_err(|_| "序列化共创提示失败")?,
+        response: None,
+        input_tokens: None,
+        output_tokens: None,
+        failure: None,
+    };
+    let started = Instant::now();
+    let called = if let Some(mut emit) = on_chunk {
+        let mut partial = String::new();
+        let result = stream_openai_compatible_model(model, messages, request_params, encryption_key_path, |chunk| {
+            partial.push_str(&chunk);
+            emit(chunk);
+        })
+        .await;
+        if !partial.is_empty() {
+            receipt.response = Some(partial);
+        }
+        result.map(|content| ModelCallResult { content, prompt_tokens: None, completion_tokens: None }).map_err(ModelCallFailure::from)
+    } else {
+        call_openai_compatible_model_observed(model, messages, request_params, encryption_key_path).await
+    };
+    let latency_ms = started.elapsed().as_millis() as i64;
+    let result = match called {
+        Err(error) => {
+            if let Some(response) = error.response {
+                receipt.response = Some(response.content);
+                receipt.input_tokens = response.prompt_tokens;
+                receipt.output_tokens = response.completion_tokens;
+            }
+            let message = safe_worldbuilding_provider_error(&error.message);
+            receipt.failure = Some(WorldbuildingCallFailure::Provider(message.clone()));
+            Err(message)
+        }
+        Ok(result) => {
+            receipt.response = Some(result.content.clone());
+            receipt.input_tokens = result.prompt_tokens;
+            receipt.output_tokens = result.completion_tokens;
+            let payload = parse_payload(&result.content);
+            if payload.is_none() {
+                receipt.failure = Some(WorldbuildingCallFailure::Json);
+            }
+            Ok(payload)
+        }
+    };
+    receipt.save_as(connection, model, latency_ms, "world_generation_dialogue", 2, Some("WORLD_MODEL"))?;
+    result
+}
+
+fn turn(reply: String, draft: Value, missing: Vec<String>) -> WorldbuildingDialogueTurnDto {
+    WorldbuildingDialogueTurnDto { assistant_reply: reply, ready_to_create: false, missing_fields: missing, world_draft: draft, authoring_review_id: None }
+}
+
+fn block(dialogue: &mut WorldbuildingDialogueTurnDto, issues: Vec<String>) {
+    let shown = issues.into_iter().take(SHOWN_ISSUES).collect::<Vec<_>>();
+    block_worldbuilding_creation(dialogue, shown);
+}
+
+/// 新模型的一轮共创。`current_draft` 是上一轮的草案（没有就是新的对话）。
+pub(super) async fn run_model_dialogue<F>(
+    connection: &mut Connection,
+    model: ResolvedModelConfig,
+    base_messages: Vec<Value>,
+    user_message: &str,
+    request_params: Option<Value>,
+    encryption_key_path: &Path,
+    current_draft: Option<Value>,
+    on_chunk: Option<F>,
+    on_phase: &mut (dyn FnMut(&'static str) + Send),
+) -> Result<WorldbuildingDialogueTurnDto, String>
+where
+    F: FnMut(String) + Send,
+{
+    let params = worldbuilding_json_params(&model, request_params)?;
+    let current_draft = current_draft.filter(draft::is_model_draft);
+    let local = current_draft.as_ref().map(|draft| issue_lines(&check_draft(draft).issues)).unwrap_or_default();
+    let findings = current_draft.as_ref().and_then(|draft| model_review::latest_rejected(connection, draft))
+        .map(|chain| chain.latest_findings).unwrap_or_default();
+    let fix_only = current_draft.is_some() && user_message.trim_start().starts_with(world_gameplay_design::FIX_ONLY_REVISION_PREFIX);
+    let mut messages = base_messages.clone();
+    messages.push(json!({"role": "user", "content": user_prompt(current_draft.as_ref(), &local, &findings, user_message, fix_only)}));
+    on_phase("world_authoring");
+    let fallback = current_draft.clone().unwrap_or_else(draft::skeleton);
+    let Some(payload) = call_author(connection, &model, messages, params.clone(), encryption_key_path, on_chunk).await? else {
+        return Ok(turn("模型已返回，但世界草案格式不完整，暂时不能创建。已有草案已保留；你可以再次发送修订要求，本轮不会自动重试。".into(), fallback, vec!["可创建的世界草案".into()]));
+    };
+    let reply = payload.get("assistantReply").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+        .unwrap_or("我已经更新了世界设定。").to_string();
+    let Some(first) = authored(&payload) else {
+        // 只提问、还没有草案
+        let missing = if is_clarifying_turn(&payload) { Vec::new() } else { vec!["可创建的世界草案".into()] };
+        return Ok(turn(reply, fallback, missing));
+    };
+    let mut check = check_draft(&merge_draft(current_draft.as_ref(), first));
+    if is_clarifying_turn(&payload) {
+        // 带着半成品向玩家提问：缺口只是还没谈到，下一轮的本地检查仍会交给作者
+        return Ok(turn(reply, check.normalized, Vec::new()));
+    }
+    let mut fixed_rounds = 0;
+    while !check.issues.is_empty() && fixed_rounds < AUTO_LOCAL_FIX_ROUNDS {
+        fixed_rounds += 1;
+        on_phase("world_repair");
+        let issues = issue_lines(&check.issues);
+        let prompt = user_prompt(Some(&check.normalized), &issues, &[], "按上面的本地检查问题修正草案", true);
+        let mut messages = base_messages[..1].to_vec();
+        messages.push(json!({"role": "user", "content": prompt}));
+        let Some(fix) = call_author::<fn(String)>(connection, &model, messages, params.clone(), encryption_key_path, None).await? else { break };
+        let Some(part) = authored(&fix) else { break };
+        check = check_draft(&merge_draft(Some(&check.normalized), part));
+    }
+    let mut dialogue = turn(reply, check.normalized.clone(), Vec::new());
+    if !check.issues.is_empty() {
+        block(&mut dialogue, issue_lines(&check.issues));
+        return Ok(dialogue);
+    }
+    if fixed_rounds > 0 {
+        dialogue.assistant_reply.push_str(&format!("\n\n（本地检查发现的问题已自动修正 {fixed_rounds} 轮。）"));
+    }
+    on_phase("world_review");
+    review_model_draft(connection, &model, encryption_key_path, &mut dialogue, current_draft.as_ref(), on_phase).await;
+    Ok(dialogue)
+}
+
+struct ModelSubject;
+
+impl ReviewSubject for ModelSubject {
+    fn full(&self, draft: &Value) -> Result<AuthoringReviewRequest, String> {
+        AuthoringReviewRequest::world_model(draft.clone())
+    }
+
+    fn recheck(&self, draft: &Value, full: &AuthoringReviewRequest, base_id: i64, base_plan: &Value, flagged: &BTreeSet<String>) -> Option<AuthoringReviewRequest> {
+        let seeds = model_review::recheck_seeds(&full.claim_paths(), base_plan, draft, flagged)?;
+        AuthoringReviewRequest::world_model_recheck(draft.clone(), base_id, &seeds).ok()
+    }
+
+    fn local_check(&self, draft: Value) -> Result<Value, Vec<String>> {
+        let check = check_draft(&draft);
+        if check.issues.is_empty() { Ok(check.normalized) } else { Err(issue_lines(&check.issues)) }
+    }
+
+    fn apply_edits(&self, draft: &mut Value, edits: &Value) -> usize {
+        authoring_span_repair::apply_span_edits_with(draft, edits, &draft::replace_in_texts)
+    }
+
+    fn rejection_messages(&self, outcome: &authoring_review::AuthoringReviewOutcome) -> Vec<String> {
+        model_review::issue_messages(outcome)
+    }
+}
+
+/// 本地检查已通过的草案走统一管线；通过就记下核验 id（创建时逐字校验）
+pub(super) async fn review_model_draft(
+    connection: &mut Connection,
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    dialogue: &mut WorldbuildingDialogueTurnDto,
+    previous_draft: Option<&Value>,
+    on_phase: &mut (dyn FnMut(&'static str) + Send),
+) {
+    // 玩家修正轮：以修正前那份草案最近一次被拒的核验为基准，只审改动处
+    let chain = previous_draft.and_then(|draft| model_review::latest_rejected(connection, draft));
+    let mut draft = dialogue.world_draft.clone();
+    let outcome = review_with_repair(connection, model, encryption_key_path, &mut draft, chain, &ModelSubject, on_phase).await;
+    dialogue.world_draft = draft;
+    match outcome {
+        PipelineOutcome::Approved { call_id, repaired } => {
+            dialogue.ready_to_create = true;
+            dialogue.missing_fields.clear();
+            dialogue.authoring_review_id = Some(call_id);
+            if repaired > 0 {
+                dialogue.assistant_reply.push_str(&format!("\n\n（核验指出的 {repaired} 处措辞已自动改好。）"));
+            }
+        }
+        PipelineOutcome::Rejected { messages, repaired } => {
+            block(dialogue, messages);
+            if repaired > 0 {
+                dialogue.assistant_reply.push_str(&format!("（已自动调整 {repaired} 处措辞，仍有上面这些问题。）"));
+            }
+        }
+        PipelineOutcome::Blocked(issues) => block(dialogue, issues),
+    }
+}
+
+/// 「重新检查」：草案不改，只再核验一次（不自动修订措辞）
+pub(super) async fn review_again(
+    connection: &mut Connection,
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    draft: Value,
+) -> WorldbuildingDialogueTurnDto {
+    let check = check_draft(&draft);
+    if !check.issues.is_empty() {
+        let issues = issue_lines(&check.issues);
+        let reply = format!("这份草案还没通过本地检查，暂时不能核验：{}。", issues.iter().take(SHOWN_ISSUES).cloned().collect::<Vec<_>>().join("；"));
+        return turn(reply, check.normalized, issues);
+    }
+    let mut dialogue = turn("草案没有改动，已重新提交检查。".into(), check.normalized, Vec::new());
+    let Ok(request) = AuthoringReviewRequest::world_model(dialogue.world_draft.clone()) else {
+        block(&mut dialogue, vec!["草案无法形成完整的作者核验请求，请检查章节与材料或精简草案".into()]);
+        return dialogue;
+    };
+    let outcome = authoring_review::execute_review(model, &request, encryption_key_path).await;
+    match outcome.save(connection, model, None) {
+        Ok(call_id) if outcome.approved => {
+            dialogue.ready_to_create = true;
+            dialogue.authoring_review_id = Some(call_id);
+        }
+        Ok(_) => block(&mut dialogue, model_review::issue_messages(&outcome)),
+        Err(_) => block(&mut dialogue, vec!["作者核验记录保存失败，当前不能创建世界，请先检查运行观测".into()]),
+    }
+    dialogue
+}
+
+/// 新模型草案建世界：核验凭据对这份草案逐字成立、本地检查通过才写入。写入旧表的只是侧栏、存档与
+/// 记忆需要的最少内容（世界、版本、主分支、人物、当前地点与章节名）；规则、状态与章节都在新表里。
+pub(super) fn create_model_world(connection: &mut Connection, draft_json: &str, review_call_id: Option<i64>) -> Result<i64, String> {
+    use crate::services::world_model::{store, EntityKind};
+    let raw: Value = serde_json::from_str(draft_json).map_err(|_| "AI 共创草案不是有效 JSON")?;
+    let call_id = review_call_id.filter(|id| *id > 0).ok_or("AI 共创草案缺少已通过的作者核验，请继续整理草案")?;
+    model_review::verify_receipt_for(connection, call_id, &raw)?;
+    let check = check_draft(&raw);
+    let draft = match check.draft {
+        Some(draft) if check.issues.is_empty() && check.normalized == raw => draft,
+        _ => return Err("草案没有通过本地检查，本次未创建世界".into()),
+    };
+    let world = &draft.model;
+    let name_of = |key: &str| world.entity(key).map_or(key.to_string(), |entity| entity.name.clone());
+    let genre = draft.meta.get("genre").and_then(Value::as_str).unwrap_or_default().to_string();
+    let world_name = clamp_world_name(draft.world.name.trim());
+    let regions = world.entities.iter().filter(|entity| entity.kind == EntityKind::Location)
+        .map(|entity| json!({"name": entity.name, "description": entity.description})).collect::<Vec<_>>();
+    let pretty = to_pretty_json(&raw)?;
+    let transaction = connection.transaction().map_err(|error| format!("开启世界观创建事务失败：{error}"))?;
+    transaction.execute(
+        "INSERT INTO Worldbook(name,genre,sourceType,summary,rules,regions,factions,economy,rawDefinition,createdAt,updatedAt) VALUES(?1,?2,'WORLD_MODEL',?3,'[]',?4,'[]','{}',?5,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+        params![world_name, genre, draft.world.summary, to_pretty_json(&json!(regions))?, pretty],
+    ).map_err(|error| format!("创建世界观失败：{error}"))?;
+    let worldbook_id = transaction.last_insert_rowid();
+    let branch_id = ensure_worldbook_branch(&transaction, worldbook_id, None)?;
+    transaction.execute(
+        "INSERT INTO WorldbookVersion(worldbookId,version,isPublished,name,sourceType,sourceTemplateId,summary,rules,regions,factions,economy,rawDefinition,createdAt,updatedAt) VALUES(?1,1,1,?2,'WORLD_MODEL',NULL,?3,'[]',?4,'[]','{}',?5,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+        params![worldbook_id, world_name, draft.world.summary, to_pretty_json(&json!(regions))?, pretty],
+    ).map_err(|error| format!("创建世界版本失败：{error}"))?;
+    let version_id = transaction.last_insert_rowid();
+    transaction.execute("UPDATE Worldbook SET publishedVersionId=?2, updatedAt=CURRENT_TIMESTAMP WHERE id=?1", params![worldbook_id, version_id])
+        .map_err(|error| format!("更新世界观发布版本失败：{error}"))?;
+    let mut player_id = None;
+    let mut player_line = String::new();
+    for entity in world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor) {
+        let profile = entity.profile.clone().unwrap_or_default();
+        let playable = entity.key == world.player;
+        transaction.execute(
+            "INSERT INTO Actor(worldbookId,name,role,biography,profile,resources,isPlayable,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,'[]',?6,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            params![worldbook_id, entity.name, profile.role, profile.biography,
+                to_pretty_json(&json!({"modelKey": entity.key, "description": entity.description, "agenda": profile.agenda, "motivation": profile.motivation}))?,
+                i64::from(playable)],
+        ).map_err(|error| format!("创建人物失败：{error}"))?;
+        if playable {
+            player_id = Some(transaction.last_insert_rowid());
+            player_line = format!("{} / {}：{}", entity.name, profile.role, profile.biography);
+        }
+    }
+    let player_id = player_id.ok_or("缺少玩家人物")?;
+    transaction.execute(
+        "INSERT INTO SimulationState(worldbookId,worldbookVersionId,branchId,currentScene,currentTask,currentTime,globalState,resourceState,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,'',?6,?7,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+        params![worldbook_id, version_id, branch_id, name_of(&world.initial.location), draft.chapter.title,
+            json!({"worldModel": MODEL_VERSION}).to_string(), json!(world.initial.resources).to_string()],
+    ).map_err(|error| format!("创建初始模拟状态失败：{error}"))?;
+    upsert_permanent_memory(&transaction, worldbook_id, branch_id, player_id, format!("world-core-{worldbook_id}"),
+        format!("{}：{}", world_name, draft.world.summary), 100)?;
+    upsert_permanent_memory(&transaction, worldbook_id, branch_id, player_id, format!("playable-actor-{player_id}"), player_line, 96)?;
+    let definition = json!({"meta": draft.meta, "world": draft.world, "model": draft.model, "answerPlan": draft.answer_plan});
+    store::save_definition(&transaction, worldbook_id, &definition, Some(call_id))?;
+    let chapter = serde_json::to_value(&draft.chapter).map_err(|_| "序列化章节失败")?;
+    store::append_chapter(&transaction, worldbook_id, branch_id, &chapter, "ACTIVE")?;
+    transaction.commit().map_err(|error| format!("提交世界观创建事务失败：{error}"))?;
+    Ok(version_id)
+}
+
+pub(super) fn overview(connection: &Connection, worldbook_id: i64) -> Result<Option<Value>, String> {
+    use crate::services::world_model::{store, EntityKind, WorldDef};
+    let Some(definition) = store::load_definition(connection, worldbook_id)? else { return Ok(None) };
+    let world: WorldDef = serde_json::from_value(definition["model"].clone()).map_err(|_| "世界模型格式无效")?;
+    let branch: i64 = connection.query_row("SELECT activeBranchId FROM Worldbook WHERE id=?1", [worldbook_id], |row| row.get(0))
+        .map_err(|_| "读取世界分支失败")?;
+    let chapters = store::load_chapters(connection, worldbook_id, branch)?;
+    let (_, chapter, status) = chapters.last().cloned().ok_or("世界还没有章节")?;
+    let name_of = |key: &str| world.entity(key).map_or(key.to_string(), |entity| entity.name.clone());
+    let locations = world.entities.iter().filter(|entity| entity.kind == EntityKind::Location)
+        .map(|entity| json!({"name": entity.name, "description": entity.description})).collect::<Vec<_>>();
+    let people = world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player)
+        .map(|entity| json!({"name": entity.name, "role": entity.profile.as_ref().map(|p| p.role.clone()),
+            "location": entity.location.as_deref().map(name_of)})).collect::<Vec<_>>();
+    Ok(Some(json!({
+        "name": definition["world"]["name"], "summary": definition["world"]["summary"],
+        "player": name_of(&world.player), "location": name_of(&world.initial.location),
+        "chapter": {"title": chapter["title"], "opening": chapter["opening"], "question": chapter.get("question"), "status": status,
+            "steps": chapter["steps"].as_array().into_iter().flatten().map(|step| step["description"].clone()).collect::<Vec<_>>()},
+        "locations": locations, "people": people,
+    })))
+}
+
+#[cfg(test)]
+#[path = "model_worldbuilding_tests.rs"]
+mod tests;

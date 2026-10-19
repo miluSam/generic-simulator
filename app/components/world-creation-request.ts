@@ -14,6 +14,8 @@ type Dependencies = {
   listen: (eventName: string, receive: (payload: StreamProgress) => void) => Promise<() => void>;
   invoke: (input: StreamWorldbuildingDialogueTurnInput) => Promise<string>;
   decodeChunk: (raw: string) => string;
+  /** 是否用新模型建世界（开发中的开关） */
+  worldModel?: () => boolean;
   /** 只重新核验原草案；缺省时不提供该操作 */
   reviewAgain?: (draftJson: string) => Promise<WorldbuildingDialogueTurn>;
 };
@@ -116,7 +118,7 @@ export function createWorldCreationRequest(deps: Dependencies) {
         if (!current(request)) { release(); close(request); return false; }
         request.release = release;
         const acceptedId = await deps.invoke({ history: state.messages, userMessage: submittedInput.trim(),
-          currentDraftJson: state.draft, requestId: request.id, progressEventName: eventName });
+          currentDraftJson: state.draft, requestId: request.id, progressEventName: eventName, worldModel: deps.worldModel?.() ?? false });
         if (current(request) && acceptedId !== request.id) fail(request, FAILED);
         return true;
       } catch (error) {

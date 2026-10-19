@@ -1,4 +1,4 @@
-//! 事件表 SimulationEvent：与叙事节点同事务写入、按分支隔离；分支派生时随图谱快照复制
+//! 事件表 SimulationEvent、世界定义 WorldModel 与章节 WorldChapter：事件与章节按分支隔离、分支派生时随图谱快照复制
 //! （commands/state_machine/branch.rs）。事件用实体 key 记录，复制时不换算 id。
 use rusqlite::{params, Connection};
 use serde_json::Value;
@@ -78,6 +78,87 @@ pub(crate) fn restore_events(connection: &Connection, worldbook_id: i64, branch_
                 params![worldbook_id, branch_id, entry["nodeId"].as_i64(), entry["seq"].as_i64().ok_or("事件快照缺少序号")?, kind, text],
             )
             .map_err(|_| "恢复事件失败")?;
+    }
+    Ok(())
+}
+
+/// 新模型世界的定义（建世界时写一次）；有这一行就是新模型世界。
+pub(crate) fn save_definition(connection: &Connection, worldbook_id: i64, definition: &Value, review_call_id: Option<i64>) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT INTO WorldModel(worldbookId,definition,reviewCallId) VALUES(?1,?2,?3)",
+            params![worldbook_id, definition.to_string(), review_call_id],
+        )
+        .map_err(|_| "保存世界模型失败".to_string())?;
+    Ok(())
+}
+
+pub(crate) fn load_definition(connection: &Connection, worldbook_id: i64) -> Result<Option<Value>, String> {
+    use rusqlite::OptionalExtension;
+    let text: Option<String> = connection
+        .query_row("SELECT definition FROM WorldModel WHERE worldbookId=?1", [worldbook_id], |row| row.get(0))
+        .optional()
+        .map_err(|_| "读取世界模型失败")?;
+    text.map(|text| serde_json::from_str(&text).map_err(|_| "世界模型格式无效".to_string())).transpose()
+}
+
+pub(crate) fn is_model_world(connection: &Connection, worldbook_id: i64) -> bool {
+    connection
+        .query_row("SELECT 1 FROM WorldModel WHERE worldbookId=?1", [worldbook_id], |_| Ok(()))
+        .is_ok()
+}
+
+/// 在本分支末尾追加一章
+pub(crate) fn append_chapter(connection: &Connection, worldbook_id: i64, branch_id: i64, chapter: &Value, status: &str) -> Result<i64, String> {
+    let seq: i64 = connection
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2",
+            params![worldbook_id, branch_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "读取章节序号失败")?;
+    connection
+        .execute(
+            "INSERT INTO WorldChapter(worldbookId,branchId,seq,chapter,status) VALUES(?1,?2,?3,?4,?5)",
+            params![worldbook_id, branch_id, seq, chapter.to_string(), status],
+        )
+        .map_err(|_| "保存章节失败")?;
+    Ok(seq)
+}
+
+/// 本分支的全部章节（序号、章节、状态），按顺序
+pub(crate) fn load_chapters(connection: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Vec<(i64, Value, String)>, String> {
+    let mut statement = connection
+        .prepare("SELECT seq, chapter, status FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2 ORDER BY seq")
+        .map_err(|_| "读取章节失败")?;
+    let rows = statement
+        .query_map(params![worldbook_id, branch_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+        .map_err(|_| "读取章节失败")?;
+    rows.map(|row| {
+        let (seq, text, status) = row.map_err(|_| "读取章节失败")?;
+        Ok((seq, serde_json::from_str(&text).map_err(|_| "章节格式无效")?, status))
+    })
+    .collect()
+}
+
+pub(crate) fn snapshot_chapters(connection: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Value, String> {
+    let chapters = load_chapters(connection, worldbook_id, branch_id)?;
+    Ok(Value::Array(chapters.into_iter().map(|(seq, chapter, status)| serde_json::json!({"seq": seq, "chapter": chapter, "status": status})).collect()))
+}
+
+pub(crate) fn restore_chapters(connection: &Connection, worldbook_id: i64, branch_id: i64, chapters: Option<&Value>) -> Result<(), String> {
+    for entry in chapters.and_then(Value::as_array).into_iter().flatten() {
+        let seq = entry["seq"].as_i64().ok_or("章节快照缺少序号")?;
+        let status = entry["status"].as_str().ok_or("章节快照缺少状态")?;
+        if !entry["chapter"].is_object() {
+            return Err("章节快照格式无效".into());
+        }
+        connection
+            .execute(
+                "INSERT INTO WorldChapter(worldbookId,branchId,seq,chapter,status) VALUES(?1,?2,?3,?4,?5)",
+                params![worldbook_id, branch_id, seq, entry["chapter"].to_string(), status],
+            )
+            .map_err(|_| "恢复章节失败")?;
     }
     Ok(())
 }

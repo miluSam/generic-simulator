@@ -383,6 +383,26 @@ CREATE TABLE IF NOT EXISTS SimulationEvent (
   UNIQUE(worldbookId, branchId, seq)
 );
 
+-- 新模型世界的定义（架构重设计第 3 阶段）：建世界时写一次，之后不改；有这一行就是新模型世界。
+CREATE TABLE IF NOT EXISTS WorldModel (
+  worldbookId INTEGER PRIMARY KEY,
+  definition TEXT NOT NULL,
+  reviewCallId INTEGER,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 新模型世界的章节：按分支、按顺序；分支派生时随图谱快照复制。
+CREATE TABLE IF NOT EXISTS WorldChapter (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worldbookId INTEGER NOT NULL,
+  branchId INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  chapter TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(worldbookId, branchId, seq)
+);
+
 -- 后台预备的下一章：已通过结构校验与作者核验、尚未提交。每条时间线只留最新一份；
 -- 只有玩家点击时生成的写作请求与 writerRequest 逐字相同才复用，提交仍走原事务与基线核对。
 CREATE TABLE IF NOT EXISTS PreparedContinuation (

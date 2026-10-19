@@ -38,6 +38,16 @@ import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConf
 import { ActionInputFeedback, ActionMatchPanel } from "@app/components/ActionMatchPanel";
 import { actionMatchPreviewCurrent, canOfferActionMatching, ordinarySendNeedsActionOptions, prepareMatchedActionSubmission, routeUnboundInputSend, sameActionMatchView, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
+import { WorldModelPreview } from "@app/components/WorldModelPreview";
+
+/** 新模型建世界（架构重设计第 3 阶段，开发中）：只存在本机，默认关 */
+const WORLD_MODEL_TOGGLE_KEY = "yidian.worldModelPreview";
+function readWorldModelToggle(): boolean {
+  try { return localStorage.getItem(WORLD_MODEL_TOGGLE_KEY) === "1"; } catch { return false; }
+}
+function writeWorldModelToggle(on: boolean) {
+  try { if (on) localStorage.setItem(WORLD_MODEL_TOGGLE_KEY, "1"); else localStorage.removeItem(WORLD_MODEL_TOGGLE_KEY); } catch { /* 只影响开关是否记住 */ }
+}
 import { WorldRuntimeDraftEditor } from "@app/components/WorldRuntimeDraftEditor";
 import { ContinuationStageChoice } from "@app/components/ContinuationStageChoice";
 import { confirmedRuntimeVersion, displayedWorldVersion, resolveStageSelection, type StageDraftReadSnapshot } from "@core/skill/world-runtime-draft";
@@ -410,6 +420,7 @@ export function App() {
     listen: (eventName, receive) => listen<StreamProgress>(eventName, (event) => receive(event.payload)),
     invoke: (input) => desktopApi.streamWorldbuildingDialogueTurn(input),
     decodeChunk: (raw) => extractWorldCreationReply(raw).text,
+    worldModel: readWorldModelToggle,
     reviewAgain: (draftJson) => desktopApi.retryWorldbuildingReview(draftJson),
   });
   const worldCreationCommitRef = useRef<ReturnType<typeof createWorldCreationCommit> | null>(null);
@@ -774,7 +785,9 @@ export function App() {
           ) : null}
 
           {isDialogueSection ? <div className="min-h-0 flex-1">
-          {activeSection === "worldPlay" && activeWorldbookId ? (
+          {activeSection === "worldPlay" && activeWorldbookId && data.worldbooks.some((world) => world.worldbookId === activeWorldbookId && world.sourceType === "WORLD_MODEL") ? (
+            <WorldModelPreview key={`${data.systemState?.databasePath}:${activeWorldbookId}`} worldbookId={activeWorldbookId} />
+          ) : activeSection === "worldPlay" && activeWorldbookId ? (
             <ChatPanel
               key={`${data.systemState?.databasePath}:${activeWorldbookId}`}
               worldbooks={data.worldbooks}
@@ -3446,6 +3459,7 @@ function WorldCreationPanel({
   }
 
   const visibleMessages: WorldbuildingDialogueMessage[] = worldChatMessages;
+  const [worldModelOn, setWorldModelOn] = useState(readWorldModelToggle);
   const inputLocked = isSubmitting || !databaseReady || session.createdWorldId !== null;
   const notice = session.notice;
 
@@ -3473,6 +3487,10 @@ function WorldCreationPanel({
               <div><span>03 · 开场</span><p>一个愿望、一场相遇或眼前的困境</p></div>
             </div>
             <p className="world-welcome-note">不用一次想完整，从一句话开始就好。</p>
+            <label className="world-welcome-note flex items-center justify-center gap-2">
+              <input type="checkbox" checked={worldModelOn} onChange={(event) => { setWorldModelOn(event.target.checked); writeWorldModelToggle(event.target.checked); }} />
+              用新的世界模型建立（开发中，建好后暂时只能预览）
+            </label>
           </section> : null}
           {visibleMessages.map((msg, index) => (
             <DialogueBubble

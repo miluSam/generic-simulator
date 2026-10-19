@@ -32,6 +32,11 @@ fn replace_everywhere(value: &mut Value, quote: &str, replacement: &str) -> usiz
 
 /// 应用模型给出的替换，返回改动的条数。只接受草案里逐字存在、替换非空且确有变化的条目。
 pub(super) fn apply_span_edits(draft: &mut Value, edits: &Value) -> usize {
+    apply_span_edits_with(draft, edits, &replace_everywhere)
+}
+
+/// 同上，替换落在哪些位置由草案结构决定（新模型只改文字字段）
+pub(crate) fn apply_span_edits_with(draft: &mut Value, edits: &Value, replace: &dyn Fn(&mut Value, &str, &str) -> usize) -> usize {
     let Some(edits) = edits["edits"].as_array() else { return 0 };
     let mut applied = 0;
     for edit in edits {
@@ -40,7 +45,7 @@ pub(super) fn apply_span_edits(draft: &mut Value, edits: &Value) -> usize {
         if quote.chars().count() < 2 || replacement.is_empty() || quote == replacement {
             continue;
         }
-        if replace_everywhere(draft, quote, replacement) > 0 {
+        if replace(draft, quote, replacement) > 0 {
             applied += 1;
         }
     }
@@ -54,6 +59,18 @@ pub(super) async fn repair_reviewed_spans(
     encryption_key_path: &Path,
     draft: &Value,
     findings: &[Value],
+) -> Result<(Value, usize), String> {
+    repair_reviewed_spans_with(connection, model, encryption_key_path, draft, findings, &apply_span_edits).await
+}
+
+/// 同上，修订结果用给定的方式应用到草案
+pub(crate) async fn repair_reviewed_spans_with(
+    connection: &mut Connection,
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    draft: &Value,
+    findings: &[Value],
+    apply: &(dyn Fn(&mut Value, &Value) -> usize + Sync),
 ) -> Result<(Value, usize), String> {
     let mut plan = draft.clone();
     for key in ["worldSkillBlueprint", "actionTemplates", "payloadSchema"] {
@@ -94,7 +111,7 @@ pub(super) async fn repair_reviewed_spans(
             match extract_json_payload(&response.content) {
                 Ok(edits) => {
                     let mut repaired = draft.clone();
-                    let applied = apply_span_edits(&mut repaired, &edits);
+                    let applied = apply(&mut repaired, &edits);
                     if applied == 0 {
                         receipt.failure = Some(WorldbuildingCallFailure::Output);
                     }

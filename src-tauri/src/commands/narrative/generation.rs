@@ -407,6 +407,10 @@ async fn run_narrative_turn_audited<F>(
 where
     F: FnMut(String) + Send,
 {
+    // 新模型世界（架构重设计第 3 阶段）的游玩在第 4 阶段接入；在那之前不走旧的结算与续章
+    if Connection::open(&paths.database_path).is_ok_and(|db| crate::services::world_model::store::is_model_world(&db, input.worldbook_id)) {
+        return Err("这个世界用新模型建立，游玩将在下一阶段接入；现在可以查看开场与世界设定。".into());
+    }
     if prepare_only {
         prepared_continuation::validate_preparation_input(&input)?;
         audit.preparation = true;

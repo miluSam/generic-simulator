@@ -55,6 +55,7 @@ import type {
   SystemState,
   UpdateSkillTemplateInput,
   WorldbuildingDialogueTurn,
+  WorldModelOverview,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -114,6 +115,8 @@ export const desktopApi = {
       selectedChoice: null, customInput: null, actionId: null, targetEntityType: null, targetEntityKey: null, interactionMode: null } }),
   preparedStoryContinuationReady: (worldbookId: number, branchId: number) =>
     desktopInvoke<boolean>("prepared_story_continuation_ready", { worldbookId, branchId }),
+  getWorldModelOverview: (worldbookId: number) =>
+    desktopInvoke<WorldModelOverview | null>("get_world_model_overview", { worldbookId }),
   /** 只对原草案重新核验一次（核验没能完成时用），不重新设计或改写草案 */
   retryWorldbuildingReview: (draftJson: string) =>
     desktopInvoke<WorldbuildingDialogueTurn>("retry_worldbuilding_review", { draftJson }),

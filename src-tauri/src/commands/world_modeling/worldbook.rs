@@ -12,6 +12,10 @@ mod world_gameplay_design;
 mod authoring_span_repair;
 #[cfg(test)]
 use world_gameplay_design::execute_worldbuilding_dialogue_audited;
+#[path = "authoring_pipeline.rs"]
+pub(crate) mod authoring_pipeline;
+#[path = "model_worldbuilding.rs"]
+mod model_worldbuilding;
 use world_gameplay_design::{execute_world_design_audited, WorldbuildingPhaseCallback};
 
 use crate::{
@@ -142,6 +146,14 @@ pub fn create_worldbook(
     let mut connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
 
+    let model_draft = input.mode.trim().eq_ignore_ascii_case("AI_REVIEWED_JSON")
+        .then(|| input.template_json.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()))
+        .flatten()
+        .filter(crate::services::world_model::draft::is_model_draft);
+    if model_draft.is_some() {
+        let version_id = model_worldbuilding::create_model_world(&mut connection, input.template_json.as_deref().unwrap_or_default(), input.authoring_review_id)?;
+        return get_worldbook_version_summary(&connection, version_id);
+    }
     let genre = input.genre.clone().unwrap_or_default();
     let payload = prepare_worldbook_payload_for_creation(&connection, input, &genre)?;
     let worldbook_version_id = create_worldbook_in_connection(&mut connection, payload, &genre)?;
@@ -665,12 +677,24 @@ pub async fn retry_worldbuilding_review(
         .and_then(|s| s.model.clone())
         .or_else(|| load_default_chat_model(&connection).ok().flatten())
         .ok_or("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。")?;
+    if crate::services::world_model::draft::is_model_draft(&draft) {
+        return Ok(model_worldbuilding::review_again(&mut connection, &model, &paths.encryption_key_path, draft).await);
+    }
     let mut dialogue = reviewable_draft_turn(draft);
     if dialogue.ready_to_create {
         // 「重新检查」承诺不改写草案：只核验，不自动修订措辞
         review_worldbuilding_draft(&mut connection, &model, &paths.encryption_key_path, &mut dialogue, None, None).await;
     }
     Ok(dialogue)
+}
+
+/// 新模型世界的公开概览（游玩接入前在游戏页显示）：开场、第一章的步骤、地点与人物。不含材料、
+/// 陈述、作者私有设定与解答计划。不是新模型世界时返回空。
+#[tauri::command]
+pub fn get_world_model_overview(state: State<'_, AppState>, worldbook_id: i64) -> Result<Option<Value>, String> {
+    let paths = state.current_paths()?;
+    let connection = Connection::open(&paths.database_path).map_err(|error| format!("打开数据库失败：{error}"))?;
+    model_worldbuilding::overview(&connection, worldbook_id)
 }
 
 /// 重新核验前的本地检查：缺字段时不调用模型，直接把缺口告诉玩家。
@@ -752,6 +776,36 @@ pub async fn stream_worldbuilding_dialogue_turn(
                     "根据用户提供的信息，构建一个完整的世界观草案。",
                 ),
             };
+
+            if input.world_model || current_draft.as_ref().is_some_and(crate::services::world_model::draft::is_model_draft) {
+                let system = model_worldbuilding::system_prompt(
+                    skill.as_ref().and_then(|s| s.system_prompt.as_deref()),
+                    skill.as_ref().map_or("根据用户提供的信息，构建一个完整的世界观草案。", |s| s.user_prompt.as_str()),
+                );
+                let mut messages = vec![json!({"role": "system", "content": system})];
+                for message in sanitize_worldbuilding_history(&input.history) {
+                    messages.push(json!({"role": message.role, "content": message.content}));
+                }
+                let rid = request_id.clone();
+                let mut on_phase = |stage: &'static str| {
+                    emit(StreamProgressDto { request_id: request_id.clone(), stage: stage.to_string(), chunk: None, content: None, error: None });
+                };
+                let dialogue = model_worldbuilding::run_model_dialogue(
+                    &mut connection,
+                    model,
+                    messages,
+                    input.user_message.as_str(),
+                    skill.as_ref().and_then(|s| s.params.clone()),
+                    &paths.encryption_key_path,
+                    current_draft,
+                    Some(|chunk| {
+                        emit(StreamProgressDto { request_id: rid.clone(), stage: "chunk".to_string(), chunk: Some(chunk), content: None, error: None });
+                    }),
+                    &mut on_phase,
+                )
+                .await?;
+                return serde_json::to_string(&dialogue).map_err(|_| "格式化世界共创结果失败；原始响应已记录，请查看运行观测".to_string());
+            }
 
             let mut messages = vec![json!({
                 "role": "system",

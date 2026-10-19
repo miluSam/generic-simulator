@@ -1272,6 +1272,11 @@ fn chapter_of(path: &str) -> Option<&str> {
 
 /// 复核范围：种子字段本身，加上与任一种子同一章节的全部字段；保持原有顺序。
 pub(crate) fn recheck_paths(claims: &[String], seeds: &BTreeSet<String>) -> Vec<String> {
+    recheck_paths_with(claims, seeds, chapter_of)
+}
+
+/// 同上，章节的划分由草案结构决定（旧任务链 / 新模型的单一 chapter）
+pub(crate) fn recheck_paths_with(claims: &[String], seeds: &BTreeSet<String>, chapter_of: fn(&str) -> Option<&str>) -> Vec<String> {
     let chapters = seeds.iter().filter_map(|seed| chapter_of(seed)).collect::<BTreeSet<_>>();
     claims
         .iter()
@@ -1342,6 +1347,17 @@ impl AuthoringReviewRequest {
 /// 两份草案的所有差异、以及完整核验指出的全部问题，都落在复核范围之内。范围外的字段与完整核验
 /// 看到的逐字相同，所以沿用那一轮的结论。
 fn verify_new_world_recheck(db: &Connection, call_id: i64, plan: &Value) -> Result<(), String> {
+    verify_recheck_with(db, call_id, plan, &|plan| AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})), &recheck_exempt)
+}
+
+/// 同上，完整核验请求由合同决定（旧任务链 / 新模型）
+fn verify_recheck_with(
+    db: &Connection,
+    call_id: i64,
+    plan: &Value,
+    build: &dyn Fn(&Value) -> Result<AuthoringReviewRequest, String>,
+    exempt: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
     let load = |id: i64, approved_only: bool| -> Option<(String, String)> {
         db.query_row("SELECT skill,response FROM LlmCallLog WHERE id=?1 AND worldbookId IS NULL AND worldbookVersionId IS NULL AND branchId IS NULL AND worldSkillModuleKey='AUTHORING_REVIEW' AND skillKey=?2 AND skillVersion=1 AND response IS NOT NULL AND (errorType IS NULL OR (?3=0 AND errorType='AUTHORING_REVIEW_REJECTED'))",
             params![id, SKILL, if approved_only {1} else {0}], |row| Ok((row.get(0)?, row.get(1)?))).optional().ok().flatten()
@@ -1356,16 +1372,16 @@ fn verify_new_world_recheck(db: &Connection, call_id: i64, plan: &Value) -> Resu
     let base_id = input["recheck"]["basedOnReviewCallId"].as_i64().ok_or_else(fail)?;
     let required = input["requiredPaths"].as_array().ok_or_else(fail)?
         .iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
-    let recheck = AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"}))?.with_recheck(base_id, required.clone())?;
+    let recheck = build(plan)?.with_recheck(base_id, required.clone())?;
     if recheck.prompt != prompt || !parse_verdict(&recheck, &response).is_ok_and(|verdict| verdict.approved) {
         return Err(fail());
     }
     let (base_prompt, base_response) = load(base_id, false).ok_or_else(fail)?;
     let base_plan = input_of(&base_prompt).ok_or_else(fail)?["plan"].clone();
-    let base = AuthoringReviewRequest::new(base_plan.clone(), json!({"kind":"NEW_WORLD"}))?;
+    let base = build(&base_plan)?;
     let base_verdict = (base.prompt == base_prompt).then(|| parse_verdict(&base, &base_response).ok()).flatten().ok_or_else(fail)?;
     let scope = required.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    let covered = changed_plan_paths(&base_plan, plan).iter().all(|path| scope.contains(path.as_str()) || recheck_exempt(path))
+    let covered = changed_plan_paths(&base_plan, plan).iter().all(|path| scope.contains(path.as_str()) || exempt(path))
         && base_verdict.issues.iter().all(|issue| scope.contains(issue.path.as_str()));
     covered.then_some(()).ok_or_else(fail)
 }
@@ -1382,6 +1398,15 @@ pub(crate) struct RejectedReviewChain {
 }
 
 pub(crate) fn latest_rejected_chain(db: &Connection, plan: &Value) -> Option<RejectedReviewChain> {
+    latest_rejected_chain_with(db, plan, &|plan| AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})))
+}
+
+/// 同上，完整核验请求由合同决定（旧任务链 / 新模型）
+fn latest_rejected_chain_with(
+    db: &Connection,
+    plan: &Value,
+    build: &dyn Fn(&Value) -> Result<AuthoringReviewRequest, String>,
+) -> Option<RejectedReviewChain> {
     let input_of = |prompt: &str| -> Option<Value> {
         let messages: Vec<Value> = serde_json::from_str(prompt).ok()?;
         serde_json::from_str(messages.get(1)?["content"].as_str()?).ok()
@@ -1390,7 +1415,7 @@ pub(crate) fn latest_rejected_chain(db: &Connection, plan: &Value) -> Option<Rej
         "path": issue.path.strip_prefix("/plan").unwrap_or(&issue.path),
         "quote": issue.quote, "reason": issue.reason})).collect::<Vec<_>>();
     let full_verdict = |prompt: &str, response: &str, plan: &Value| -> Option<Verdict> {
-        let request = AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})).ok()?;
+        let request = build(plan).ok()?;
         (request.prompt == prompt).then(|| parse_verdict(&request, response).ok()).flatten()
     };
     let mut rows = db.prepare("SELECT id,skill,response FROM LlmCallLog WHERE worldbookId IS NULL AND worldbookVersionId IS NULL AND branchId IS NULL \
@@ -1412,7 +1437,7 @@ pub(crate) fn latest_rejected_chain(db: &Connection, plan: &Value) -> Option<Rej
                 flagged: verdict.issues.iter().map(|issue| issue.path.clone()).collect(), latest_findings: findings(&verdict) });
         };
         let required = input["requiredPaths"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect();
-        let recheck = AuthoringReviewRequest::new(plan.clone(), json!({"kind":"NEW_WORLD"})).ok()?.with_recheck(base_id, required).ok()?;
+        let recheck = build(plan).ok()?.with_recheck(base_id, required).ok()?;
         let verdict = (recheck.prompt == *prompt).then(|| parse_verdict(&recheck, response).ok()).flatten()?;
         if verdict.approved {
             return None;
@@ -1427,6 +1452,9 @@ pub(crate) fn latest_rejected_chain(db: &Connection, plan: &Value) -> Option<Rej
     }
     None
 }
+
+#[path = "authoring_review_model.rs"]
+pub(crate) mod model;
 
 #[cfg(test)]
 #[path = "authoring_review_tests.rs"]

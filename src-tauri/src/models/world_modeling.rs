@@ -72,6 +72,9 @@ pub struct StreamWorldbuildingDialogueTurnInput {
     pub current_draft_json: Option<String>,
     pub request_id: String,
     pub progress_event_name: String,
+    /// 用新模型建世界（架构重设计第 3 阶段，开发中；默认关）。当前草案已是新模型时总走新模型。
+    #[serde(default)]
+    pub world_model: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

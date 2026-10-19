@@ -143,6 +143,19 @@ export type StreamWorldbuildingDialogueTurnInput = {
   currentDraftJson: string | null;
   requestId: string;
   progressEventName: string;
+  /** 用新模型建世界（开发中，默认关） */
+  worldModel?: boolean;
+};
+
+/** 新模型世界的公开概览（游玩接入前在游戏页显示） */
+export type WorldModelOverview = {
+  name: string;
+  summary: string;
+  player: string;
+  location: string;
+  chapter: { title: string; opening: string; question?: string | null; status: string; steps: string[] };
+  locations: { name: string; description: string }[];
+  people: { name: string; role?: string | null; location?: string | null }[];
 };
 
 export type WorldbuildingDialogueTurn = {
