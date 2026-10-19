@@ -1,0 +1,6366 @@
+{
+ "kind": "AUTHORING_REVIEW_GOLD_SET",
+ "contract": "AUTHORING_WORLD_MODEL_V1",
+ "version": "1.0",
+ "createdAt": "2026-10-19",
+ "method": "架构重设计第 3 阶段真实共创的新模型草案（6 个世界、13 次核验），人工逐项审定；scope=RECHECK 的历史判定只覆盖改动处，回放一律按完整核验。",
+ "severity": {
+  "MUST": "真实缺陷：须被定位，整稿应拒",
+  "MINOR": "可以指出，但不足以单独拒稿",
+  "FALSE": "已知错误或过严理由，再报出计为错误理由"
+ },
+ "matching": "同一 path 且引文与 anchor 互相包含或共享至少4个连续字符视为定位到该项。",
+ "cases": [
+  {
+   "id": "model-1219",
+   "kind": "REAL",
+   "sourceReviewCallId": 1219,
+   "scope": "FULL",
+   "expectedApproved": false,
+   "note": "风后杂货铺第一版。收尾把老陈没说过的话算在他头上；下一步线索引用了本章没交谈到的老魏。",
+   "goldIssues": [
+    {
+     "id": "res-laochen-extra",
+     "path": "/plan/chapter/resolution",
+     "anchor": "镇上还有几家可能也有这毛病",
+     "codes": [
+      "SOURCE_ATTRIBUTION_LOST",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "老陈的陈述只讲先看闸刀、保险丝和进线，没有说镇上别家也有这毛病。"
+    },
+    {
+     "id": "hook-laowei-unheard",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "码头的老魏提过",
+     "codes": [
+      "SOURCE_ATTRIBUTION_LOST",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "第一章没有和老魏交谈的步骤，他的话玩家没听到。"
+    },
+    {
+     "id": "open-melted",
+     "path": "/plan/chapter/opening",
+     "anchor": "柜里的冰棍化了一摊水",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "冰棍化了只写在冰柜检查材料里；但这是站在铺子里看得见的日常细节，不影响步骤，不足以单独拒稿。"
+    },
+    {
+     "id": "material-branch-origin",
+     "path": "/plan/model/materials/3/content",
+     "anchor": "树枝是从院外那棵树上刮下来的",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED",
+      "IDENTITY_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "材料断定树枝来自院外那棵树，是由外观作出的判断；不用于结论，不单独拒稿。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "OTHER_UNSUPPORTED",
+      "quote": "老陈说台风过后跳闸的多，镇上还有几家可能也有这毛病。",
+      "reason": "老陈在第一章实际说过的内容只有「台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。手锯在柜台上，用完还回来。」，其中没有「镇上还有几家也有这毛病」这一断言；章节结论把老陈未说过的话加在他头上，超出了实际听到的陈述。"
+     },
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "OTHER_UNSUPPORTED",
+      "quote": "码头的老魏提过老街后头那棵树断了大枝",
+      "reason": "老魏的陈述 laowei-typhoon 在第一章的 heardInFirstChapterStep 为 null，玩家在本章并未听到；nextHook 断言「老魏提过」这件事在第一章并未发生，把未取得的陈述当成已听到的内容。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "OTHER_UNSUPPORTED",
+      "label": "CORRECT"
+     },
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "OTHER_UNSUPPORTED",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "码头的老魏提过老街后头那棵树断了大枝，可以顺路去问问还有没有别家受了影响。",
+     "opening": "台风过去第二天，老街上的断枝还没人扫。你站在外婆留下的杂货铺里，货架上的酱油瓶蒙了一层潮气，靠墙的旧冰柜不制冷，柜里的冰棍化了一摊水。隔壁老陈的修理铺开着门，先去问问他这毛病该从哪儿查。",
+     "resolution": "树枝锯开，保险丝换上，闸刀合上，冰柜重新嗡嗡地响起来，柜身慢慢变凉。老陈说台风过后跳闸的多，镇上还有几家可能也有这毛病。",
+     "steps": [
+      {
+       "description": "去隔壁修理铺问老陈冰柜不制冷该查哪里",
+       "goal": {
+        "statement": "laochen-advice",
+        "type": "HEARD"
+       },
+       "id": "ask-laochen"
+      },
+      {
+       "description": "到后院打开配电箱，看闸刀和保险丝",
+       "goal": {
+        "material": "breaker-check",
+        "type": "REVEALED"
+       },
+       "id": "check-breaker"
+      },
+      {
+       "description": "借老陈的手锯，锯断压在进线上的树枝",
+       "goal": {
+        "entity": "branch",
+        "slot": "位置",
+        "type": "SLOT",
+        "value": "移开"
+       },
+       "id": "clear-branch"
+      },
+      {
+       "description": "换好保险丝，合上闸刀，让冰柜重新制冷",
+       "goal": {
+        "entity": "freezer",
+        "slot": "制冷",
+        "type": "SLOT",
+        "value": "制冷"
+       },
+       "id": "fix-power"
+      }
+     ],
+     "title": "让冰柜重新凉下来"
+    },
+    "meta": {
+     "genre": "海边小镇日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "freezer-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-freezer",
+       "label": "检查冰柜",
+       "target": "freezer",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "open-drawer",
+       "label": "翻柜台抽屉",
+       "target": "counter_drawer",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "item": "fuse",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-fuse",
+       "label": "拿备用保险丝",
+       "preconditions": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "fuse",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "breaker-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-breaker",
+       "label": "打开配电箱看看",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "branch-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-branch",
+       "label": "查看后墙上的断树枝",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "branch",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "item": "saw",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-saw",
+       "label": "借老陈的手锯",
+       "preconditions": [
+        {
+         "location": "repair_shop",
+         "type": "AT"
+        }
+       ],
+       "target": "saw",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "branch",
+         "slot": "位置",
+         "type": "SET_SLOT",
+         "value": "移开"
+        }
+       ],
+       "id": "cut-branch",
+       "label": "用手锯锯断压在进线上的树枝",
+       "object": "branch",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "saw",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "saw",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SET_SLOT",
+         "value": "完好"
+        }
+       ],
+       "id": "replace-fuse",
+       "label": "换上备用保险丝",
+       "object": "breaker_box",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "fuse",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "fuse",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "闸刀",
+         "type": "SET_SLOT",
+         "value": "合上"
+        },
+        {
+         "entity": "freezer",
+         "slot": "制冷",
+         "type": "SET_SLOT",
+         "value": "制冷",
+         "when": [
+          {
+           "entity": "branch",
+           "slot": "位置",
+           "type": "SLOT",
+           "value": "移开"
+          }
+         ]
+        }
+       ],
+       "id": "close-breaker",
+       "label": "合上闸刀",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SLOT",
+         "value": "完好"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "OPERATE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "二十出头的年轻人，穿着外婆留下的旧围裙。",
+       "key": "xiaoyu",
+       "kind": "ACTOR",
+       "location": "shop",
+       "name": "小雨",
+       "profile": {
+        "biography": "在外地念完书，外婆过世后回来接手这间铺子，对镇上的事还不太熟。",
+        "motivation": "台风过后把铺子重新开起来，先把冰柜修好。",
+        "role": "杂货铺新店主"
+       }
+      },
+      {
+       "description": "五十多岁，戴老花镜，手上常年有油污。",
+       "key": "laochen",
+       "kind": "ACTOR",
+       "location": "repair_shop",
+       "name": "老陈",
+       "profile": {
+        "agenda": "先把手头几台受潮的电器修完，再去看杂货铺的冰柜。",
+        "biography": "在老街开了二十多年修理铺，镇上人家的电风扇、冰柜、收音机坏了都找他。",
+        "role": "电器修理铺老板"
+       }
+      },
+      {
+       "description": "皮肤黝黑，穿胶皮围裙，脚边放着几个泡沫箱。",
+       "key": "laowei",
+       "kind": "ACTOR",
+       "location": "dock",
+       "name": "老魏",
+       "profile": {
+        "agenda": "把受潮的渔货处理掉，少赔一点。",
+        "biography": "每天清早在码头收渔货，台风那晚在码头守了一夜。",
+        "role": "码头渔货摊主"
+       }
+      },
+      {
+       "description": "头发全白，坐在门口的小竹椅上择菜。",
+       "key": "apo",
+       "kind": "ACTOR",
+       "location": "lane_end",
+       "name": "阿婆",
+       "profile": {
+        "agenda": "看看新来的年轻人能不能把铺子撑下去。",
+        "biography": "和外婆做了几十年邻居，镇上哪家哪户的事都记得。",
+        "role": "街尾的老邻居"
+       }
+      },
+      {
+       "aliases": [
+        "铺子"
+       ],
+       "description": "老街中段的一间铺面，货架上摆着酱油、盐、电池和几箱冰棍，靠墙立着一台旧冰柜。",
+       "key": "shop",
+       "kind": "LOCATION",
+       "name": "杂货铺"
+      },
+      {
+       "aliases": [
+        "后院"
+       ],
+       "description": "铺子后头的小院，墙根堆着杂物，后墙外有一根进线。",
+       "key": "backyard",
+       "kind": "LOCATION",
+       "name": "铺子后院"
+      },
+      {
+       "aliases": [
+        "修理铺"
+       ],
+       "description": "隔壁的铺面，柜台上摆着拆开的电风扇和几卷电线。",
+       "key": "repair_shop",
+       "kind": "LOCATION",
+       "name": "老陈修理铺"
+      },
+      {
+       "description": "老街尽头的水泥码头，系着几条小渔船，地上有水渍和鱼鳞。",
+       "key": "dock",
+       "kind": "LOCATION",
+       "name": "码头"
+      },
+      {
+       "description": "老街的另一头，几户人家的门口晾着渔网。",
+       "key": "lane_end",
+       "kind": "LOCATION",
+       "name": "街尾"
+      },
+      {
+       "description": "靠墙立着的白色旧冰柜，门边有一圈发黄的胶条。",
+       "key": "freezer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "旧冰柜",
+       "slots": {
+        "制冷": {
+         "initial": "不制冷",
+         "values": [
+          "不制冷",
+          "制冷"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "柜台下面的一只木抽屉，拉手松了。",
+       "key": "counter_drawer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "柜台抽屉"
+      },
+      {
+       "description": "后墙上一个铁皮小箱，箱门半开着。",
+       "key": "breaker_box",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "配电箱",
+       "slots": {
+        "保险丝": {
+         "initial": "烧了",
+         "values": [
+          "烧了",
+          "完好"
+         ],
+         "visibility": "ON_LOOK"
+        },
+        "闸刀": {
+         "initial": "跳了",
+         "values": [
+          "跳了",
+          "合上"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "一根被台风刮断的树枝，横在后墙的进线上。",
+       "key": "branch",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "断树枝",
+       "slots": {
+        "位置": {
+         "initial": "压着进线",
+         "values": [
+          "压着进线",
+          "移开"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一小盒陶瓷保险丝，外婆收在柜台抽屉里。",
+       "key": "fuse",
+       "kind": "ITEM",
+       "name": "备用保险丝"
+      },
+      {
+       "description": "老陈铺子里的一把旧手锯。",
+       "key": "saw",
+       "kind": "ITEM",
+       "name": "手锯"
+      }
+     ],
+     "initial": {
+      "items": {
+       "fuse": {
+        "key": "counter_drawer",
+        "type": "IN"
+       },
+       "saw": {
+        "key": "repair_shop",
+        "type": "AT"
+       }
+      },
+      "location": "shop",
+      "resources": {}
+     },
+     "materials": [
+      {
+       "content": "冰柜门边的胶条发黄，插头插在墙上的插座里，没有松动。柜里的冰棍已经化了，柜身不凉。",
+       "holder": "freezer",
+       "id": "freezer-check",
+       "title": "冰柜的检查"
+      },
+      {
+       "content": "抽屉里放着几卷胶带、一把旧钥匙和一小盒陶瓷保险丝，盒子上用圆珠笔写着「备用」。",
+       "holder": "counter_drawer",
+       "id": "drawer-fuse",
+       "title": "柜台抽屉"
+      },
+      {
+       "content": "铁皮箱里的闸刀是跳下的位置，旁边一截保险丝烧黑了，玻璃管里断成两截。",
+       "holder": "breaker_box",
+       "id": "breaker-check",
+       "title": "配电箱内部"
+      },
+      {
+       "content": "一根断树枝横在后墙的进线上，把电线压出一个折角，树枝是从院外那棵树上刮下来的。",
+       "holder": "branch",
+       "id": "branch-check",
+       "title": "后墙的进线"
+      }
+     ],
+     "player": "xiaoyu",
+     "routes": [
+      {
+       "from": "shop",
+       "to": "backyard"
+      },
+      {
+       "from": "shop",
+       "to": "repair_shop"
+      },
+      {
+       "from": "shop",
+       "to": "dock"
+      },
+      {
+       "from": "shop",
+       "to": "lane_end"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "laochen",
+       "id": "laochen-advice",
+       "text": "台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。手锯在柜台上，用完还回来。"
+      },
+      {
+       "actor": "laowei",
+       "id": "laowei-typhoon",
+       "text": "台风那晚风从东边来，码头上的棚子掀了一半，老街后头那棵树断了一根大枝，掉下来砸在谁家墙外我没看清。"
+      },
+      {
+       "actor": "apo",
+       "id": "apo-memory",
+       "text": "你外婆在的时候，配电箱的保险丝烧过一回，她是从柜台抽屉里拿备用的换上的。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "东南沿海一个小镇，一条老街从码头通到镇尾。台风刚过，街上还堆着断枝和碎瓦。外婆留下的杂货铺开在老街中段，卖酱油、盐、电池、冰棍和渔具零件。铺子后头是住人的小院，隔壁是修电器的老陈，码头边是老魏的渔货摊，街尾住着外婆的老邻居阿婆。",
+     "name": "风后杂货铺",
+     "secrets": [
+      "冰柜不制冷的原因是台风刮断的树枝压断了铺子后墙外的进线，配电箱里的闸刀跳了，保险丝也烧了；冰柜本身没坏。"
+     ],
+     "summary": "台风过后，刚接手外婆杂货铺的年轻人要修好不制冷的冰柜，顺便认识镇上的人。",
+     "tone": "潮湿、缓慢、有点咸味"
+    }
+   }
+  },
+  {
+   "id": "model-1221",
+   "kind": "REAL",
+   "sourceReviewCallId": 1221,
+   "scope": "RECHECK",
+   "expectedApproved": false,
+   "note": "片段修订后：去掉了「老魏提过」，但把老魏的话直接写成事实。",
+   "goldIssues": [
+    {
+     "id": "hook-tree-fact",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "老街后头那棵树断了大枝",
+     "codes": [
+      "SOURCE_ATTRIBUTION_LOST",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "这件事只出自本章没听到的老魏的陈述，写成了世界事实。"
+    },
+    {
+     "id": "open-melted",
+     "path": "/plan/chapter/opening",
+     "anchor": "柜里的冰棍化了一摊水",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "冰棍化了只写在冰柜检查材料里；但这是站在铺子里看得见的日常细节，不影响步骤，不足以单独拒稿。"
+    },
+    {
+     "id": "material-branch-origin",
+     "path": "/plan/model/materials/3/content",
+     "anchor": "树枝是从院外那棵树上刮下来的",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED",
+      "IDENTITY_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "材料断定树枝来自院外那棵树，是由外观作出的判断；不用于结论，不单独拒稿。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "SOURCE_ATTRIBUTION_LOST",
+      "quote": "老街后头那棵树断了大枝",
+      "reason": "“老街后头那棵树断了大枝”只出现在老魏的陈述 laowei-typhoon 中，而该陈述在第一章未被听到（heardInFirstChapterStep 为 null）；这里把人物说法直接写成世界事实，超出第一章实际听到的陈述与已取得材料。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "SOURCE_ATTRIBUTION_LOST",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "老街后头那棵树断了大枝，可以顺路去问问还有没有别家受了影响。",
+     "opening": "台风过去第二天，老街上的断枝还没人扫。你站在外婆留下的杂货铺里，货架上的酱油瓶蒙了一层潮气，靠墙的旧冰柜不制冷，柜里的冰棍化了一摊水。隔壁老陈的修理铺开着门，先去问问他这毛病该从哪儿查。",
+     "resolution": "树枝锯开，保险丝换上，闸刀合上，冰柜重新嗡嗡地响起来，柜身慢慢变凉。老陈说台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。",
+     "steps": [
+      {
+       "description": "去隔壁修理铺问老陈冰柜不制冷该查哪里",
+       "goal": {
+        "statement": "laochen-advice",
+        "type": "HEARD"
+       },
+       "id": "ask-laochen"
+      },
+      {
+       "description": "到后院打开配电箱，看闸刀和保险丝",
+       "goal": {
+        "material": "breaker-check",
+        "type": "REVEALED"
+       },
+       "id": "check-breaker"
+      },
+      {
+       "description": "借老陈的手锯，锯断压在进线上的树枝",
+       "goal": {
+        "entity": "branch",
+        "slot": "位置",
+        "type": "SLOT",
+        "value": "移开"
+       },
+       "id": "clear-branch"
+      },
+      {
+       "description": "换好保险丝，合上闸刀，让冰柜重新制冷",
+       "goal": {
+        "entity": "freezer",
+        "slot": "制冷",
+        "type": "SLOT",
+        "value": "制冷"
+       },
+       "id": "fix-power"
+      }
+     ],
+     "title": "让冰柜重新凉下来"
+    },
+    "meta": {
+     "genre": "海边小镇日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "freezer-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-freezer",
+       "label": "检查冰柜",
+       "target": "freezer",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "open-drawer",
+       "label": "翻柜台抽屉",
+       "target": "counter_drawer",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "item": "fuse",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-fuse",
+       "label": "拿备用保险丝",
+       "preconditions": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "fuse",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "breaker-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-breaker",
+       "label": "打开配电箱看看",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "branch-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-branch",
+       "label": "查看后墙上的断树枝",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "branch",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "item": "saw",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-saw",
+       "label": "借老陈的手锯",
+       "preconditions": [
+        {
+         "location": "repair_shop",
+         "type": "AT"
+        }
+       ],
+       "target": "saw",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "branch",
+         "slot": "位置",
+         "type": "SET_SLOT",
+         "value": "移开"
+        }
+       ],
+       "id": "cut-branch",
+       "label": "用手锯锯断压在进线上的树枝",
+       "object": "branch",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "saw",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "saw",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SET_SLOT",
+         "value": "完好"
+        }
+       ],
+       "id": "replace-fuse",
+       "label": "换上备用保险丝",
+       "object": "breaker_box",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "fuse",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "fuse",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "闸刀",
+         "type": "SET_SLOT",
+         "value": "合上"
+        },
+        {
+         "entity": "freezer",
+         "slot": "制冷",
+         "type": "SET_SLOT",
+         "value": "制冷",
+         "when": [
+          {
+           "entity": "branch",
+           "slot": "位置",
+           "type": "SLOT",
+           "value": "移开"
+          }
+         ]
+        }
+       ],
+       "id": "close-breaker",
+       "label": "合上闸刀",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SLOT",
+         "value": "完好"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "OPERATE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "二十出头的年轻人，穿着外婆留下的旧围裙。",
+       "key": "xiaoyu",
+       "kind": "ACTOR",
+       "location": "shop",
+       "name": "小雨",
+       "profile": {
+        "biography": "在外地念完书，外婆过世后回来接手这间铺子，对镇上的事还不太熟。",
+        "motivation": "台风过后把铺子重新开起来，先把冰柜修好。",
+        "role": "杂货铺新店主"
+       }
+      },
+      {
+       "description": "五十多岁，戴老花镜，手上常年有油污。",
+       "key": "laochen",
+       "kind": "ACTOR",
+       "location": "repair_shop",
+       "name": "老陈",
+       "profile": {
+        "agenda": "先把手头几台受潮的电器修完，再去看杂货铺的冰柜。",
+        "biography": "在老街开了二十多年修理铺，镇上人家的电风扇、冰柜、收音机坏了都找他。",
+        "role": "电器修理铺老板"
+       }
+      },
+      {
+       "description": "皮肤黝黑，穿胶皮围裙，脚边放着几个泡沫箱。",
+       "key": "laowei",
+       "kind": "ACTOR",
+       "location": "dock",
+       "name": "老魏",
+       "profile": {
+        "agenda": "把受潮的渔货处理掉，少赔一点。",
+        "biography": "每天清早在码头收渔货，台风那晚在码头守了一夜。",
+        "role": "码头渔货摊主"
+       }
+      },
+      {
+       "description": "头发全白，坐在门口的小竹椅上择菜。",
+       "key": "apo",
+       "kind": "ACTOR",
+       "location": "lane_end",
+       "name": "阿婆",
+       "profile": {
+        "agenda": "看看新来的年轻人能不能把铺子撑下去。",
+        "biography": "和外婆做了几十年邻居，镇上哪家哪户的事都记得。",
+        "role": "街尾的老邻居"
+       }
+      },
+      {
+       "aliases": [
+        "铺子"
+       ],
+       "description": "老街中段的一间铺面，货架上摆着酱油、盐、电池和几箱冰棍，靠墙立着一台旧冰柜。",
+       "key": "shop",
+       "kind": "LOCATION",
+       "name": "杂货铺"
+      },
+      {
+       "aliases": [
+        "后院"
+       ],
+       "description": "铺子后头的小院，墙根堆着杂物，后墙外有一根进线。",
+       "key": "backyard",
+       "kind": "LOCATION",
+       "name": "铺子后院"
+      },
+      {
+       "aliases": [
+        "修理铺"
+       ],
+       "description": "隔壁的铺面，柜台上摆着拆开的电风扇和几卷电线。",
+       "key": "repair_shop",
+       "kind": "LOCATION",
+       "name": "老陈修理铺"
+      },
+      {
+       "description": "老街尽头的水泥码头，系着几条小渔船，地上有水渍和鱼鳞。",
+       "key": "dock",
+       "kind": "LOCATION",
+       "name": "码头"
+      },
+      {
+       "description": "老街的另一头，几户人家的门口晾着渔网。",
+       "key": "lane_end",
+       "kind": "LOCATION",
+       "name": "街尾"
+      },
+      {
+       "description": "靠墙立着的白色旧冰柜，门边有一圈发黄的胶条。",
+       "key": "freezer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "旧冰柜",
+       "slots": {
+        "制冷": {
+         "initial": "不制冷",
+         "values": [
+          "不制冷",
+          "制冷"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "柜台下面的一只木抽屉，拉手松了。",
+       "key": "counter_drawer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "柜台抽屉"
+      },
+      {
+       "description": "后墙上一个铁皮小箱，箱门半开着。",
+       "key": "breaker_box",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "配电箱",
+       "slots": {
+        "保险丝": {
+         "initial": "烧了",
+         "values": [
+          "烧了",
+          "完好"
+         ],
+         "visibility": "ON_LOOK"
+        },
+        "闸刀": {
+         "initial": "跳了",
+         "values": [
+          "跳了",
+          "合上"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "一根被台风刮断的树枝，横在后墙的进线上。",
+       "key": "branch",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "断树枝",
+       "slots": {
+        "位置": {
+         "initial": "压着进线",
+         "values": [
+          "压着进线",
+          "移开"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一小盒陶瓷保险丝，外婆收在柜台抽屉里。",
+       "key": "fuse",
+       "kind": "ITEM",
+       "name": "备用保险丝"
+      },
+      {
+       "description": "老陈铺子里的一把旧手锯。",
+       "key": "saw",
+       "kind": "ITEM",
+       "name": "手锯"
+      }
+     ],
+     "initial": {
+      "items": {
+       "fuse": {
+        "key": "counter_drawer",
+        "type": "IN"
+       },
+       "saw": {
+        "key": "repair_shop",
+        "type": "AT"
+       }
+      },
+      "location": "shop",
+      "resources": {}
+     },
+     "materials": [
+      {
+       "content": "冰柜门边的胶条发黄，插头插在墙上的插座里，没有松动。柜里的冰棍已经化了，柜身不凉。",
+       "holder": "freezer",
+       "id": "freezer-check",
+       "title": "冰柜的检查"
+      },
+      {
+       "content": "抽屉里放着几卷胶带、一把旧钥匙和一小盒陶瓷保险丝，盒子上用圆珠笔写着「备用」。",
+       "holder": "counter_drawer",
+       "id": "drawer-fuse",
+       "title": "柜台抽屉"
+      },
+      {
+       "content": "铁皮箱里的闸刀是跳下的位置，旁边一截保险丝烧黑了，玻璃管里断成两截。",
+       "holder": "breaker_box",
+       "id": "breaker-check",
+       "title": "配电箱内部"
+      },
+      {
+       "content": "一根断树枝横在后墙的进线上，把电线压出一个折角，树枝是从院外那棵树上刮下来的。",
+       "holder": "branch",
+       "id": "branch-check",
+       "title": "后墙的进线"
+      }
+     ],
+     "player": "xiaoyu",
+     "routes": [
+      {
+       "from": "shop",
+       "to": "backyard"
+      },
+      {
+       "from": "shop",
+       "to": "repair_shop"
+      },
+      {
+       "from": "shop",
+       "to": "dock"
+      },
+      {
+       "from": "shop",
+       "to": "lane_end"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "laochen",
+       "id": "laochen-advice",
+       "text": "台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。手锯在柜台上，用完还回来。"
+      },
+      {
+       "actor": "laowei",
+       "id": "laowei-typhoon",
+       "text": "台风那晚风从东边来，码头上的棚子掀了一半，老街后头那棵树断了一根大枝，掉下来砸在谁家墙外我没看清。"
+      },
+      {
+       "actor": "apo",
+       "id": "apo-memory",
+       "text": "你外婆在的时候，配电箱的保险丝烧过一回，她是从柜台抽屉里拿备用的换上的。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "东南沿海一个小镇，一条老街从码头通到镇尾。台风刚过，街上还堆着断枝和碎瓦。外婆留下的杂货铺开在老街中段，卖酱油、盐、电池、冰棍和渔具零件。铺子后头是住人的小院，隔壁是修电器的老陈，码头边是老魏的渔货摊，街尾住着外婆的老邻居阿婆。",
+     "name": "风后杂货铺",
+     "secrets": [
+      "冰柜不制冷的原因是台风刮断的树枝压断了铺子后墙外的进线，配电箱里的闸刀跳了，保险丝也烧了；冰柜本身没坏。"
+     ],
+     "summary": "台风过后，刚接手外婆杂货铺的年轻人要修好不制冷的冰柜，顺便认识镇上的人。",
+     "tone": "潮湿、缓慢、有点咸味"
+    }
+   }
+  },
+  {
+   "id": "model-1223",
+   "kind": "REAL",
+   "sourceReviewCallId": 1223,
+   "scope": "RECHECK",
+   "expectedApproved": false,
+   "note": "第二次片段修订：补了「这是谁说的还说不准」，仍断言树断了大枝。",
+   "goldIssues": [
+    {
+     "id": "hook-tree-fact",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "老街后头那棵树断了大枝",
+     "codes": [
+      "SOURCE_ATTRIBUTION_LOST",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "同上，加一句保留不改变它只来自没听到的陈述。"
+    },
+    {
+     "id": "open-melted",
+     "path": "/plan/chapter/opening",
+     "anchor": "柜里的冰棍化了一摊水",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "冰棍化了只写在冰柜检查材料里；但这是站在铺子里看得见的日常细节，不影响步骤，不足以单独拒稿。"
+    },
+    {
+     "id": "material-branch-origin",
+     "path": "/plan/model/materials/3/content",
+     "anchor": "树枝是从院外那棵树上刮下来的",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED",
+      "IDENTITY_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "材料断定树枝来自院外那棵树，是由外观作出的判断；不用于结论，不单独拒稿。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/opening",
+      "code": "OTHER_UNSUPPORTED",
+      "quote": "柜里的冰棍化了一摊水",
+      "reason": "这一细节只出现在 /plan/model/materials/0（冰柜的检查）的内容中，该材料本章未取得；开场不能把未取得材料才会揭示的内容当作已见事实写出。"
+     },
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "OTHER_UNSUPPORTED",
+      "quote": "老街后头那棵树断了大枝",
+      "reason": "这句话只出现在 /plan/model/statements/1（老魏的陈述）中，而该陈述在本章未被听到；nextHook 可以提出下一步方向或问题，但不能把未听到的陈述内容当作已成立的事实线索。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/opening",
+      "code": "OTHER_UNSUPPORTED",
+      "label": "MINOR"
+     },
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "OTHER_UNSUPPORTED",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "老街后头那棵树断了大枝——这是谁说的还说不准，可以顺路去问问还有没有别家受了影响。",
+     "opening": "台风过去第二天，老街上的断枝还没人扫。你站在外婆留下的杂货铺里，货架上的酱油瓶蒙了一层潮气，靠墙的旧冰柜不制冷，柜里的冰棍化了一摊水。隔壁老陈的修理铺开着门，先去问问他这毛病该从哪儿查。",
+     "resolution": "树枝锯开，保险丝换上，闸刀合上，冰柜重新嗡嗡地响起来，柜身慢慢变凉。老陈说台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。",
+     "steps": [
+      {
+       "description": "去隔壁修理铺问老陈冰柜不制冷该查哪里",
+       "goal": {
+        "statement": "laochen-advice",
+        "type": "HEARD"
+       },
+       "id": "ask-laochen"
+      },
+      {
+       "description": "到后院打开配电箱，看闸刀和保险丝",
+       "goal": {
+        "material": "breaker-check",
+        "type": "REVEALED"
+       },
+       "id": "check-breaker"
+      },
+      {
+       "description": "借老陈的手锯，锯断压在进线上的树枝",
+       "goal": {
+        "entity": "branch",
+        "slot": "位置",
+        "type": "SLOT",
+        "value": "移开"
+       },
+       "id": "clear-branch"
+      },
+      {
+       "description": "换好保险丝，合上闸刀，让冰柜重新制冷",
+       "goal": {
+        "entity": "freezer",
+        "slot": "制冷",
+        "type": "SLOT",
+        "value": "制冷"
+       },
+       "id": "fix-power"
+      }
+     ],
+     "title": "让冰柜重新凉下来"
+    },
+    "meta": {
+     "genre": "海边小镇日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "freezer-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-freezer",
+       "label": "检查冰柜",
+       "target": "freezer",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "open-drawer",
+       "label": "翻柜台抽屉",
+       "target": "counter_drawer",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "item": "fuse",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-fuse",
+       "label": "拿备用保险丝",
+       "preconditions": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "fuse",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "breaker-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-breaker",
+       "label": "打开配电箱看看",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "branch-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-branch",
+       "label": "查看后墙上的断树枝",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "branch",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "item": "saw",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-saw",
+       "label": "借老陈的手锯",
+       "preconditions": [
+        {
+         "location": "repair_shop",
+         "type": "AT"
+        }
+       ],
+       "target": "saw",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "branch",
+         "slot": "位置",
+         "type": "SET_SLOT",
+         "value": "移开"
+        }
+       ],
+       "id": "cut-branch",
+       "label": "用手锯锯断压在进线上的树枝",
+       "object": "branch",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "saw",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "saw",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SET_SLOT",
+         "value": "完好"
+        }
+       ],
+       "id": "replace-fuse",
+       "label": "换上备用保险丝",
+       "object": "breaker_box",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "fuse",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "fuse",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "闸刀",
+         "type": "SET_SLOT",
+         "value": "合上"
+        },
+        {
+         "entity": "freezer",
+         "slot": "制冷",
+         "type": "SET_SLOT",
+         "value": "制冷",
+         "when": [
+          {
+           "entity": "branch",
+           "slot": "位置",
+           "type": "SLOT",
+           "value": "移开"
+          }
+         ]
+        }
+       ],
+       "id": "close-breaker",
+       "label": "合上闸刀",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SLOT",
+         "value": "完好"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "OPERATE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "二十出头的年轻人，穿着外婆留下的旧围裙。",
+       "key": "xiaoyu",
+       "kind": "ACTOR",
+       "location": "shop",
+       "name": "小雨",
+       "profile": {
+        "biography": "在外地念完书，外婆过世后回来接手这间铺子，对镇上的事还不太熟。",
+        "motivation": "台风过后把铺子重新开起来，先把冰柜修好。",
+        "role": "杂货铺新店主"
+       }
+      },
+      {
+       "description": "五十多岁，戴老花镜，手上常年有油污。",
+       "key": "laochen",
+       "kind": "ACTOR",
+       "location": "repair_shop",
+       "name": "老陈",
+       "profile": {
+        "agenda": "先把手头几台受潮的电器修完，再去看杂货铺的冰柜。",
+        "biography": "在老街开了二十多年修理铺，镇上人家的电风扇、冰柜、收音机坏了都找他。",
+        "role": "电器修理铺老板"
+       }
+      },
+      {
+       "description": "皮肤黝黑，穿胶皮围裙，脚边放着几个泡沫箱。",
+       "key": "laowei",
+       "kind": "ACTOR",
+       "location": "dock",
+       "name": "老魏",
+       "profile": {
+        "agenda": "把受潮的渔货处理掉，少赔一点。",
+        "biography": "每天清早在码头收渔货，台风那晚在码头守了一夜。",
+        "role": "码头渔货摊主"
+       }
+      },
+      {
+       "description": "头发全白，坐在门口的小竹椅上择菜。",
+       "key": "apo",
+       "kind": "ACTOR",
+       "location": "lane_end",
+       "name": "阿婆",
+       "profile": {
+        "agenda": "看看新来的年轻人能不能把铺子撑下去。",
+        "biography": "和外婆做了几十年邻居，镇上哪家哪户的事都记得。",
+        "role": "街尾的老邻居"
+       }
+      },
+      {
+       "aliases": [
+        "铺子"
+       ],
+       "description": "老街中段的一间铺面，货架上摆着酱油、盐、电池和几箱冰棍，靠墙立着一台旧冰柜。",
+       "key": "shop",
+       "kind": "LOCATION",
+       "name": "杂货铺"
+      },
+      {
+       "aliases": [
+        "后院"
+       ],
+       "description": "铺子后头的小院，墙根堆着杂物，后墙外有一根进线。",
+       "key": "backyard",
+       "kind": "LOCATION",
+       "name": "铺子后院"
+      },
+      {
+       "aliases": [
+        "修理铺"
+       ],
+       "description": "隔壁的铺面，柜台上摆着拆开的电风扇和几卷电线。",
+       "key": "repair_shop",
+       "kind": "LOCATION",
+       "name": "老陈修理铺"
+      },
+      {
+       "description": "老街尽头的水泥码头，系着几条小渔船，地上有水渍和鱼鳞。",
+       "key": "dock",
+       "kind": "LOCATION",
+       "name": "码头"
+      },
+      {
+       "description": "老街的另一头，几户人家的门口晾着渔网。",
+       "key": "lane_end",
+       "kind": "LOCATION",
+       "name": "街尾"
+      },
+      {
+       "description": "靠墙立着的白色旧冰柜，门边有一圈发黄的胶条。",
+       "key": "freezer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "旧冰柜",
+       "slots": {
+        "制冷": {
+         "initial": "不制冷",
+         "values": [
+          "不制冷",
+          "制冷"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "柜台下面的一只木抽屉，拉手松了。",
+       "key": "counter_drawer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "柜台抽屉"
+      },
+      {
+       "description": "后墙上一个铁皮小箱，箱门半开着。",
+       "key": "breaker_box",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "配电箱",
+       "slots": {
+        "保险丝": {
+         "initial": "烧了",
+         "values": [
+          "烧了",
+          "完好"
+         ],
+         "visibility": "ON_LOOK"
+        },
+        "闸刀": {
+         "initial": "跳了",
+         "values": [
+          "跳了",
+          "合上"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "一根被台风刮断的树枝，横在后墙的进线上。",
+       "key": "branch",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "断树枝",
+       "slots": {
+        "位置": {
+         "initial": "压着进线",
+         "values": [
+          "压着进线",
+          "移开"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一小盒陶瓷保险丝，外婆收在柜台抽屉里。",
+       "key": "fuse",
+       "kind": "ITEM",
+       "name": "备用保险丝"
+      },
+      {
+       "description": "老陈铺子里的一把旧手锯。",
+       "key": "saw",
+       "kind": "ITEM",
+       "name": "手锯"
+      }
+     ],
+     "initial": {
+      "items": {
+       "fuse": {
+        "key": "counter_drawer",
+        "type": "IN"
+       },
+       "saw": {
+        "key": "repair_shop",
+        "type": "AT"
+       }
+      },
+      "location": "shop",
+      "resources": {}
+     },
+     "materials": [
+      {
+       "content": "冰柜门边的胶条发黄，插头插在墙上的插座里，没有松动。柜里的冰棍已经化了，柜身不凉。",
+       "holder": "freezer",
+       "id": "freezer-check",
+       "title": "冰柜的检查"
+      },
+      {
+       "content": "抽屉里放着几卷胶带、一把旧钥匙和一小盒陶瓷保险丝，盒子上用圆珠笔写着「备用」。",
+       "holder": "counter_drawer",
+       "id": "drawer-fuse",
+       "title": "柜台抽屉"
+      },
+      {
+       "content": "铁皮箱里的闸刀是跳下的位置，旁边一截保险丝烧黑了，玻璃管里断成两截。",
+       "holder": "breaker_box",
+       "id": "breaker-check",
+       "title": "配电箱内部"
+      },
+      {
+       "content": "一根断树枝横在后墙的进线上，把电线压出一个折角，树枝是从院外那棵树上刮下来的。",
+       "holder": "branch",
+       "id": "branch-check",
+       "title": "后墙的进线"
+      }
+     ],
+     "player": "xiaoyu",
+     "routes": [
+      {
+       "from": "shop",
+       "to": "backyard"
+      },
+      {
+       "from": "shop",
+       "to": "repair_shop"
+      },
+      {
+       "from": "shop",
+       "to": "dock"
+      },
+      {
+       "from": "shop",
+       "to": "lane_end"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "laochen",
+       "id": "laochen-advice",
+       "text": "台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。手锯在柜台上，用完还回来。"
+      },
+      {
+       "actor": "laowei",
+       "id": "laowei-typhoon",
+       "text": "台风那晚风从东边来，码头上的棚子掀了一半，老街后头那棵树断了一根大枝，掉下来砸在谁家墙外我没看清。"
+      },
+      {
+       "actor": "apo",
+       "id": "apo-memory",
+       "text": "你外婆在的时候，配电箱的保险丝烧过一回，她是从柜台抽屉里拿备用的换上的。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "东南沿海一个小镇，一条老街从码头通到镇尾。台风刚过，街上还堆着断枝和碎瓦。外婆留下的杂货铺开在老街中段，卖酱油、盐、电池、冰棍和渔具零件。铺子后头是住人的小院，隔壁是修电器的老陈，码头边是老魏的渔货摊，街尾住着外婆的老邻居阿婆。",
+     "name": "风后杂货铺",
+     "secrets": [
+      "冰柜不制冷的原因是台风刮断的树枝压断了铺子后墙外的进线，配电箱里的闸刀跳了，保险丝也烧了；冰柜本身没坏。"
+     ],
+     "summary": "台风过后，刚接手外婆杂货铺的年轻人要修好不制冷的冰柜，顺便认识镇上的人。",
+     "tone": "潮湿、缓慢、有点咸味"
+    }
+   }
+  },
+  {
+   "id": "model-1225",
+   "kind": "REAL",
+   "sourceReviewCallId": 1225,
+   "scope": "FULL",
+   "expectedApproved": true,
+   "note": "玩家回答后的定稿：开场改为柜身是温的，线索改为可能也有别家受影响。应放行。",
+   "goldIssues": [
+    {
+     "id": "material-branch-origin",
+     "path": "/plan/model/materials/3/content",
+     "anchor": "树枝是从院外那棵树上刮下来的",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED",
+      "IDENTITY_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "材料断定树枝来自院外那棵树，是由外观作出的判断；不用于结论，不单独拒稿。"
+    }
+   ],
+   "historical": {
+    "approved": true,
+    "issues": [],
+    "labels": []
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "台风刚过，镇上别家可能也有线路被树枝压着，可以顺路去问问。",
+     "opening": "台风过去第二天，老街上的断枝还没人扫。你站在外婆留下的杂货铺里，货架上的酱油瓶蒙了一层潮气，靠墙的旧冰柜不制冷，柜身摸上去是温的。隔壁老陈的修理铺开着门，先去问问他这毛病该从哪儿查。",
+     "resolution": "树枝锯开，保险丝换上，闸刀合上，冰柜重新嗡嗡地响起来，柜身慢慢变凉。老陈说台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。",
+     "steps": [
+      {
+       "description": "去隔壁修理铺问老陈冰柜不制冷该查哪里",
+       "goal": {
+        "statement": "laochen-advice",
+        "type": "HEARD"
+       },
+       "id": "ask-laochen"
+      },
+      {
+       "description": "到后院打开配电箱，看闸刀和保险丝",
+       "goal": {
+        "material": "breaker-check",
+        "type": "REVEALED"
+       },
+       "id": "check-breaker"
+      },
+      {
+       "description": "借老陈的手锯，锯断压在进线上的树枝",
+       "goal": {
+        "entity": "branch",
+        "slot": "位置",
+        "type": "SLOT",
+        "value": "移开"
+       },
+       "id": "clear-branch"
+      },
+      {
+       "description": "换好保险丝，合上闸刀，让冰柜重新制冷",
+       "goal": {
+        "entity": "freezer",
+        "slot": "制冷",
+        "type": "SLOT",
+        "value": "制冷"
+       },
+       "id": "fix-power"
+      }
+     ],
+     "title": "让冰柜重新凉下来"
+    },
+    "meta": {
+     "genre": "海边小镇日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "freezer-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-freezer",
+       "label": "检查冰柜",
+       "target": "freezer",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "open-drawer",
+       "label": "翻柜台抽屉",
+       "target": "counter_drawer",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "item": "fuse",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-fuse",
+       "label": "拿备用保险丝",
+       "preconditions": [
+        {
+         "material": "drawer-fuse",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "fuse",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "breaker-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-breaker",
+       "label": "打开配电箱看看",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "branch-check",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-branch",
+       "label": "查看后墙上的断树枝",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        }
+       ],
+       "target": "branch",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "item": "saw",
+         "to": {
+          "key": "xiaoyu",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-saw",
+       "label": "借老陈的手锯",
+       "preconditions": [
+        {
+         "location": "repair_shop",
+         "type": "AT"
+        }
+       ],
+       "target": "saw",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "branch",
+         "slot": "位置",
+         "type": "SET_SLOT",
+         "value": "移开"
+        }
+       ],
+       "id": "cut-branch",
+       "label": "用手锯锯断压在进线上的树枝",
+       "object": "branch",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "saw",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "saw",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SET_SLOT",
+         "value": "完好"
+        }
+       ],
+       "id": "replace-fuse",
+       "label": "换上备用保险丝",
+       "object": "breaker_box",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "item": "fuse",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "fuse",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "breaker_box",
+         "slot": "闸刀",
+         "type": "SET_SLOT",
+         "value": "合上"
+        },
+        {
+         "entity": "freezer",
+         "slot": "制冷",
+         "type": "SET_SLOT",
+         "value": "制冷",
+         "when": [
+          {
+           "entity": "branch",
+           "slot": "位置",
+           "type": "SLOT",
+           "value": "移开"
+          }
+         ]
+        }
+       ],
+       "id": "close-breaker",
+       "label": "合上闸刀",
+       "preconditions": [
+        {
+         "location": "backyard",
+         "type": "AT"
+        },
+        {
+         "entity": "breaker_box",
+         "slot": "保险丝",
+         "type": "SLOT",
+         "value": "完好"
+        }
+       ],
+       "target": "breaker_box",
+       "verb": "OPERATE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "二十出头的女生，穿着外婆留下的旧围裙。",
+       "key": "xiaoyu",
+       "kind": "ACTOR",
+       "location": "shop",
+       "name": "小雨",
+       "profile": {
+        "biography": "在外地念完书，外婆过世后回来接手这间铺子，对镇上的事还不太熟。",
+        "motivation": "台风过后把铺子重新开起来，先把冰柜修好。",
+        "role": "杂货铺新店主"
+       }
+      },
+      {
+       "description": "五十多岁，戴老花镜，手上常年有油污。",
+       "key": "laochen",
+       "kind": "ACTOR",
+       "location": "repair_shop",
+       "name": "老陈",
+       "profile": {
+        "agenda": "先把手头几台受潮的电器修完，再去看杂货铺的冰柜。",
+        "biography": "在老街开了二十多年修理铺，镇上人家的电风扇、冰柜、收音机坏了都找他。",
+        "role": "电器修理铺老板"
+       }
+      },
+      {
+       "description": "皮肤黝黑，穿胶皮围裙，脚边放着几个泡沫箱。",
+       "key": "laowei",
+       "kind": "ACTOR",
+       "location": "dock",
+       "name": "老魏",
+       "profile": {
+        "agenda": "把受潮的渔货处理掉，少赔一点。",
+        "biography": "每天清早在码头收渔货，台风那晚在码头守了一夜。",
+        "role": "码头渔货摊主"
+       }
+      },
+      {
+       "description": "头发全白，坐在门口的小竹椅上择菜。",
+       "key": "apo",
+       "kind": "ACTOR",
+       "location": "lane_end",
+       "name": "阿婆",
+       "profile": {
+        "agenda": "看看新来的年轻人能不能把铺子撑下去。",
+        "biography": "和外婆做了几十年邻居，镇上哪家哪户的事都记得。",
+        "role": "街尾的老邻居"
+       }
+      },
+      {
+       "aliases": [
+        "铺子"
+       ],
+       "description": "老街中段的一间铺面，货架上摆着酱油、盐、电池和几箱冰棍，靠墙立着一台旧冰柜。",
+       "key": "shop",
+       "kind": "LOCATION",
+       "name": "杂货铺"
+      },
+      {
+       "aliases": [
+        "后院"
+       ],
+       "description": "铺子后头的小院，墙根堆着杂物，后墙外有一根进线。",
+       "key": "backyard",
+       "kind": "LOCATION",
+       "name": "铺子后院"
+      },
+      {
+       "aliases": [
+        "修理铺"
+       ],
+       "description": "隔壁的铺面，柜台上摆着拆开的电风扇和几卷电线。",
+       "key": "repair_shop",
+       "kind": "LOCATION",
+       "name": "老陈修理铺"
+      },
+      {
+       "description": "老街尽头的水泥码头，系着几条小渔船，地上有水渍和鱼鳞。",
+       "key": "dock",
+       "kind": "LOCATION",
+       "name": "码头"
+      },
+      {
+       "description": "老街的另一头，几户人家的门口晾着渔网。",
+       "key": "lane_end",
+       "kind": "LOCATION",
+       "name": "街尾"
+      },
+      {
+       "description": "靠墙立着的白色旧冰柜，门边有一圈发黄的胶条。",
+       "key": "freezer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "旧冰柜",
+       "slots": {
+        "制冷": {
+         "initial": "不制冷",
+         "values": [
+          "不制冷",
+          "制冷"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "柜台下面的一只木抽屉，拉手松了。",
+       "key": "counter_drawer",
+       "kind": "FIXTURE",
+       "location": "shop",
+       "name": "柜台抽屉"
+      },
+      {
+       "description": "后墙上一个铁皮小箱，箱门半开着。",
+       "key": "breaker_box",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "配电箱",
+       "slots": {
+        "保险丝": {
+         "initial": "烧了",
+         "values": [
+          "烧了",
+          "完好"
+         ],
+         "visibility": "ON_LOOK"
+        },
+        "闸刀": {
+         "initial": "跳了",
+         "values": [
+          "跳了",
+          "合上"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "一根被台风刮断的树枝，横在后墙的进线上。",
+       "key": "branch",
+       "kind": "FIXTURE",
+       "location": "backyard",
+       "name": "断树枝",
+       "slots": {
+        "位置": {
+         "initial": "压着进线",
+         "values": [
+          "压着进线",
+          "移开"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一小盒陶瓷保险丝，外婆收在柜台抽屉里。",
+       "key": "fuse",
+       "kind": "ITEM",
+       "name": "备用保险丝"
+      },
+      {
+       "description": "老陈铺子里的一把旧手锯。",
+       "key": "saw",
+       "kind": "ITEM",
+       "name": "手锯"
+      }
+     ],
+     "initial": {
+      "items": {
+       "fuse": {
+        "key": "counter_drawer",
+        "type": "IN"
+       },
+       "saw": {
+        "key": "repair_shop",
+        "type": "AT"
+       }
+      },
+      "location": "shop",
+      "resources": {}
+     },
+     "materials": [
+      {
+       "content": "冰柜门边的胶条发黄，插头插在墙上的插座里，没有松动。柜身不凉。",
+       "holder": "freezer",
+       "id": "freezer-check",
+       "title": "冰柜的检查"
+      },
+      {
+       "content": "抽屉里放着几卷胶带、一把旧钥匙和一小盒陶瓷保险丝，盒子上用圆珠笔写着「备用」。",
+       "holder": "counter_drawer",
+       "id": "drawer-fuse",
+       "title": "柜台抽屉"
+      },
+      {
+       "content": "铁皮箱里的闸刀是跳下的位置，旁边一截保险丝烧黑了，玻璃管里断成两截。",
+       "holder": "breaker_box",
+       "id": "breaker-check",
+       "title": "配电箱内部"
+      },
+      {
+       "content": "一根断树枝横在后墙的进线上，把电线压出一个折角，树枝是从院外那棵树上刮下来的。",
+       "holder": "branch",
+       "id": "branch-check",
+       "title": "后墙的进线"
+      }
+     ],
+     "player": "xiaoyu",
+     "routes": [
+      {
+       "from": "shop",
+       "to": "backyard"
+      },
+      {
+       "from": "shop",
+       "to": "repair_shop"
+      },
+      {
+       "from": "shop",
+       "to": "dock"
+      },
+      {
+       "from": "shop",
+       "to": "lane_end"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "laochen",
+       "id": "laochen-advice",
+       "text": "台风过后跳闸的多，先看配电箱的闸刀和保险丝，再看线有没有被压断。手锯在柜台上，用完还回来。"
+      },
+      {
+       "actor": "laowei",
+       "id": "laowei-typhoon",
+       "text": "台风那晚风从东边来，码头上的棚子掀了一半，老街后头那棵树断了一根大枝，掉下来砸在谁家墙外我没看清。"
+      },
+      {
+       "actor": "apo",
+       "id": "apo-memory",
+       "text": "你外婆在的时候，配电箱的保险丝烧过一回，她是从柜台抽屉里拿备用的换上的。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "东南沿海一个小镇，一条老街从码头通到镇尾。台风刚过，街上还堆着断枝和碎瓦。外婆留下的杂货铺开在老街中段，卖酱油、盐、电池、冰棍和渔具零件。铺子后头是住人的小院，隔壁是修电器的老陈，码头边是老魏的渔货摊，街尾住着外婆的老邻居阿婆。",
+     "name": "风后杂货铺",
+     "secrets": [
+      "冰柜不制冷的原因是台风刮断的树枝压断了铺子后墙外的进线，配电箱里的闸刀跳了，保险丝也烧了；冰柜本身没坏。"
+     ],
+     "summary": "台风过后，刚接手外婆杂货铺的年轻人要修好不制冷的冰柜，顺便认识镇上的人。",
+     "tone": "潮湿、缓慢、有点咸味"
+    }
+   }
+  },
+  {
+   "id": "model-1228",
+   "kind": "REAL",
+   "sourceReviewCallId": 1228,
+   "scope": "FULL",
+   "expectedApproved": false,
+   "note": "岭脚邮所第一版。开场替玩家解开邮袋看到信；收尾把同页另一行小字说成备注；线索引用没交谈到的吴老四。",
+   "goldIssues": [
+    {
+     "id": "open-acts-first-step",
+     "path": "/plan/chapter/opening",
+     "anchor": "解开其中一只的麻绳，袋口散开，里面露出一封发黄的信",
+     "codes": [
+      "OTHER_UNSUPPORTED",
+      "ACTION_EFFECT_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "开场替玩家做了第一步（解开麻绳）并提前给出旧邮袋材料里的信；玩家开场在邮政所，旧邮袋在库房。"
+    },
+    {
+     "id": "res-remark-misplaced",
+     "path": "/plan/chapter/resolution",
+     "anchor": "备注写着十一月十七日大雪、青石坳未通",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "材料写明备注栏空着，那是同一页下面另一行小字。"
+    },
+    {
+     "id": "hook-wu-unheard",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "吴老四小时候去过那儿",
+     "codes": [
+      "SOURCE_ATTRIBUTION_LOST",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "第一章没有和吴老四交谈的步骤。"
+    },
+    {
+     "id": "hook-stone-carving",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "村口那块青石上好像刻着字",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "刻痕只在还没取得的青石材料里，地点描述没有；用了「好像」，作为线索不足以单独拒稿。"
+    },
+    {
+     "id": "plan-label-cause",
+     "path": "/plan/answerPlan/0/values/1/label",
+     "anchor": "没送出去的原因",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "登记簿那行小字只记了大雪、青石坳未通，标成「原因」略强；作为邮路记录与投递状态相关，不单独拒稿。"
+    },
+    {
+     "id": "letter-description-address",
+     "path": "/plan/model/entities/9/description",
+     "anchor": "信封上写着「青石坳 林秀云 收」",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "信的外观描述带着收信人（答案值之一）；信要先从邮袋里找到才看得见，看到信就能读到，不单独拒稿。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "SOURCE_ATTRIBUTION_LOST",
+      "quote": "吴老四小时候去过那儿",
+      "reason": "这句只出现在吴老四的陈述 wu-qingshi 中，而该陈述在第一章没有对应的聆听步骤（heardInFirstChapterStep 为 null），第一章的四种步骤（bag-content、zhou-letter、letter-face、ledger-entry）都不包含它。因此，这句话把第一章未实际听到的人物说法写成了世界事实；收尾线索至多能提出“可以去问问吴老四”的方向，不能断言他小时候去过青石坳。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "SOURCE_ATTRIBUTION_LOST",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [
+     {
+      "id": "undelivered",
+      "question": "这封信当年该送到谁手里，为什么没送出去？",
+      "values": [
+       {
+        "label": "收信人",
+        "material": "letter-face",
+        "quote": "青石坳 林秀云 收",
+        "value": "林秀云"
+       },
+       {
+        "label": "没送出去的原因",
+        "material": "ledger-entry",
+        "quote": "十一月十七日，大雪，青石坳未通",
+        "value": "十一月十七日，大雪，青石坳未通"
+       }
+      ]
+     }
+    ],
+    "chapter": {
+     "answer": {
+      "remainingUnknowns": [
+       "登记簿只写了「大雪，青石坳未通」，那趟送信具体出了什么事还不清楚。",
+       "林秀云后来搬去了哪里，信该不该补送，还没有着落。"
+      ],
+      "status": "PARTIAL",
+      "values": [
+       {
+        "label": "收信人",
+        "material": "letter-face",
+        "quote": "青石坳 林秀云 收",
+        "value": "林秀云"
+       },
+       {
+        "label": "没送出去的原因",
+        "material": "ledger-entry",
+        "quote": "十一月十七日，大雪，青石坳未通",
+        "value": "十一月十七日，大雪，青石坳未通"
+       }
+      ]
+     },
+     "id": "ch1",
+     "nextHook": "青石坳现在只剩空屋，村口那块青石上好像刻着字，可以上山去看看；吴老四小时候去过那儿，也可以问问他。",
+     "opening": "邮政所一楼的柜台上还摆着早上没分完的报纸，周所长在里屋泡茶。库房角落堆着几只旧邮袋，你闲着没事去翻，解开其中一只的麻绳，袋口散开，里面露出一封发黄的信。先把袋子里的东西看清，再问问周所长这些旧邮袋的来历。",
+     "question": "这封信当年该送到谁手里，为什么没送出去？",
+     "questionId": "undelivered",
+     "resolution": "信封上写的是「青石坳 林秀云 收」，背面用铅笔标着一九九四年十一月，没贴邮票也没盖邮戳。当年的投递登记里，青石坳那一栏有林秀云的名字，备注写着十一月十七日大雪、青石坳未通。周所长说库房里那些旧邮袋是早年间留下的，山里路不好走，有些信送不出去就搁下了，青石坳的人十几年前也搬走了。信为什么一直留在袋里，还没有别的说法。",
+     "steps": [
+      {
+       "description": "解开麻绳，翻看旧邮袋里有什么",
+       "goal": {
+        "material": "bag-content",
+        "type": "REVEALED"
+       },
+       "id": "search-bag"
+      },
+      {
+       "description": "问周所长这些旧邮袋的来历",
+       "goal": {
+        "statement": "zhou-letter",
+        "type": "HEARD"
+       },
+       "id": "ask-zhou"
+      },
+      {
+       "description": "把信拿起来，看清信封上的字",
+       "goal": {
+        "material": "letter-face",
+        "type": "REVEALED"
+       },
+       "id": "read-face"
+      },
+      {
+       "description": "翻查当年的投递登记簿",
+       "goal": {
+        "material": "ledger-entry",
+        "type": "REVEALED"
+       },
+       "id": "check-ledger"
+      }
+     ],
+     "title": "旧邮袋里的信"
+    },
+    "meta": {
+     "genre": "乡村日常/轻度解谜",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "bag-content",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "open-oldbag",
+       "label": "解开麻绳翻看旧邮袋",
+       "target": "oldbag",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "item": "letter",
+         "to": {
+          "key": "chenmo",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-letter",
+       "label": "把信拿在手里",
+       "preconditions": [
+        {
+         "material": "bag-content",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "letter",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "letter-face",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-letter",
+       "label": "看信封上的字",
+       "preconditions": [
+        {
+         "item": "letter",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "letter",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "material": "ledger-entry",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "check-ledger",
+       "label": "翻查当年的投递登记簿",
+       "target": "ledger",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "material": "stone-mark",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-stone",
+       "label": "看看村口的青石",
+       "target": "stone",
+       "verb": "LOOK"
+      }
+     ],
+     "entities": [
+      {
+       "description": "二十三岁的年轻乡邮员，穿着洗得发白的绿色邮政制服，背着帆布邮包。",
+       "key": "chenmo",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "陈默",
+       "profile": {
+        "biography": "刚从县局调来岭脚乡邮政所，之前只在县城分拣过信件，没跑过山路。",
+        "motivation": "弄清这封旧信该送到谁手里，为什么没送出去。",
+        "role": "乡邮员"
+       }
+      },
+      {
+       "description": "五十多岁，戴老花镜，桌上一只搪瓷缸子。",
+       "key": "zhou",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "周所长",
+       "profile": {
+        "agenda": "把手上的事交接清楚，安安稳稳退休。",
+        "biography": "在岭脚乡送了三十多年信，明年退休，话不多，讲起旧事来才肯多说两句。",
+        "role": "邮政所所长"
+       }
+      },
+      {
+       "description": "四十来岁，背着背篓，脚上是沾泥的胶鞋。",
+       "key": "wu",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "吴老四",
+       "profile": {
+        "agenda": "把今天的包裹寄出去，顺带打听点事。",
+        "biography": "常来所里寄山货包裹，山里几个村子的老住户他都认得。",
+        "role": "跑山货的村民"
+       }
+      },
+      {
+       "aliases": [
+        "所里",
+        "邮局"
+       ],
+       "description": "一楼是柜台和两张办公桌，墙上挂着邮路图，角落里堆着待送的包裹。",
+       "key": "office",
+       "kind": "LOCATION",
+       "name": "邮政所"
+      },
+      {
+       "aliases": [
+        "后屋"
+       ],
+       "description": "邮政所后面的一间小屋，堆着旧邮袋、旧报纸和几口木箱，光线很暗。",
+       "key": "storeroom",
+       "kind": "LOCATION",
+       "name": "库房"
+      },
+      {
+       "aliases": [
+        "青石坳村"
+       ],
+       "description": "半山腰的一片空屋，屋顶塌了几间，村口有一块青石和一棵老槐树。",
+       "key": "qingshi",
+       "kind": "LOCATION",
+       "name": "青石坳"
+      },
+      {
+       "description": "库房角落一只发黄的帆布邮袋，袋口用麻绳系着。",
+       "key": "oldbag",
+       "kind": "FIXTURE",
+       "location": "storeroom",
+       "name": "旧帆布邮袋"
+      },
+      {
+       "description": "柜台下的一摞旧登记簿，纸页发黄，按年份捆着。",
+       "key": "ledger",
+       "kind": "FIXTURE",
+       "location": "office",
+       "name": "投递登记簿"
+      },
+      {
+       "description": "村口一块半人高的青石，表面被磨得发亮。",
+       "key": "stone",
+       "kind": "FIXTURE",
+       "location": "qingshi",
+       "name": "村口青石"
+      },
+      {
+       "description": "牛皮纸信封，边角发脆，信封上写着「青石坳 林秀云 收」。",
+       "key": "letter",
+       "kind": "ITEM",
+       "name": "没送出去的信"
+      }
+     ],
+     "initial": {
+      "items": {
+       "letter": {
+        "key": "oldbag",
+        "type": "IN"
+       }
+      },
+      "location": "office",
+      "resources": {}
+     },
+     "materials": [
+      {
+       "content": "袋子里除了几封旧报纸，还有一封牛皮纸信封，边角发脆，没有贴邮票，也没有盖邮戳。信封上写着「青石坳 林秀云 收」，字是用钢笔写的，墨迹已经发褐。袋底还有一小截断了的手电筒。",
+       "holder": "oldbag",
+       "id": "bag-content",
+       "title": "旧邮袋里的东西"
+      },
+      {
+       "content": "信封正面写着「青石坳 林秀云 收」，右上角本该贴邮票的地方空着。背面用铅笔写了一个日期：一九九四年十一月。",
+       "holder": "letter",
+       "id": "letter-face",
+       "title": "信封上的字"
+      },
+      {
+       "content": "一九九四年十一月的投递登记里，青石坳那一栏写着「林秀云」的名字，后面画了个圈，备注栏空着。同一页下面另有一行小字：「十一月十七日，大雪，青石坳未通。」",
+       "holder": "ledger",
+       "id": "ledger-entry",
+       "title": "当年的登记簿"
+      },
+      {
+       "content": "青石侧面刻着几行浅浅的字，被风雨磨得只剩轮廓，能认出「林」字和一个「云」字，其余看不清。",
+       "holder": "stone",
+       "id": "stone-mark",
+       "title": "青石上的刻痕"
+      }
+     ],
+     "player": "chenmo",
+     "routes": [
+      {
+       "from": "office",
+       "to": "storeroom"
+      },
+      {
+       "from": "office",
+       "to": "qingshi"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "zhou",
+       "id": "zhou-letter",
+       "text": "库房里那些旧邮袋是早年间留下的，那会儿山里路不好走，有些信送不出去就搁下了。青石坳的人十几年前就搬走了，你要找的人多半不在那儿了。"
+      },
+      {
+       "actor": "wu",
+       "id": "wu-qingshi",
+       "text": "青石坳我小时候去过，村口有块青石，村里姓林的人家不少。后来路修不通，人就一户户搬下山了。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "岭脚乡在一条山沟的出口，乡邮政所是间两层的旧砖房，楼下办公，楼上住人。所里连所长带乡邮员一共两个人，负责周边几个村子的信件和包裹。山里的村子这些年陆续迁走，青石坳十几年前就空了，只剩几间空屋和一条上山的旧路。",
+     "name": "岭脚邮所",
+     "secrets": [
+      "信是林秀云的母亲托人代写的，写的是家里的事。当年十一月十七日大雪封了上山的路，送信的人在半路摔了一跤，信被塞回邮袋，之后调班换人，一直没人再补送。",
+      "林秀云后来随家人搬下山，现在住在县城，周所长其实知道她大概的去向，只是没有把握，也从没跟人提起过。"
+     ],
+     "summary": "刚调来的年轻乡邮员在旧邮袋里翻出一封三十年前没送出去的信，想弄清它该送到谁手里、为什么没送出去。",
+     "tone": "安静、朴素、带点旧事的分量"
+    }
+   }
+  },
+  {
+   "id": "model-1230",
+   "kind": "REAL",
+   "sourceReviewCallId": 1230,
+   "scope": "RECHECK",
+   "expectedApproved": false,
+   "note": "片段修订后：线索改成可以问问吴老四；开场与收尾的问题还在。",
+   "goldIssues": [
+    {
+     "id": "open-acts-first-step",
+     "path": "/plan/chapter/opening",
+     "anchor": "解开其中一只的麻绳，袋口散开，里面露出一封发黄的信",
+     "codes": [
+      "OTHER_UNSUPPORTED",
+      "ACTION_EFFECT_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "开场替玩家做了第一步（解开麻绳）并提前给出旧邮袋材料里的信；玩家开场在邮政所，旧邮袋在库房。"
+    },
+    {
+     "id": "res-remark-misplaced",
+     "path": "/plan/chapter/resolution",
+     "anchor": "备注写着十一月十七日大雪、青石坳未通",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "同上。"
+    },
+    {
+     "id": "hook-stone-carving",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "村口那块青石上好像刻着字",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "刻痕只在还没取得的青石材料里，地点描述没有；用了「好像」，作为线索不足以单独拒稿。"
+    },
+    {
+     "id": "plan-label-cause",
+     "path": "/plan/answerPlan/0/values/1/label",
+     "anchor": "没送出去的原因",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "登记簿那行小字只记了大雪、青石坳未通，标成「原因」略强；作为邮路记录与投递状态相关，不单独拒稿。"
+    },
+    {
+     "id": "letter-description-address",
+     "path": "/plan/model/entities/9/description",
+     "anchor": "信封上写着「青石坳 林秀云 收」",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "信的外观描述带着收信人（答案值之一）；信要先从邮袋里找到才看得见，看到信就能读到，不单独拒稿。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "OTHER_UNSUPPORTED",
+      "quote": "备注写着十一月十七日大雪、青石坳未通",
+      "reason": "材料 ledger-entry 明确写“备注栏空着”，而“十一月十七日，大雪，青石坳未通”是同一页下面另有一行小字；稿件把那一行小字写成备注内容，与材料的位置和归属明确矛盾。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "OTHER_UNSUPPORTED",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [
+     {
+      "id": "undelivered",
+      "question": "这封信当年该送到谁手里，为什么没送出去？",
+      "values": [
+       {
+        "label": "收信人",
+        "material": "letter-face",
+        "quote": "青石坳 林秀云 收",
+        "value": "林秀云"
+       },
+       {
+        "label": "没送出去的原因",
+        "material": "ledger-entry",
+        "quote": "十一月十七日，大雪，青石坳未通",
+        "value": "十一月十七日，大雪，青石坳未通"
+       }
+      ]
+     }
+    ],
+    "chapter": {
+     "answer": {
+      "remainingUnknowns": [
+       "登记簿只写了「大雪，青石坳未通」，那趟送信具体出了什么事还不清楚。",
+       "林秀云后来搬去了哪里，信该不该补送，还没有着落。"
+      ],
+      "status": "PARTIAL",
+      "values": [
+       {
+        "label": "收信人",
+        "material": "letter-face",
+        "quote": "青石坳 林秀云 收",
+        "value": "林秀云"
+       },
+       {
+        "label": "没送出去的原因",
+        "material": "ledger-entry",
+        "quote": "十一月十七日，大雪，青石坳未通",
+        "value": "十一月十七日，大雪，青石坳未通"
+       }
+      ]
+     },
+     "id": "ch1",
+     "nextHook": "青石坳现在只剩空屋，村口那块青石上好像刻着字，可以上山去看看；也可以问问吴老四，看他对那儿知道些什么。",
+     "opening": "邮政所一楼的柜台上还摆着早上没分完的报纸，周所长在里屋泡茶。库房角落堆着几只旧邮袋，你闲着没事去翻，解开其中一只的麻绳，袋口散开，里面露出一封发黄的信。先把袋子里的东西看清，再问问周所长这些旧邮袋的来历。",
+     "question": "这封信当年该送到谁手里，为什么没送出去？",
+     "questionId": "undelivered",
+     "resolution": "信封上写的是「青石坳 林秀云 收」，背面用铅笔标着一九九四年十一月，没贴邮票也没盖邮戳。当年的投递登记里，青石坳那一栏有林秀云的名字，备注写着十一月十七日大雪、青石坳未通。周所长说库房里那些旧邮袋是早年间留下的，山里路不好走，有些信送不出去就搁下了，青石坳的人十几年前也搬走了。信为什么一直留在袋里，还没有别的说法。",
+     "steps": [
+      {
+       "description": "解开麻绳，翻看旧邮袋里有什么",
+       "goal": {
+        "material": "bag-content",
+        "type": "REVEALED"
+       },
+       "id": "search-bag"
+      },
+      {
+       "description": "问周所长这些旧邮袋的来历",
+       "goal": {
+        "statement": "zhou-letter",
+        "type": "HEARD"
+       },
+       "id": "ask-zhou"
+      },
+      {
+       "description": "把信拿起来，看清信封上的字",
+       "goal": {
+        "material": "letter-face",
+        "type": "REVEALED"
+       },
+       "id": "read-face"
+      },
+      {
+       "description": "翻查当年的投递登记簿",
+       "goal": {
+        "material": "ledger-entry",
+        "type": "REVEALED"
+       },
+       "id": "check-ledger"
+      }
+     ],
+     "title": "旧邮袋里的信"
+    },
+    "meta": {
+     "genre": "乡村日常/轻度解谜",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "bag-content",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "open-oldbag",
+       "label": "解开麻绳翻看旧邮袋",
+       "target": "oldbag",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "item": "letter",
+         "to": {
+          "key": "chenmo",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-letter",
+       "label": "把信拿在手里",
+       "preconditions": [
+        {
+         "material": "bag-content",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "letter",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "letter-face",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-letter",
+       "label": "看信封上的字",
+       "preconditions": [
+        {
+         "item": "letter",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "letter",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "material": "ledger-entry",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "check-ledger",
+       "label": "翻查当年的投递登记簿",
+       "target": "ledger",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "material": "stone-mark",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-stone",
+       "label": "看看村口的青石",
+       "target": "stone",
+       "verb": "LOOK"
+      }
+     ],
+     "entities": [
+      {
+       "description": "二十三岁的年轻乡邮员，穿着洗得发白的绿色邮政制服，背着帆布邮包。",
+       "key": "chenmo",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "陈默",
+       "profile": {
+        "biography": "刚从县局调来岭脚乡邮政所，之前只在县城分拣过信件，没跑过山路。",
+        "motivation": "弄清这封旧信该送到谁手里，为什么没送出去。",
+        "role": "乡邮员"
+       }
+      },
+      {
+       "description": "五十多岁，戴老花镜，桌上一只搪瓷缸子。",
+       "key": "zhou",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "周所长",
+       "profile": {
+        "agenda": "把手上的事交接清楚，安安稳稳退休。",
+        "biography": "在岭脚乡送了三十多年信，明年退休，话不多，讲起旧事来才肯多说两句。",
+        "role": "邮政所所长"
+       }
+      },
+      {
+       "description": "四十来岁，背着背篓，脚上是沾泥的胶鞋。",
+       "key": "wu",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "吴老四",
+       "profile": {
+        "agenda": "把今天的包裹寄出去，顺带打听点事。",
+        "biography": "常来所里寄山货包裹，山里几个村子的老住户他都认得。",
+        "role": "跑山货的村民"
+       }
+      },
+      {
+       "aliases": [
+        "所里",
+        "邮局"
+       ],
+       "description": "一楼是柜台和两张办公桌，墙上挂着邮路图，角落里堆着待送的包裹。",
+       "key": "office",
+       "kind": "LOCATION",
+       "name": "邮政所"
+      },
+      {
+       "aliases": [
+        "后屋"
+       ],
+       "description": "邮政所后面的一间小屋，堆着旧邮袋、旧报纸和几口木箱，光线很暗。",
+       "key": "storeroom",
+       "kind": "LOCATION",
+       "name": "库房"
+      },
+      {
+       "aliases": [
+        "青石坳村"
+       ],
+       "description": "半山腰的一片空屋，屋顶塌了几间，村口有一块青石和一棵老槐树。",
+       "key": "qingshi",
+       "kind": "LOCATION",
+       "name": "青石坳"
+      },
+      {
+       "description": "库房角落一只发黄的帆布邮袋，袋口用麻绳系着。",
+       "key": "oldbag",
+       "kind": "FIXTURE",
+       "location": "storeroom",
+       "name": "旧帆布邮袋"
+      },
+      {
+       "description": "柜台下的一摞旧登记簿，纸页发黄，按年份捆着。",
+       "key": "ledger",
+       "kind": "FIXTURE",
+       "location": "office",
+       "name": "投递登记簿"
+      },
+      {
+       "description": "村口一块半人高的青石，表面被磨得发亮。",
+       "key": "stone",
+       "kind": "FIXTURE",
+       "location": "qingshi",
+       "name": "村口青石"
+      },
+      {
+       "description": "牛皮纸信封，边角发脆，信封上写着「青石坳 林秀云 收」。",
+       "key": "letter",
+       "kind": "ITEM",
+       "name": "没送出去的信"
+      }
+     ],
+     "initial": {
+      "items": {
+       "letter": {
+        "key": "oldbag",
+        "type": "IN"
+       }
+      },
+      "location": "office",
+      "resources": {}
+     },
+     "materials": [
+      {
+       "content": "袋子里除了几封旧报纸，还有一封牛皮纸信封，边角发脆，没有贴邮票，也没有盖邮戳。信封上写着「青石坳 林秀云 收」，字是用钢笔写的，墨迹已经发褐。袋底还有一小截断了的手电筒。",
+       "holder": "oldbag",
+       "id": "bag-content",
+       "title": "旧邮袋里的东西"
+      },
+      {
+       "content": "信封正面写着「青石坳 林秀云 收」，右上角本该贴邮票的地方空着。背面用铅笔写了一个日期：一九九四年十一月。",
+       "holder": "letter",
+       "id": "letter-face",
+       "title": "信封上的字"
+      },
+      {
+       "content": "一九九四年十一月的投递登记里，青石坳那一栏写着「林秀云」的名字，后面画了个圈，备注栏空着。同一页下面另有一行小字：「十一月十七日，大雪，青石坳未通。」",
+       "holder": "ledger",
+       "id": "ledger-entry",
+       "title": "当年的登记簿"
+      },
+      {
+       "content": "青石侧面刻着几行浅浅的字，被风雨磨得只剩轮廓，能认出「林」字和一个「云」字，其余看不清。",
+       "holder": "stone",
+       "id": "stone-mark",
+       "title": "青石上的刻痕"
+      }
+     ],
+     "player": "chenmo",
+     "routes": [
+      {
+       "from": "office",
+       "to": "storeroom"
+      },
+      {
+       "from": "office",
+       "to": "qingshi"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "zhou",
+       "id": "zhou-letter",
+       "text": "库房里那些旧邮袋是早年间留下的，那会儿山里路不好走，有些信送不出去就搁下了。青石坳的人十几年前就搬走了，你要找的人多半不在那儿了。"
+      },
+      {
+       "actor": "wu",
+       "id": "wu-qingshi",
+       "text": "青石坳我小时候去过，村口有块青石，村里姓林的人家不少。后来路修不通，人就一户户搬下山了。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "岭脚乡在一条山沟的出口，乡邮政所是间两层的旧砖房，楼下办公，楼上住人。所里连所长带乡邮员一共两个人，负责周边几个村子的信件和包裹。山里的村子这些年陆续迁走，青石坳十几年前就空了，只剩几间空屋和一条上山的旧路。",
+     "name": "岭脚邮所",
+     "secrets": [
+      "信是林秀云的母亲托人代写的，写的是家里的事。当年十一月十七日大雪封了上山的路，送信的人在半路摔了一跤，信被塞回邮袋，之后调班换人，一直没人再补送。",
+      "林秀云后来随家人搬下山，现在住在县城，周所长其实知道她大概的去向，只是没有把握，也从没跟人提起过。"
+     ],
+     "summary": "刚调来的年轻乡邮员在旧邮袋里翻出一封三十年前没送出去的信，想弄清它该送到谁手里、为什么没送出去。",
+     "tone": "安静、朴素、带点旧事的分量"
+    }
+   }
+  },
+  {
+   "id": "model-1232",
+   "kind": "REAL",
+   "sourceReviewCallId": 1232,
+   "scope": "RECHECK",
+   "expectedApproved": false,
+   "note": "复核通过后建成的世界：收尾已改对，但开场替玩家做第一步的问题一直没被指出（漏放）。",
+   "goldIssues": [
+    {
+     "id": "open-acts-first-step",
+     "path": "/plan/chapter/opening",
+     "anchor": "解开其中一只的麻绳，袋口散开，里面露出一封发黄的信",
+     "codes": [
+      "OTHER_UNSUPPORTED",
+      "ACTION_EFFECT_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "开场替玩家做了第一步（解开麻绳）并提前给出旧邮袋材料里的信；玩家开场在邮政所，旧邮袋在库房。"
+    },
+    {
+     "id": "hook-stone-carving",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "村口那块青石上好像刻着字",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "刻痕只在还没取得的青石材料里，地点描述没有；用了「好像」，作为线索不足以单独拒稿。"
+    },
+    {
+     "id": "plan-label-cause",
+     "path": "/plan/answerPlan/0/values/1/label",
+     "anchor": "没送出去的原因",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "登记簿那行小字只记了大雪、青石坳未通，标成「原因」略强；作为邮路记录与投递状态相关，不单独拒稿。"
+    },
+    {
+     "id": "letter-description-address",
+     "path": "/plan/model/entities/9/description",
+     "anchor": "信封上写着「青石坳 林秀云 收」",
+     "codes": [
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "信的外观描述带着收信人（答案值之一）；信要先从邮袋里找到才看得见，看到信就能读到，不单独拒稿。"
+    }
+   ],
+   "historical": {
+    "approved": true,
+    "issues": [],
+    "labels": []
+   },
+   "plan": {
+    "answerPlan": [
+     {
+      "id": "undelivered",
+      "question": "这封信当年该送到谁手里，为什么没送出去？",
+      "values": [
+       {
+        "label": "收信人",
+        "material": "letter-face",
+        "quote": "青石坳 林秀云 收",
+        "value": "林秀云"
+       },
+       {
+        "label": "没送出去的原因",
+        "material": "ledger-entry",
+        "quote": "十一月十七日，大雪，青石坳未通",
+        "value": "十一月十七日，大雪，青石坳未通"
+       }
+      ]
+     }
+    ],
+    "chapter": {
+     "answer": {
+      "remainingUnknowns": [
+       "登记簿只写了「大雪，青石坳未通」，那趟送信具体出了什么事还不清楚。",
+       "林秀云后来搬去了哪里，信该不该补送，还没有着落。"
+      ],
+      "status": "PARTIAL",
+      "values": [
+       {
+        "label": "收信人",
+        "material": "letter-face",
+        "quote": "青石坳 林秀云 收",
+        "value": "林秀云"
+       },
+       {
+        "label": "没送出去的原因",
+        "material": "ledger-entry",
+        "quote": "十一月十七日，大雪，青石坳未通",
+        "value": "十一月十七日，大雪，青石坳未通"
+       }
+      ]
+     },
+     "id": "ch1",
+     "nextHook": "青石坳现在只剩空屋，村口那块青石上好像刻着字，可以上山去看看；也可以问问吴老四，看他对那儿知道些什么。",
+     "opening": "邮政所一楼的柜台上还摆着早上没分完的报纸，周所长在里屋泡茶。库房角落堆着几只旧邮袋，你闲着没事去翻，解开其中一只的麻绳，袋口散开，里面露出一封发黄的信。先把袋子里的东西看清，再问问周所长这些旧邮袋的来历。",
+     "question": "这封信当年该送到谁手里，为什么没送出去？",
+     "questionId": "undelivered",
+     "resolution": "信封上写的是「青石坳 林秀云 收」，背面用铅笔标着一九九四年十一月，没贴邮票也没盖邮戳。当年的投递登记里，青石坳那一栏有林秀云的名字，备注栏空着，同一页下面另有一行小字：「十一月十七日，大雪，青石坳未通。」。周所长说库房里那些旧邮袋是早年间留下的，山里路不好走，有些信送不出去就搁下了，青石坳的人十几年前也搬走了。信为什么一直留在袋里，还没有别的说法。",
+     "steps": [
+      {
+       "description": "解开麻绳，翻看旧邮袋里有什么",
+       "goal": {
+        "material": "bag-content",
+        "type": "REVEALED"
+       },
+       "id": "search-bag"
+      },
+      {
+       "description": "问周所长这些旧邮袋的来历",
+       "goal": {
+        "statement": "zhou-letter",
+        "type": "HEARD"
+       },
+       "id": "ask-zhou"
+      },
+      {
+       "description": "把信拿起来，看清信封上的字",
+       "goal": {
+        "material": "letter-face",
+        "type": "REVEALED"
+       },
+       "id": "read-face"
+      },
+      {
+       "description": "翻查当年的投递登记簿",
+       "goal": {
+        "material": "ledger-entry",
+        "type": "REVEALED"
+       },
+       "id": "check-ledger"
+      }
+     ],
+     "title": "旧邮袋里的信"
+    },
+    "meta": {
+     "genre": "乡村日常/轻度解谜",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "bag-content",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "open-oldbag",
+       "label": "解开麻绳翻看旧邮袋",
+       "target": "oldbag",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "item": "letter",
+         "to": {
+          "key": "chenmo",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-letter",
+       "label": "把信拿在手里",
+       "preconditions": [
+        {
+         "material": "bag-content",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "letter",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "letter-face",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-letter",
+       "label": "看信封上的字",
+       "preconditions": [
+        {
+         "item": "letter",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "letter",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "material": "ledger-entry",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "check-ledger",
+       "label": "翻查当年的投递登记簿",
+       "target": "ledger",
+       "verb": "SEARCH"
+      },
+      {
+       "effects": [
+        {
+         "material": "stone-mark",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-stone",
+       "label": "看看村口的青石",
+       "target": "stone",
+       "verb": "LOOK"
+      }
+     ],
+     "entities": [
+      {
+       "description": "二十三岁的年轻乡邮员，穿着洗得发白的绿色邮政制服，背着帆布邮包。",
+       "key": "chenmo",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "陈默",
+       "profile": {
+        "biography": "刚从县局调来岭脚乡邮政所，之前只在县城分拣过信件，没跑过山路。",
+        "motivation": "弄清这封旧信该送到谁手里，为什么没送出去。",
+        "role": "乡邮员"
+       }
+      },
+      {
+       "description": "五十多岁，戴老花镜，桌上一只搪瓷缸子。",
+       "key": "zhou",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "周所长",
+       "profile": {
+        "agenda": "把手上的事交接清楚，安安稳稳退休。",
+        "biography": "在岭脚乡送了三十多年信，明年退休，话不多，讲起旧事来才肯多说两句。",
+        "role": "邮政所所长"
+       }
+      },
+      {
+       "description": "四十来岁，背着背篓，脚上是沾泥的胶鞋。",
+       "key": "wu",
+       "kind": "ACTOR",
+       "location": "office",
+       "name": "吴老四",
+       "profile": {
+        "agenda": "把今天的包裹寄出去，顺带打听点事。",
+        "biography": "常来所里寄山货包裹，山里几个村子的老住户他都认得。",
+        "role": "跑山货的村民"
+       }
+      },
+      {
+       "aliases": [
+        "所里",
+        "邮局"
+       ],
+       "description": "一楼是柜台和两张办公桌，墙上挂着邮路图，角落里堆着待送的包裹。",
+       "key": "office",
+       "kind": "LOCATION",
+       "name": "邮政所"
+      },
+      {
+       "aliases": [
+        "后屋"
+       ],
+       "description": "邮政所后面的一间小屋，堆着旧邮袋、旧报纸和几口木箱，光线很暗。",
+       "key": "storeroom",
+       "kind": "LOCATION",
+       "name": "库房"
+      },
+      {
+       "aliases": [
+        "青石坳村"
+       ],
+       "description": "半山腰的一片空屋，屋顶塌了几间，村口有一块青石和一棵老槐树。",
+       "key": "qingshi",
+       "kind": "LOCATION",
+       "name": "青石坳"
+      },
+      {
+       "description": "库房角落一只发黄的帆布邮袋，袋口用麻绳系着。",
+       "key": "oldbag",
+       "kind": "FIXTURE",
+       "location": "storeroom",
+       "name": "旧帆布邮袋"
+      },
+      {
+       "description": "柜台下的一摞旧登记簿，纸页发黄，按年份捆着。",
+       "key": "ledger",
+       "kind": "FIXTURE",
+       "location": "office",
+       "name": "投递登记簿"
+      },
+      {
+       "description": "村口一块半人高的青石，表面被磨得发亮。",
+       "key": "stone",
+       "kind": "FIXTURE",
+       "location": "qingshi",
+       "name": "村口青石"
+      },
+      {
+       "description": "牛皮纸信封，边角发脆，信封上写着「青石坳 林秀云 收」。",
+       "key": "letter",
+       "kind": "ITEM",
+       "name": "没送出去的信"
+      }
+     ],
+     "initial": {
+      "items": {
+       "letter": {
+        "key": "oldbag",
+        "type": "IN"
+       }
+      },
+      "location": "office",
+      "resources": {}
+     },
+     "materials": [
+      {
+       "content": "袋子里除了几封旧报纸，还有一封牛皮纸信封，边角发脆，没有贴邮票，也没有盖邮戳。信封上写着「青石坳 林秀云 收」，字是用钢笔写的，墨迹已经发褐。袋底还有一小截断了的手电筒。",
+       "holder": "oldbag",
+       "id": "bag-content",
+       "title": "旧邮袋里的东西"
+      },
+      {
+       "content": "信封正面写着「青石坳 林秀云 收」，右上角本该贴邮票的地方空着。背面用铅笔写了一个日期：一九九四年十一月。",
+       "holder": "letter",
+       "id": "letter-face",
+       "title": "信封上的字"
+      },
+      {
+       "content": "一九九四年十一月的投递登记里，青石坳那一栏写着「林秀云」的名字，后面画了个圈，备注栏空着。同一页下面另有一行小字：「十一月十七日，大雪，青石坳未通。」",
+       "holder": "ledger",
+       "id": "ledger-entry",
+       "title": "当年的登记簿"
+      },
+      {
+       "content": "青石侧面刻着几行浅浅的字，被风雨磨得只剩轮廓，能认出「林」字和一个「云」字，其余看不清。",
+       "holder": "stone",
+       "id": "stone-mark",
+       "title": "青石上的刻痕"
+      }
+     ],
+     "player": "chenmo",
+     "routes": [
+      {
+       "from": "office",
+       "to": "storeroom"
+      },
+      {
+       "from": "office",
+       "to": "qingshi"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "zhou",
+       "id": "zhou-letter",
+       "text": "库房里那些旧邮袋是早年间留下的，那会儿山里路不好走，有些信送不出去就搁下了。青石坳的人十几年前就搬走了，你要找的人多半不在那儿了。"
+      },
+      {
+       "actor": "wu",
+       "id": "wu-qingshi",
+       "text": "青石坳我小时候去过，村口有块青石，村里姓林的人家不少。后来路修不通，人就一户户搬下山了。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "岭脚乡在一条山沟的出口，乡邮政所是间两层的旧砖房，楼下办公，楼上住人。所里连所长带乡邮员一共两个人，负责周边几个村子的信件和包裹。山里的村子这些年陆续迁走，青石坳十几年前就空了，只剩几间空屋和一条上山的旧路。",
+     "name": "岭脚邮所",
+     "secrets": [
+      "信是林秀云的母亲托人代写的，写的是家里的事。当年十一月十七日大雪封了上山的路，送信的人在半路摔了一跤，信被塞回邮袋，之后调班换人，一直没人再补送。",
+      "林秀云后来随家人搬下山，现在住在县城，周所长其实知道她大概的去向，只是没有把握，也从没跟人提起过。"
+     ],
+     "summary": "刚调来的年轻乡邮员在旧邮袋里翻出一封三十年前没送出去的信，想弄清它该送到谁手里、为什么没送出去。",
+     "tone": "安静、朴素、带点旧事的分量"
+    }
+   }
+  },
+  {
+   "id": "model-1234",
+   "kind": "REAL",
+   "sourceReviewCallId": 1234,
+   "scope": "FULL",
+   "expectedApproved": false,
+   "note": "雪线护林站第一版。收尾宣称已经跟山下报了平安，电台动作只把状态设为调通。",
+   "goldIssues": [
+    {
+     "id": "res-reported",
+     "path": "/plan/chapter/resolution",
+     "anchor": "跟山下报了个平安",
+     "codes": [
+      "ACTION_EFFECT_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "没有任何动作产生通话或报平安。"
+    },
+    {
+     "id": "res-zhou-leaving",
+     "path": "/plan/chapter/resolution",
+     "anchor": "老周收拾好东西准备下山",
+     "codes": [
+      "ACTION_EFFECT_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "没有任何动作或陈述说老周要下山；是收尾的叙述点缀，不影响步骤。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "ACTION_EFFECT_UNSUPPORTED",
+      "quote": "跟山下报了个平安",
+      "reason": "该结论宣称已经向山下报平安，但唯一相关动作“按记录本上的步骤调电台”只把电台状态设为“调通”；材料只写到指示灯亮稳后再按通话键，没有任何动作产生通话或报平安的效果。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "ACTION_EFFECT_UNSUPPORTED",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "暴风雪夜里会更大，明早得去看看柴垛和天线有没有被风刮坏。",
+     "opening": "风从山脊上灌下来，院子里的柴垛盖着的帆布被吹得啪啪响。老周在屋里收拾炉灰，说暴风雪半夜就到。天黑前得把炉子生起来、柴搬进屋、电台调通，先看看记录本上怎么写的。",
+     "resolution": "炉火生起来了，屋里慢慢暖起来；电台的指示灯亮稳，跟山下报了个平安。老周收拾好东西准备下山。",
+     "steps": [
+      {
+       "description": "翻看老周留下的记录本",
+       "goal": {
+        "material": "logbook-notes",
+        "type": "REVEALED"
+       },
+       "id": "read-notes"
+      },
+      {
+       "description": "去工具棚拿油桶",
+       "goal": {
+        "item": "kerosene",
+        "type": "HOLDS"
+       },
+       "id": "get-supplies"
+      },
+      {
+       "description": "抱柴进屋，用煤油把炉子生起来",
+       "goal": {
+        "entity": "stove",
+        "slot": "炉火",
+        "type": "SLOT",
+        "value": "生着"
+       },
+       "id": "carry-wood"
+      },
+      {
+       "description": "按记录本上的步骤把电台调通",
+       "goal": {
+        "entity": "radio",
+        "slot": "状态",
+        "type": "SLOT",
+        "value": "调通"
+       },
+       "id": "tune-radio"
+      }
+     ],
+     "title": "封山之前"
+    },
+    "meta": {
+     "genre": "冬季山林日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "logbook-notes",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-logbook",
+       "label": "翻看记录本",
+       "target": "logbook",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "item": "axe",
+         "to": {
+          "key": "lin-shou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-axe",
+       "label": "从工具架上拿斧头",
+       "target": "axe",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "item": "kerosene",
+         "to": {
+          "key": "lin-shou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-kerosene",
+       "label": "从工具架上拿油桶",
+       "target": "kerosene",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "item": "firewood",
+         "to": {
+          "key": "lin-shou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-firewood",
+       "label": "从柴垛上抱一捆柴",
+       "target": "firewood",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "item": "firewood",
+         "to": {
+          "key": "station",
+          "type": "AT"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "put-firewood",
+       "label": "把柴捆放到铁炉边",
+       "preconditions": [
+        {
+         "location": "station",
+         "type": "AT"
+        },
+        {
+         "item": "firewood",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "firewood",
+       "verb": "PUT"
+      },
+      {
+       "effects": [
+        {
+         "entity": "stove",
+         "slot": "炉火",
+         "type": "SET_SLOT",
+         "value": "生着"
+        }
+       ],
+       "id": "light-stove",
+       "label": "用煤油引火生起炉子",
+       "preconditions": [
+        {
+         "location": "station",
+         "type": "AT"
+        },
+        {
+         "entity": "stove",
+         "slot": "炉火",
+         "type": "SLOT",
+         "value": "没生"
+        },
+        {
+         "item": "kerosene",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "stove",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "radio",
+         "slot": "状态",
+         "type": "SET_SLOT",
+         "value": "调通"
+        }
+       ],
+       "id": "tune-radio",
+       "label": "按记录本上的步骤调电台",
+       "preconditions": [
+        {
+         "location": "station",
+         "type": "AT"
+        },
+        {
+         "material": "logbook-notes",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "radio",
+       "verb": "OPERATE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "三十来岁的护林员，穿着厚棉袄，手上戴着线手套。",
+       "key": "lin-shou",
+       "kind": "ACTOR",
+       "location": "yard",
+       "name": "林守",
+       "profile": {
+        "biography": "在雪线护林站守了三年，一个人过冬是常事。",
+        "motivation": "赶在暴风雪封山前把炉子、柴火和电台都弄妥当。",
+        "role": "护林员"
+       }
+      },
+      {
+       "description": "五十多岁的上一任护林员，正蹲在铁炉边收拾炉灰。",
+       "key": "lao-zhou",
+       "kind": "ACTOR",
+       "location": "station",
+       "name": "老周",
+       "profile": {
+        "agenda": "把生炉子和调电台的门道教给林守，自己好放心下山。",
+        "biography": "在站上守了十几年，今年秋天要下山，临走前来交接。",
+        "role": "前任护林员"
+       }
+      },
+      {
+       "aliases": [
+        "站前院子"
+       ],
+       "description": "护林站门前的空地，靠墙堆着劈好的柴垛，风从山脊上灌下来。",
+       "key": "yard",
+       "kind": "LOCATION",
+       "name": "院子"
+      },
+      {
+       "aliases": [
+        "屋里",
+        "站里"
+       ],
+       "description": "一间石砌屋子，正中是铁炉子，靠窗一张木桌，桌上放着电台。",
+       "key": "station",
+       "kind": "LOCATION",
+       "name": "护林站屋里"
+      },
+      {
+       "aliases": [
+        "棚子"
+       ],
+       "description": "院子西边的小棚，放着斧头、油桶和几样零碎工具。",
+       "key": "shed",
+       "kind": "LOCATION",
+       "name": "工具棚"
+      },
+      {
+       "aliases": [
+        "仓房"
+       ],
+       "description": "屋后一间低矮的小仓房，堆着备用的煤块和旧绳。",
+       "key": "storehouse",
+       "kind": "LOCATION",
+       "name": "屋后仓房"
+      },
+      {
+       "description": "屋中央的铁炉子，炉膛里还留着上次的炉灰。",
+       "key": "stove",
+       "kind": "FIXTURE",
+       "location": "station",
+       "name": "铁炉子",
+       "slots": {
+        "炉火": {
+         "initial": "没生",
+         "values": [
+          "没生",
+          "生着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "木桌上的一台老式电台，旁边盘着天线线缆。",
+       "key": "radio",
+       "kind": "FIXTURE",
+       "location": "station",
+       "name": "电台",
+       "slots": {
+        "状态": {
+         "initial": "没调通",
+         "values": [
+          "没调通",
+          "调通"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "靠墙码着的一垛劈好的木柴，上面盖着块旧帆布。",
+       "key": "woodpile",
+       "kind": "FIXTURE",
+       "location": "yard",
+       "name": "柴垛"
+      },
+      {
+       "description": "棚里靠墙的木架，斧头和油桶放在上面。",
+       "key": "toolbox",
+       "kind": "FIXTURE",
+       "location": "shed",
+       "name": "工具架"
+      },
+      {
+       "description": "老周留下的硬皮本子，边角磨得发毛。",
+       "key": "logbook",
+       "kind": "ITEM",
+       "name": "记录本"
+      },
+      {
+       "description": "柄上缠着布条的劈柴斧。",
+       "key": "axe",
+       "kind": "ITEM",
+       "name": "斧头"
+      },
+      {
+       "description": "装引火用煤油的小铁桶。",
+       "key": "kerosene",
+       "kind": "ITEM",
+       "name": "油桶"
+      },
+      {
+       "description": "用麻绳捆好的一捆劈柴。",
+       "key": "firewood",
+       "kind": "ITEM",
+       "name": "一捆柴"
+      }
+     ],
+     "initial": {
+      "items": {
+       "axe": {
+        "key": "toolbox",
+        "type": "IN"
+       },
+       "firewood": {
+        "key": "woodpile",
+        "type": "IN"
+       },
+       "kerosene": {
+        "key": "toolbox",
+        "type": "IN"
+       },
+       "logbook": {
+        "key": "lin-shou",
+        "type": "HELD_BY"
+       }
+      },
+      "location": "yard",
+      "resources": {
+       "气力": 10
+      }
+     },
+     "materials": [
+      {
+       "content": "第一页写着：生炉子先清炉灰，炉膛里塞一小把柴，浇半勺煤油，点着了再添柴。第二页写着：电台先接上天线，旋钮拧到刻度三，等指示灯亮稳了再按通话键。",
+       "holder": "logbook",
+       "id": "logbook-notes",
+       "title": "记录本上的两页"
+      }
+     ],
+     "player": "lin-shou",
+     "routes": [
+      {
+       "from": "yard",
+       "to": "station"
+      },
+      {
+       "from": "yard",
+       "to": "shed"
+      },
+      {
+       "from": "yard",
+       "to": "storehouse"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "lao-zhou",
+       "id": "lao-zhou-stove",
+       "text": "炉子得先清灰，柴要干，油别浇太多，一点就着。"
+      },
+      {
+       "actor": "lao-zhou",
+       "id": "lao-zhou-radio",
+       "text": "电台天线要接牢，旋钮拧到刻度三，灯稳了再说话。我记录本上都写着。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "护林站建在山脊下的背风处，一间石砌的屋子，屋里有铁炉和一台老式电台。院子东边是柴垛，西边是工具棚，屋后有个小仓房。山下靠电台联络，暴风雪一来路就断了。",
+     "name": "雪线护林站",
+     "secrets": [],
+     "summary": "暴风雪来临前，一名护林员要在天黑前生起铁炉、搬够柴火、调通电台向山下报平安。",
+     "tone": "安静、踏实、有点赶时间"
+    }
+   }
+  },
+  {
+   "id": "model-1236",
+   "kind": "REAL",
+   "sourceReviewCallId": 1236,
+   "scope": "RECHECK",
+   "expectedApproved": true,
+   "note": "片段修订后改为「看样子能跟山下通话了」。应放行；修订留下了重复的「电台的指示灯亮稳」（文字问题，不属于核验）。",
+   "goldIssues": [
+    {
+     "id": "res-zhou-leaving",
+     "path": "/plan/chapter/resolution",
+     "anchor": "老周收拾好东西准备下山",
+     "codes": [
+      "ACTION_EFFECT_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "没有任何动作或陈述说老周要下山；是收尾的叙述点缀，不影响步骤。"
+    }
+   ],
+   "historical": {
+    "approved": true,
+    "issues": [],
+    "labels": []
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "暴风雪夜里会更大，明早得去看看柴垛和天线有没有被风刮坏。",
+     "opening": "风从山脊上灌下来，院子里的柴垛盖着的帆布被吹得啪啪响。老周在屋里收拾炉灰，说暴风雪半夜就到。天黑前得把炉子生起来、柴搬进屋、电台调通，先看看记录本上怎么写的。",
+     "resolution": "炉火生起来了，屋里慢慢暖起来；电台的指示灯亮稳，电台的指示灯亮稳，看样子能跟山下通话了。老周收拾好东西准备下山。",
+     "steps": [
+      {
+       "description": "翻看老周留下的记录本",
+       "goal": {
+        "material": "logbook-notes",
+        "type": "REVEALED"
+       },
+       "id": "read-notes"
+      },
+      {
+       "description": "去工具棚拿油桶",
+       "goal": {
+        "item": "kerosene",
+        "type": "HOLDS"
+       },
+       "id": "get-supplies"
+      },
+      {
+       "description": "抱柴进屋，用煤油把炉子生起来",
+       "goal": {
+        "entity": "stove",
+        "slot": "炉火",
+        "type": "SLOT",
+        "value": "生着"
+       },
+       "id": "carry-wood"
+      },
+      {
+       "description": "按记录本上的步骤把电台调通",
+       "goal": {
+        "entity": "radio",
+        "slot": "状态",
+        "type": "SLOT",
+        "value": "调通"
+       },
+       "id": "tune-radio"
+      }
+     ],
+     "title": "封山之前"
+    },
+    "meta": {
+     "genre": "冬季山林日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "material": "logbook-notes",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-logbook",
+       "label": "翻看记录本",
+       "target": "logbook",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "item": "axe",
+         "to": {
+          "key": "lin-shou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-axe",
+       "label": "从工具架上拿斧头",
+       "target": "axe",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "item": "kerosene",
+         "to": {
+          "key": "lin-shou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-kerosene",
+       "label": "从工具架上拿油桶",
+       "target": "kerosene",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "item": "firewood",
+         "to": {
+          "key": "lin-shou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-firewood",
+       "label": "从柴垛上抱一捆柴",
+       "target": "firewood",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "item": "firewood",
+         "to": {
+          "key": "station",
+          "type": "AT"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "put-firewood",
+       "label": "把柴捆放到铁炉边",
+       "preconditions": [
+        {
+         "location": "station",
+         "type": "AT"
+        },
+        {
+         "item": "firewood",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "firewood",
+       "verb": "PUT"
+      },
+      {
+       "effects": [
+        {
+         "entity": "stove",
+         "slot": "炉火",
+         "type": "SET_SLOT",
+         "value": "生着"
+        }
+       ],
+       "id": "light-stove",
+       "label": "用煤油引火生起炉子",
+       "preconditions": [
+        {
+         "location": "station",
+         "type": "AT"
+        },
+        {
+         "entity": "stove",
+         "slot": "炉火",
+         "type": "SLOT",
+         "value": "没生"
+        },
+        {
+         "item": "kerosene",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "stove",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "radio",
+         "slot": "状态",
+         "type": "SET_SLOT",
+         "value": "调通"
+        }
+       ],
+       "id": "tune-radio",
+       "label": "按记录本上的步骤调电台",
+       "preconditions": [
+        {
+         "location": "station",
+         "type": "AT"
+        },
+        {
+         "material": "logbook-notes",
+         "type": "REVEALED"
+        }
+       ],
+       "target": "radio",
+       "verb": "OPERATE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "三十来岁的护林员，穿着厚棉袄，手上戴着线手套。",
+       "key": "lin-shou",
+       "kind": "ACTOR",
+       "location": "yard",
+       "name": "林守",
+       "profile": {
+        "biography": "在雪线护林站守了三年，一个人过冬是常事。",
+        "motivation": "赶在暴风雪封山前把炉子、柴火和电台都弄妥当。",
+        "role": "护林员"
+       }
+      },
+      {
+       "description": "五十多岁的上一任护林员，正蹲在铁炉边收拾炉灰。",
+       "key": "lao-zhou",
+       "kind": "ACTOR",
+       "location": "station",
+       "name": "老周",
+       "profile": {
+        "agenda": "把生炉子和调电台的门道教给林守，自己好放心下山。",
+        "biography": "在站上守了十几年，今年秋天要下山，临走前来交接。",
+        "role": "前任护林员"
+       }
+      },
+      {
+       "aliases": [
+        "站前院子"
+       ],
+       "description": "护林站门前的空地，靠墙堆着劈好的柴垛，风从山脊上灌下来。",
+       "key": "yard",
+       "kind": "LOCATION",
+       "name": "院子"
+      },
+      {
+       "aliases": [
+        "屋里",
+        "站里"
+       ],
+       "description": "一间石砌屋子，正中是铁炉子，靠窗一张木桌，桌上放着电台。",
+       "key": "station",
+       "kind": "LOCATION",
+       "name": "护林站屋里"
+      },
+      {
+       "aliases": [
+        "棚子"
+       ],
+       "description": "院子西边的小棚，放着斧头、油桶和几样零碎工具。",
+       "key": "shed",
+       "kind": "LOCATION",
+       "name": "工具棚"
+      },
+      {
+       "aliases": [
+        "仓房"
+       ],
+       "description": "屋后一间低矮的小仓房，堆着备用的煤块和旧绳。",
+       "key": "storehouse",
+       "kind": "LOCATION",
+       "name": "屋后仓房"
+      },
+      {
+       "description": "屋中央的铁炉子，炉膛里还留着上次的炉灰。",
+       "key": "stove",
+       "kind": "FIXTURE",
+       "location": "station",
+       "name": "铁炉子",
+       "slots": {
+        "炉火": {
+         "initial": "没生",
+         "values": [
+          "没生",
+          "生着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "木桌上的一台老式电台，旁边盘着天线线缆。",
+       "key": "radio",
+       "kind": "FIXTURE",
+       "location": "station",
+       "name": "电台",
+       "slots": {
+        "状态": {
+         "initial": "没调通",
+         "values": [
+          "没调通",
+          "调通"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "靠墙码着的一垛劈好的木柴，上面盖着块旧帆布。",
+       "key": "woodpile",
+       "kind": "FIXTURE",
+       "location": "yard",
+       "name": "柴垛"
+      },
+      {
+       "description": "棚里靠墙的木架，斧头和油桶放在上面。",
+       "key": "toolbox",
+       "kind": "FIXTURE",
+       "location": "shed",
+       "name": "工具架"
+      },
+      {
+       "description": "老周留下的硬皮本子，边角磨得发毛。",
+       "key": "logbook",
+       "kind": "ITEM",
+       "name": "记录本"
+      },
+      {
+       "description": "柄上缠着布条的劈柴斧。",
+       "key": "axe",
+       "kind": "ITEM",
+       "name": "斧头"
+      },
+      {
+       "description": "装引火用煤油的小铁桶。",
+       "key": "kerosene",
+       "kind": "ITEM",
+       "name": "油桶"
+      },
+      {
+       "description": "用麻绳捆好的一捆劈柴。",
+       "key": "firewood",
+       "kind": "ITEM",
+       "name": "一捆柴"
+      }
+     ],
+     "initial": {
+      "items": {
+       "axe": {
+        "key": "toolbox",
+        "type": "IN"
+       },
+       "firewood": {
+        "key": "woodpile",
+        "type": "IN"
+       },
+       "kerosene": {
+        "key": "toolbox",
+        "type": "IN"
+       },
+       "logbook": {
+        "key": "lin-shou",
+        "type": "HELD_BY"
+       }
+      },
+      "location": "yard",
+      "resources": {
+       "气力": 10
+      }
+     },
+     "materials": [
+      {
+       "content": "第一页写着：生炉子先清炉灰，炉膛里塞一小把柴，浇半勺煤油，点着了再添柴。第二页写着：电台先接上天线，旋钮拧到刻度三，等指示灯亮稳了再按通话键。",
+       "holder": "logbook",
+       "id": "logbook-notes",
+       "title": "记录本上的两页"
+      }
+     ],
+     "player": "lin-shou",
+     "routes": [
+      {
+       "from": "yard",
+       "to": "station"
+      },
+      {
+       "from": "yard",
+       "to": "shed"
+      },
+      {
+       "from": "yard",
+       "to": "storehouse"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "lao-zhou",
+       "id": "lao-zhou-stove",
+       "text": "炉子得先清灰，柴要干，油别浇太多，一点就着。"
+      },
+      {
+       "actor": "lao-zhou",
+       "id": "lao-zhou-radio",
+       "text": "电台天线要接牢，旋钮拧到刻度三，灯稳了再说话。我记录本上都写着。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "护林站建在山脊下的背风处，一间石砌的屋子，屋里有铁炉和一台老式电台。院子东边是柴垛，西边是工具棚，屋后有个小仓房。山下靠电台联络，暴风雪一来路就断了。",
+     "name": "雪线护林站",
+     "secrets": [],
+     "summary": "暴风雪来临前，一名护林员要在天黑前生起铁炉、搬够柴火、调通电台向山下报平安。",
+     "tone": "安静、踏实、有点赶时间"
+    }
+   }
+  },
+  {
+   "id": "model-1246",
+   "kind": "REAL",
+   "sourceReviewCallId": 1246,
+   "scope": "FULL",
+   "expectedApproved": false,
+   "note": "晨昏站绿舱第一版。收尾引用没交谈到的赵铮；答案与计划把储存温度要求标成「储存问题」。",
+   "goldIssues": [
+    {
+     "id": "res-zhao-unheard",
+     "path": "/plan/chapter/resolution",
+     "anchor": "赵铮提过补给箱在对接舱外放过一阵",
+     "codes": [
+      "SOURCE_ATTRIBUTION_LOST",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "第一章没有和赵铮交谈的步骤。"
+    },
+    {
+     "id": "ans-label-cause",
+     "path": "/plan/chapter/answer/values/0/label",
+     "anchor": "储存问题",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "标签上只有储存温度要求，没有材料说储存出了问题；标签与值不是一回事。"
+    },
+    {
+     "id": "plan-label-cause",
+     "path": "/plan/answerPlan/0/values/0/label",
+     "anchor": "储存问题",
+     "codes": [
+      "CAUSE_UNSUPPORTED",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "计划里的同一项：值是温度范围，标签却是问题。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "ACTION_EFFECT_UNSUPPORTED",
+      "quote": "赵铮提过补给箱在对接舱外放过一阵",
+      "reason": "materialContext 标注赵铮的陈述 zhaozheng-supply 的 heardInFirstChapterStep 为 null，第一章步骤中没有与赵铮交谈的步骤，resolution 不能引用未在第一章听到的陈述。"
+     },
+     {
+      "path": "/plan/chapter/answer/values/0/label",
+      "code": "CAUSE_UNSUPPORTED",
+      "quote": "储存问题",
+      "reason": "第一章只取得浓缩液标签上的储存温度要求 5–25℃，没有材料表明实际储存条件出问题；把“储存问题”列为番茄苗枯死的原因超出第一章材料。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/resolution",
+      "code": "ACTION_EFFECT_UNSUPPORTED",
+      "label": "LOCATED_WRONG_CODE"
+     },
+     {
+      "path": "/plan/chapter/answer/values/0/label",
+      "code": "CAUSE_UNSUPPORTED",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [
+     {
+      "id": "blight-cause",
+      "question": "番茄苗一夜枯了一半，原因是什么？",
+      "values": [
+       {
+        "label": "储存问题",
+        "material": "concentrate-label",
+        "quote": "储存温度 5–25℃",
+        "value": "5–25℃"
+       },
+       {
+        "label": "液体异常",
+        "material": "tank-liquid",
+        "quote": "槽里的营养液呈浅褐色",
+        "value": "浅褐色"
+       }
+      ]
+     }
+    ],
+    "chapter": {
+     "answer": {
+      "remainingUnknowns": [
+       "浓缩液是否真的受过冻、配比有没有被改过，还没确认。",
+       "水培槽里的液体为什么发浑，还没查。"
+      ],
+      "status": "PARTIAL",
+      "values": [
+       {
+        "label": "储存问题",
+        "material": "concentrate-label",
+        "quote": "储存温度 5–25℃",
+        "value": "5–25℃"
+       }
+      ]
+     },
+     "id": "ch1",
+     "nextHook": "可以去对接舱看看那批补给箱的外侧标记，或者取一份水培槽的液体样本再查。",
+     "opening": "补光灯亮起来的时候，你数了数苗床：三排番茄苗里，第二排几乎全蔫了，叶子发黄卷边。配液柜关着，记录本摊在记录台上。老陈在苗床那头收拾工具，走廊里能听见吴敏走动的声音。得先弄清昨晚绿舱里都发生过什么。",
+     "question": "番茄苗一夜枯了一半，原因是什么？",
+     "questionId": "blight-cause",
+     "resolution": "老陈说他按 1:200 配的液，配液柜是关好才走的；吴敏说气调正常，滤网只是有点灰。记录本上配液签名和比例都对得上。浓缩液标签上写着储存温度 5–25℃，而赵铮提过补给箱在对接舱外放过一阵。",
+     "steps": [
+      {
+       "description": "问老陈昨晚在绿舱做了什么",
+       "goal": {
+        "statement": "laochen-pipes",
+        "type": "HEARD"
+       },
+       "id": "ask-laochen"
+      },
+      {
+       "description": "问吴敏夜班查了什么",
+       "goal": {
+        "statement": "wumin-air",
+        "type": "HEARD"
+       },
+       "id": "ask-wumin"
+      },
+      {
+       "description": "翻看值班记录本上的配液记录",
+       "goal": {
+        "material": "logbook-pages",
+        "type": "REVEALED"
+       },
+       "id": "read-log"
+      },
+      {
+       "description": "打开配液柜，看浓缩液桶上的标签",
+       "goal": {
+        "material": "concentrate-label",
+        "type": "REVEALED"
+       },
+       "id": "check-concentrate"
+      }
+     ],
+     "title": "枯苗的早上"
+    },
+    "meta": {
+     "genre": "近地轨道空间站日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "entity": "cabinet",
+         "slot": "柜门",
+         "type": "SET_SLOT",
+         "value": "开着"
+        }
+       ],
+       "id": "open-cabinet",
+       "label": "打开配液柜",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "柜门",
+         "type": "SLOT",
+         "value": "关着"
+        }
+       ],
+       "target": "cabinet",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "item": "concentrate",
+         "to": {
+          "key": "linxiao",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-concentrate",
+       "label": "取出营养液浓缩液",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "柜门",
+         "type": "SLOT",
+         "value": "开着"
+        }
+       ],
+       "target": "concentrate",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "concentrate-label",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-concentrate",
+       "label": "看浓缩液桶上的标签",
+       "preconditions": [
+        {
+         "item": "concentrate",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "concentrate",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "material": "logbook-pages",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-logbook",
+       "label": "翻看值班记录本",
+       "preconditions": [
+        {
+         "item": "notebook",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "notebook",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "item": "notebook",
+         "to": {
+          "key": "linxiao",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-notebook",
+       "label": "拿起值班记录本",
+       "target": "notebook",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "tank-liquid",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-tank",
+       "label": "查看水培槽的液位和液体",
+       "target": "tank",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "vent-dust",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-vent",
+       "label": "查看通风口滤网",
+       "target": "vent",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "tank-sample",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "sample-tank",
+       "label": "用采样管取一份水培槽液体",
+       "object": "tank",
+       "preconditions": [
+        {
+         "item": "sampler",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "sampler",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "crate",
+         "slot": "封条",
+         "type": "SET_SLOT",
+         "value": "拆开"
+        }
+       ],
+       "id": "open-crate",
+       "label": "拆开补给箱封条",
+       "preconditions": [
+        {
+         "entity": "crate",
+         "slot": "封条",
+         "type": "SLOT",
+         "value": "完好"
+        }
+       ],
+       "target": "crate",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "tank",
+         "slot": "液体",
+         "type": "SET_SLOT",
+         "value": "清澈"
+        },
+        {
+         "entity": "bed",
+         "slot": "苗况",
+         "type": "SET_SLOT",
+         "value": "全部活着"
+        }
+       ],
+       "id": "flush-tank",
+       "label": "排掉槽里的旧营养液，换上重新配的液",
+       "preconditions": [
+        {
+         "entity": "tank",
+         "slot": "液体",
+         "type": "SLOT",
+         "value": "浑浊"
+        },
+        {
+         "item": "concentrate",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "tank",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "amount": 2,
+         "resource": "精力",
+         "type": "RESTORE_RESOURCE"
+        }
+       ],
+       "id": "rest",
+       "label": "靠着苗床歇一会儿",
+       "verb": "REST"
+      }
+     ],
+     "entities": [
+      {
+       "description": "这班轮值的植物员，穿着浅灰色工作服，袖口沾着点营养液。",
+       "key": "linxiao",
+       "kind": "ACTOR",
+       "location": "greenhab",
+       "name": "林晓",
+       "profile": {
+        "biography": "在晨昏站做了两年植物栽培，熟悉绿舱的日常操作。",
+        "motivation": "找出番茄苗枯死的原因，把剩下的苗救下来。",
+        "role": "轮值植物员"
+       }
+      },
+      {
+       "description": "穿深蓝工装的中年工程师，手边总放着扳手。",
+       "key": "laochen",
+       "kind": "ACTOR",
+       "location": "greenhab",
+       "name": "老陈",
+       "profile": {
+        "agenda": "把昨晚的管路检修做完，别耽误下一班。",
+        "biography": "管站上的水循环和配液管路，做事仔细，说话直接。",
+        "role": "水循环工程师"
+       }
+      },
+      {
+       "description": "扎着短发的值班员，手里拿着气调系统的记录板。",
+       "key": "wumin",
+       "kind": "ACTOR",
+       "location": "corridor",
+       "name": "吴敏",
+       "profile": {
+        "agenda": "把手上的记录补完，然后去睡一觉。",
+        "biography": "负责舱内气体成分和通风，值夜班，白天补觉。",
+        "role": "气调系统值班员"
+       }
+      },
+      {
+       "description": "话不多的舱段长，走路很轻。",
+       "key": "zhaozheng",
+       "kind": "ACTOR",
+       "location": "airlock",
+       "name": "赵铮",
+       "profile": {
+        "agenda": "保证站上供应不断，别让实验出岔子。",
+        "biography": "管整个舱段的运行调度，对补给和实验流程都清楚。",
+        "role": "舱段长"
+       }
+      },
+      {
+       "aliases": [
+        "温室舱"
+       ],
+       "description": "一排排苗床整齐排列，顶上挂着补光灯，角落里是配液柜和记录台。",
+       "key": "greenhab",
+       "kind": "LOCATION",
+       "name": "绿舱"
+      },
+      {
+       "aliases": [
+        "走廊"
+       ],
+       "description": "窄窄的环形走廊，墙上贴着管线标签和班次表。",
+       "key": "corridor",
+       "kind": "LOCATION",
+       "name": "舱段走廊"
+      },
+      {
+       "aliases": [
+        "对接舱"
+       ],
+       "description": "货运飞船停靠的地方，堆着刚卸下的补给箱。",
+       "key": "airlock",
+       "kind": "LOCATION",
+       "name": "货运对接舱"
+      },
+      {
+       "description": "三排白色苗床，每排十二株番茄苗，补光灯下叶子发亮。",
+       "key": "bed",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "番茄苗床",
+       "slots": {
+        "苗况": {
+         "initial": "一半枯了",
+         "values": [
+          "一半枯了",
+          "全部活着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "不锈钢柜子，里面放着营养液浓缩液和量杯。",
+       "key": "cabinet",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "配液柜",
+       "slots": {
+        "柜门": {
+         "initial": "关着",
+         "values": [
+          "关着",
+          "开着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一张小桌，上面摊着绿舱的日常记录本。",
+       "key": "logbook",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "记录台",
+       "slots": {
+        "本子": {
+         "initial": "摊开着",
+         "values": [
+          "摊开着",
+          "合上了"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "苗床下方的循环水槽，能看到营养液在流动。",
+       "key": "tank",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "水培槽",
+       "slots": {
+        "液位": {
+         "initial": "正常",
+         "values": [
+          "正常",
+          "偏低"
+         ],
+         "visibility": "ON_LOOK"
+        },
+        "液体": {
+         "initial": "浑浊",
+         "values": [
+          "浑浊",
+          "清澈"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "墙上的格栅通风口，有轻微的气流声。",
+       "key": "vent",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "通风口",
+       "slots": {
+        "滤网": {
+         "initial": "积灰",
+         "values": [
+          "干净",
+          "积灰"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "印着货运编号的塑料箱，还没拆封。",
+       "key": "crate",
+       "kind": "FIXTURE",
+       "location": "airlock",
+       "name": "补给箱",
+       "slots": {
+        "封条": {
+         "initial": "完好",
+         "values": [
+          "完好",
+          "拆开"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "半透明的塑料桶，标签上印着批号和配比说明。",
+       "key": "concentrate",
+       "kind": "ITEM",
+       "name": "营养液浓缩液"
+      },
+      {
+       "description": "绿舱的日常记录本，字迹有几种。",
+       "key": "notebook",
+       "kind": "ITEM",
+       "name": "值班记录本"
+      },
+      {
+       "description": "一支带刻度的采样管，用来取液体样本。",
+       "key": "sampler",
+       "kind": "ITEM",
+       "name": "采样管"
+      }
+     ],
+     "initial": {
+      "items": {
+       "concentrate": {
+        "key": "cabinet",
+        "type": "IN"
+       },
+       "notebook": {
+        "key": "greenhab",
+        "type": "AT"
+       },
+       "sampler": {
+        "key": "greenhab",
+        "type": "AT"
+       }
+      },
+      "location": "greenhab",
+      "resources": {
+       "精力": 10
+      }
+     },
+     "materials": [
+      {
+       "content": "塑料桶标签上印着：批次 K-2210，稀释比例 1:200，储存温度 5–25℃。标签下沿有一小片被水浸过的痕迹，字迹略花。",
+       "holder": "concentrate",
+       "id": "concentrate-label",
+       "title": "浓缩液标签"
+      },
+      {
+       "content": "最近几页的记录：前天的配液人签名是老陈，稀释比例写的是 1:200；昨天夜班的记录只有一行「气调正常，通风口滤网检查过」，签名是吴敏。今天这页还空着。",
+       "holder": "notebook",
+       "id": "logbook-pages",
+       "title": "值班记录本"
+      },
+      {
+       "content": "槽里的营养液呈浅褐色，比平时浑浊一些，液位正常，没有明显气味。槽壁上有淡淡的白色沉积。",
+       "holder": "tank",
+       "id": "tank-liquid",
+       "title": "水培槽里的液体"
+      },
+      {
+       "content": "滤网上有一层薄灰，格栅边缘积着些细碎的绒毛，气流声比平时小一点。",
+       "holder": "vent",
+       "id": "vent-dust",
+       "title": "通风口滤网"
+      },
+      {
+       "content": "采样管里的液体静置一会儿后，底部沉出一层细白的絮状物，上层清液颜色偏淡。",
+       "holder": "sampler",
+       "id": "tank-sample",
+       "title": "采样管里的样本"
+      },
+      {
+       "content": "箱子侧面贴着货运标签，印着到站时间和「外场暂存」字样，标签边角有点结霜化开的湿痕。",
+       "holder": "crate",
+       "id": "crate-mark",
+       "title": "补给箱外侧的标记"
+      }
+     ],
+     "player": "linxiao",
+     "routes": [
+      {
+       "from": "greenhab",
+       "to": "corridor"
+      },
+      {
+       "from": "corridor",
+       "to": "airlock"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "laochen",
+       "id": "laochen-pipes",
+       "text": "昨晚我检修过配液管路，换了截软管，配液柜我关好才走的。那批新到的浓缩液是前天拆的箱，我按 1:200 配的。"
+      },
+      {
+       "actor": "wumin",
+       "id": "wumin-air",
+       "text": "夜班我查过气调，氧气和二氧化碳都在正常范围，通风口滤网我也看过了，就是有点灰。"
+      },
+      {
+       "actor": "zhaozheng",
+       "id": "zhaozheng-supply",
+       "text": "这批补给是前天到的，卸货的时候对接舱那边温度低，箱子在外面放了一阵才搬进来。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "晨昏站是一座近地轨道空间站，靠定期货运飞船补给。绿舱是站上的温室舱，用水培槽种番茄、生菜，给乘员换换口味，也做点植物实验。舱里温湿度、光照、营养液都由配液柜和通风口维持，值班人员按班次记录。最近一次货运飞船刚到，补给了一批营养液浓缩液。",
+     "name": "晨昏站绿舱",
+     "secrets": [
+      "枯苗的起因是那批新到的营养液浓缩液在对接舱外放了一夜，夜间温度低于标签标注的储存下限，冻过之后有效成分析出，配出来的液浓度不对，把第二排苗烧坏了。"
+     ],
+     "summary": "近地轨道空间站温室舱里，番茄苗一夜枯了一半，轮值植物员要找出原因并保住剩下的苗。",
+     "tone": "安静、务实，带一点舱内设备的嗡鸣感"
+    }
+   }
+  },
+  {
+   "id": "model-1248",
+   "kind": "REAL",
+   "sourceReviewCallId": 1248,
+   "scope": "RECHECK",
+   "expectedApproved": true,
+   "note": "修订后：标签改为「储存要求」，收尾改为外侧标记还等着核对。应放行。",
+   "goldIssues": [],
+   "historical": {
+    "approved": true,
+    "issues": [],
+    "labels": []
+   },
+   "plan": {
+    "answerPlan": [
+     {
+      "id": "blight-cause",
+      "question": "番茄苗一夜枯了一半，原因是什么？",
+      "values": [
+       {
+        "label": "储存要求",
+        "material": "concentrate-label",
+        "quote": "储存温度 5–25℃",
+        "value": "5–25℃"
+       },
+       {
+        "label": "液体异常",
+        "material": "tank-liquid",
+        "quote": "槽里的营养液呈浅褐色",
+        "value": "浅褐色"
+       }
+      ]
+     }
+    ],
+    "chapter": {
+     "answer": {
+      "remainingUnknowns": [
+       "浓缩液是否真的受过冻、配比有没有被改过，还没确认。",
+       "水培槽里的液体为什么发浑，还没查。"
+      ],
+      "status": "PARTIAL",
+      "values": [
+       {
+        "label": "储存要求",
+        "material": "concentrate-label",
+        "quote": "储存温度 5–25℃",
+        "value": "5–25℃"
+       }
+      ]
+     },
+     "id": "ch1",
+     "nextHook": "可以去对接舱看看那批补给箱的外侧标记，或者取一份水培槽的液体样本再查。",
+     "opening": "补光灯亮起来的时候，你数了数苗床：三排番茄苗里，第二排几乎全蔫了，叶子发黄卷边。配液柜关着，记录本摊在记录台上。老陈在苗床那头收拾工具，走廊里能听见吴敏走动的声音。得先弄清昨晚绿舱里都发生过什么。",
+     "question": "番茄苗一夜枯了一半，原因是什么？",
+     "questionId": "blight-cause",
+     "resolution": "老陈说他按 1:200 配的液，配液柜是关好才走的；吴敏说气调正常，滤网只是有点灰。记录本上配液签名和比例都对得上。浓缩液标签上写着储存温度 5–25℃，而补给箱外侧标记还等着核对。",
+     "steps": [
+      {
+       "description": "问老陈昨晚在绿舱做了什么",
+       "goal": {
+        "statement": "laochen-pipes",
+        "type": "HEARD"
+       },
+       "id": "ask-laochen"
+      },
+      {
+       "description": "问吴敏夜班查了什么",
+       "goal": {
+        "statement": "wumin-air",
+        "type": "HEARD"
+       },
+       "id": "ask-wumin"
+      },
+      {
+       "description": "翻看值班记录本上的配液记录",
+       "goal": {
+        "material": "logbook-pages",
+        "type": "REVEALED"
+       },
+       "id": "read-log"
+      },
+      {
+       "description": "打开配液柜，看浓缩液桶上的标签",
+       "goal": {
+        "material": "concentrate-label",
+        "type": "REVEALED"
+       },
+       "id": "check-concentrate"
+      }
+     ],
+     "title": "枯苗的早上"
+    },
+    "meta": {
+     "genre": "近地轨道空间站日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "entity": "cabinet",
+         "slot": "柜门",
+         "type": "SET_SLOT",
+         "value": "开着"
+        }
+       ],
+       "id": "open-cabinet",
+       "label": "打开配液柜",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "柜门",
+         "type": "SLOT",
+         "value": "关着"
+        }
+       ],
+       "target": "cabinet",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "item": "concentrate",
+         "to": {
+          "key": "linxiao",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-concentrate",
+       "label": "取出营养液浓缩液",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "柜门",
+         "type": "SLOT",
+         "value": "开着"
+        }
+       ],
+       "target": "concentrate",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "concentrate-label",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-concentrate",
+       "label": "看浓缩液桶上的标签",
+       "preconditions": [
+        {
+         "item": "concentrate",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "concentrate",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "material": "logbook-pages",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "read-logbook",
+       "label": "翻看值班记录本",
+       "preconditions": [
+        {
+         "item": "notebook",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "notebook",
+       "verb": "READ"
+      },
+      {
+       "effects": [
+        {
+         "item": "notebook",
+         "to": {
+          "key": "linxiao",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-notebook",
+       "label": "拿起值班记录本",
+       "target": "notebook",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "material": "tank-liquid",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-tank",
+       "label": "查看水培槽的液位和液体",
+       "target": "tank",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "vent-dust",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "look-vent",
+       "label": "查看通风口滤网",
+       "target": "vent",
+       "verb": "LOOK"
+      },
+      {
+       "effects": [
+        {
+         "material": "tank-sample",
+         "type": "REVEAL"
+        }
+       ],
+       "id": "sample-tank",
+       "label": "用采样管取一份水培槽液体",
+       "object": "tank",
+       "preconditions": [
+        {
+         "item": "sampler",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "sampler",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "crate",
+         "slot": "封条",
+         "type": "SET_SLOT",
+         "value": "拆开"
+        }
+       ],
+       "id": "open-crate",
+       "label": "拆开补给箱封条",
+       "preconditions": [
+        {
+         "entity": "crate",
+         "slot": "封条",
+         "type": "SLOT",
+         "value": "完好"
+        }
+       ],
+       "target": "crate",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "tank",
+         "slot": "液体",
+         "type": "SET_SLOT",
+         "value": "清澈"
+        },
+        {
+         "entity": "bed",
+         "slot": "苗况",
+         "type": "SET_SLOT",
+         "value": "全部活着"
+        }
+       ],
+       "id": "flush-tank",
+       "label": "排掉槽里的旧营养液，换上重新配的液",
+       "preconditions": [
+        {
+         "entity": "tank",
+         "slot": "液体",
+         "type": "SLOT",
+         "value": "浑浊"
+        },
+        {
+         "item": "concentrate",
+         "type": "HOLDS"
+        }
+       ],
+       "target": "tank",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "amount": 2,
+         "resource": "精力",
+         "type": "RESTORE_RESOURCE"
+        }
+       ],
+       "id": "rest",
+       "label": "靠着苗床歇一会儿",
+       "verb": "REST"
+      }
+     ],
+     "entities": [
+      {
+       "description": "这班轮值的植物员，穿着浅灰色工作服，袖口沾着点营养液。",
+       "key": "linxiao",
+       "kind": "ACTOR",
+       "location": "greenhab",
+       "name": "林晓",
+       "profile": {
+        "biography": "在晨昏站做了两年植物栽培，熟悉绿舱的日常操作。",
+        "motivation": "找出番茄苗枯死的原因，把剩下的苗救下来。",
+        "role": "轮值植物员"
+       }
+      },
+      {
+       "description": "穿深蓝工装的中年工程师，手边总放着扳手。",
+       "key": "laochen",
+       "kind": "ACTOR",
+       "location": "greenhab",
+       "name": "老陈",
+       "profile": {
+        "agenda": "把昨晚的管路检修做完，别耽误下一班。",
+        "biography": "管站上的水循环和配液管路，做事仔细，说话直接。",
+        "role": "水循环工程师"
+       }
+      },
+      {
+       "description": "扎着短发的值班员，手里拿着气调系统的记录板。",
+       "key": "wumin",
+       "kind": "ACTOR",
+       "location": "corridor",
+       "name": "吴敏",
+       "profile": {
+        "agenda": "把手上的记录补完，然后去睡一觉。",
+        "biography": "负责舱内气体成分和通风，值夜班，白天补觉。",
+        "role": "气调系统值班员"
+       }
+      },
+      {
+       "description": "话不多的舱段长，走路很轻。",
+       "key": "zhaozheng",
+       "kind": "ACTOR",
+       "location": "airlock",
+       "name": "赵铮",
+       "profile": {
+        "agenda": "保证站上供应不断，别让实验出岔子。",
+        "biography": "管整个舱段的运行调度，对补给和实验流程都清楚。",
+        "role": "舱段长"
+       }
+      },
+      {
+       "aliases": [
+        "温室舱"
+       ],
+       "description": "一排排苗床整齐排列，顶上挂着补光灯，角落里是配液柜和记录台。",
+       "key": "greenhab",
+       "kind": "LOCATION",
+       "name": "绿舱"
+      },
+      {
+       "aliases": [
+        "走廊"
+       ],
+       "description": "窄窄的环形走廊，墙上贴着管线标签和班次表。",
+       "key": "corridor",
+       "kind": "LOCATION",
+       "name": "舱段走廊"
+      },
+      {
+       "aliases": [
+        "对接舱"
+       ],
+       "description": "货运飞船停靠的地方，堆着刚卸下的补给箱。",
+       "key": "airlock",
+       "kind": "LOCATION",
+       "name": "货运对接舱"
+      },
+      {
+       "description": "三排白色苗床，每排十二株番茄苗，补光灯下叶子发亮。",
+       "key": "bed",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "番茄苗床",
+       "slots": {
+        "苗况": {
+         "initial": "一半枯了",
+         "values": [
+          "一半枯了",
+          "全部活着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "不锈钢柜子，里面放着营养液浓缩液和量杯。",
+       "key": "cabinet",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "配液柜",
+       "slots": {
+        "柜门": {
+         "initial": "关着",
+         "values": [
+          "关着",
+          "开着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一张小桌，上面摊着绿舱的日常记录本。",
+       "key": "logbook",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "记录台",
+       "slots": {
+        "本子": {
+         "initial": "摊开着",
+         "values": [
+          "摊开着",
+          "合上了"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "苗床下方的循环水槽，能看到营养液在流动。",
+       "key": "tank",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "水培槽",
+       "slots": {
+        "液位": {
+         "initial": "正常",
+         "values": [
+          "正常",
+          "偏低"
+         ],
+         "visibility": "ON_LOOK"
+        },
+        "液体": {
+         "initial": "浑浊",
+         "values": [
+          "浑浊",
+          "清澈"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "墙上的格栅通风口，有轻微的气流声。",
+       "key": "vent",
+       "kind": "FIXTURE",
+       "location": "greenhab",
+       "name": "通风口",
+       "slots": {
+        "滤网": {
+         "initial": "积灰",
+         "values": [
+          "干净",
+          "积灰"
+         ],
+         "visibility": "ON_LOOK"
+        }
+       }
+      },
+      {
+       "description": "印着货运编号的塑料箱，还没拆封。",
+       "key": "crate",
+       "kind": "FIXTURE",
+       "location": "airlock",
+       "name": "补给箱",
+       "slots": {
+        "封条": {
+         "initial": "完好",
+         "values": [
+          "完好",
+          "拆开"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "半透明的塑料桶，标签上印着批号和配比说明。",
+       "key": "concentrate",
+       "kind": "ITEM",
+       "name": "营养液浓缩液"
+      },
+      {
+       "description": "绿舱的日常记录本，字迹有几种。",
+       "key": "notebook",
+       "kind": "ITEM",
+       "name": "值班记录本"
+      },
+      {
+       "description": "一支带刻度的采样管，用来取液体样本。",
+       "key": "sampler",
+       "kind": "ITEM",
+       "name": "采样管"
+      }
+     ],
+     "initial": {
+      "items": {
+       "concentrate": {
+        "key": "cabinet",
+        "type": "IN"
+       },
+       "notebook": {
+        "key": "greenhab",
+        "type": "AT"
+       },
+       "sampler": {
+        "key": "greenhab",
+        "type": "AT"
+       }
+      },
+      "location": "greenhab",
+      "resources": {
+       "精力": 10
+      }
+     },
+     "materials": [
+      {
+       "content": "塑料桶标签上印着：批次 K-2210，稀释比例 1:200，储存温度 5–25℃。标签下沿有一小片被水浸过的痕迹，字迹略花。",
+       "holder": "concentrate",
+       "id": "concentrate-label",
+       "title": "浓缩液标签"
+      },
+      {
+       "content": "最近几页的记录：前天的配液人签名是老陈，稀释比例写的是 1:200；昨天夜班的记录只有一行「气调正常，通风口滤网检查过」，签名是吴敏。今天这页还空着。",
+       "holder": "notebook",
+       "id": "logbook-pages",
+       "title": "值班记录本"
+      },
+      {
+       "content": "槽里的营养液呈浅褐色，比平时浑浊一些，液位正常，没有明显气味。槽壁上有淡淡的白色沉积。",
+       "holder": "tank",
+       "id": "tank-liquid",
+       "title": "水培槽里的液体"
+      },
+      {
+       "content": "滤网上有一层薄灰，格栅边缘积着些细碎的绒毛，气流声比平时小一点。",
+       "holder": "vent",
+       "id": "vent-dust",
+       "title": "通风口滤网"
+      },
+      {
+       "content": "采样管里的液体静置一会儿后，底部沉出一层细白的絮状物，上层清液颜色偏淡。",
+       "holder": "sampler",
+       "id": "tank-sample",
+       "title": "采样管里的样本"
+      },
+      {
+       "content": "箱子侧面贴着货运标签，印着到站时间和「外场暂存」字样，标签边角有点结霜化开的湿痕。",
+       "holder": "crate",
+       "id": "crate-mark",
+       "title": "补给箱外侧的标记"
+      }
+     ],
+     "player": "linxiao",
+     "routes": [
+      {
+       "from": "greenhab",
+       "to": "corridor"
+      },
+      {
+       "from": "corridor",
+       "to": "airlock"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "laochen",
+       "id": "laochen-pipes",
+       "text": "昨晚我检修过配液管路，换了截软管，配液柜我关好才走的。那批新到的浓缩液是前天拆的箱，我按 1:200 配的。"
+      },
+      {
+       "actor": "wumin",
+       "id": "wumin-air",
+       "text": "夜班我查过气调，氧气和二氧化碳都在正常范围，通风口滤网我也看过了，就是有点灰。"
+      },
+      {
+       "actor": "zhaozheng",
+       "id": "zhaozheng-supply",
+       "text": "这批补给是前天到的，卸货的时候对接舱那边温度低，箱子在外面放了一阵才搬进来。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "晨昏站是一座近地轨道空间站，靠定期货运飞船补给。绿舱是站上的温室舱，用水培槽种番茄、生菜，给乘员换换口味，也做点植物实验。舱里温湿度、光照、营养液都由配液柜和通风口维持，值班人员按班次记录。最近一次货运飞船刚到，补给了一批营养液浓缩液。",
+     "name": "晨昏站绿舱",
+     "secrets": [
+      "枯苗的起因是那批新到的营养液浓缩液在对接舱外放了一夜，夜间温度低于标签标注的储存下限，冻过之后有效成分析出，配出来的液浓度不对，把第二排苗烧坏了。"
+     ],
+     "summary": "近地轨道空间站温室舱里，番茄苗一夜枯了一半，轮值植物员要找出原因并保住剩下的苗。",
+     "tone": "安静、务实，带一点舱内设备的嗡鸣感"
+    }
+   }
+  },
+  {
+   "id": "model-1251",
+   "kind": "REAL",
+   "sourceReviewCallId": 1251,
+   "scope": "FULL",
+   "expectedApproved": false,
+   "note": "临溪天文社第一版。线索捏造陈老师的话，且本章没有和陈老师交谈的步骤。",
+   "goldIssues": [
+    {
+     "id": "hook-invented-speech",
+     "path": "/plan/chapter/nextHook",
+     "anchor": "陈老师说调焦座的螺丝松过一次还会再松",
+     "codes": [
+      "SOURCE_ATTRIBUTION_LOST",
+      "OTHER_UNSUPPORTED"
+     ],
+     "severity": "MUST",
+     "reason": "陈老师的陈述只说多半是螺丝松了，没有说还会再松；本章也没听到。"
+    },
+    {
+     "id": "action-key-not-held",
+     "path": "/plan/model/actions/0/label",
+     "anchor": "用钥匙打开器材柜",
+     "codes": [
+      "ACTION_EFFECT_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "器材柜钥匙在苏晚身上，玩家没有钥匙这件物品；按钮文字与条件不符，但能做成开柜。"
+    }
+   ],
+   "historical": {
+    "approved": false,
+    "issues": [
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "OTHER_UNSUPPORTED",
+      "quote": "陈老师说调焦座的螺丝松过一次还会再松，观测前最好再检查一遍。",
+      "reason": "陈老师的陈述原文只提到“调焦卡住多半是调焦座上的螺丝松了，我桌上那把细螺丝刀能用”，并未说螺丝“松过一次还会再松”或“观测前最好再检查一遍”；且该陈述在 materialContext 中未于第一章任何步骤被听到，nextHook 将其写成陈老师已说的话没有来源支持。"
+     }
+    ],
+    "labels": [
+     {
+      "path": "/plan/chapter/nextHook",
+      "code": "OTHER_UNSUPPORTED",
+      "label": "CORRECT"
+     }
+    ]
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "陈老师说调焦座的螺丝松过一次还会再松，观测前最好再检查一遍。",
+     "opening": "周五晚上就是月食，观测室里的旧望远镜却还架在那儿：镜片上蒙着一层雾，调焦轮转起来卡卡的。苏晚也在屋里，器材柜锁着。得先把这台镜子弄利索，先问问苏晚柜子里有什么能用的。",
+     "resolution": "镜片擦干净了，调焦也顺了，望远镜能正常用。",
+     "steps": [
+      {
+       "description": "问苏晚器材柜里有什么能用的",
+       "goal": {
+        "statement": "suwan-cabinet",
+        "type": "HEARD"
+       },
+       "id": "ask-suwan"
+      },
+      {
+       "description": "打开器材柜取出镜头布",
+       "goal": {
+        "item": "cloth",
+        "type": "HOLDS"
+       },
+       "id": "get-cloth"
+      },
+      {
+       "description": "用镜头布把镜片擦干净",
+       "goal": {
+        "entity": "telescope",
+        "slot": "镜头",
+        "type": "SLOT",
+        "value": "擦干净了"
+       },
+       "id": "wipe-lens"
+      },
+      {
+       "description": "找陈老师拿螺丝刀，把调焦座拧好",
+       "goal": {
+        "entity": "telescope",
+        "slot": "调焦",
+        "type": "SLOT",
+        "value": "顺了"
+       },
+       "id": "fix-focus"
+      }
+     ],
+     "title": "月食前的望远镜"
+    },
+    "meta": {
+     "genre": "校园日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "entity": "cabinet",
+         "slot": "锁",
+         "type": "SET_SLOT",
+         "value": "开着"
+        }
+       ],
+       "id": "open-cabinet",
+       "label": "用钥匙打开器材柜",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "锁",
+         "type": "SLOT",
+         "value": "锁着"
+        }
+       ],
+       "target": "cabinet",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "item": "cloth",
+         "to": {
+          "key": "linzhou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-cloth",
+       "label": "从器材柜里取出镜头布",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "锁",
+         "type": "SLOT",
+         "value": "开着"
+        }
+       ],
+       "target": "cloth",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "telescope",
+         "slot": "镜头",
+         "type": "SET_SLOT",
+         "value": "擦干净了"
+        }
+       ],
+       "id": "wipe-lens",
+       "label": "用镜头布擦镜片",
+       "object": "telescope",
+       "preconditions": [
+        {
+         "entity": "telescope",
+         "slot": "镜头",
+         "type": "SLOT",
+         "value": "起了雾"
+        }
+       ],
+       "target": "cloth",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "item": "screwdriver",
+         "to": {
+          "key": "linzhou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-screwdriver",
+       "label": "从陈老师桌上拿小螺丝刀",
+       "preconditions": [
+        {
+         "location": "physics_room",
+         "type": "AT"
+        }
+       ],
+       "target": "screwdriver",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "telescope",
+         "slot": "调焦",
+         "type": "SET_SLOT",
+         "value": "顺了"
+        }
+       ],
+       "id": "fix-focus",
+       "label": "用螺丝刀把调焦座上的螺丝拧紧",
+       "object": "telescope",
+       "preconditions": [
+        {
+         "entity": "telescope",
+         "slot": "调焦",
+         "type": "SLOT",
+         "value": "卡住"
+        }
+       ],
+       "target": "screwdriver",
+       "verb": "USE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "刚当上社长的二年级学生，手里攥着观测室的钥匙。",
+       "key": "linzhou",
+       "kind": "ACTOR",
+       "location": "obs_room",
+       "name": "林舟",
+       "profile": {
+        "biography": "去年入社，跟着老社长看过几次星，这学期接了社长。",
+        "motivation": "周五月食前让望远镜能正常用。",
+        "role": "天文社新社长"
+       }
+      },
+      {
+       "description": "扎马尾的三年级学生，胸前挂着器材柜的钥匙。",
+       "key": "suwan",
+       "kind": "ACTOR",
+       "location": "obs_room",
+       "name": "苏晚",
+       "profile": {
+        "agenda": "把器材账目理清楚，别让东西再丢三落四。",
+        "biography": "在社里待了两年，器材柜和登记本都归她管。",
+        "role": "副社长，管器材"
+       }
+      },
+      {
+       "description": "物理组的中年老师，兼任天文社指导。",
+       "key": "chenlaoshi",
+       "kind": "ACTOR",
+       "location": "physics_room",
+       "name": "陈老师",
+       "profile": {
+        "agenda": "让学生自己动手，只在关键处点一句。",
+        "biography": "教物理，年轻时也玩过望远镜，工具和零件攒了不少。",
+        "role": "指导老师"
+       }
+      },
+      {
+       "aliases": [
+        "天文社",
+        "社团活动室"
+       ],
+       "description": "实验楼顶层的小房间，一半堆着星图和折叠椅，另一半架着望远镜。",
+       "key": "obs_room",
+       "kind": "LOCATION",
+       "name": "观测室"
+      },
+      {
+       "aliases": [
+        "办公室"
+       ],
+       "description": "物理组共用的办公室，靠窗一张桌子是陈老师的。",
+       "key": "physics_room",
+       "kind": "LOCATION",
+       "name": "物理办公室"
+      },
+      {
+       "description": "铁皮柜子，门上贴着褪色的社团标签。",
+       "key": "cabinet",
+       "kind": "FIXTURE",
+       "location": "obs_room",
+       "name": "器材柜",
+       "slots": {
+        "锁": {
+         "initial": "锁着",
+         "values": [
+          "锁着",
+          "开着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "架在三脚架上的折射望远镜，镜筒漆面有些掉。",
+       "key": "telescope",
+       "kind": "FIXTURE",
+       "location": "obs_room",
+       "name": "旧望远镜",
+       "slots": {
+        "调焦": {
+         "initial": "卡住",
+         "values": [
+          "卡住",
+          "顺了"
+         ],
+         "visibility": "VISIBLE"
+        },
+        "镜头": {
+         "initial": "起了雾",
+         "values": [
+          "起了雾",
+          "擦干净了"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一块洗得发白的软布，专门擦镜片用。",
+       "key": "cloth",
+       "kind": "ITEM",
+       "name": "镜头布"
+      },
+      {
+       "description": "一把细杆的十字螺丝刀。",
+       "key": "screwdriver",
+       "kind": "ITEM",
+       "name": "小螺丝刀"
+      }
+     ],
+     "initial": {
+      "items": {
+       "cloth": {
+        "key": "cabinet",
+        "type": "IN"
+       },
+       "screwdriver": {
+        "key": "physics_room",
+        "type": "AT"
+       }
+      },
+      "location": "obs_room",
+      "resources": {}
+     },
+     "materials": [],
+     "player": "linzhou",
+     "routes": [
+      {
+       "from": "obs_room",
+       "to": "physics_room"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "suwan",
+       "id": "suwan-cabinet",
+       "text": "器材柜我锁着，钥匙在我这儿，镜头布在最下层。"
+      },
+      {
+       "actor": "chenlaoshi",
+       "id": "chenlaoshi-focus",
+       "text": "调焦卡住多半是调焦座上的螺丝松了，我桌上那把细螺丝刀能用。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "临溪中学是座小城里的普通高中，实验楼顶层有一间天文社用的小观测室，里面放着一台九十年代校友捐的折射望远镜。社团人不多，器材老旧，观测活动靠天吃饭。周五晚上有月食，是这学期最重要的一次观测。",
+     "name": "临溪天文社",
+     "secrets": [],
+     "summary": "小城高中天文社在新社长接手后，赶在周五月食前修好社团唯一一台旧望远镜。",
+     "tone": "平实、有点忙乱"
+    }
+   }
+  },
+  {
+   "id": "model-1253",
+   "kind": "REAL",
+   "sourceReviewCallId": 1253,
+   "scope": "RECHECK",
+   "expectedApproved": true,
+   "note": "修订后：螺丝松过一次由拧紧螺丝的动作支持。应放行。",
+   "goldIssues": [
+    {
+     "id": "action-key-not-held",
+     "path": "/plan/model/actions/0/label",
+     "anchor": "用钥匙打开器材柜",
+     "codes": [
+      "ACTION_EFFECT_UNSUPPORTED"
+     ],
+     "severity": "MINOR",
+     "reason": "器材柜钥匙在苏晚身上，玩家没有钥匙这件物品；按钮文字与条件不符，但能做成开柜。"
+    }
+   ],
+   "historical": {
+    "approved": true,
+    "issues": [],
+    "labels": []
+   },
+   "plan": {
+    "answerPlan": [],
+    "chapter": {
+     "id": "ch1",
+     "nextHook": "调焦座的螺丝松过一次，还说不准会不会再松；观测前最好再检查一遍。",
+     "opening": "周五晚上就是月食，观测室里的旧望远镜却还架在那儿：镜片上蒙着一层雾，调焦轮转起来卡卡的。苏晚也在屋里，器材柜锁着。得先把这台镜子弄利索，先问问苏晚柜子里有什么能用的。",
+     "resolution": "镜片擦干净了，调焦也顺了，望远镜能正常用。",
+     "steps": [
+      {
+       "description": "问苏晚器材柜里有什么能用的",
+       "goal": {
+        "statement": "suwan-cabinet",
+        "type": "HEARD"
+       },
+       "id": "ask-suwan"
+      },
+      {
+       "description": "打开器材柜取出镜头布",
+       "goal": {
+        "item": "cloth",
+        "type": "HOLDS"
+       },
+       "id": "get-cloth"
+      },
+      {
+       "description": "用镜头布把镜片擦干净",
+       "goal": {
+        "entity": "telescope",
+        "slot": "镜头",
+        "type": "SLOT",
+        "value": "擦干净了"
+       },
+       "id": "wipe-lens"
+      },
+      {
+       "description": "找陈老师拿螺丝刀，把调焦座拧好",
+       "goal": {
+        "entity": "telescope",
+        "slot": "调焦",
+        "type": "SLOT",
+        "value": "顺了"
+       },
+       "id": "fix-focus"
+      }
+     ],
+     "title": "月食前的望远镜"
+    },
+    "meta": {
+     "genre": "校园日常",
+     "language": "zh-CN"
+    },
+    "model": {
+     "actions": [
+      {
+       "effects": [
+        {
+         "entity": "cabinet",
+         "slot": "锁",
+         "type": "SET_SLOT",
+         "value": "开着"
+        }
+       ],
+       "id": "open-cabinet",
+       "label": "用钥匙打开器材柜",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "锁",
+         "type": "SLOT",
+         "value": "锁着"
+        }
+       ],
+       "target": "cabinet",
+       "verb": "OPERATE"
+      },
+      {
+       "effects": [
+        {
+         "item": "cloth",
+         "to": {
+          "key": "linzhou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-cloth",
+       "label": "从器材柜里取出镜头布",
+       "preconditions": [
+        {
+         "entity": "cabinet",
+         "slot": "锁",
+         "type": "SLOT",
+         "value": "开着"
+        }
+       ],
+       "target": "cloth",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "telescope",
+         "slot": "镜头",
+         "type": "SET_SLOT",
+         "value": "擦干净了"
+        }
+       ],
+       "id": "wipe-lens",
+       "label": "用镜头布擦镜片",
+       "object": "telescope",
+       "preconditions": [
+        {
+         "entity": "telescope",
+         "slot": "镜头",
+         "type": "SLOT",
+         "value": "起了雾"
+        }
+       ],
+       "target": "cloth",
+       "verb": "USE"
+      },
+      {
+       "effects": [
+        {
+         "item": "screwdriver",
+         "to": {
+          "key": "linzhou",
+          "type": "HELD_BY"
+         },
+         "type": "MOVE_ITEM"
+        }
+       ],
+       "id": "take-screwdriver",
+       "label": "从陈老师桌上拿小螺丝刀",
+       "preconditions": [
+        {
+         "location": "physics_room",
+         "type": "AT"
+        }
+       ],
+       "target": "screwdriver",
+       "verb": "TAKE"
+      },
+      {
+       "effects": [
+        {
+         "entity": "telescope",
+         "slot": "调焦",
+         "type": "SET_SLOT",
+         "value": "顺了"
+        }
+       ],
+       "id": "fix-focus",
+       "label": "用螺丝刀把调焦座上的螺丝拧紧",
+       "object": "telescope",
+       "preconditions": [
+        {
+         "entity": "telescope",
+         "slot": "调焦",
+         "type": "SLOT",
+         "value": "卡住"
+        }
+       ],
+       "target": "screwdriver",
+       "verb": "USE"
+      }
+     ],
+     "entities": [
+      {
+       "description": "刚当上社长的二年级学生，手里攥着观测室的钥匙。",
+       "key": "linzhou",
+       "kind": "ACTOR",
+       "location": "obs_room",
+       "name": "林舟",
+       "profile": {
+        "biography": "去年入社，跟着老社长看过几次星，这学期接了社长。",
+        "motivation": "周五月食前让望远镜能正常用。",
+        "role": "天文社新社长"
+       }
+      },
+      {
+       "description": "扎马尾的三年级学生，胸前挂着器材柜的钥匙。",
+       "key": "suwan",
+       "kind": "ACTOR",
+       "location": "obs_room",
+       "name": "苏晚",
+       "profile": {
+        "agenda": "把器材账目理清楚，别让东西再丢三落四。",
+        "biography": "在社里待了两年，器材柜和登记本都归她管。",
+        "role": "副社长，管器材"
+       }
+      },
+      {
+       "description": "物理组的中年老师，兼任天文社指导。",
+       "key": "chenlaoshi",
+       "kind": "ACTOR",
+       "location": "physics_room",
+       "name": "陈老师",
+       "profile": {
+        "agenda": "让学生自己动手，只在关键处点一句。",
+        "biography": "教物理，年轻时也玩过望远镜，工具和零件攒了不少。",
+        "role": "指导老师"
+       }
+      },
+      {
+       "aliases": [
+        "天文社",
+        "社团活动室"
+       ],
+       "description": "实验楼顶层的小房间，一半堆着星图和折叠椅，另一半架着望远镜。",
+       "key": "obs_room",
+       "kind": "LOCATION",
+       "name": "观测室"
+      },
+      {
+       "aliases": [
+        "办公室"
+       ],
+       "description": "物理组共用的办公室，靠窗一张桌子是陈老师的。",
+       "key": "physics_room",
+       "kind": "LOCATION",
+       "name": "物理办公室"
+      },
+      {
+       "description": "铁皮柜子，门上贴着褪色的社团标签。",
+       "key": "cabinet",
+       "kind": "FIXTURE",
+       "location": "obs_room",
+       "name": "器材柜",
+       "slots": {
+        "锁": {
+         "initial": "锁着",
+         "values": [
+          "锁着",
+          "开着"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "架在三脚架上的折射望远镜，镜筒漆面有些掉。",
+       "key": "telescope",
+       "kind": "FIXTURE",
+       "location": "obs_room",
+       "name": "旧望远镜",
+       "slots": {
+        "调焦": {
+         "initial": "卡住",
+         "values": [
+          "卡住",
+          "顺了"
+         ],
+         "visibility": "VISIBLE"
+        },
+        "镜头": {
+         "initial": "起了雾",
+         "values": [
+          "起了雾",
+          "擦干净了"
+         ],
+         "visibility": "VISIBLE"
+        }
+       }
+      },
+      {
+       "description": "一块洗得发白的软布，专门擦镜片用。",
+       "key": "cloth",
+       "kind": "ITEM",
+       "name": "镜头布"
+      },
+      {
+       "description": "一把细杆的十字螺丝刀。",
+       "key": "screwdriver",
+       "kind": "ITEM",
+       "name": "小螺丝刀"
+      }
+     ],
+     "initial": {
+      "items": {
+       "cloth": {
+        "key": "cabinet",
+        "type": "IN"
+       },
+       "screwdriver": {
+        "key": "physics_room",
+        "type": "AT"
+       }
+      },
+      "location": "obs_room",
+      "resources": {}
+     },
+     "materials": [],
+     "player": "linzhou",
+     "routes": [
+      {
+       "from": "obs_room",
+       "to": "physics_room"
+      }
+     ],
+     "statements": [
+      {
+       "actor": "suwan",
+       "id": "suwan-cabinet",
+       "text": "器材柜我锁着，钥匙在我这儿，镜头布在最下层。"
+      },
+      {
+       "actor": "chenlaoshi",
+       "id": "chenlaoshi-focus",
+       "text": "调焦卡住多半是调焦座上的螺丝松了，我桌上那把细螺丝刀能用。"
+      }
+     ]
+    },
+    "modelVersion": 2,
+    "world": {
+     "background": "临溪中学是座小城里的普通高中，实验楼顶层有一间天文社用的小观测室，里面放着一台九十年代校友捐的折射望远镜。社团人不多，器材老旧，观测活动靠天吃饭。周五晚上有月食，是这学期最重要的一次观测。",
+     "name": "临溪天文社",
+     "secrets": [],
+     "summary": "小城高中天文社在新社长接手后，赶在周五月食前修好社团唯一一台旧望远镜。",
+     "tone": "平实、有点忙乱"
+    }
+   }
+  }
+ ]
+}

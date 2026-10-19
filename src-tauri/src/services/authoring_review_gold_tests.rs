@@ -3,7 +3,7 @@
 //! 不重试、不写业务数据。
 //!
 //! YIDIAN_AUTHOR_REVIEW_GOLD=RUN_GOLD_SET_ONCE
-//! YIDIAN_AUTHOR_REVIEW_GOLD_VARIANT=PRODUCTION | PREVIOUS_PRODUCTION | RECHECK
+//! YIDIAN_AUTHOR_REVIEW_GOLD_VARIANT=PRODUCTION | PREVIOUS_PRODUCTION | RECHECK | WORLD_MODEL（新模型合同与它自己的金标准集）
 //! YIDIAN_AUTHOR_REVIEW_GOLD_PARAMS=（可选）DEFAULT | LOW_16384 | NON_THINKING_8192
 //! YIDIAN_AUTHOR_REVIEW_GOLD_CASES=（可选）只回放这些案例 id，逗号分隔
 //! YIDIAN_AUTHOR_REVIEW_DATABASE=<.codex-tmp/desktop-smoke 下的数据库只读副本>
@@ -18,6 +18,8 @@ use rusqlite::OpenFlags;
 use std::{env, fs::OpenOptions, path::PathBuf};
 
 const GOLD: &str = include_str!("authoring_review_gold_set.json");
+/// 新模型合同 AUTHORING_WORLD_MODEL_V1 的金标准集（架构重设计第 3 阶段真实共创）
+const MODEL_GOLD: &str = include_str!("authoring_review_model_gold_set.json");
 const ACTIVATION: &str = "RUN_GOLD_SET_ONCE";
 const MAX_CALLS: usize = 20;
 const CONCURRENCY: usize = 4;
@@ -28,6 +30,10 @@ fn gold() -> Value {
 
 fn cases() -> Vec<Value> {
     gold()["cases"].as_array().expect("cases").clone()
+}
+
+fn model_cases() -> Vec<Value> {
+    serde_json::from_str::<Value>(MODEL_GOLD).expect("新模型金标准集是JSON")["cases"].as_array().expect("cases").clone()
 }
 
 /// 引文与 anchor 互相包含，或共享至少4个连续字符，视为指向同一处。
@@ -133,6 +139,7 @@ fn summarize(scored: &[Value]) -> Value {
 fn variant_request(case: &Value, variant: &str) -> Result<AuthoringReviewRequest, String> {
     let (plan, sources) = (case["plan"].clone(), case["sources"].clone());
     match variant {
+        "WORLD_MODEL" => AuthoringReviewRequest::world_model(plan),
         "PRODUCTION" => AuthoringReviewRequest::new(plan, sources),
         "PREVIOUS_PRODUCTION" => AuthoringReviewRequest::new_previous(plan, sources),
         // 复核范围对照：应拒稿以金标准问题所在字段为改动，应批准稿以第一处阶段归纳为改动；
@@ -147,7 +154,7 @@ fn variant_request(case: &Value, variant: &str) -> Result<AuthoringReviewRequest
             let required = recheck_paths(&request.claim_paths(), &seeds);
             request.with_recheck(0, required)
         }
-        _ => Err("未知金标准变体；仅允许 PRODUCTION、PREVIOUS_PRODUCTION 或 RECHECK".into()),
+        _ => Err("未知金标准变体；仅允许 PRODUCTION、PREVIOUS_PRODUCTION、RECHECK 或 WORLD_MODEL".into()),
     }
 }
 
@@ -231,7 +238,65 @@ fn gold_scorer_reproduces_hand_labels_of_saved_verdicts() {
 }
 
 #[test]
+fn model_gold_set_anchors_are_exact_reviewable_paths() {
+    let all = model_cases();
+    assert!(all.len() >= 12, "第 3 阶段验收要求至少 12 例");
+    for case in &all {
+        let must = case["goldIssues"].as_array().unwrap().iter().any(|gold| gold["severity"] == "MUST");
+        assert_eq!(case["expectedApproved"], !must, "{}", case["id"]);
+        let request = variant_request(case, "WORLD_MODEL").unwrap_or_else(|error| panic!("{} {error}", case["id"]));
+        let required = request.input["requiredPaths"].as_array().unwrap();
+        for gold in case["goldIssues"].as_array().unwrap() {
+            let path = gold["path"].as_str().unwrap();
+            assert!(required.iter().any(|value| value == path), "{} {path}", case["id"]);
+            let text = request.input.pointer(path).and_then(Value::as_str).unwrap();
+            assert!(text.contains(gold["anchor"].as_str().unwrap()), "{} {path}", case["id"]);
+            for code in gold["codes"].as_array().unwrap() {
+                assert!(issue_message(code.as_str().unwrap()).is_some());
+            }
+        }
+    }
+    let approve = all.iter().filter(|case| case["expectedApproved"] == true).count();
+    assert!(approve >= 3 && all.len() - approve >= 3, "正反例都要有");
+}
+
+#[test]
+fn model_gold_scorer_reproduces_hand_labels_of_saved_verdicts() {
+    let mut scored = Vec::new();
+    for case in model_cases() {
+        let historical = &case["historical"];
+        let issues = historical["issues"].as_array().unwrap();
+        let result = score_case(&case, historical["approved"].as_bool().unwrap(), issues);
+        let labels = historical["labels"].as_array().unwrap();
+        assert_eq!(labels.len(), issues.len(), "{} 每条历史 issue 都须人工标注", case["id"]);
+        for label in labels {
+            let issue = result["issues"].as_array().unwrap().iter()
+                .find(|issue| issue["path"] == label["path"] && issue["code"] == label["code"])
+                .unwrap_or_else(|| panic!("{} 缺少标注对应的历史 issue", case["id"]));
+            let expected = match label["label"].as_str().unwrap() {
+                "CORRECT" => ("MUST", true),
+                "LOCATED_WRONG_CODE" => ("MUST", false),
+                "MINOR" => ("MINOR", issue["codeAgrees"].as_bool().unwrap()),
+                other => panic!("未知标注 {other}"),
+            };
+            assert_eq!(issue["category"], expected.0, "{} {}", case["id"], label["path"]);
+            assert_eq!(issue["codeAgrees"], expected.1, "{} {}", case["id"], label["path"]);
+        }
+        scored.push(result);
+    }
+    let summary = summarize(&scored);
+    // 第 3 阶段 13 次真实核验（含复核）：无误拒，漏放 1 稿（岭脚邮所开场替玩家做第一步），
+    // 11 条理由 10 条定位到必须问题（1 条代码不对）、1 条属小瑕疵，没有错误理由。
+    assert_eq!(summary["falseRejects"], 0);
+    assert_eq!(summary["missedProblems"], 1);
+    assert_eq!(summary["reportedIssues"], 11);
+    assert_eq!(summary["mustIssues"], 10);
+    assert_eq!(summary["falseIssues"], 0);
+}
+
+#[test]
 fn gold_live_run_requires_exact_activation_and_bounded_calls() {
+    assert!(model_cases().len() <= MAX_CALLS);
     assert!(cases().len() <= MAX_CALLS);
     assert!(variant_request(&cases()[0], "CONTINUATION").is_err());
 }
@@ -254,7 +319,8 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
     ensure_isolated(&database, &root)?;
     // 可选：只回放列出的案例（逗号分隔 id），用于新案例或新规则的单项确认
     let only = env::var("YIDIAN_AUTHOR_REVIEW_GOLD_CASES").ok();
-    let all = cases().into_iter().filter(|case| only.as_deref().is_none_or(|ids| {
+    let source = if variant == "WORLD_MODEL" { model_cases() } else { cases() };
+    let all = source.into_iter().filter(|case| only.as_deref().is_none_or(|ids| {
         ids.split(',').any(|id| case["id"] == id.trim())
     })).collect::<Vec<_>>();
     if all.is_empty() || all.len() > MAX_CALLS {

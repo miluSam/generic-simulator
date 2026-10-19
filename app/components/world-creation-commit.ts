@@ -7,7 +7,7 @@ type Dependencies = {
   dispatch: (action: WorldCreationSessionAction) => void;
   databaseKey: () => string | null;
   requestId: () => string;
-  invoke: (input: CreateWorldbookInput) => Promise<{ worldbookId: number }>;
+  invoke: (input: CreateWorldbookInput) => Promise<{ worldbookId: number; sourceType?: string }>;
   reload: () => Promise<void>;
   isViewingCreation: () => boolean;
   enter: (worldbookId: number, notice: string) => void;
@@ -35,7 +35,7 @@ export function createWorldCreationCommit(deps: Dependencies) {
           sourceBrief: state.messages.filter(message => message.role === "user").map(message => message.content).join("\n"),
           genre: null, timeScale: null, geographyText: null, factionsText: null, rulesText: null, actorTagsText: null });
         if (!sameSession(request)) return false;
-        await enterCreatedWorld({ worldbookId: result.worldbookId,
+        await enterCreatedWorld({ worldbookId: result.worldbookId, modelWorld: result.sourceType === "WORLD_MODEL",
           retire: () => deps.dispatch({ type: "created", epoch: request.epoch, worldbookId: result.worldbookId }),
           reload: deps.reload, enter: deps.enter,
           isCurrent: () => sameSession(request) && deps.read().createdWorldId === result.worldbookId && deps.isViewingCreation() });

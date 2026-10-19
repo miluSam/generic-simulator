@@ -312,7 +312,13 @@ fn check_model(world: &WorldDef, issues: &mut Vec<Issue>) {
 
 fn check_value(world: &WorldDef, value: &AnswerValue, field: &str, issues: &mut Vec<Issue>) {
     let Some(material) = world.materials.iter().find(|m| m.id == value.material) else {
-        issues.push(issue(field, format!("材料「{}」不存在", value.material)));
+        // 真实 1241–1242：作者两轮都想用人物的话当答案依据，只看到「材料不存在」改不对
+        let message = if world.statements.iter().any(|s| s.id == value.material) {
+            format!("「{}」是人物的陈述，不是材料：答案只能引用玩家亲眼看到的材料原文。人物的话写进 resolution 并注明是谁说的，这一项从答案里去掉；或另写一份查得到的材料（比如本子上的记录）再引用它", value.material)
+        } else {
+            format!("材料「{}」不存在", value.material)
+        };
+        issues.push(issue(field, message));
         return;
     };
     if value.label.trim().is_empty() || value.value.trim().is_empty() {
@@ -444,12 +450,31 @@ pub(crate) fn replace_in_texts(raw: &mut Value, quote: &str, replacement: &str) 
     for path in text_paths(raw) {
         if let Some(Value::String(text)) = raw.pointer_mut(&path) {
             if text.contains(quote) {
-                *text = text.replace(quote, replacement);
+                *text = replace_without_echo(text, quote, replacement);
                 changed += 1;
             }
         }
     }
     changed
+}
+
+/// 逐处替换；替换文字开头若重复了原文紧挨在前面的一段（至少 4 个字），去掉重复。
+/// 真实 1236：原句「电台的指示灯亮稳，跟山下报了个平安」只给了后半句作引文，替换却从前半句写起，
+/// 改完成了「电台的指示灯亮稳，电台的指示灯亮稳，看样子……」。
+fn replace_without_echo(text: &str, quote: &str, replacement: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(position) = rest.find(quote) {
+        out.push_str(&rest[..position]);
+        let chars = replacement.chars().collect::<Vec<_>>();
+        let echo = (4..chars.len()).rev()
+            .find(|&count| out.ends_with(&chars[..count].iter().collect::<String>()))
+            .unwrap_or(0);
+        out.extend(&chars[echo..]);
+        rest = &rest[position + quote.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// 人物 key → 名称，给提示与显示用

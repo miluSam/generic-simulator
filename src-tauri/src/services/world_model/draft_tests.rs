@@ -110,6 +110,11 @@ fn answers_must_match_the_plan_and_the_material_text() {
     let mut raw = example(PASTURE);
     raw["chapter"]["question"] = json!("小羊去哪了？");
     assert_eq!(fields(&check_draft(&raw)), ["chapter.question"]);
+    // 用人物的陈述当答案依据：说清楚是陈述、该怎么改
+    let mut raw = example(PASTURE);
+    raw["answerPlan"][0]["values"][0]["material"] = json!("bashu-whistle");
+    let check = check_draft(&raw);
+    assert!(check.issues[0].message.starts_with("「bashu-whistle」是人物的陈述，不是材料"), "{:?}", check.issues);
     // 关联了不存在的问题
     let mut raw = example(PASTURE);
     raw["chapter"]["questionId"] = json!("ghost");
@@ -127,4 +132,16 @@ fn span_edits_touch_only_text_fields() {
     replace_in_texts(&mut raw, "creek", "brook");
     assert_eq!(raw["model"]["entities"][4]["key"], "creek");
     assert!(text_paths(&raw).contains(&"/chapter/answer/values/0/quote".to_string()));
+}
+
+#[test]
+fn a_replacement_that_repeats_the_words_just_before_the_quote_is_not_doubled() {
+    let mut raw = example(MILL);
+    raw["chapter"]["resolution"] = json!("炉火生起来了；电台的指示灯亮稳，跟山下报了个平安。");
+    replace_in_texts(&mut raw, "跟山下报了个平安", "电台的指示灯亮稳，看样子能跟山下通话了");
+    assert_eq!(raw["chapter"]["resolution"], "炉火生起来了；电台的指示灯亮稳，看样子能跟山下通话了。");
+    // 没有重复时照常替换（含多处）
+    raw["chapter"]["resolution"] = json!("灯亮了。灯亮了。");
+    replace_in_texts(&mut raw, "灯亮了", "灯像是亮了");
+    assert_eq!(raw["chapter"]["resolution"], "灯像是亮了。灯像是亮了。");
 }

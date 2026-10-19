@@ -323,7 +323,12 @@ fn check_answer(world: &WorldDef, state: &WorldState, chapter: &Chapter, issues:
     for (index, value) in answer.values.iter().enumerate() {
         let field = format!("answer.values[{index}]");
         let Some(material) = world.materials.iter().find(|m| m.id == value.material) else {
-            issues.push(issue(&field, format!("材料「{}」不存在", value.material)));
+            let message = if world.statements.iter().any(|s| s.id == value.material) {
+                format!("「{}」是人物的陈述，不是材料：答案只能引用玩家亲眼看到的材料原文，人物的话写进收尾并注明是谁说的", value.material)
+            } else {
+                format!("材料「{}」不存在", value.material)
+            };
+            issues.push(issue(&field, message));
             continue;
         };
         if !state.revealed.contains(&value.material) && !earned.contains(&value.material.as_str()) {

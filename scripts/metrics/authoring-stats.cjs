@@ -5,7 +5,8 @@
 // 用法：node scripts/metrics/authoring-stats.cjs <数据库路径> [--since 2026-10-17] [--json]
 //
 // 建世界：未绑定世界的共创调用（world_generation_dialogue、蓝图、核验、措辞修订）按时间切成会话，
-// 相邻两次调用间隔超过 30 分钟算新会话；会话结束后 15 分钟内有新世界创建，算建成。
+// 相邻两次调用间隔超过 30 分钟、或两次调用之间建成了一个世界，算新会话；会话结束后 15 分钟内有新世界创建，算建成。
+// 新模型共创里本地检查不通过时自动交回作者的修正调用（不经过玩家）不算玩家回合，单独计数。
 // 续章：按（世界、分支、章节来源节点 headNodeId）分组；该来源节点下有 CHAPTER 节点算开启成功。
 // 后台预备失败（CONTINUATION_PREPARATION_REJECTED）单独计数，不算玩家等待。
 "use strict";
@@ -30,11 +31,12 @@ const mean = (values) => (values.length ? Math.round((values.reduce((a, b) => a 
 const REVIEW = "story.authoring_evidence_review";
 const HEAD = /\\?"headNodeId\\?":(\d+)/;
 const REVISION = /\\?"revisionOfReviewCallId\\?":(\d+)/;
+const AUTO_FIX = "按上面的本地检查问题修正草案";
 const CREATION_SKILLS = ["world_generation_dialogue", "meta.world_skill_blueprint", REVIEW, "story.authoring_span_repair"];
 
 // ── 建世界 ──
 const creationCalls = db.prepare(
-  `SELECT id, skillKey, errorType, latencyMs, createdAt FROM LlmCallLog
+  `SELECT id, skillKey, errorType, latencyMs, createdAt, instr(skill, '${AUTO_FIX}') > 0 AS autoFix FROM LlmCallLog
    WHERE worldbookId IS NULL AND skillKey IN (${CREATION_SKILLS.map(() => "?").join(",")}) AND createdAt >= ?
    ORDER BY createdAt, id`,
 ).all(...CREATION_SKILLS, since);
@@ -42,18 +44,23 @@ const worlds = db.prepare("SELECT id, name, createdAt FROM Worldbook WHERE creat
 const sessions = [];
 for (const call of creationCalls) {
   const last = sessions.at(-1);
-  if (!last || time(call.createdAt) - time(last.calls.at(-1).createdAt) > 30 * 60 * 1000) sessions.push({ calls: [call] });
+  const previous = last && time(last.calls.at(-1).createdAt);
+  const builtBetween = last && worlds.some((world) => time(world.createdAt) >= previous && time(world.createdAt) <= time(call.createdAt));
+  if (!last || time(call.createdAt) - previous > 30 * 60 * 1000 || builtBetween) sessions.push({ calls: [call] });
   else last.calls.push(call);
 }
+const claimed = new Set();
 const creation = sessions.map((session) => {
   const start = time(session.calls[0].createdAt);
   const end = time(session.calls.at(-1).createdAt);
-  const world = worlds.find((item) => time(item.createdAt) >= start && time(item.createdAt) - end <= 15 * 60 * 1000);
+  const world = worlds.find((item) => !claimed.has(item.id) && time(item.createdAt) >= start && time(item.createdAt) - end <= 15 * 60 * 1000);
+  if (world) claimed.add(world.id);
   const reviews = session.calls.filter((call) => call.skillKey === REVIEW);
   return {
     start: session.calls[0].createdAt,
     created: world ? { id: world.id, name: world.name } : null,
-    playerRounds: session.calls.filter((call) => call.skillKey === "world_generation_dialogue").length,
+    playerRounds: session.calls.filter((call) => call.skillKey === "world_generation_dialogue" && !call.autoFix).length,
+    autoFixes: session.calls.filter((call) => call.skillKey === "world_generation_dialogue" && call.autoFix).length,
     reviews: reviews.length,
     reviewRejected: reviews.filter((call) => call.errorType === "AUTHORING_REVIEW_REJECTED").length,
     spanRepairs: session.calls.filter((call) => call.skillKey === "story.authoring_span_repair").length,

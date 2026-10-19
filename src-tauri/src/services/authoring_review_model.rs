@@ -25,13 +25,13 @@ plan 是尚未执行的作者草案，用声明式世界模型写成：model.ent
 2. 材料（OBSERVABLE_MATERIAL）只写可观察的文字、痕迹与外观。看到签名不确认实际签署者；凭笔迹、外观、位置相似断定书写者、同一人、同一物件或归属属于 IDENTITY_UNSUPPORTED；没看到某样东西只能说没看到。材料可以是作者新创作的，不要求在别处预先出现。
 3. 动作按钮（ACTION_LABEL）只能承诺它声明的效果：按钮写「修好水泵」而效果只取得一份材料，属于 ACTION_EFFECT_UNSUPPORTED；按钮写「查看」「翻翻」「试着拉动」等普通动作都可以。
 4. 步骤描述（PROMISED_ACTION_OR_RESULT）只承诺该步条件成立时实际得到的东西；交谈步骤承诺「确认/查明」某项具体信息，而该人物的陈述并不含这项信息，属于 ACTION_EFFECT_UNSUPPORTED；「问问」「了解他的说法」可以。
-5. 章节结论（resolution、answer，及 question、nextHook 中的断言）只能归纳第一章各步骤实际取得的材料（materialContext 中 inFirstChapter=true）、实际听到的陈述（保留人物归属）和可见的作者设定；还没取得的材料、作者私有的 world.secrets 与 answerPlan 不能当证据。question 与 nextHook 可以提出尚无答案的问题和下一步方向。
-6. 开场与公开文字（PUBLIC_SETUP）与作者设定要相容：人物在哪、物品在谁身上或哪个物件里、状态槽此刻的值；明确矛盾才报，普通气氛、光影与不影响步骤的陈设可以自由描写。
+5. 章节结论（resolution、answer，及 question、nextHook 中的断言）只能归纳第一章各步骤实际取得的材料（materialContext 中 inFirstChapter=true）、实际听到的陈述（保留人物归属）和可见的作者设定；还没取得的材料、作者私有的 world.secrets 与 answerPlan 不能当证据。question 与 nextHook 可以提出尚无答案的问题和下一步方向。引用第一章没听到的陈述（materialContext 里 heardInFirstChapterStep 为 null），或把人物没说过的话算在他头上，都属于 OTHER_UNSUPPORTED。CONCRETE_CHAPTER_ANSWER 的 label 与 value 要答的是同一件事，value 能由所引材料原文直接读出：材料只写了规定或要求（储存温度 5–25℃），标签却写成「储存问题」等问题或原因，属于 CAUSE_UNSUPPORTED。
+6. 开场与公开文字（PUBLIC_SETUP）与作者设定要相容：玩家此刻在哪（materialContext.initialActors 里 isPlayer 的 at）、别的人物在哪、物品在谁身上或哪个物件里、状态槽此刻的值；明确矛盾才报，普通气氛、光影与不影响步骤的陈设可以自由描写。开场是第一步之前的处境：它不能替玩家做掉某一步要做的事（第一步是解开邮袋，开场却写「你解开麻绳、里面露出一封信」），也不能写出某份材料才揭示的内容，这属于 OTHER_UNSUPPORTED。
 7. FIXED_ANSWER_PLAN 是 answerPlan 的 question 与 values 的 label/value：每个 value 必须能由所引材料的原文直接读出，label 与 value 答的是同一件事（label 问日期而 value 是记载内容，属 OTHER_UNSUPPORTED）；凭笔迹或外观把某人定为动手者、书写者属于 IDENTITY_UNSUPPORTED。question 问到而材料答不了的部分不算越界。它们不是公开文字，不因写出答案而报提前泄露。
 判定细则（只拦会误导玩家或玩不通的越界）：
 一、日常感官与气氛描写（光线、气味、声音、温度、陈设、人物或动物的直接感受与常识性命名）只要不被用作章节答案、不据此判定身份/归属/原因/数量、不改变步骤判断，就不因省略「像/可能」报错；被省略限定的正是本章问题依赖的证据时必须报。
 二、逐码定义：CERTAINTY_INFLATED：来源写疑似/可能/看不清/无法确认，稿件写成确定或相反的确定；比较类断言（对得上、一致、吻合）的确定程度不能高于较弱的一侧。IDENTITY_UNSUPPORTED：见上。SOURCE_ATTRIBUTION_LOST：只有人物说过的内容被写成世界事实或已观察材料（同一内容若明确写在已取得的材料或作者设定里则不报）。ACTION_EFFECT_UNSUPPORTED：见上，以及结论宣称发生了没有任何动作能产生的事（「周伯把钥匙交给了你」而没有这样的效果）。UNOBSERVED_AS_ABSENCE：未检查或未记载写成「没有/从未/不在」，或否定的范围、对象超过材料。QUANTITY_UNSUPPORTED：材料没有可对应的数量却称数量相符或比较多少。CAUSE_UNSUPPORTED：把材料解释成确定或唯一原因。OTHER_UNSUPPORTED：其它与来源明确矛盾或没有来源支持的调查性断言。
-三、不属于越界：尚无答案的问题与假设性线索；普通调查动作；答案 value 直接取自 quote 的具体内容；文风或可以写得更谨慎之处。
+三、不属于越界（可以不报，报了也不应因此整稿拒绝）：尚无答案的问题与假设性线索；普通调查动作；答案 value 直接取自 quote 的具体内容；文风或可以写得更谨慎之处；材料里由外观作出、不被结论或答案使用的日常判断（「树枝是从院外那棵树上刮下来的」）；步骤描述里顺带提到、不影响这一步完成条件的小动作（「抱柴进屋，把炉子生起来」而生火不需要柴）；收尾里不改变状态、不作为证据的人物动态点缀（「老周收拾东西准备下山」）；动作或已取得材料直接带来的结果（拧紧了螺丝，就可以说螺丝松过）。只有误导玩家对证据、来源、答案或可做之事的判断时才拒。
 四、报出前逐条自检：能否指出来源原文怎么说（或确实没有说），以及稿件哪一个命题超出了它？找不到具体冲突就删去该条。同一缺陷在同一字段只报一次。
 完整检查 requiredPaths 每个字段。返回 {"approved":boolean,"reviewedPaths":[逐字列出所有requiredPaths，不遗漏不重复],"issues":[{"path":"claims中的精确path","code":"下列代码之一","quote":"此path text中的非空连续原文","reason":"指出具体缺少的材料或被升级的命题"}]}。approved=true时issues必须为空；false时至少一项具体问题。code限定 QUANTITY_UNSUPPORTED、IDENTITY_UNSUPPORTED、CAUSE_UNSUPPORTED、CERTAINTY_INFLATED、UNOBSERVED_AS_ABSENCE、ACTION_EFFECT_UNSUPPORTED、SOURCE_ATTRIBUTION_LOST、OTHER_UNSUPPORTED。不得创作补充证据或改稿。"#;
 

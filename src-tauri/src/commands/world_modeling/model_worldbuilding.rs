@@ -51,15 +51,16 @@ name（2–8 字的具体名称）、summary、tone、background、secrets（作
 每件物品都要有初始位置。resources 是玩家的数值资源（气力、灯油），只在有动作消耗或要求时才写。
 
 ### answerPlan：作者私下固定的答案（解谜题材才写，否则写 []）
-[{id,question,values:[{label,value,material,quote}]}]。每个值引用一份材料 id，quote 逐字取自那份材料的原文，value 逐字取自 quote（直接摘词，不改写）。答案在建世界时就固定，后面的章节逐字使用、不再改。它不进入人物知识、开场或公开描述。
+[{id,question,values:[{label,value,material,quote}]}]。每个值引用一份材料 id（不能是陈述 id：人物说的话不能当答案的依据，要答的事得落在一份玩家亲眼看到的材料上），quote 逐字取自那份材料的原文，value 逐字取自 quote（直接摘词，不改写）。答案在建世界时就固定，后面的章节逐字使用、不再改。它不进入人物知识、开场或公开描述。
 
 ### chapter：第一章
 {id,title,opening,question?,questionId?,steps,answer?,resolution,nextHook?}
-- opening 是玩家进入世界读到的第一段：一两句写此刻身在何处、眼前有什么、为什么要做这件事（只写开场可见的、与地点和物件描述一致的内容），最后一句点出第一件事。≤800 字。
+- opening 是玩家进入世界读到的第一段：一两句写此刻身在何处（就是 model.initial.location）、眼前有什么、为什么要做这件事（只写开场可见的、与地点和物件描述一致的内容），最后一句点出第一件事。开场停在第一步之前：不替玩家做第一步，也不写出第一步才会看到的东西。≤800 字。
 - steps 2 到 4 步，有序：{id,goal:条件,description}。goal 是这一步做成时成立的条件：听到某人的陈述（HEARD）、取得材料（REVEALED）、拿到物品（HOLDS）、把东西弄成某个状态（SLOT，例如灯座 亮、闸门 通了）、到达某地（AT，只能用在中间步骤）。description ≤80 字，写玩家要做的事，只承诺 goal 真正给出的东西。第一步开场时不能已经成立；每一步都要有动作做得到（宿主会预演，从开场开始按顺序一步步做下去）。
 - 非解谜题材（放羊、修水车、守灯塔）不写 question、questionId、answer，只靠状态目标与收尾。
 - 解谜题材写 question；回答 answerPlan 某个问题时写 questionId，question 原样用计划里的问题；answer:{status:"ANSWERED"|"PARTIAL",values:[{label,value,material,quote}],remainingUnknowns:[]} 只能引用本章步骤取得的材料，值与计划完全一致；没答全就 PARTIAL 并写明还缺什么。
 - resolution 只归纳本章实际取得的材料与听到的陈述（保留是谁说的），不把没取得的材料、secrets 或计划答案当证据；nextHook 是还没验证的下一步线索。
+- 每段公开文字只用它那时玩家已经知道的东西：开场只写作者设定里可见的（地点与物件描述、状态的初始值、谁在哪），材料里才有的细节（化了的冰、纸上的字、痕迹）不提前写进开场或步骤；收尾与 nextHook 只引用本章步骤里听到的陈述，本章没交谈到的人说的话不能当线索写出，也不能把一个人没说过的话算在他头上。
 - 只写这一章和计划会用到的实体，世界保持小：最多 40 个实体、40 个动作、24 份材料。
 "#;
 
@@ -256,8 +257,9 @@ where
         return Ok(turn(reply, fallback, missing));
     };
     let mut check = check_draft(&merge_draft(current_draft.as_ref(), first));
-    if is_clarifying_turn(&payload) {
-        // 带着半成品向玩家提问：缺口只是还没谈到，下一轮的本地检查仍会交给作者
+    // 作者说还没定稿（带着半成品向玩家提问或等确认）：不修正也不核验，缺口只是还没谈到，
+    // 下一轮的本地检查仍会交给作者。真实 1217：问「主角是男是女」却照样修正、核验了三轮。
+    if payload.get("readyToCreate").and_then(Value::as_bool) != Some(true) || is_clarifying_turn(&payload) {
         return Ok(turn(reply, check.normalized, Vec::new()));
     }
     let mut fixed_rounds = 0;
