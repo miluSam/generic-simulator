@@ -56,6 +56,7 @@ import type {
   UpdateSkillTemplateInput,
   WorldbuildingDialogueTurn,
   WorldModelOverview,
+  ModelPlayState,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -117,6 +118,13 @@ export const desktopApi = {
     desktopInvoke<boolean>("prepared_story_continuation_ready", { worldbookId, branchId }),
   getWorldModelOverview: (worldbookId: number) =>
     desktopInvoke<WorldModelOverview | null>("get_world_model_overview", { worldbookId }),
+  getModelPlayState: (worldbookId: number) =>
+    desktopInvoke<ModelPlayState>("get_model_play_state", { worldbookId }),
+  /** 玩家写的话像哪个动作；只给候选，确认后才执行 */
+  matchModelPlayInput: (worldbookId: number, text: string) =>
+    desktopInvoke<{ id: string; label: string }[]>("match_model_play_input", { worldbookId, text }),
+  modelPlayTurn: (input: { worldbookId: number; actionId?: string | null; text?: string | null; expectedEvents: number }) =>
+    desktopInvoke<ModelPlayState>("model_play_turn", { input }),
   /** 只对原草案重新核验一次（核验没能完成时用），不重新设计或改写草案 */
   retryWorldbuildingReview: (draftJson: string) =>
     desktopInvoke<WorldbuildingDialogueTurn>("retry_worldbuilding_review", { draftJson }),

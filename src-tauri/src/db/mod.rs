@@ -403,6 +403,21 @@ CREATE TABLE IF NOT EXISTS WorldChapter (
   UNIQUE(worldbookId, branchId, seq)
 );
 
+-- 新模型世界的游玩回合（第 4 阶段）：玩家输入、执行的动作、叙述与由事件写成的结果；
+-- 事件本身在 SimulationEvent（nodeId 指这里的 id）。分支派生时随图谱快照复制。
+CREATE TABLE IF NOT EXISTS WorldTurn (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worldbookId INTEGER NOT NULL,
+  branchId INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  inputText TEXT,
+  actionId TEXT,
+  narration TEXT,
+  result TEXT NOT NULL DEFAULT '[]',
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(worldbookId, branchId, seq)
+);
+
 -- 后台预备的下一章：已通过结构校验与作者核验、尚未提交。每条时间线只留最新一份；
 -- 只有玩家点击时生成的写作请求与 writerRequest 逐字相同才复用，提交仍走原事务与基线核对。
 CREATE TABLE IF NOT EXISTS PreparedContinuation (

@@ -1,0 +1,115 @@
+use super::*;
+use crate::services::world_model::chapter::with_standard_actions;
+use crate::services::world_model::draft::check_draft;
+use crate::services::world_model::Material;
+
+fn mill() -> (WorldDef, Chapter) {
+    let draft = check_draft(&serde_json::from_str(include_str!("examples/mill.json")).unwrap()).draft.unwrap();
+    (with_standard_actions(&draft.model), draft.chapter)
+}
+
+fn run(world: &WorldDef, ids: &[&str]) -> (Vec<Event>, WorldState) {
+    let mut state = WorldState::initial(world);
+    let mut all = Vec::new();
+    for id in ids {
+        let events = act(world, &state, id).unwrap_or_else(|error| panic!("{id}: {error}"));
+        for event in &events {
+            state.apply(event);
+        }
+        all.extend(events);
+    }
+    (all, state)
+}
+
+#[test]
+fn steps_complete_in_order_as_their_conditions_come_true() {
+    let (world, chapter) = mill();
+    let (events, _) = run(&world, &["go:millroom", "talk:zhoubo"]);
+    assert_eq!(steps_done(&world, &events, &chapter.steps), 1);
+    // 先拿柴刀再问周伯也行：第二步的条件早已成立，问完一并算完成
+    let (early, _) = run(&world, &["take-sickle", "go:millroom", "talk:zhoubo"]);
+    assert_eq!(steps_done(&world, &early, &chapter.steps), 2);
+    let (all, _) = run(&world, &["go:millroom", "talk:zhoubo", "go:yard", "take-sickle", "go:sluice", "clear-branches", "raise-gate"]);
+    let progress = chapter_progress(&world, &all, &chapter);
+    assert_eq!(progress["finished"], true);
+    assert_eq!(progress["closing"]["resolution"], chapter.resolution);
+}
+
+#[test]
+fn talking_hears_the_statements_and_results_quote_them() {
+    let (world, _) = mill();
+    let (events, state) = run(&world, &["go:millroom", "talk:zhoubo"]);
+    assert!(state.heard.contains("zhoubo-sluice"));
+    let lines = result_lines(&world, &events);
+    assert_eq!(lines[0], json!({"kind": "ARRIVED", "text": "来到磨房"}));
+    assert_eq!(lines.last().unwrap()["kind"], "STATEMENT");
+    assert_eq!(lines.last().unwrap()["speaker"], "周伯");
+    // 再聊一次不会重复听到
+    assert!(act(&world, &state, "talk:zhoubo").unwrap().iter().all(|event| !matches!(event, Event::StatementHeard { .. })));
+}
+
+#[test]
+fn buttons_show_what_is_here_with_reasons_for_what_cannot_be_done() {
+    let (world, _) = mill();
+    let state = WorldState::initial(&world);
+    let actions = actions_here(&world, &state);
+    let ids = actions.iter().map(|action| action["id"].as_str().unwrap()).collect::<Vec<_>>();
+    assert!(ids.contains(&"take-sickle") && ids.contains(&"go:millroom") && ids.contains(&"look:yard"));
+    // 柴刀就挂在身边的工具架上，也得先拿到手才能用
+    let use_sickle = world.action("clear-branches").unwrap();
+    assert_eq!(availability(&world, &state, use_sickle).unwrap_err(), "身上没有柴刀");
+    // 闸口的动作不在院子里显示
+    assert!(!ids.contains(&"raise-gate"));
+    let (_, at_sluice) = run(&world, &["go:sluice"]);
+    let clear = actions_here(&world, &at_sluice).into_iter().find(|action| action["id"] == "clear-branches");
+    // 柴刀不在身上：显示但做不了
+    assert_eq!(clear.unwrap()["available"], false);
+    // 拿着柴刀回到院子：砍闸口树枝的按钮不跟着柴刀走
+    let (_, armed) = run(&world, &["take-sickle"]);
+    assert!(actions_here(&world, &armed).iter().all(|action| action["id"] != "clear-branches"));
+}
+
+#[test]
+fn the_narrator_only_sees_what_the_player_knows() {
+    let (world, _) = mill();
+    let (events, state) = run(&world, &["go:millroom"]);
+    let context = known_context(&world, &known_now(&world, &events), &state);
+    let text = context.to_string();
+    assert!(text.contains("周伯") && text.contains("水轮") && text.contains("停着"));
+    // 还没交谈：周伯的话不在上下文里
+    assert!(!text.contains("工具架上有柴刀"));
+    assert_eq!(context["heardStatements"], json!([]));
+    // 状态变过的东西：作者描述只作为原来的样子交给旁白
+    let (events, state) = run(&world, &["take-sickle", "go:sluice"]);
+    let gate = |context: Value| context["present"].as_array().unwrap().iter().find(|e| e["name"] == "闸门").cloned().unwrap();
+    assert!(gate(known_context(&world, &known_now(&world, &events), &state))["description"].is_string());
+    let (events, state) = run(&world, &["take-sickle", "go:sluice", "clear-branches"]);
+    let after = gate(known_context(&world, &known_now(&world, &events), &state));
+    assert!(after["description"].is_null() && after["descriptionBeforeChanges"].is_string());
+}
+
+#[test]
+fn narration_that_states_unrevealed_text_or_the_wrong_state_is_caught() {
+    let (world, _) = mill();
+    let (_, state) = run(&world, &["go:millroom"]);
+    assert_eq!(narration_violations(&world, &state, "水轮停着，周伯在石磨边叹气。"), Vec::<String>::new());
+    let wrong = narration_violations(&world, &state, "你推门进去，水轮转着，发出吱呀声。");
+    assert!(wrong[0].contains("写成了「转着」"), "{wrong:?}");
+    let leaked = narration_violations(&world, &state, "周伯说雨后上游闸口常被树枝堵住，你记下了。");
+    assert!(leaked[0].contains("还没对玩家说过的话"), "{leaked:?}");
+    // 听过之后再提就可以
+    let (_, heard) = run(&world, &["go:millroom", "talk:zhoubo"]);
+    assert!(narration_violations(&world, &heard, "周伯说雨后上游闸口常被树枝堵住。").is_empty());
+    // 柴刀还挂在工具架上：写成拿着就算越界；拿到之后可以
+    let (_, yard) = run(&world, &["go:millroom", "go:yard"]);
+    assert!(narration_violations(&world, &yard, "你提着那把柴刀往闸口走。")[0].contains("没有拿它"));
+    assert!(narration_violations(&world, &yard, "工具架上挂着柴刀。").is_empty());
+    let (_, armed) = run(&world, &["take-sickle"]);
+    assert!(narration_violations(&world, &armed, "你提着那把柴刀往闸口走。").is_empty());
+    // 材料里与公开描述重合的部分（一眼就能看到的）不算泄露，材料独有的仍算
+    let mut seen = world.clone();
+    seen.materials.push(Material { id: "wheel-note".into(), title: "水轮轴上的刻字".into(),
+        content: "磨房外墙上的大木轮，轴上刻着「丙寅年周记修」。".into(), holder: "wheel".into() });
+    assert!(narration_violations(&seen, &state, "窗外是磨房外墙上的大木轮。").is_empty());
+    assert!(narration_violations(&seen, &state, "轴上刻着丙寅年周记修。")[0].contains("水轮轴上的刻字"));
+}

@@ -1,0 +1,265 @@
+//! 新模型世界的游玩结算（架构重设计第 4 阶段）：只做本地、确定的部分，不调用模型。
+//!
+//! - 步骤进度由事件推出：按顺序重放，当前步骤的条件一成立就算完成，接着看下一步；
+//! - 此刻能做的动作：目标就在身边（或物品在身上）的动作，做不了的附原因；
+//! - 本轮结果：由这一轮的事件写成，材料与陈述原文照录，是这一轮唯一的事实来源；
+//! - 叙述上下文：只放玩家已知的东西（已知层），未揭示的材料、没听到的话、看不到的状态都不进去；
+//! - 越界检查：叙述写出了还没揭示的材料或没听到的话、或把身边物件的状态写反，就不采用。
+use std::collections::BTreeSet;
+
+use serde_json::{json, Value};
+
+use super::chapter::{Chapter, Step};
+use super::engine::{availability, WorldState};
+use super::known::{known_facts, Known};
+use super::{EntityDef, EntityKind, Event, Place, Verb, WorldDef};
+
+/// 交谈：听到这个人物还没听过的全部陈述（第 2 阶段预演也按此计算）
+pub(crate) fn talk_events(world: &WorldDef, state: &WorldState, actor: &str) -> Vec<Event> {
+    world.statements.iter()
+        .filter(|statement| statement.actor == actor && !state.heard.contains(&statement.id))
+        .map(|statement| Event::StatementHeard { actor: actor.to_string(), statement: statement.id.clone() })
+        .collect()
+}
+
+/// 执行一个动作；交谈另外听到对方的陈述。做不了时返回原因。
+pub(crate) fn act(world: &WorldDef, state: &WorldState, action_id: &str) -> Result<Vec<Event>, String> {
+    let mut events = super::engine::execute(world, state, action_id)?;
+    if let Some(action) = world.action(action_id).filter(|action| action.verb == Verb::Talk) {
+        let mut after = state.clone();
+        for event in &events {
+            after.apply(event);
+        }
+        if let Some(actor) = &action.target {
+            events.extend(talk_events(world, &after, actor));
+        }
+    }
+    Ok(events)
+}
+
+/// 每一步是否完成：按事件顺序，当前步骤条件成立就前进（同一时刻可连续完成几步）
+pub(crate) fn steps_done(world: &WorldDef, events: &[Event], steps: &[Step]) -> usize {
+    let mut state = WorldState::initial(world);
+    let mut done = 0;
+    let advance = |state: &WorldState, done: &mut usize| {
+        while *done < steps.len() && state.holds_condition(world, &steps[*done].goal) {
+            *done += 1;
+        }
+    };
+    advance(&state, &mut done);
+    for event in events {
+        state.apply(event);
+        advance(&state, &mut done);
+    }
+    done
+}
+
+fn name(world: &WorldDef, key: &str) -> String {
+    world.entity(key).map_or(key.to_string(), |entity| entity.name.clone())
+}
+
+/// 此刻按钮里显示的动作：目标在身边（物品在身上也算）、或可去的地点、或在场的人。做不了的附原因。
+pub(crate) fn actions_here(world: &WorldDef, state: &WorldState) -> Vec<Value> {
+    world.actions.iter().filter(|action| match &action.target {
+        None => true,
+        Some(target) if action.verb == Verb::Go => state.exits(world).contains(target)
+            || world.routes.iter().any(|route| route.from == state.location && &route.to == target),
+        // 用某物作用于身边的东西（用柴刀砍闸口的树枝）：东西在身边就显示，物品不在身上时附原因
+        // 有作用对象时看对象在不在身边（拿着镜头布走到别处，不再显示擦镜片）
+        Some(target) => state.location_of(world, action.object.as_ref().unwrap_or(target)).as_deref() == Some(state.location.as_str()),
+    }).filter(|action| {
+        // 已经在身上的东西不再显示“拿”
+        let held = Place::HeldBy(world.player.clone());
+        !(action.verb == Verb::Take && action.target.as_ref().is_some_and(|item| state.items.get(item) == Some(&held)))
+    }).map(|action| {
+        let reason = availability(world, state, action).err();
+        json!({"id": action.id, "label": action.label, "verb": action.verb, "target": action.target,
+            "targetName": action.target.as_deref().map(|key| name(world, key)), "available": reason.is_none(), "reason": reason})
+    }).collect()
+}
+
+fn place_text(world: &WorldDef, place: &Place) -> String {
+    match place {
+        Place::HeldBy(actor) if actor == &world.player => "你身上".into(),
+        Place::HeldBy(actor) => format!("{}身上", name(world, actor)),
+        Place::At(location) => name(world, location),
+        Place::In(fixture) => format!("{}里", name(world, fixture)),
+        Place::Gone => "已用掉".into(),
+    }
+}
+
+/// 这一轮的事件写成给玩家看的结果（一条一行）。材料与陈述原文照录。
+pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
+    events.iter().filter_map(|event| {
+        let (kind, text) = match event {
+            Event::ActionPerformed { .. } => return None,
+            Event::Arrived { location } => ("ARRIVED", format!("来到{}", name(world, location))),
+            Event::SlotChanged { entity, slot, to, .. } => ("CHANGED", format!("{}的{slot}：{to}", name(world, entity))),
+            Event::SlotObserved { entity, slot, value } => ("OBSERVED", format!("{}的{slot}：{value}", name(world, entity))),
+            Event::ContentsSeen { container, items } => ("SEEN", if items.is_empty() {
+                format!("{}里没有能拿的东西", name(world, container))
+            } else {
+                format!("{}里有：{}", name(world, container), items.iter().map(|item| name(world, item)).collect::<Vec<_>>().join("、"))
+            }),
+            Event::ItemMoved { item, to, .. } => ("ITEM", match to {
+                Place::HeldBy(actor) if actor == &world.player => format!("拿到了{}", name(world, item)),
+                Place::Gone => format!("{}用掉了", name(world, item)),
+                other => format!("{}放到了{}", name(world, item), place_text(world, other)),
+            }),
+            Event::MaterialRevealed { material } => {
+                let material = world.materials.iter().find(|m| &m.id == material)?;
+                return Some(json!({"kind": "MATERIAL", "title": material.title, "text": material.content}));
+            }
+            Event::StatementHeard { actor, statement } => {
+                let statement = world.statements.iter().find(|s| &s.id == statement)?;
+                return Some(json!({"kind": "STATEMENT", "speaker": name(world, actor), "text": statement.text}));
+            }
+            Event::ResourceChanged { resource, delta, value } => ("RESOURCE", format!("{resource} {delta:+}，剩 {value}")),
+            Event::Unlocked { location } => ("UNLOCKED", format!("通往{}的路打开了", name(world, location))),
+        };
+        Some(json!({"kind": kind, "text": text}))
+    }).collect()
+}
+
+/// 叙述用的上下文：只有玩家已知的东西
+pub(crate) fn known_context(world: &WorldDef, known: &Known, state: &WorldState) -> Value {
+    let here = world.entity(&state.location);
+    let present = world.entities.iter()
+        .filter(|entity| entity.key != world.player && entity.kind != EntityKind::Location
+            && entity.kind != EntityKind::Item && state.location_of(world, &entity.key).as_deref() == Some(state.location.as_str()))
+        .map(|entity| {
+            let slots = entity.slots.keys().filter_map(|slot| known.slots.get(&(entity.key.clone(), slot.clone()))
+                .map(|value| {
+                    let initial = &entity.slots[slot].initial;
+                    // 变过的状态把原来的取值一并给出，旁白才知道哪里不再是描述里的样子
+                    if value != initial { json!({"状态": slot, "值": value, "原来": initial}) } else { json!({"状态": slot, "值": value}) }
+                })).collect::<Vec<_>>();
+            // 状态变过的东西，作者写的描述只是原来的样子
+            let changed = entity.slots.iter().any(|(slot, def)| state.slot(&entity.key, slot).is_some_and(|value| value != def.initial));
+            let mut value = json!({"name": entity.name, "kind": entity.kind,
+                "role": entity.profile.as_ref().map(|profile| &profile.role), "knownState": slots});
+            value[if changed { "descriptionBeforeChanges" } else { "description" }] = json!(entity.description);
+            value
+        }).collect::<Vec<_>>();
+    let items = known.items.iter().filter(|(_, place)| match place {
+        Place::HeldBy(actor) => actor == &world.player,
+        Place::At(location) => location == &state.location,
+        Place::In(fixture) => state.location_of(world, fixture).as_deref() == Some(state.location.as_str()),
+        Place::Gone => false,
+    }).map(|(item, place)| json!({"name": name(world, item), "at": place_text(world, place),
+        "description": world.entity(item).map(|entity| &entity.description)})).collect::<Vec<_>>();
+    let materials = world.materials.iter().filter(|m| known.revealed.contains(&m.id))
+        .map(|m| json!({"title": m.title, "text": m.content})).collect::<Vec<_>>();
+    let heard = world.statements.iter().filter(|s| known.heard.contains(&s.id))
+        .map(|s| json!({"speaker": name(world, &s.actor), "text": s.text})).collect::<Vec<_>>();
+    let player = world.entity(&world.player);
+    json!({
+        "player": {"name": player.map(|p| &p.name), "description": player.map(|p| &p.description),
+            "role": player.and_then(|p| p.profile.as_ref()).map(|profile| &profile.role)},
+        "location": {"name": here.map(|l| &l.name), "description": here.map(|l| &l.description)},
+        "exits": state.exits(world).iter().map(|key| name(world, key)).collect::<Vec<_>>(),
+        // 玩家身上只有这些（空就是两手空空）
+        "playerHolding": state.items.iter().filter(|(_, place)| **place == Place::HeldBy(world.player.clone()))
+            .map(|(item, _)| name(world, item)).collect::<Vec<_>>(),
+        "present": present, "items": items, "resources": state.resources,
+        "obtainedMaterials": materials, "heardStatements": heard,
+        "visited": known.visited.iter().map(|key| name(world, key)).collect::<Vec<_>>(),
+    })
+}
+
+/// 玩家此刻的已知层（由全部事件推出）
+pub(crate) fn known_now(world: &WorldDef, events: &[Event]) -> Known {
+    known_facts(world, events)
+}
+
+/// 连续 `len` 个字的片段
+fn chunks(text: &str, len: usize) -> BTreeSet<String> {
+    let chars = text.chars().filter(|c| !c.is_whitespace() && !"，。、；：！？「」“”（）,.;:!?()".contains(*c)).collect::<Vec<_>>();
+    chars.windows(len).map(|window| window.iter().collect()).collect()
+}
+
+/// 叙述与未公开文本共有的一段；公开文本（名称、描述、已揭示的材料、听过的话）里本来就有的不算
+fn shares_chunk(narration: &str, source: &str, public: &BTreeSet<String>, len: usize) -> Option<String> {
+    let said = chunks(narration, len);
+    chunks(source, len).into_iter().find(|chunk| said.contains(chunk) && !public.contains(chunk))
+}
+
+/// 叙述里有“拿着/揣着……某物”：持有动词后 6 个字以内出现这样东西的名字
+fn holds(narration: &str, head: &str) -> bool {
+    const VERBS: [&str; 9] = ["拿着", "捏着", "揣着", "攥着", "握着", "带着", "提着", "收进", "揣进"];
+    VERBS.iter().any(|verb| narration.match_indices(verb).any(|(at, _)| {
+        narration[at + verb.len()..].chars().take(6 + head.chars().count()).collect::<String>().contains(head)
+    }))
+}
+
+/// 叙述越界（旁白契约，设计 4.7）：写出还没揭示的材料或没听到的陈述（连续 8 个字相同），
+/// 或把身边物件此刻的状态写成另一个取值（「灯座亮着」而灯座是熄的）。返回问题说明。
+pub(crate) fn narration_violations(world: &WorldDef, state: &WorldState, narration: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let public = world.entities.iter().flat_map(|e| [e.name.as_str(), e.description.as_str()])
+        .chain(world.materials.iter().filter(|m| state.revealed.contains(&m.id)).map(|m| m.content.as_str()))
+        .chain(world.statements.iter().filter(|s| state.heard.contains(&s.id)).map(|s| s.text.as_str()))
+        .flat_map(|text| chunks(text, 8)).collect::<BTreeSet<_>>();
+    for material in world.materials.iter().filter(|m| !state.revealed.contains(&m.id)) {
+        if let Some(chunk) = shares_chunk(narration, &material.content, &public, 8) {
+            problems.push(format!("写出了还没取得的材料「{}」里的内容（{chunk}）", material.title));
+        }
+    }
+    for statement in world.statements.iter().filter(|s| !state.heard.contains(&s.id)) {
+        if let Some(chunk) = shares_chunk(narration, &statement.text, &public, 8) {
+            problems.push(format!("写出了{}还没对玩家说过的话（{chunk}）", name(world, &statement.actor)));
+        }
+    }
+    // 把不在身上的东西写成拿着（“你揣着那封信”而信还在袋子里）
+    let held = Place::HeldBy(world.player.clone());
+    let heads = |entity: &EntityDef| {
+        let tail = entity.name.rsplit_once("的").map(|(_, tail)| tail.to_string());
+        std::iter::once(entity.name.clone()).chain(entity.aliases.clone()).chain(tail).filter(|head| !head.is_empty()).collect::<Vec<_>>()
+    };
+    let held_heads = state.items.iter().filter(|(_, place)| **place == held)
+        .filter_map(|(item, _)| world.entity(item)).flat_map(heads).collect::<BTreeSet<_>>();
+    for (item, _) in state.items.iter().filter(|(_, place)| **place != held && **place != Place::Gone) {
+        let Some(entity) = world.entity(item) else { continue };
+        for head in heads(entity).into_iter().filter(|head| !held_heads.contains(head)) {
+            if holds(narration, &head) {
+                problems.push(format!("把{}写成在玩家身上，但玩家没有拿它", entity.name));
+                break;
+            }
+        }
+    }
+    for entity in world.entities.iter().filter(|e| state.location_of(world, &e.key).as_deref() == Some(state.location.as_str())) {
+        for (slot, def) in &entity.slots {
+            let Some(current) = state.slot(&entity.key, slot) else { continue };
+            for other in def.values.iter().filter(|value| value.as_str() != current && !current.contains(value.as_str())) {
+                for subject in std::iter::once(&entity.name).chain(&entity.aliases) {
+                    if [format!("{subject}{other}"), format!("{subject}已经{other}"), format!("{subject}已{other}")]
+                        .iter().any(|claim| narration.contains(claim.as_str()))
+                    {
+                        problems.push(format!("把{}的{slot}写成了「{other}」，此刻是「{current}」", entity.name));
+                    }
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// 当前章节的进度与收尾
+pub(crate) fn chapter_progress(world: &WorldDef, events: &[Event], chapter: &Chapter) -> Value {
+    let done = steps_done(world, events, &chapter.steps);
+    let finished = done == chapter.steps.len();
+    json!({
+        "title": chapter.title, "opening": chapter.opening, "question": chapter.question,
+        "steps": chapter.steps.iter().enumerate().map(|(index, step)| json!({"description": step.description, "done": index < done})).collect::<Vec<_>>(),
+        "current": (!finished).then_some(done),
+        "finished": finished,
+        "closing": finished.then(|| json!({"resolution": chapter.resolution, "nextHook": chapter.next_hook,
+            "answer": chapter.answer.as_ref().map(|answer| json!({"status": answer.status,
+                "values": answer.values.iter().map(|value| json!({"label": value.label, "value": value.value})).collect::<Vec<_>>(),
+                "remainingUnknowns": answer.remaining_unknowns}))})),
+    })
+}
+
+#[cfg(test)]
+#[path = "play_tests.rs"]
+mod tests;

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod chapter;
 pub(crate) mod draft;
+pub(crate) mod play;
 mod engine;
 mod known;
 pub(crate) mod store;

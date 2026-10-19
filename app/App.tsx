@@ -38,7 +38,7 @@ import { ItemRecordInputConfirmation } from "@app/components/ItemRecordInputConf
 import { ActionInputFeedback, ActionMatchPanel } from "@app/components/ActionMatchPanel";
 import { actionMatchPreviewCurrent, canOfferActionMatching, ordinarySendNeedsActionOptions, prepareMatchedActionSubmission, routeUnboundInputSend, sameActionMatchView, type ActionMatchPreview, type ActionMatchView } from "@core/state-machine/action-match";
 import { WorldRuntimeSetup } from "@app/components/WorldRuntimeSetup";
-import { WorldModelPreview } from "@app/components/WorldModelPreview";
+import { ModelPlayPanel } from "@app/components/ModelPlayPanel";
 
 /** 新模型建世界（架构重设计第 3 阶段，开发中）：只存在本机，默认关 */
 const WORLD_MODEL_TOGGLE_KEY = "yidian.worldModelPreview";
@@ -786,7 +786,7 @@ export function App() {
 
           {isDialogueSection ? <div className="min-h-0 flex-1">
           {activeSection === "worldPlay" && activeWorldbookId && data.worldbooks.some((world) => world.worldbookId === activeWorldbookId && world.sourceType === "WORLD_MODEL") ? (
-            <WorldModelPreview key={`${data.systemState?.databasePath}:${activeWorldbookId}`} worldbookId={activeWorldbookId} />
+            <ModelPlayPanel key={`${data.systemState?.databasePath}:${activeWorldbookId}`} worldbookId={activeWorldbookId} />
           ) : activeSection === "worldPlay" && activeWorldbookId ? (
             <ChatPanel
               key={`${data.systemState?.databasePath}:${activeWorldbookId}`}

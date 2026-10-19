@@ -129,6 +129,10 @@ pub(crate) fn availability(world: &WorldDef, state: &WorldState, action: &Action
             }
         } else {
             let kind = world.entity(target).map(|entity| entity.kind);
+            // 用某样东西得先拿在手上（锁在柜子里的镜头布不能直接拿来擦镜片）
+            if action.verb == Verb::Use && kind == Some(EntityKind::Item) && !state.holds(world, target) {
+                return Err(format!("身上没有{name}"));
+            }
             let reachable = match kind {
                 Some(EntityKind::Item) => state.holds(world, target)
                     || state.location_of(world, target).as_deref() == Some(state.location.as_str()),

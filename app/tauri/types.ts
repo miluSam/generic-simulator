@@ -158,6 +158,61 @@ export type WorldModelOverview = {
   people: { name: string; role?: string | null; location?: string | null }[];
 };
 
+/** 新模型游玩：结果卡的一行（由事件生成，是这一轮的权威事实） */
+export type ModelPlayResultLine = {
+  kind: "ARRIVED" | "CHANGED" | "OBSERVED" | "SEEN" | "ITEM" | "MATERIAL" | "STATEMENT" | "RESOURCE" | "UNLOCKED" | "FAILED" | "STEP" | "NOTE" | string;
+  text: string;
+  title?: string;
+  speaker?: string;
+};
+
+export type ModelPlayAction = {
+  id: string;
+  label: string;
+  verb: string;
+  target?: string | null;
+  targetName?: string | null;
+  available: boolean;
+  reason?: string | null;
+};
+
+export type ModelPlayTurn = {
+  id: number;
+  seq: number;
+  inputText?: string | null;
+  actionId?: string | null;
+  actionLabel?: string | null;
+  narration?: string | null;
+  result: ModelPlayResultLine[];
+};
+
+export type ModelPlayState = {
+  worldbookId: number;
+  branchId: number;
+  name: string;
+  summary: string;
+  player: string;
+  location: { name?: string | null; description?: string | null };
+  resources: Record<string, number>;
+  held: string[];
+  chapter: {
+    title: string;
+    opening: string;
+    question?: string | null;
+    steps: { description: string; done: boolean }[];
+    current?: number | null;
+    finished: boolean;
+    closing?: {
+      resolution: string;
+      nextHook?: string | null;
+      answer?: { status: string; values: { label: string; value: string }[]; remainingUnknowns?: string[] } | null;
+    } | null;
+  };
+  actions: ModelPlayAction[];
+  turns: ModelPlayTurn[];
+  eventCount: number;
+};
+
 export type WorldbuildingDialogueTurn = {
   assistantReply: string;
   readyToCreate: boolean;

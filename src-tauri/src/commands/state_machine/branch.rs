@@ -691,6 +691,7 @@ fn build_graph_snapshot(
         "relations": relations,
         "events": crate::services::world_model::store::snapshot_events(connection, worldbook_id, branch_id)?,
         "chapters": crate::services::world_model::store::snapshot_chapters(connection, worldbook_id, branch_id)?,
+        "turns": crate::services::world_model::store::snapshot_turns(connection, worldbook_id, branch_id)?,
     }))
 }
 
@@ -933,6 +934,7 @@ pub(super) fn restore_graph_snapshot_to_branch(
     // 新世界的事件用实体 key 记录，原样复制；旧快照没有这一项
     crate::services::world_model::store::restore_events(connection, worldbook_id, target_branch_id, snapshot.get("events"))?;
     crate::services::world_model::store::restore_chapters(connection, worldbook_id, target_branch_id, snapshot.get("chapters"))?;
+    crate::services::world_model::store::restore_turns(connection, worldbook_id, target_branch_id, snapshot.get("turns"))?;
     let mut id_map = std::collections::HashMap::<i64, i64>::new();
 
     for entity in snapshot
@@ -1631,6 +1633,18 @@ mod tests {
                   seq INTEGER NOT NULL,
                   kind TEXT NOT NULL,
                   payload TEXT NOT NULL,
+                  createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(worldbookId, branchId, seq)
+                );
+                CREATE TABLE WorldTurn (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  worldbookId INTEGER NOT NULL,
+                  branchId INTEGER NOT NULL,
+                  seq INTEGER NOT NULL,
+                  inputText TEXT,
+                  actionId TEXT,
+                  narration TEXT,
+                  result TEXT NOT NULL DEFAULT '[]',
                   createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
                   UNIQUE(worldbookId, branchId, seq)
                 );

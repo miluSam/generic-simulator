@@ -162,3 +162,79 @@ pub(crate) fn restore_chapters(connection: &Connection, worldbook_id: i64, branc
     }
     Ok(())
 }
+
+/// 一个游玩回合（第 4 阶段）
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Turn {
+    pub id: i64,
+    pub seq: i64,
+    pub input_text: Option<String>,
+    pub action_id: Option<String>,
+    pub narration: Option<String>,
+    pub result: Value,
+}
+
+/// 追加一个回合及其事件（调用方在同一事务里）
+pub(crate) fn append_turn(
+    connection: &Connection,
+    worldbook_id: i64,
+    branch_id: i64,
+    input_text: Option<&str>,
+    action_id: Option<&str>,
+    narration: Option<&str>,
+    result: &Value,
+    events: &[Event],
+) -> Result<i64, String> {
+    let seq: i64 = connection
+        .query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM WorldTurn WHERE worldbookId=?1 AND branchId=?2", params![worldbook_id, branch_id], |row| row.get(0))
+        .map_err(|_| "读取回合序号失败")?;
+    connection
+        .execute(
+            "INSERT INTO WorldTurn(worldbookId,branchId,seq,inputText,actionId,narration,result) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![worldbook_id, branch_id, seq, input_text, action_id, narration, result.to_string()],
+        )
+        .map_err(|_| "保存回合失败")?;
+    let id = connection.last_insert_rowid();
+    append_events(connection, worldbook_id, branch_id, Some(id), events)?;
+    Ok(id)
+}
+
+pub(crate) fn load_turns(connection: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Vec<Turn>, String> {
+    let mut statement = connection
+        .prepare("SELECT id, seq, inputText, actionId, narration, result FROM WorldTurn WHERE worldbookId=?1 AND branchId=?2 ORDER BY seq")
+        .map_err(|_| "读取回合失败")?;
+    let rows = statement
+        .query_map(params![worldbook_id, branch_id], |row| Ok(Turn {
+            id: row.get(0)?, seq: row.get(1)?, input_text: row.get(2)?, action_id: row.get(3)?, narration: row.get(4)?,
+            result: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or(Value::Array(Vec::new())),
+        }))
+        .map_err(|_| "读取回合失败")?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|_| "读取回合失败".to_string())
+}
+
+pub(crate) fn snapshot_turns(connection: &Connection, worldbook_id: i64, branch_id: i64) -> Result<Value, String> {
+    Ok(Value::Array(load_turns(connection, worldbook_id, branch_id)?.into_iter().map(|turn| serde_json::json!({
+        "id": turn.id, "seq": turn.seq, "inputText": turn.input_text, "actionId": turn.action_id, "narration": turn.narration, "result": turn.result,
+    })).collect()))
+}
+
+/// 恢复回合到目标分支；事件里记的旧回合 id 换成新 id（事件先恢复，这里再改 nodeId）
+pub(crate) fn restore_turns(connection: &Connection, worldbook_id: i64, branch_id: i64, turns: Option<&Value>) -> Result<(), String> {
+    for entry in turns.and_then(Value::as_array).into_iter().flatten() {
+        let seq = entry["seq"].as_i64().ok_or("回合快照缺少序号")?;
+        connection
+            .execute(
+                "INSERT INTO WorldTurn(worldbookId,branchId,seq,inputText,actionId,narration,result) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![worldbook_id, branch_id, seq, entry["inputText"].as_str(), entry["actionId"].as_str(), entry["narration"].as_str(), entry["result"].to_string()],
+            )
+            .map_err(|_| "恢复回合失败")?;
+        if let Some(old) = entry["id"].as_i64() {
+            connection
+                .execute("UPDATE SimulationEvent SET nodeId=?1 WHERE worldbookId=?2 AND branchId=?3 AND nodeId=?4",
+                    params![connection.last_insert_rowid(), worldbook_id, branch_id, old])
+                .map_err(|_| "恢复回合失败")?;
+        }
+    }
+    Ok(())
+}

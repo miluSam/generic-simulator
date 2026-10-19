@@ -1,0 +1,148 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { desktopApi } from "@app/tauri/api";
+import type { ModelPlayResultLine, ModelPlayState, ModelPlayTurn } from "@app/tauri/types";
+
+/** 新模型世界的游玩页（架构重设计第 4 阶段）：按钮或确认过的输入由本地结算，结果卡是这一轮的权威事实，叙述只负责描写。 */
+export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
+  const [view, setView] = useState<ModelPlayState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState("");
+  const [choices, setChoices] = useState<{ text: string; candidates: { id: string; label: string }[] } | null>(null);
+  const logEnd = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    desktopApi.getModelPlayState(worldbookId)
+      .then((value) => { if (alive) setView(value); })
+      .catch((reason) => { if (alive) setError(String(reason)); });
+    return () => { alive = false; };
+  }, [worldbookId]);
+
+  useEffect(() => { logEnd.current?.scrollIntoView({ block: "end" }); }, [view?.turns.length, busy]);
+
+  const submit = useCallback(async (actionId: string | null, line: string | null) => {
+    if (!view || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await desktopApi.modelPlayTurn({ worldbookId, actionId, text: line, expectedEvents: view.eventCount });
+      setView(next);
+      setChoices(null);
+      if (line) setText("");
+    } catch (reason) {
+      setError(String(reason));
+      // 状态可能已被别处改动，取最新画面
+      desktopApi.getModelPlayState(worldbookId).then(setView).catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, view, worldbookId]);
+
+  const understand = useCallback(async () => {
+    const line = text.trim();
+    if (!line || busy) return;
+    setError(null);
+    try {
+      const candidates = await desktopApi.matchModelPlayInput(worldbookId, line);
+      setChoices({ text: line, candidates });
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }, [busy, text, worldbookId]);
+
+  if (!view) return <div role={error ? "alert" : undefined} className="model-play px-6 py-6">{error ?? "正在读取世界……"}</div>;
+  const { chapter } = view;
+  return (
+    <div className="model-play mx-auto flex h-full max-w-3xl flex-col gap-4 overflow-y-auto px-6 py-6">
+      <header>
+        <p className="world-creation-kicker">{chapter.title}</p>
+        <h2>{view.name}</h2>
+        <p>你是{view.player}，在{view.location.name ?? "未知之处"}{view.held.length ? `；身上带着${view.held.join("、")}` : ""}
+          {Object.entries(view.resources).map(([name, amount]) => `；${name} ${amount}`).join("")}</p>
+      </header>
+
+      <section aria-label="本章进度" className="rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-4 py-3">
+        {chapter.question ? <p>本章要弄清：{chapter.question}</p> : null}
+        <ol className="mt-1 space-y-1">
+          {chapter.steps.map((step, index) => (
+            <li key={index} aria-current={chapter.current === index ? "step" : undefined}>
+              {step.done ? "✓ " : chapter.current === index ? "→ " : "· "}{step.description}
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section aria-label="剧情" className="flex flex-col gap-3">
+        <p className="whitespace-pre-wrap leading-7">{chapter.opening}</p>
+        {view.turns.map((turn) => <TurnView key={turn.id} turn={turn} />)}
+        {busy ? <p role="status">正在结算、描写这一轮……</p> : null}
+        <div ref={logEnd} />
+      </section>
+
+      {chapter.finished && chapter.closing ? (
+        <section aria-label="本章结束" className="rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-4 py-3">
+          <h3>本章结束</h3>
+          <p className="whitespace-pre-wrap leading-7">{chapter.closing.resolution}</p>
+          {chapter.closing.answer?.values.length ? (
+            <ul className="mt-2">{chapter.closing.answer.values.map((value) => <li key={value.label}>{value.label}：{value.value}</li>)}</ul>
+          ) : null}
+          {chapter.closing.nextHook ? <p className="mt-2">{chapter.closing.nextHook}</p> : null}
+          <p className="mt-2 opacity-70">下一章将在后续阶段接入。</p>
+        </section>
+      ) : null}
+
+      {error ? <div role="alert" className="rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-4 py-3">{error}</div> : null}
+
+      {!chapter.finished ? (
+        <section aria-label="行动" className="flex flex-col gap-3">
+          <div className="flex flex-wrap gap-2">
+            {view.actions.map((action) => (
+              <button key={action.id} type="button" className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50" disabled={busy || !action.available}
+                title={action.reason ?? undefined} onClick={() => submit(action.id, null)}>
+                {action.label}{!action.available && action.reason ? `（${action.reason}）` : ""}
+              </button>
+            ))}
+          </div>
+          <form className="play-input-shell flex gap-2" onSubmit={(event) => { event.preventDefault(); void understand(); }}>
+            <input className="min-w-0 flex-1 bg-transparent px-2 outline-none" value={text} disabled={busy} placeholder="也可以写你想做或想说的"
+              onChange={(event) => { setText(event.target.value); setChoices(null); }} />
+            <button type="submit" className="play-action play-primary rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50" disabled={busy || !text.trim()}>写下</button>
+          </form>
+          {choices ? (
+            <div aria-label="确认这句话" className="flex flex-wrap gap-2">
+              {choices.candidates.map((candidate) => (
+                <button key={candidate.id} type="button" className="play-action play-primary rounded-lg px-3 py-2 text-sm" disabled={busy} onClick={() => submit(candidate.id, choices.text)}>
+                  照这样做：{candidate.label}
+                </button>
+              ))}
+              <button type="button" className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50" disabled={busy} onClick={() => submit(null, choices.text)}>只描写，不改变世界</button>
+              <button type="button" className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50" disabled={busy} onClick={() => setChoices(null)}>取消</button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function TurnView({ turn }: { turn: ModelPlayTurn }) {
+  const said = turn.inputText ?? turn.actionLabel;
+  return (
+    <article className="flex flex-col gap-2">
+      {said ? <p className="play-player-action self-end rounded-xl bg-[var(--play-soft)] px-4 py-2 text-sm">{said}{turn.inputText && turn.actionLabel ? `（${turn.actionLabel}）` : ""}</p> : null}
+      {turn.narration ? <p className="whitespace-pre-wrap leading-7">{turn.narration}</p> : null}
+      {turn.result.length ? (
+        <ul aria-label="这一轮的结果" className="space-y-1 rounded-lg border-l-2 border-[var(--glass-border)] bg-[var(--play-soft)] px-3 py-2 text-sm">
+          {turn.result.map((line, index) => <li key={index}><ResultLine line={line} /></li>)}
+        </ul>
+      ) : null}
+    </article>
+  );
+}
+
+function ResultLine({ line }: { line: ModelPlayResultLine }) {
+  if (line.kind === "MATERIAL") return <><strong>{line.title}</strong>：<span className="whitespace-pre-wrap">{line.text}</span></>;
+  if (line.kind === "STATEMENT") return <>{line.speaker}：「{line.text}」</>;
+  return <>{line.text}</>;
+}
