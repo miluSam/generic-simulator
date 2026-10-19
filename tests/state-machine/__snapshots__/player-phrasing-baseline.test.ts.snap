@@ -1,0 +1,701 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`player phrasing corpus > records the current front-end baseline 1`] = `
+{
+  "misses": [
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-toolroom-ask",
+      "text": "跟鲁伯打个招呼",
+    },
+    {
+      "actual": {
+        "kind": "STEP",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "lh-toolroom-ask",
+      "text": "我先不问鲁伯，自己在屋里转转",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-toolroom-kit",
+      "text": "仔细查看一下灯油罐还剩多少油",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-toolroom-drawer",
+      "text": "打开抽屉找找有没有纸",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "lh-toolroom-drawer",
+      "text": "要是抽屉里什么都没有怎么办",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-storeroom",
+      "text": "在旧纸堆里找找有没有撕下来的纸",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-storeroom",
+      "text": "搬开木箱看看底下",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "lh-storeroom",
+      "text": "先别翻那堆纸",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-lamproom",
+      "text": "凑近透镜仔细瞧瞧上面的油雾",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "点灯",
+        "kind": "ACTION",
+      },
+      "scene": "lh-lamproom",
+      "text": "把灯点上",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "action": "擦镜",
+        "kind": "ACTION",
+      },
+      "scene": "lh-lamproom",
+      "text": "用擦镜布擦擦透镜",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "添灯油罐",
+        "kind": "ACTION",
+      },
+      "scene": "lh-lamproom",
+      "text": "给灯添点油",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "lh-lamproom",
+      "text": "如果现在点灯会怎么样",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-storeroom-leave",
+      "text": "回工具间",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "lh-storeroom-leave",
+      "text": "走，去工具间",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "action": "前往工具间",
+        "kind": "ACTION",
+      },
+      "scene": "lh-storeroom-leave",
+      "text": "我上灯室去",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "细看昨晚的票根",
+        "kind": "ACTION",
+      },
+      "scene": "ferry-ask",
+      "text": "我翻一翻售票台上昨晚的票根",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "ferry-ask",
+      "text": "先别问船长了",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "ferry-stubs",
+      "text": "我翻一翻售票台上昨晚的票根",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "ferry-stubs",
+      "text": "把票根一张张摊开看",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "ferry-stubs",
+      "text": "数数昨晚卖了几张票",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "在售票台歇口气",
+        "kind": "ACTION",
+      },
+      "scene": "ferry-stubs",
+      "text": "在售票台坐一会儿喘口气",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "ferry-case",
+      "text": "把皮箱翻过来看看底",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "ferry-case",
+      "text": "撬开皮箱",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "听江面动静",
+        "kind": "ACTION",
+      },
+      "scene": "ferry-case",
+      "text": "我听了听江面上的动静",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "前往甲板",
+        "kind": "ACTION",
+      },
+      "scene": "ferry-cabin",
+      "text": "上甲板吹吹风",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "烧水泡一壶茶",
+        "kind": "ACTION",
+      },
+      "scene": "tea-guest",
+      "text": "烧壶水泡茶",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tea-door",
+      "text": "看看茶库那扇门",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tea-door",
+      "text": "摸摸门上的锁有没有被撬过",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tea-keyboard",
+      "text": "看一眼门边挂钥匙的木牌",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tea-keyboard",
+      "text": "数数木牌上挂了几把钥匙",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "tea-keyboard",
+      "text": "把钥匙取下来一把",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tea-counter",
+      "text": "拉开柜肚的门看看",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tea-counter",
+      "text": "伸手到柜台底下摸一摸",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "练习茶艺",
+        "kind": "ACTION",
+      },
+      "scene": "tea-counter",
+      "text": "练会儿茶艺",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "tea-counter",
+      "text": "如果柜肚里有壶的话会是谁放的",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "前往前堂",
+        "kind": "ACTION",
+      },
+      "scene": "tea-lane",
+      "text": "回前堂",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "grass-batu",
+      "text": "我不跟阿妈说。那你在北坡就只看见草被压过？没别的了？",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "grass-batu",
+      "text": "好，我不问了。你就再跟我说一遍，你在北坡看见的到底是什么样？",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "与乌日娜说话",
+        "kind": "ACTION",
+      },
+      "scene": "grass-batu",
+      "text": "阿妈，今天要把羊赶到哪儿？",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "吆喝着把羊群拢到一处",
+        "kind": "ACTION",
+      },
+      "scene": "grass-batu",
+      "text": "把羊群吆喝到一块儿",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "action": "抬头看天，辨风向与云色",
+        "kind": "ACTION",
+      },
+      "scene": "grass-batu",
+      "text": "抬头看看天，今天会不会下雨",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "grass-river",
+      "text": "蹲在水边看看泥地上的印子",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "用火镰生起一堆火",
+        "kind": "ACTION",
+      },
+      "scene": "grass-river",
+      "text": "生一堆火烤烤手",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "grass-hill",
+      "text": "顺着窄道往西看",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "grass-hill",
+      "text": "趴在坡上看草有没有被踩倒",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "把盐块分给羊群",
+        "kind": "ACTION",
+      },
+      "scene": "grass-hill",
+      "text": "给羊喂点盐",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "前往营地",
+        "kind": "ACTION",
+      },
+      "scene": "grass-hill",
+      "text": "回营地",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "action": "与乌日娜说话",
+        "kind": "ACTION",
+      },
+      "scene": "grass-oldzhou",
+      "text": "大婶，我去北坡和河湾都看过了。北坡石头堆那儿的草被压倒一片。",
+    },
+    {
+      "actual": {
+        "kind": "STEP",
+      },
+      "expected": {
+        "kind": "NARRATION",
+      },
+      "scene": "grass-oldzhou",
+      "text": "老周的马鼻子里喷着白气",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tape-label",
+      "text": "用灯照一下褪色的标签，看看编号",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "tape-label",
+      "text": "先不开灯",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "tape-cabinet",
+      "text": "在登记柜里按编号翻到那一页",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "action": "前往整理桌",
+        "kind": "ACTION",
+      },
+      "scene": "tape-cabinet",
+      "text": "回整理桌",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "book-reading",
+      "text": "拿检验灯照照桌上的页片",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "book-reading",
+      "text": "把页片补好",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "book-counter",
+      "text": "在阅览间翻看登记册里的相关栏目，只核对记载，不替模糊的字迹补上结论。",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "book-counter",
+      "text": "翻一翻柜台上的登记本，找这册书的接收记录",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "book-counter",
+      "text": "翻到接收簿七月十二日那一行，看看日期、收件编号、书名、件数和送件人分别写了什么。",
+    },
+    {
+      "actual": {
+        "kind": "STEP",
+      },
+      "expected": {
+        "action": "看看周围",
+        "kind": "ACTION",
+      },
+      "scene": "book-counter",
+      "text": "看看周围",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "lh-lamproom",
+      "text": "点灯之前要不要先擦镜？",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "tea-guest",
+      "text": "我不想给陈老先生续水",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "green-corridor",
+      "text": "顺着管子摸过去看哪里在渗水",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "STEP",
+      },
+      "scene": "green-corridor",
+      "text": "听听灌溉泵的声音对不对",
+    },
+    {
+      "actual": {
+        "kind": "BLOCK",
+      },
+      "expected": {
+        "action": "用诊断仪测一次（灌溉泵）",
+        "kind": "ACTION",
+      },
+      "scene": "green-corridor",
+      "text": "用诊断仪测一下灌溉泵",
+    },
+    {
+      "actual": {
+        "kind": "NARRATION",
+      },
+      "expected": {
+        "kind": "BLOCK",
+      },
+      "scene": "green-corridor",
+      "text": "先不换垫片",
+    },
+  ],
+  "summary": {
+    "byKind": {
+      "ACTION": "23/44",
+      "BLOCK": "6/20",
+      "NARRATION": "19/20",
+      "STEP": "55/85",
+    },
+    "cases": 169,
+    "falseTriggers": 2,
+    "hits": 103,
+    "nonExecutionHeld": "38/40",
+  },
+}
+`;
