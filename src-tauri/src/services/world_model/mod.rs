@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod chapter;
+pub(crate) mod draft;
 mod engine;
 mod known;
 pub(crate) mod store;
@@ -82,6 +83,27 @@ pub(crate) struct EntityDef {
     pub location: Option<String>,
     #[serde(default)]
     pub slots: BTreeMap<String, SlotDef>,
+    /// 公开描述：地点、物件、物品的样子，人物的外貌与身份（叙述用，不是机制）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// 人物资料（只有人物有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ActorProfile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActorProfile {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub biography: String,
+    /// 自己的打算（不公开）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agenda: String,
+    /// 玩家人物想做成什么
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub motivation: String,
 }
 
 /// 物品唯一的位置（设计 4.3）

@@ -81,6 +81,9 @@ pub(crate) struct Chapter {
     /// 非解谜题材可以没有问题
     #[serde(default)]
     pub question: Option<String>,
+    /// 回答的是解答计划里的哪个问题（不关联时是旁支）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
     pub steps: Vec<Step>,
     #[serde(default)]
     pub additions: Additions,
@@ -176,7 +179,7 @@ pub(crate) fn normalize(world: &WorldDef, raw: &Value) -> (Value, Vec<String>) {
         }
     }
     // 可选字段写成 null
-    for key in ["question", "answer", "nextHook", "additions"] {
+    for key in ["question", "questionId", "answer", "nextHook", "additions"] {
         if object.get(key).is_some_and(Value::is_null) {
             object.remove(key);
         }

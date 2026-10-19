@@ -1,0 +1,72 @@
+{
+  "modelVersion": 2,
+  "meta": {"genre": "乡村日常", "language": "zh-CN"},
+  "world": {
+    "name": "河湾磨坊",
+    "summary": "雨后磨坊的水轮停了，学徒要让它重新转起来。",
+    "tone": "朴实、忙碌",
+    "background": "河湾边一座老水磨坊，水从上游闸口顺着水渠流下来，推动磨房旁的水轮。",
+    "secrets": []
+  },
+  "model": {
+    "player": "xiaoman",
+    "entities": [
+      {"key": "xiaoman", "kind": "ACTOR", "name": "小满", "location": "yard", "description": "十五岁的磨坊学徒，袖口沾着面粉。",
+       "profile": {"role": "磨坊学徒", "biography": "跟着周伯学了一年磨面，力气不大但手脚勤快。", "motivation": "赶在晌午前把今天的麦子磨完。"}},
+      {"key": "zhoubo", "kind": "ACTOR", "name": "周伯", "location": "millroom", "description": "头发花白的磨坊主。",
+       "profile": {"role": "磨坊主", "biography": "守着这座磨坊三十年，哪里出毛病一听声音就知道。", "agenda": "让学徒自己学会照看水渠。"}},
+      {"key": "yard", "kind": "LOCATION", "name": "磨坊院子", "aliases": ["院子"], "description": "院子里堆着几袋待磨的麦子，墙边立着工具架。"},
+      {"key": "millroom", "kind": "LOCATION", "name": "磨房", "description": "石磨占了大半间屋子，墙外就是水轮。"},
+      {"key": "sluice", "kind": "LOCATION", "name": "上游闸口", "aliases": ["闸口"], "description": "水渠在这里接上河水，有一道木闸门和绞盘。"},
+      {"key": "toolrack", "kind": "FIXTURE", "name": "工具架", "location": "yard", "description": "靠墙的木架子，挂着几样农具。"},
+      {"key": "gate", "kind": "FIXTURE", "name": "闸门", "location": "sluice", "description": "木闸门，旁边有个绞盘。",
+       "slots": {
+         "闸口": {"values": ["堵着", "通了"], "initial": "堵着", "visibility": "VISIBLE"},
+         "位置": {"values": ["放下", "拉起"], "initial": "放下", "visibility": "VISIBLE"}
+       }},
+      {"key": "wheel", "kind": "FIXTURE", "name": "水轮", "location": "millroom", "description": "磨房外墙上的大木轮。",
+       "slots": {"状态": {"values": ["停着", "转着"], "initial": "停着", "visibility": "VISIBLE"}}},
+      {"key": "sickle", "kind": "ITEM", "name": "柴刀", "description": "刀口有些钝的旧柴刀。"}
+    ],
+    "routes": [
+      {"from": "yard", "to": "millroom"},
+      {"from": "yard", "to": "sluice"}
+    ],
+    "actions": [
+      {"id": "take-sickle", "verb": "TAKE", "target": "sickle", "label": "从工具架上取下柴刀",
+       "effects": [{"type": "MOVE_ITEM", "item": "sickle", "to": {"type": "HELD_BY", "key": "xiaoman"}}]},
+      {"id": "clear-branches", "verb": "USE", "target": "sickle", "object": "gate", "label": "用柴刀砍开堵住闸口的树枝",
+       "preconditions": [{"type": "AT", "location": "sluice"}],
+       "effects": [{"type": "SET_SLOT", "entity": "gate", "slot": "闸口", "value": "通了"}]},
+      {"id": "raise-gate", "verb": "OPERATE", "target": "gate", "label": "转动绞盘拉起闸门",
+       "effects": [
+         {"type": "SET_SLOT", "entity": "gate", "slot": "位置", "value": "拉起"},
+         {"type": "SET_SLOT", "entity": "wheel", "slot": "状态", "value": "转着",
+          "when": [{"type": "SLOT", "entity": "gate", "slot": "闸口", "value": "通了"}]}
+       ]}
+    ],
+    "materials": [],
+    "statements": [
+      {"id": "zhoubo-sluice", "actor": "zhoubo", "text": "雨后上游闸口常被树枝堵住，水下不来，水轮就不转。工具架上有柴刀。"}
+    ],
+    "initial": {
+      "location": "yard",
+      "resources": {},
+      "items": {"sickle": {"type": "IN", "key": "toolrack"}}
+    }
+  },
+  "answerPlan": [],
+  "chapter": {
+    "id": "ch1",
+    "title": "让水轮转起来",
+    "opening": "清早下过一场雨，磨房外的水轮停着不转，今天要磨的麦子还堆在院子里。周伯在磨房里，先去问问他磨怎么停了。",
+    "steps": [
+      {"id": "ask-zhoubo", "goal": {"type": "HEARD", "statement": "zhoubo-sluice"}, "description": "问周伯水轮为什么停了"},
+      {"id": "get-sickle", "goal": {"type": "HOLDS", "item": "sickle"}, "description": "去工具架拿柴刀"},
+      {"id": "clear-sluice", "goal": {"type": "SLOT", "entity": "gate", "slot": "闸口", "value": "通了"}, "description": "到上游闸口砍开堵住的树枝"},
+      {"id": "turn-wheel", "goal": {"type": "SLOT", "entity": "wheel", "slot": "状态", "value": "转着"}, "description": "拉起闸门，让水轮转起来"}
+    ],
+    "resolution": "闸门拉起来，水顺着渠冲下去，磨房外的水轮又吱呀吱呀地转了起来。",
+    "nextHook": "堵在闸口的树枝不少，上游还会不会再漂下来，得找时间去看看。"
+  }
+}
