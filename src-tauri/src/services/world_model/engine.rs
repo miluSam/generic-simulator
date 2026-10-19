@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ActionDef, Condition, EffectKind, EntityKind, Event, Place, Verb, Visibility, WorldDef};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct WorldState {
     pub location: String,
     pub slots: BTreeMap<(String, String), String>,

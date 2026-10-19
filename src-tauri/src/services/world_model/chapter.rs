@@ -1,0 +1,407 @@
+//! 章节模型（架构重设计第 2 阶段，设计 4.8–4.10）：一章 = 开场、可选的问题、若干条件式步骤、
+//! 本章新增的实体/动作/材料/陈述、可选的答案与收尾。建世界与续章共用这里的整理、检查与预演。
+//!
+//! - normalize：作者常见的格式小错（步骤写进 chapter 里、旧字段名、移动步骤漏写描述）直接整理，
+//!   只改本地副本；
+//! - validate：结构、引用、答案与材料的对应，错误写明哪一步、哪个字段、怎么改；
+//! - simulate：从当前状态出发按步骤顺序搜索动作序列，每步都要在有限步内能达成、资源够用。
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::engine::{availability, execute, WorldState};
+use super::{ActionDef, Condition, EffectKind, EntityDef, EntityKind, Event, Material, Place, Route, Statement, Verb, WorldDef};
+
+/// 每一步最多试这么多个动作（多段移动也算在内，寻路在第 7 阶段）
+const MAX_ACTIONS_PER_STEP: usize = 6;
+const MAX_STEPS: usize = 6;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Step {
+    pub id: String,
+    pub goal: Condition,
+    /// 给玩家看的这一步
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum AnswerStatus {
+    Answered,
+    Partial,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AnswerValue {
+    pub label: String,
+    pub value: String,
+    /// 回答它的材料 id；原文只存在材料里，这里只引用
+    pub material: String,
+    /// 材料原文里的一段，必须包含 value
+    pub quote: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Answer {
+    pub status: AnswerStatus,
+    pub values: Vec<AnswerValue>,
+    #[serde(default)]
+    pub remaining_unknowns: Vec<String>,
+}
+
+/// 本章新增到世界里的内容
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Additions {
+    #[serde(default)]
+    pub entities: Vec<EntityDef>,
+    #[serde(default)]
+    pub routes: Vec<Route>,
+    #[serde(default)]
+    pub actions: Vec<ActionDef>,
+    #[serde(default)]
+    pub materials: Vec<Material>,
+    #[serde(default)]
+    pub statements: Vec<Statement>,
+    /// 新物品的位置（只能给本章新增的物品）
+    #[serde(default)]
+    pub items: BTreeMap<String, Place>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Chapter {
+    pub id: String,
+    pub title: String,
+    pub opening: String,
+    /// 非解谜题材可以没有问题
+    #[serde(default)]
+    pub question: Option<String>,
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub additions: Additions,
+    #[serde(default)]
+    pub answer: Option<Answer>,
+    pub resolution: String,
+    #[serde(default)]
+    pub next_hook: Option<String>,
+}
+
+/// 一条检查意见：哪个字段、怎么回事、怎么改
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Issue {
+    pub field: String,
+    pub message: String,
+}
+
+fn issue(field: impl Into<String>, message: impl Into<String>) -> Issue {
+    Issue { field: field.into(), message: message.into() }
+}
+
+/// 每个世界都有、不必作者逐个写的动作：沿路线移动、和不是玩家的人物交谈、观察所在地点。
+/// 作者已经写了同动词同目标的动作时不重复。
+pub(crate) fn with_standard_actions(world: &WorldDef) -> WorldDef {
+    let mut world = world.clone();
+    let has = |actions: &[ActionDef], verb: Verb, target: &str| {
+        actions.iter().any(|action| action.verb == verb && action.target.as_deref() == Some(target))
+    };
+    let names = world.entities.iter().map(|entity| (entity.key.clone(), entity.name.clone())).collect::<BTreeMap<_, _>>();
+    let mut extra = Vec::new();
+    let destinations = world.routes.iter().map(|route| route.to.clone()).collect::<std::collections::BTreeSet<_>>();
+    for to in destinations {
+        if !has(&world.actions, Verb::Go, &to) {
+            extra.push(standard(format!("go:{to}"), Verb::Go, &to, format!("前往{}", names[&to])));
+        }
+    }
+    for entity in &world.entities {
+        match entity.kind {
+            EntityKind::Actor if entity.key != world.player && !has(&world.actions, Verb::Talk, &entity.key) => {
+                extra.push(standard(format!("talk:{}", entity.key), Verb::Talk, &entity.key, format!("与{}交谈", entity.name)));
+            }
+            EntityKind::Location if !has(&world.actions, Verb::Look, &entity.key) => {
+                extra.push(standard(format!("look:{}", entity.key), Verb::Look, &entity.key, format!("观察{}", entity.name)));
+            }
+            _ => {}
+        }
+    }
+    world.actions.extend(extra);
+    world
+}
+
+fn standard(id: String, verb: Verb, target: &str, label: String) -> ActionDef {
+    ActionDef { id, verb, target: Some(target.to_string()), object: None, label, preconditions: Vec::new(), effects: Vec::new() }
+}
+
+/// 把本章新增的内容并入世界（含标准动作），用来检查与预演。
+pub(crate) fn extended_world(world: &WorldDef, additions: &Additions) -> WorldDef {
+    let mut merged = world.clone();
+    merged.entities.extend(additions.entities.iter().cloned());
+    merged.routes.extend(additions.routes.iter().cloned());
+    merged.actions.extend(additions.actions.iter().cloned());
+    merged.materials.extend(additions.materials.iter().cloned());
+    merged.statements.extend(additions.statements.iter().cloned());
+    for (item, place) in &additions.items {
+        merged.initial.items.entry(item.clone()).or_insert_with(|| place.clone());
+    }
+    with_standard_actions(&merged)
+}
+
+/// 作者常见的格式小错，整理后再检查（只改本地副本）。返回整理后的值与做了哪些整理。
+pub(crate) fn normalize(world: &WorldDef, raw: &Value) -> (Value, Vec<String>) {
+    let mut value = raw.clone();
+    let mut fixes = Vec::new();
+    let Some(object) = value.as_object_mut() else { return (value, fixes) };
+    // 问题、步骤、答案、收尾写进了 chapter 对象里
+    if let Some(Value::Object(inner)) = object.remove("chapter") {
+        for (key, item) in inner {
+            if object.contains_key(&key) {
+                fixes.push(format!("chapter.{key} 与顶层重复，保留顶层"));
+            } else {
+                fixes.push(format!("chapter.{key} 移到顶层"));
+                object.insert(key, item);
+            }
+        }
+    }
+    // 旧字段名
+    for (old, new) in [("objectives", "steps"), ("prose", "opening")] {
+        if !object.contains_key(new) {
+            if let Some(item) = object.remove(old) {
+                fixes.push(format!("{old} 改名为 {new}"));
+                object.insert(new.into(), item);
+            }
+        }
+    }
+    // 可选字段写成 null
+    for key in ["question", "answer", "nextHook", "additions"] {
+        if object.get(key).is_some_and(Value::is_null) {
+            object.remove(key);
+        }
+    }
+    // 移动步骤漏写描述：按目的地命名
+    if let Some(steps) = object.get_mut("steps").and_then(Value::as_array_mut) {
+        for (index, step) in steps.iter_mut().enumerate() {
+            let missing = step.get("description").and_then(Value::as_str).is_none_or(|text| text.trim().is_empty());
+            let destination = (step.pointer("/goal/type") == Some(&json!("AT")))
+                .then(|| step.pointer("/goal/location").and_then(Value::as_str)).flatten()
+                .and_then(|key| world.entity(key).map(|entity| entity.name.clone()));
+            if let (true, Some(name)) = (missing, destination) {
+                step["description"] = json!(format!("前往{name}"));
+                fixes.push(format!("第 {} 步移动目标补上描述", index + 1));
+            }
+        }
+    }
+    (value, fixes)
+}
+
+/// 本地检查：结构、引用、答案与材料。没有结构问题时再做可达性预演。
+pub(crate) fn validate(world: &WorldDef, state: &WorldState, chapter: &Chapter) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for (field, text) in [("title", &chapter.title), ("opening", &chapter.opening), ("resolution", &chapter.resolution)] {
+        if text.trim().is_empty() {
+            issues.push(issue(field, "不能为空"));
+        }
+    }
+    if chapter.steps.is_empty() || chapter.steps.len() > MAX_STEPS {
+        issues.push(issue("steps", format!("一章要有 1 到 {MAX_STEPS} 个步骤")));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for (index, step) in chapter.steps.iter().enumerate() {
+        let field = format!("steps[{index}]");
+        if !ids.insert(step.id.as_str()) {
+            issues.push(issue(&field, format!("步骤标识「{}」重复", step.id)));
+        }
+        let length = step.description.trim().chars().count();
+        if length == 0 || length > 80 {
+            issues.push(issue(format!("{field}.description"), "描述要写明这一步做什么，1 到 80 个字"));
+        }
+    }
+    if chapter.steps.last().is_some_and(|step| matches!(step.goal, Condition::At { .. })) {
+        issues.push(issue(format!("steps[{}].goal", chapter.steps.len() - 1), "最后一步不能只是走到某地；安排一次查看、交谈或要做成的事"));
+    }
+    for item in chapter.additions.items.keys() {
+        if world.initial.items.contains_key(item) {
+            let name = world.entity(item).map_or(item.as_str(), |entity| entity.name.as_str());
+            issues.push(issue(format!("additions.items.{item}"), format!("「{name}」已经有位置，一件物品只能有一个位置；要换地方请用移动物品的动作效果")));
+        }
+    }
+    let merged = extended_world(world, &chapter.additions);
+    if let Err(error) = merged.validate() {
+        issues.push(issue("additions", error));
+        return issues;
+    }
+    for (index, step) in chapter.steps.iter().enumerate() {
+        let field = format!("steps[{index}].goal");
+        if let Err(error) = merged.check_condition(&step.goal) {
+            issues.push(issue(&field, error));
+            continue;
+        }
+        if let Some(problem) = impossible(&merged, &step.goal) {
+            issues.push(issue(&field, problem));
+        }
+    }
+    if let Some(first) = chapter.steps.first() {
+        if state.holds_condition(&merged, &first.goal) {
+            issues.push(issue("steps[0].goal", "第 1 步一开始就已经成立，等于没有这一步"));
+        }
+    }
+    check_answer(&merged, state, chapter, &mut issues);
+    if issues.is_empty() {
+        if let Err(problem) = simulate(&merged, state, &chapter.steps) {
+            issues.push(problem);
+        }
+    }
+    issues
+}
+
+/// 世界里根本没有能让它成立的东西
+fn impossible(world: &WorldDef, goal: &Condition) -> Option<String> {
+    let producers = producers(world, goal);
+    match goal {
+        Condition::Heard { statement } => {
+            let actor = &world.statements.iter().find(|s| &s.id == statement)?.actor;
+            (actor == &world.player).then(|| "陈述必须是别的人物说的".into())
+        }
+        Condition::Resource { .. } => Some("步骤不能以资源数量为目标".into()),
+        _ if producers.is_empty() => Some(format!("没有任何动作能让「{}」成立：补上能做到它的动作，或改成已有动作能达成的目标", describe(world, goal))),
+        _ => None,
+    }
+}
+
+/// 能让条件成立的动作（交谈让该人物的陈述成立）
+fn producers<'a>(world: &'a WorldDef, goal: &Condition) -> Vec<&'a ActionDef> {
+    world.actions.iter().filter(|action| match goal {
+        Condition::At { location } => action.verb == Verb::Go && action.target.as_ref() == Some(location),
+        Condition::Heard { statement } => world.statements.iter().find(|s| &s.id == statement)
+            .is_some_and(|s| action.verb == Verb::Talk && action.target.as_ref() == Some(&s.actor)),
+        _ => action.effects.iter().any(|effect| match (&effect.kind, goal) {
+            (EffectKind::Reveal { material }, Condition::Revealed { material: wanted }) => material == wanted,
+            (EffectKind::SetSlot { entity, slot, value }, Condition::Slot { entity: e, slot: s, value: v }) => entity == e && slot == s && value == v,
+            (EffectKind::MoveItem { item, to }, Condition::ItemAt { item: wanted, place }) => item == wanted && to == place,
+            (EffectKind::MoveItem { item, to }, Condition::Holds { item: wanted }) => item == wanted && to == &Place::HeldBy(world.player.clone()),
+            _ => false,
+        }),
+    }).collect()
+}
+
+fn describe(world: &WorldDef, goal: &Condition) -> String {
+    let name = |key: &str| world.entity(key).map_or(key.to_string(), |entity| entity.name.clone());
+    match goal {
+        Condition::At { location } => format!("到{}", name(location)),
+        Condition::Slot { entity, slot, value } => format!("{}的{slot}为「{value}」", name(entity)),
+        Condition::Holds { item } => format!("拿到{}", name(item)),
+        Condition::ItemAt { item, .. } => format!("把{}放到位", name(item)),
+        Condition::Revealed { material } => format!("取得材料「{}」", world.materials.iter().find(|m| &m.id == material).map_or(material.as_str(), |m| m.title.as_str())),
+        Condition::Heard { statement } => format!("听到陈述「{statement}」"),
+        Condition::Resource { resource, at_least } => format!("{resource}至少 {at_least}"),
+    }
+}
+
+fn check_answer(world: &WorldDef, state: &WorldState, chapter: &Chapter, issues: &mut Vec<Issue>) {
+    let Some(answer) = &chapter.answer else { return };
+    if chapter.question.as_deref().is_none_or(|text| text.trim().is_empty()) {
+        issues.push(issue("answer", "有答案就要有问题；非解谜章节两者都不写"));
+    }
+    if answer.values.is_empty() {
+        issues.push(issue("answer.values", "答案至少要有一项具体值；本章答不了就不写答案"));
+    }
+    match (answer.status, answer.remaining_unknowns.iter().any(|text| !text.trim().is_empty())) {
+        (AnswerStatus::Answered, true) => issues.push(issue("answer.status", "还列着未解的事就不是完整解答，改为 PARTIAL")),
+        (AnswerStatus::Partial, false) => issues.push(issue("answer.remainingUnknowns", "部分解答要写明还缺什么")),
+        _ => {}
+    }
+    let earned = chapter.steps.iter().filter_map(|step| match &step.goal {
+        Condition::Revealed { material } => Some(material.as_str()),
+        _ => None,
+    }).collect::<Vec<_>>();
+    for (index, value) in answer.values.iter().enumerate() {
+        let field = format!("answer.values[{index}]");
+        let Some(material) = world.materials.iter().find(|m| m.id == value.material) else {
+            issues.push(issue(&field, format!("材料「{}」不存在", value.material)));
+            continue;
+        };
+        if !state.revealed.contains(&value.material) && !earned.contains(&value.material.as_str()) {
+            issues.push(issue(&field, format!("材料「{}」既不是已取得的，也不是本章某一步要取得的；答案只能引用玩家拿得到的材料", material.title)));
+        }
+        if value.label.trim().is_empty() || value.value.trim().is_empty() {
+            issues.push(issue(&field, "标签与值都不能为空"));
+        } else if !material.content.contains(&value.quote) {
+            issues.push(issue(format!("{field}.quote"), format!("引文要逐字取自材料「{}」的原文", material.title)));
+        } else if !value.quote.contains(&value.value) {
+            issues.push(issue(format!("{field}.value"), "值要逐字出现在引文里"));
+        }
+    }
+}
+
+/// 可达性预演：从当前状态出发，按步骤顺序，每一步在有限个动作内能达成（资源随之消耗）。
+/// 交谈视为能听到该人物的陈述（实际是否说到由交谈核验决定）。返回每一步的一条可行动作序列。
+pub(crate) fn simulate(world: &WorldDef, state: &WorldState, steps: &[Step]) -> Result<Vec<Vec<String>>, Issue> {
+    let mut current = state.clone();
+    let mut plans = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        match search(world, &current, &step.goal) {
+            Some((path, reached)) => {
+                plans.push(path);
+                current = reached;
+            }
+            None => return Err(issue(format!("steps[{index}].goal"), unreachable(world, &current, index, step))),
+        }
+    }
+    Ok(plans)
+}
+
+fn search(world: &WorldDef, start: &WorldState, goal: &Condition) -> Option<(Vec<String>, WorldState)> {
+    if start.holds_condition(world, goal) {
+        return Some((Vec::new(), start.clone()));
+    }
+    let mut seen = HashSet::from([start.clone()]);
+    let mut queue = VecDeque::from([(start.clone(), Vec::<String>::new())]);
+    while let Some((state, path)) = queue.pop_front() {
+        if path.len() >= MAX_ACTIONS_PER_STEP {
+            continue;
+        }
+        for action in &world.actions {
+            let Ok(events) = execute(world, &state, &action.id) else { continue };
+            let mut next = state.clone();
+            for event in &events {
+                next.apply(event);
+            }
+            if action.verb == Verb::Talk {
+                for statement in world.statements.iter().filter(|s| action.target.as_ref() == Some(&s.actor)) {
+                    next.apply(&Event::StatementHeard { actor: statement.actor.clone(), statement: statement.id.clone() });
+                }
+            }
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            let mut path = path.clone();
+            path.push(action.id.clone());
+            if next.holds_condition(world, goal) {
+                return Some((path, next));
+            }
+            queue.push_back((next, path));
+        }
+    }
+    None
+}
+
+/// 达不成时说明原因：能让它成立的动作此刻为什么做不了
+fn unreachable(world: &WorldDef, state: &WorldState, index: usize, step: &Step) -> String {
+    let head = format!("第 {} 步「{}」在前面步骤完成后，{MAX_ACTIONS_PER_STEP} 个动作内达不成", index + 1, step.description);
+    let reasons = producers(world, &step.goal).iter().map(|action| match availability(world, state, action) {
+        Err(reason) => format!("「{}」此时做不了：{reason}", action.label),
+        Ok(()) => format!("「{}」能做，但带条件的效果此时不会成立", action.label),
+    }).collect::<Vec<_>>();
+    if reasons.is_empty() {
+        head
+    } else {
+        format!("{head}；{}。可能缺资源、路线锁着或前置条件没安排", reasons.join("；"))
+    }
+}
+
+#[cfg(test)]
+#[path = "chapter_tests.rs"]
+mod tests;

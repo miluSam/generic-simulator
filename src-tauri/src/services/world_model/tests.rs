@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 
 /// 小灯塔：工具间—灯室相通，储藏室的门锁着，钥匙在工具间抽屉里；点灯要灯油，透镜擦净后点灯才看得到光柱。
-fn lighthouse() -> WorldDef {
+pub(crate) fn lighthouse() -> WorldDef {
     serde_json::from_value(json!({
         "player": "chao",
         "entities": [

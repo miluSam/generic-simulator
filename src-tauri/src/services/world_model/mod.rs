@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod chapter;
 mod engine;
 mod known;
 pub(crate) mod store;
@@ -21,7 +22,7 @@ pub(crate) use engine::{execute, WorldState};
 pub(crate) use known::known_facts;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// 固定的基本动词（设计 4.1）。世界只给出按钮文字与目标，不再自定义 intent。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +85,7 @@ pub(crate) struct EntityDef {
 }
 
 /// 物品唯一的位置（设计 4.3）
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", content = "key", rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum Place {
     HeldBy(String),
