@@ -124,7 +124,11 @@ let chaptersOpened = 0;
 for (let turn = 1; turn <= maxTurns && chaptersOpened < targetChapters; turn++) {
   const screen = await readScreen();
   if (screen.busy) { await waitIdle(); continue; }
-  const line = await playerLine(screen, recent);
+  // 扮演玩家偶尔给不出可用的一句（盐埕澳第 28 轮）：重试一次，仍不行就结束本局并照常写总结
+  let line;
+  try { line = await playerLine(screen, recent); } catch {
+    try { line = await playerLine(screen, recent); } catch (error) { report.stoppedBy = String(error.message); break; }
+  }
   recent.push(line);
   const entry = { turn, line, nextStep: screen.nextStep.replace(/\n+/g, " ").slice(0, 120) };
   if (/开启下一段剧情/.test(line) && screen.canOpen) {
