@@ -689,6 +689,7 @@ fn build_graph_snapshot(
         "entities": entities,
         "entityStates": entity_states,
         "relations": relations,
+        "events": crate::services::world_model::store::snapshot_events(connection, worldbook_id, branch_id)?,
     }))
 }
 
@@ -928,6 +929,8 @@ pub(super) fn restore_graph_snapshot_to_branch(
         return Ok(());
     };
     let snapshot = parse_required_snapshot(snapshot_text, "图谱快照")?;
+    // 新世界的事件用实体 key 记录，原样复制；旧快照没有这一项
+    crate::services::world_model::store::restore_events(connection, worldbook_id, target_branch_id, snapshot.get("events"))?;
     let mut id_map = std::collections::HashMap::<i64, i64>::new();
 
     for entity in snapshot
@@ -1426,6 +1429,9 @@ mod tests {
         let connection = Connection::open_in_memory().expect("创建内存数据库");
         create_minimal_schema(&connection);
         seed_snapshot_fixture(&connection);
+        use crate::services::world_model::{store, Event};
+        let before = vec![Event::Arrived { location: "lamproom".into() }];
+        store::append_events(&connection, 1, 1, Some(10), &before).expect("写入快照前的事件");
 
         let narrative_snapshot =
             build_narrative_snapshot(&connection, 1, 1, Some(10)).expect("创建叙事快照");
@@ -1435,6 +1441,7 @@ mod tests {
         let memory_snapshot = build_memory_snapshot(&connection, 1, 1).expect("创建记忆快照");
 
         pollute_source_branch_after_snapshot(&connection);
+        store::append_events(&connection, 1, 1, Some(11), &[Event::Unlocked { location: "storeroom".into() }]).expect("快照后的事件");
 
         connection
             .execute(
@@ -1507,6 +1514,8 @@ mod tests {
             )
             .expect("读取恢复记忆");
         assert_eq!(restored_memory_count, 1);
+        // 新世界的事件随图谱快照复制，快照之后源分支新增的不带过来
+        assert_eq!(store::load_events(&connection, 1, 2).expect("读取恢复事件"), before);
 
         let head_node_id: i64 = connection
             .query_row(
@@ -1611,6 +1620,17 @@ mod tests {
                   sourceNodeId INTEGER,
                   createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
                   updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE SimulationEvent (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  worldbookId INTEGER NOT NULL,
+                  branchId INTEGER NOT NULL,
+                  nodeId INTEGER,
+                  seq INTEGER NOT NULL,
+                  kind TEXT NOT NULL,
+                  payload TEXT NOT NULL,
+                  createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(worldbookId, branchId, seq)
                 );
                 CREATE TABLE MemoryEntry (
                   id INTEGER PRIMARY KEY AUTOINCREMENT,

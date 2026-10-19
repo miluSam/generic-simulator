@@ -18,6 +18,7 @@ pub(crate) mod task_repair;
 pub mod support;
 pub mod world_knowledge;
 pub(crate) mod world_answer_plan;
+pub(crate) mod world_model;
 pub(crate) mod world_blueprint;
 pub(crate) mod world_properties;
 pub mod world_runtime;

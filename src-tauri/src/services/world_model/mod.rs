@@ -1,0 +1,417 @@
+//! 新世界的核心状态模型（架构重设计第 1 阶段，见 docs/状态机与整体架构重设计.md 第四节）。
+//!
+//! 世界定义（WorldDef）声明实体、物件、状态槽、物品位置、路线与带效果的动作；状态（WorldState）
+//! = 初始状态 + 按顺序重放的事件（Event），不另存第二份。动作只能通过声明的效果改变状态；玩家已知
+//! （Known）由事件推出，叙述与续章只用已知部分。本阶段只有模型与执行器，尚未接入游玩流程。
+// 第 4 阶段接入游玩结算前，模型只被测试与分支复制使用；接入后删掉这一行
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+mod engine;
+mod known;
+pub(crate) mod store;
+
+// 第 4 阶段接入游玩结算后由游玩流程使用；在此之前只有测试与分支复制用到
+#[allow(unused_imports)]
+pub(crate) use engine::{execute, WorldState};
+#[allow(unused_imports)]
+pub(crate) use known::known_facts;
+
+#[cfg(test)]
+mod tests;
+
+/// 固定的基本动词（设计 4.1）。世界只给出按钮文字与目标，不再自定义 intent。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum Verb {
+    Go,
+    Look,
+    Search,
+    Read,
+    Talk,
+    Use,
+    Operate,
+    Take,
+    Put,
+    Give,
+    Rest,
+    Wait,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum EntityKind {
+    Location,
+    Actor,
+    Item,
+    /// 场景里的固定物件（灯座、抽屉、木箱）：不能拿走，可以有状态槽、材料和容纳物品
+    Fixture,
+}
+
+/// 状态槽的可见性（设计 4.2）：在场就看得到 / 看过这个物件才知道 / 只能经材料或陈述得知
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum Visibility {
+    Visible,
+    OnLook,
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SlotDef {
+    pub values: Vec<String>,
+    pub initial: String,
+    pub visibility: Visibility,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EntityDef {
+    pub key: String,
+    pub kind: EntityKind,
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// 物件与人物所在的地点（地点本身不填）
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub slots: BTreeMap<String, SlotDef>,
+}
+
+/// 物品唯一的位置（设计 4.3）
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "type", content = "key", rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum Place {
+    HeldBy(String),
+    At(String),
+    In(String),
+    /// 已经用掉
+    Gone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Route {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+/// 前置条件与目标条件共用（设计 4.4、4.8）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase")]
+pub(crate) enum Condition {
+    At { location: String },
+    Slot { entity: String, slot: String, value: String },
+    Holds { item: String },
+    ItemAt { item: String, place: Place },
+    Revealed { material: String },
+    Heard { statement: String },
+    Resource { resource: String, at_least: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase")]
+pub(crate) enum EffectKind {
+    SetSlot { entity: String, slot: String, value: String },
+    MoveItem { item: String, to: Place },
+    Reveal { material: String },
+    Unlock { location: String },
+    ConsumeResource { resource: String, amount: i64 },
+    RestoreResource { resource: String, amount: i64 },
+    ConsumeItem { item: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Effect {
+    #[serde(flatten)]
+    pub kind: EffectKind,
+    /// 带条件的效果：条件按执行到这一步时的状态判断
+    #[serde(default)]
+    pub when: Vec<Condition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionDef {
+    pub id: String,
+    pub verb: Verb,
+    #[serde(default)]
+    pub target: Option<String>,
+    /// 作用对象（用擦镜布擦「透镜」）
+    #[serde(default)]
+    pub object: Option<String>,
+    pub label: String,
+    #[serde(default)]
+    pub preconditions: Vec<Condition>,
+    #[serde(default)]
+    pub effects: Vec<Effect>,
+}
+
+/// 可观察材料：只写一次，挂在实体上，由 REVEAL 取得（设计 4.9）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Material {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    pub holder: String,
+}
+
+/// 人物的一条陈述（仍是「某人说」，不是世界事实）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Statement {
+    pub id: String,
+    pub actor: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InitialState {
+    pub location: String,
+    #[serde(default)]
+    pub resources: BTreeMap<String, i64>,
+    /// 每件物品的初始位置；每件物品都必须有
+    #[serde(default)]
+    pub items: BTreeMap<String, Place>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorldDef {
+    /// 玩家扮演的人物
+    pub player: String,
+    pub entities: Vec<EntityDef>,
+    #[serde(default)]
+    pub routes: Vec<Route>,
+    #[serde(default)]
+    pub actions: Vec<ActionDef>,
+    #[serde(default)]
+    pub materials: Vec<Material>,
+    #[serde(default)]
+    pub statements: Vec<Statement>,
+    pub initial: InitialState,
+}
+
+impl WorldDef {
+    pub(crate) fn entity(&self, key: &str) -> Option<&EntityDef> {
+        self.entities.iter().find(|entity| entity.key == key)
+    }
+
+    pub(crate) fn action(&self, id: &str) -> Option<&ActionDef> {
+        self.actions.iter().find(|action| action.id == id)
+    }
+
+    fn kind_of(&self, key: &str) -> Option<EntityKind> {
+        self.entity(key).map(|entity| entity.kind)
+    }
+
+    /// 世界定义本身的一致性：标识唯一、引用存在、状态槽取值合法、每件物品恰好一个位置。
+    /// 错误写明是哪个实体、动作或字段，便于作者修订。
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let mut keys = BTreeSet::new();
+        for entity in &self.entities {
+            if entity.key.trim().is_empty() || entity.name.trim().is_empty() {
+                return Err("实体的 key 与 name 不能为空".into());
+            }
+            if !keys.insert(entity.key.as_str()) {
+                return Err(format!("实体标识「{}」重复", entity.key));
+            }
+            match entity.kind {
+                EntityKind::Location if entity.location.is_some() => {
+                    return Err(format!("地点「{}」不能再写所在地点", entity.name));
+                }
+                EntityKind::Actor | EntityKind::Fixture => {
+                    let place = entity.location.as_deref().ok_or_else(|| format!("「{}」缺少所在地点", entity.name))?;
+                    if self.kind_of(place) != Some(EntityKind::Location) {
+                        return Err(format!("「{}」所在的「{place}」不是地点", entity.name));
+                    }
+                }
+                EntityKind::Item if entity.location.is_some() => {
+                    return Err(format!("物品「{}」的位置只写在 initial.items 里", entity.name));
+                }
+                _ => {}
+            }
+            for (slot, def) in &entity.slots {
+                if def.values.len() < 2 || def.values.iter().collect::<BTreeSet<_>>().len() != def.values.len() {
+                    return Err(format!("「{}」的状态「{slot}」至少要有两个不同的取值", entity.name));
+                }
+                if !def.values.contains(&def.initial) {
+                    return Err(format!("「{}」的状态「{slot}」初始值「{}」不在取值里", entity.name, def.initial));
+                }
+            }
+        }
+        let player = self.entity(&self.player).ok_or("缺少玩家人物")?;
+        if player.kind != EntityKind::Actor {
+            return Err("玩家必须是人物".into());
+        }
+        if self.kind_of(&self.initial.location) != Some(EntityKind::Location) {
+            return Err(format!("玩家初始地点「{}」不是地点", self.initial.location));
+        }
+        for route in &self.routes {
+            for end in [&route.from, &route.to] {
+                if self.kind_of(end) != Some(EntityKind::Location) {
+                    return Err(format!("路线指向的「{end}」不是地点"));
+                }
+            }
+        }
+        for item in self.entities.iter().filter(|entity| entity.kind == EntityKind::Item) {
+            let place = self.initial.items.get(&item.key).ok_or_else(|| format!("物品「{}」缺少初始位置", item.name))?;
+            self.check_place(place, &item.name)?;
+        }
+        for key in self.initial.items.keys() {
+            if self.kind_of(key) != Some(EntityKind::Item) {
+                return Err(format!("initial.items 里的「{key}」不是物品"));
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for material in &self.materials {
+            if !ids.insert(material.id.as_str()) {
+                return Err(format!("材料标识「{}」重复", material.id));
+            }
+            if self.entity(&material.holder).is_none() {
+                return Err(format!("材料「{}」挂在不存在的「{}」上", material.title, material.holder));
+            }
+        }
+        for statement in &self.statements {
+            if !ids.insert(statement.id.as_str()) {
+                return Err(format!("陈述标识「{}」重复", statement.id));
+            }
+            if self.kind_of(&statement.actor) != Some(EntityKind::Actor) {
+                return Err(format!("陈述「{}」的人物「{}」不存在", statement.id, statement.actor));
+            }
+        }
+        let mut action_ids = BTreeSet::new();
+        for action in &self.actions {
+            if !action_ids.insert(action.id.as_str()) {
+                return Err(format!("动作标识「{}」重复", action.id));
+            }
+            self.check_action(action).map_err(|error| format!("动作「{}」：{error}", action.label))?;
+        }
+        Ok(())
+    }
+
+    fn check_place(&self, place: &Place, what: &str) -> Result<(), String> {
+        let ok = match place {
+            Place::HeldBy(key) => self.kind_of(key) == Some(EntityKind::Actor),
+            Place::At(key) => self.kind_of(key) == Some(EntityKind::Location),
+            Place::In(key) => self.kind_of(key) == Some(EntityKind::Fixture),
+            Place::Gone => true,
+        };
+        ok.then_some(()).ok_or_else(|| format!("「{what}」的位置指向不存在或类型不对的实体"))
+    }
+
+    fn check_slot(&self, entity: &str, slot: &str, value: &str) -> Result<(), String> {
+        let def = self.entity(entity).ok_or_else(|| format!("引用了不存在的「{entity}」"))?
+            .slots.get(slot).ok_or_else(|| format!("「{entity}」没有状态「{slot}」"))?;
+        def.values.iter().any(|candidate| candidate == value).then_some(())
+            .ok_or_else(|| format!("「{entity}」的状态「{slot}」没有取值「{value}」"))
+    }
+
+    pub(crate) fn check_condition(&self, condition: &Condition) -> Result<(), String> {
+        match condition {
+            Condition::At { location } => (self.kind_of(location) == Some(EntityKind::Location)).then_some(())
+                .ok_or_else(|| format!("「{location}」不是地点")),
+            Condition::Slot { entity, slot, value } => self.check_slot(entity, slot, value),
+            Condition::Holds { item } => (self.kind_of(item) == Some(EntityKind::Item)).then_some(())
+                .ok_or_else(|| format!("「{item}」不是物品")),
+            Condition::ItemAt { item, place } => {
+                if self.kind_of(item) != Some(EntityKind::Item) {
+                    return Err(format!("「{item}」不是物品"));
+                }
+                self.check_place(place, item)
+            }
+            Condition::Revealed { material } => self.materials.iter().any(|m| &m.id == material).then_some(())
+                .ok_or_else(|| format!("材料「{material}」不存在")),
+            Condition::Heard { statement } => self.statements.iter().any(|s| &s.id == statement).then_some(())
+                .ok_or_else(|| format!("陈述「{statement}」不存在")),
+            Condition::Resource { .. } => Ok(()),
+        }
+    }
+
+    fn check_action(&self, action: &ActionDef) -> Result<(), String> {
+        if action.label.trim().is_empty() {
+            return Err("按钮文字不能为空".into());
+        }
+        let target_kind = match &action.target {
+            Some(target) => Some(self.kind_of(target).ok_or_else(|| format!("目标「{target}」不存在"))?),
+            None => None,
+        };
+        let allowed: &[EntityKind] = match action.verb {
+            Verb::Go => &[EntityKind::Location],
+            Verb::Talk => &[EntityKind::Actor],
+            Verb::Look | Verb::Search => &[EntityKind::Location, EntityKind::Fixture, EntityKind::Item, EntityKind::Actor],
+            Verb::Read => &[EntityKind::Item, EntityKind::Fixture],
+            Verb::Use | Verb::Take | Verb::Put | Verb::Give => &[EntityKind::Item],
+            Verb::Operate => &[EntityKind::Fixture],
+            Verb::Rest | Verb::Wait => &[],
+        };
+        match (target_kind, allowed.is_empty()) {
+            (None, true) => {}
+            (Some(kind), false) if allowed.contains(&kind) => {}
+            (None, false) => return Err("缺少目标".into()),
+            _ => return Err("目标类型与动词不符".into()),
+        }
+        if let Some(object) = &action.object {
+            if self.entity(object).is_none() {
+                return Err(format!("作用对象「{object}」不存在"));
+            }
+        }
+        for condition in &action.preconditions {
+            self.check_condition(condition)?;
+        }
+        for effect in &action.effects {
+            for condition in &effect.when {
+                self.check_condition(condition)?;
+            }
+            match &effect.kind {
+                EffectKind::SetSlot { entity, slot, value } => self.check_slot(entity, slot, value)?,
+                EffectKind::MoveItem { item, to } => {
+                    if self.kind_of(item) != Some(EntityKind::Item) {
+                        return Err(format!("「{item}」不是物品"));
+                    }
+                    self.check_place(to, item)?;
+                }
+                EffectKind::Reveal { material } => self.check_condition(&Condition::Revealed { material: material.clone() })?,
+                EffectKind::Unlock { location } => {
+                    if !self.routes.iter().any(|route| route.locked && &route.to == location) {
+                        return Err(format!("没有通往「{location}」的锁住路线可解锁"));
+                    }
+                }
+                EffectKind::ConsumeResource { amount, .. } | EffectKind::RestoreResource { amount, .. } if *amount <= 0 => {
+                    return Err("资源变化量必须为正数".into());
+                }
+                EffectKind::ConsumeItem { item } if self.kind_of(item) != Some(EntityKind::Item) => {
+                    return Err(format!("「{item}」不是物品"));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 结算产生的事件（设计 4.5）。用实体 key 记录，分支派生时原样复制，不需要换算数据库 id。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase")]
+pub(crate) enum Event {
+    ActionPerformed { action: String, verb: Verb, target: Option<String> },
+    Arrived { location: String },
+    SlotChanged { entity: String, slot: String, from: String, to: String },
+    SlotObserved { entity: String, slot: String, value: String },
+    ContentsSeen { container: String, items: Vec<String> },
+    ItemMoved { item: String, from: Place, to: Place },
+    MaterialRevealed { material: String },
+    StatementHeard { actor: String, statement: String },
+    ResourceChanged { resource: String, delta: i64, value: i64 },
+    Unlocked { location: String },
+}

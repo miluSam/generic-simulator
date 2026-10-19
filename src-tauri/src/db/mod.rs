@@ -370,6 +370,19 @@ CREATE TABLE IF NOT EXISTS WorldStateSchema (
   UNIQUE(worldbookVersionId)
 );
 
+-- 新世界状态模型的事件（services/world_model）：用实体 key 记录，按分支隔离，序号在分支内递增。
+CREATE TABLE IF NOT EXISTS SimulationEvent (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worldbookId INTEGER NOT NULL,
+  branchId INTEGER NOT NULL,
+  nodeId INTEGER,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(worldbookId, branchId, seq)
+);
+
 -- 后台预备的下一章：已通过结构校验与作者核验、尚未提交。每条时间线只留最新一份；
 -- 只有玩家点击时生成的写作请求与 writerRequest 逐字相同才复用，提交仍走原事务与基线核对。
 CREATE TABLE IF NOT EXISTS PreparedContinuation (
