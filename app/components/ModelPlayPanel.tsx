@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktopApi } from "@app/tauri/api";
-import type { ModelPlayResultLine, ModelPlayState, ModelPlayTurn } from "@app/tauri/types";
+import type { ModelInputReading, ModelPlayResultLine, ModelPlayState, ModelPlayTurn } from "@app/tauri/types";
 
 /** 新模型世界的游玩页（架构重设计第 4、5 阶段）：按钮或确认过的输入由本地结算，结果卡是这一轮的权威事实，叙述只负责描写。
  * 一章结束后可以写一句方向续写下一章；没通过检查时世界不变，问题留给玩家参考再试。 */
@@ -9,7 +9,9 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
-  const [choices, setChoices] = useState<{ text: string; candidates: { id: string; label: string }[] } | null>(null);
+  const [choices, setChoices] = useState<{ text: string; reading: ModelInputReading } | null>(null);
+  /** 输入停顿后读出来的意思（只是提示，确认后才执行） */
+  const [hint, setHint] = useState<{ text: string; reading: ModelInputReading } | null>(null);
   const [direction, setDirection] = useState("");
   const [continuing, setContinuing] = useState(false);
   const [problems, setProblems] = useState<{ note: string; list: string[]; forAuthor: string[] } | null>(null);
@@ -65,17 +67,38 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
     }
   }, [continuing, direction, problems, view, worldbookId]);
 
+  // 停顿约 200 毫秒后读一次，提示这句话会被怎么理解
+  useEffect(() => {
+    const line = text.trim();
+    if (!line || busy || view?.chapter.finished) {
+      setHint(null);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      desktopApi.interpretPlayerInput(worldbookId, line)
+        .then((reading) => { if (alive) setHint({ text: line, reading }); })
+        .catch(() => undefined);
+    }, 200);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [busy, text, view?.chapter.finished, view?.eventCount, worldbookId]);
+
   const understand = useCallback(async () => {
     const line = text.trim();
     if (!line || busy) return;
     setError(null);
     try {
-      const candidates = await desktopApi.matchModelPlayInput(worldbookId, line);
-      setChoices({ text: line, candidates });
+      const reading = hint?.text === line ? hint.reading : await desktopApi.interpretPlayerInput(worldbookId, line);
+      // 只是描写：直接写成这一轮，不改变世界
+      if (reading.kind === "NARRATION") {
+        await submit(null, line);
+        return;
+      }
+      setChoices({ text: line, reading });
     } catch (reason) {
       setError(String(reason));
     }
-  }, [busy, text, worldbookId]);
+  }, [busy, hint, submit, text, worldbookId]);
 
   if (!view) return <div role={error ? "alert" : undefined} className="model-play px-6 py-6">{error ?? "正在读取世界……"}</div>;
   const { chapter } = view;
@@ -154,11 +177,13 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
               onChange={(event) => { setText(event.target.value); setChoices(null); }} />
             <button type="submit" className="play-action play-primary rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50" disabled={busy || !text.trim()}>写下</button>
           </form>
+          {!choices && hint && hint.text === text.trim() ? <p className="text-sm opacity-70">{describe(hint.reading)}</p> : null}
           {choices ? (
-            <div aria-label="确认这句话" className="flex flex-wrap gap-2">
-              {choices.candidates.map((candidate) => (
-                <button key={candidate.id} type="button" className="play-action play-primary rounded-lg px-3 py-2 text-sm" disabled={busy} onClick={() => submit(candidate.id, choices.text)}>
-                  照这样做：{candidate.label}
+            <div aria-label="确认这句话" className="flex flex-wrap items-center gap-2">
+              {choices.reading.kind === "BLOCKED" ? <p className="w-full text-sm">{choices.reading.reason}</p> : null}
+              {offered(choices.reading).map((action) => (
+                <button key={action.id} type="button" className="play-action play-primary rounded-lg px-3 py-2 text-sm" disabled={busy} onClick={() => submit(action.id, choices.text)}>
+                  {choices.reading.kind === "STEP" ? "按当前目标：" : "照这样做："}{action.label}
                 </button>
               ))}
               <button type="button" className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50" disabled={busy} onClick={() => submit(null, choices.text)}>只描写，不改变世界</button>
@@ -169,6 +194,24 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
       ) : null}
     </div>
   );
+}
+
+/** 读法里可以照着做的动作 */
+function offered(reading: ModelInputReading) {
+  if (reading.kind === "STEP" || reading.kind === "ACTION") return [reading.action];
+  if (reading.kind === "AMBIGUOUS") return reading.actions;
+  return [];
+}
+
+/** 输入框下的提示 */
+function describe(reading: ModelInputReading): string {
+  switch (reading.kind) {
+    case "STEP": return `→ 按当前目标：${reading.action.label}`;
+    case "ACTION": return `→ ${reading.action.label}`;
+    case "AMBIGUOUS": return `→ 像是：${reading.actions.map((action) => action.label).join(" / ")}`;
+    case "BLOCKED": return `→ ${reading.reason}`;
+    case "NARRATION": return "→ 只描写，不改变世界";
+  }
 }
 
 function TurnView({ turn }: { turn: ModelPlayTurn }) {

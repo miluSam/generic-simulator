@@ -5,14 +5,15 @@
 //! - 本轮结果：由这一轮的事件写成，材料与陈述原文照录，是这一轮唯一的事实来源；
 //! - 叙述上下文：只放玩家已知的东西（已知层），未揭示的材料、没听到的话、看不到的状态都不进去；
 //! - 越界检查：叙述写出了还没揭示的材料或没听到的话、或把身边物件的状态写反，就不采用。
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::{json, Value};
 
 use super::chapter::{Chapter, Step};
 use super::engine::{availability, WorldState};
 use super::known::{known_facts, Known};
-use super::{EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef};
+use super::input::{Choice, Scene};
+use super::{Condition, EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef};
 
 /// 交谈：听到这个人物还没听过的全部陈述（第 2 阶段预演也按此计算）
 pub(crate) fn talk_events(world: &WorldDef, state: &WorldState, actor: &str) -> Vec<Event> {
@@ -263,6 +264,54 @@ pub(crate) fn narration_violations(world: &WorldDef, state: &WorldState, narrati
         }
     }
     problems
+}
+
+/// 输入理解（第 6 阶段）的场景：此处显示的动作（做了就让当前步骤成立的标为推进）、这里的叫法、
+/// 别处的地点（连同在那里的人的名字）与去那里的第一段路
+pub(crate) fn input_scene(world: &WorldDef, state: &WorldState, goal: Option<&Condition>) -> Scene {
+    let names = |key: &str| world.entity(key).map(|entity| std::iter::once(entity.name.clone()).chain(entity.aliases.clone()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let choices = actions_here(world, state).into_iter().filter_map(|shown| {
+        let action = world.action(shown["id"].as_str()?)?;
+        let advances = shown["available"] == true && goal.is_some_and(|goal| act(world, state, &action.id).is_ok_and(|events| {
+            let mut after = state.clone();
+            events.iter().for_each(|event| after.apply(event));
+            after.holds_condition(world, goal)
+        }));
+        Some(Choice {
+            id: action.id.clone(), label: action.label.clone(), verb: action.verb,
+            target: action.target.as_deref().map(names).unwrap_or_default(),
+            object: action.object.as_deref().map(names).unwrap_or_default(),
+            target_is_place: action.target.as_deref().and_then(|key| world.entity(key)).is_some_and(|entity| entity.kind == EntityKind::Location),
+            advances,
+        })
+    }).collect::<Vec<_>>();
+    // 沿走得通的路线找去每个地点的第一段
+    let mut first: BTreeMap<String, String> = BTreeMap::new();
+    let mut queue = VecDeque::new();
+    for exit in state.exits(world) {
+        first.insert(exit.clone(), exit.clone());
+        queue.push_back(exit);
+    }
+    while let Some(at) = queue.pop_front() {
+        for route in world.routes.iter().filter(|route| route.from == at && (!route.locked || state.unlocked.contains(&route.to))) {
+            if route.to != state.location && !first.contains_key(&route.to) {
+                let hop = first[&at].clone();
+                first.insert(route.to.clone(), hop);
+                queue.push_back(route.to.clone());
+            }
+        }
+    }
+    let elsewhere = world.entities.iter().filter(|entity| entity.kind == EntityKind::Location && entity.key != state.location).map(|place| {
+        // 「去找老陈」：说出那里的人也算说到那个地方
+        let residents = world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player
+            && state.location_of(world, &entity.key).as_deref() == Some(place.key.as_str())).flat_map(|entity| names(&entity.key));
+        let hop = first.get(&place.key).map(|hop| format!("go:{hop}")).filter(|id| choices.iter().any(|choice| &choice.id == id));
+        (names(&place.key).into_iter().chain(residents).collect::<Vec<_>>(), hop)
+    }).collect();
+    let step_look = choices.iter().find(|choice| choice.advances && matches!(choice.verb, Verb::Look | Verb::Search | Verb::Read)).map(|choice| choice.id.clone());
+    let here_look = Some(format!("look:{}", state.location)).filter(|id| choices.iter().any(|choice| &choice.id == id));
+    Scene { here: names(&state.location), choices, elsewhere, step_look, here_look }
 }
 
 /// 当前章节的进度与收尾

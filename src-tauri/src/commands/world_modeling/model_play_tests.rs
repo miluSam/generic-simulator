@@ -89,20 +89,34 @@ fn a_stale_screen_cannot_commit_over_a_newer_turn() {
 }
 
 #[test]
-fn typed_lines_suggest_matching_actions_but_never_negations() {
-    let db = seeded();
-    let loaded = load(&db, 1).unwrap();
-    let ids = |text: &str| match_input(&loaded.world, &loaded.state, text).iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!(ids("我先去磨房看看"), ["go:millroom"]);
-    assert_eq!(ids("去找周伯问问"), ["go:millroom"], "前往某处时说出那里的人也算");
-    assert_eq!(ids("从工具架上取下柴刀"), ["take-sickle"]);
-    assert_eq!(ids("把柴刀拿上"), ["take-sickle"]);
-    assert_eq!(short_names("没送出去的信"), ["信"].map(String::from));
-    assert_eq!(short_names("一捆柴"), ["柴", "捆柴"].map(String::from));
-    assert_eq!(short_names("铁炉子"), ["炉子"].map(String::from));
-    assert!(ids("先不去磨房").is_empty());
-    assert!(ids("要不要去磨房？").is_empty());
-    assert!(ids("今天天气真好").is_empty());
+fn typed_lines_are_read_against_the_current_step() {
+    let mut db = seeded();
+    let read = |db: &Connection, text: &str| {
+        let value = read_input(&load(db, 1).unwrap(), text);
+        (value["kind"].as_str().unwrap().to_string(), value["action"]["id"].as_str().unwrap_or_default().to_string())
+    };
+    let pair = |kind: &str, id: &str| (kind.to_string(), id.to_string());
+    // 第一步是问周伯；去磨房只是去找他（到了还要交谈），算一个普通动作
+    assert_eq!(read(&db, "我先去磨房看看"), pair("ACTION", "go:millroom"));
+    assert_eq!(read(&db, "去找周伯问问"), pair("ACTION", "go:millroom"));
+    assert_eq!(read(&db, "从工具架上取下柴刀"), pair("ACTION", "take-sickle"));
+    assert_eq!(read(&db, "把柴刀拿上"), pair("ACTION", "take-sickle"));
+    assert_eq!(read(&db, "先不去磨房").0, "BLOCKED");
+    assert_eq!(read(&db, "要不要去磨房？").0, "BLOCKED");
+    assert_eq!(read(&db, "今天天气真好").0, "NARRATION");
+    // 先去再做：第一个动作是移动
+    assert_eq!(read(&db, "去闸口用柴刀砍树枝"), pair("ACTION", "go:sluice"));
+    play(&mut db, "go:millroom");
+    assert_eq!(read(&db, "周伯，水轮怎么不转了？"), pair("STEP", "talk:zhoubo"));
+    assert_eq!(read(&db, "问问他水轮的事"), pair("STEP", "talk:zhoubo"));
+    // 不相邻的闸口：先走第一段（回院子），不算按当前目标
+    assert_eq!(read(&db, "我去闸口看看"), pair("ACTION", "go:yard"));
+    // 想做的动作此刻做不了：直接说原因
+    play(&mut db, "go:yard");
+    play(&mut db, "go:sluice");
+    let blocked = read_input(&load(&db, 1).unwrap(), "用柴刀把树枝砍开");
+    assert_eq!(blocked["kind"], "BLOCKED", "{blocked}");
+    assert!(blocked["reason"].as_str().unwrap().contains("柴刀"), "{blocked}");
 }
 
 fn scripted(replies: Vec<String>) -> (ResolvedModelConfig, std::thread::JoinHandle<()>) {

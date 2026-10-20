@@ -16,9 +16,10 @@ use crate::app_state::AppState;
 use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, worldbuilding_json_params, ResolvedModelConfig};
 use crate::services::world_model::chapter::{extended_world, Additions, Chapter};
 use crate::services::world_model::play::{
-    act, actions_here, chapter_progress, known_context, known_now, narration_violations, result_lines, steps_done,
+    act, actions_here, chapter_progress, input_scene, known_context, known_now, narration_violations, result_lines, steps_done,
 };
-use crate::services::world_model::{store, EntityKind, Event, Place, Verb, WorldDef, WorldState};
+use crate::services::world_model::input::{interpret, Reading};
+use crate::services::world_model::{store, Event, Place, WorldDef, WorldState};
 use crate::services::world_runtime::load_default_chat_model;
 
 const SKILL_KEY: &str = "world_model.narration";
@@ -130,69 +131,34 @@ pub fn get_model_play_state(state: State<'_, AppState>, worldbook_id: i64) -> Re
     view(&connection, worldbook_id, &loaded)
 }
 
-/// 口语里的简称：“的”后面的部分（没送出去的信 → 信）、去掉数量词（一捆柴 → 柴）、末两个字（铁炉子 → 炉子）
-fn short_names(name: &str) -> Vec<String> {
-    let chars = name.chars().collect::<Vec<_>>();
-    let mut short = Vec::new();
-    if let Some((_, tail)) = name.rsplit_once("的") {
-        short.push(tail.to_string());
-    }
-    if chars.len() >= 3 && chars[0] == '一' {
-        short.push(chars[2..].iter().collect());
-    }
-    if chars.len() >= 3 {
-        short.push(chars[chars.len() - 2..].iter().collect());
-    }
-    short.retain(|name| !name.is_empty() && !name.starts_with('的'));
-    short.dedup();
-    short
-}
-
-/// 玩家这句话像在做哪个动作（第 6 阶段换成完整的输入理解）：名称或别名出现在话里、并带有对应的动词。
-/// 否定、假设、提问都不对。只给候选，由玩家确认后才执行。
-pub(crate) fn match_input(world: &WorldDef, state: &WorldState, text: &str) -> Vec<Value> {
-    let text = text.trim();
-    if text.is_empty() || ["不", "别", "没", "如果", "假如", "要不要", "？", "?"].iter().any(|word| text.contains(word)) {
-        return Vec::new();
-    }
-    let verbs = |verb: Verb| -> &'static [&'static str] {
-        match verb {
-            Verb::Go => &["去", "前往", "走", "到", "回", "进", "上", "下"],
-            Verb::Talk => &["问", "聊", "说", "找", "谈", "打听", "请教"],
-            Verb::Look => &["看", "瞧", "查", "观察", "打量", "检查", "端详"],
-            Verb::Search => &["翻", "找", "搜", "掏", "摸"],
-            Verb::Read => &["读", "看", "翻", "念"],
-            Verb::Take => &["拿", "取", "捡", "带", "借", "抱", "揣"],
-            Verb::Use => &["用", "使", "拿", "吹", "擦", "砍", "锯", "换", "开"],
-            Verb::Operate => &["拉", "推", "转", "打开", "关", "点", "开", "生", "调", "按", "拧", "合"],
-            Verb::Put | Verb::Give => &["放", "给", "递", "交"],
-            Verb::Rest | Verb::Wait => &["歇", "休息", "等", "坐"],
+/// 玩家写的一句话怎么读（第 6 阶段，设计 4.11）：以当前步骤为准，给出要做的动作、几个可选的动作、
+/// 拦下的原因，或只是描写。只给读法，由玩家确认后才执行；选中的动作此刻做不了时直接说明原因。
+pub(crate) fn read_input(loaded: &Loaded, text: &str) -> Value {
+    let done = steps_done(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter.steps);
+    let goal = loaded.chapter.steps.get(done).map(|step| &step.goal);
+    let scene = input_scene(&loaded.world, &loaded.state, goal);
+    let shown = actions_here(&loaded.world, &loaded.state);
+    let action = |id: &str| shown.iter().find(|action| action["id"] == id)
+        .map(|action| json!({"id": id, "label": action["label"], "available": action["available"], "reason": action["reason"]}));
+    match interpret(&scene, text) {
+        Reading::Step { action: id } | Reading::Action { action: id } if action(&id).is_some_and(|found| found["available"] != true) => {
+            let found = action(&id).unwrap_or_default();
+            json!({"kind": "BLOCKED", "reason": format!("「{}」现在做不了：{}", found["label"].as_str().unwrap_or_default(), found["reason"].as_str().unwrap_or_default()),
+                "action": found})
         }
-    };
-    let mut scored = actions_here(world, state).into_iter().filter(|action| action["available"] == true).filter_map(|action| {
-        let def = world.action(action["id"].as_str()?)?;
-        let label = def.label.as_str();
-        // 前往某处时，说出那里的人也算（“去找老陈” → 前往老陈修理铺）
-        let residents = def.target.iter().filter(|_| def.verb == Verb::Go).flat_map(|place| world.entities.iter()
-            .filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player
-                && state.location_of(world, &entity.key).as_deref() == Some(place.as_str())));
-        let names = def.target.iter().chain(def.object.iter()).filter_map(|key| world.entity(key)).chain(residents)
-            .flat_map(|entity| std::iter::once(entity.name.clone()).chain(entity.aliases.clone()).chain(short_names(&entity.name))).collect::<Vec<_>>();
-        let named = names.iter().any(|candidate| text.contains(candidate.as_str()));
-        let verbed = verbs(def.verb).iter().any(|word| text.contains(word));
-        let score = if text.contains(label) { 3 } else if named && verbed { 2 } else { 0 };
-        (score > 0).then(|| (score, json!({"id": def.id, "label": label})))
-    }).collect::<Vec<_>>();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
-    let best = scored.first().map(|(score, _)| *score).unwrap_or(0);
-    scored.into_iter().filter(|(score, _)| *score == best).take(3).map(|(_, action)| action).collect()
+        Reading::Step { action: id } => json!({"kind": "STEP", "action": action(&id)}),
+        Reading::Action { action: id } => json!({"kind": "ACTION", "action": action(&id)}),
+        Reading::Ambiguous { actions } => json!({"kind": "AMBIGUOUS", "actions": actions.iter().filter_map(|id| action(id)).collect::<Vec<_>>()}),
+        Reading::Blocked { reason } => json!({"kind": "BLOCKED", "reason": reason}),
+        Reading::Narration => json!({"kind": "NARRATION"}),
+    }
 }
 
 #[tauri::command]
-pub fn match_model_play_input(state: State<'_, AppState>, worldbook_id: i64, text: String) -> Result<Vec<Value>, String> {
+pub fn interpret_player_input(state: State<'_, AppState>, worldbook_id: i64, text: String) -> Result<Value, String> {
     let (connection, _) = open(&state)?;
     let loaded = load(&connection, worldbook_id)?;
-    Ok(match_input(&loaded.world, &loaded.state, &text))
+    Ok(read_input(&loaded, &text))
 }
 
 #[derive(Debug, Deserialize)]

@@ -46,7 +46,7 @@ pub fn run() {
             commands::world_modeling::worldbook::retry_worldbuilding_review,
             commands::world_modeling::worldbook::get_world_model_overview,
             commands::world_modeling::model_play::get_model_play_state,
-            commands::world_modeling::model_play::match_model_play_input,
+            commands::world_modeling::model_play::interpret_player_input,
             commands::world_modeling::model_play::model_play_turn,
             commands::world_modeling::worldbook::model_continuation::model_continue_chapter,
             commands::world_modeling::worldbook::stream_worldbuilding_dialogue_turn,

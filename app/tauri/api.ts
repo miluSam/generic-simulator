@@ -58,6 +58,7 @@ import type {
   WorldModelOverview,
   ModelPlayState,
   ModelContinueResult,
+  ModelInputReading,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -121,9 +122,9 @@ export const desktopApi = {
     desktopInvoke<WorldModelOverview | null>("get_world_model_overview", { worldbookId }),
   getModelPlayState: (worldbookId: number) =>
     desktopInvoke<ModelPlayState>("get_model_play_state", { worldbookId }),
-  /** 玩家写的话像哪个动作；只给候选，确认后才执行 */
-  matchModelPlayInput: (worldbookId: number, text: string) =>
-    desktopInvoke<{ id: string; label: string }[]>("match_model_play_input", { worldbookId, text }),
+  /** 玩家写的话怎么读（以当前步骤为准）；只给读法，确认后才执行 */
+  interpretPlayerInput: (worldbookId: number, text: string) =>
+    desktopInvoke<ModelInputReading>("interpret_player_input", { worldbookId, text }),
   modelPlayTurn: (input: { worldbookId: number; actionId?: string | null; text?: string | null; expectedEvents: number }) =>
     desktopInvoke<ModelPlayState>("model_play_turn", { input }),
   /** 上一章结束后续写下一章（作者、本地检查、核验都通过才保存）；direction 是玩家希望的方向 */

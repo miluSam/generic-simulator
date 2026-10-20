@@ -261,9 +261,10 @@ pub(crate) fn validate(world: &WorldDef, state: &WorldState, chapter: &Chapter) 
             issues.push(issue(&field, problem));
         }
     }
-    if let Some(first) = chapter.steps.first() {
-        if state.holds_condition(&merged, &first.goal) {
-            issues.push(issue("steps[0].goal", "第 1 步一开始就已经成立，等于没有这一步"));
+    // 每一步的条件在本章开始时都还没成立（炉火上一章就生着了，「让炉火旺起来」就不是一步）
+    for (index, step) in chapter.steps.iter().enumerate() {
+        if state.holds_condition(&merged, &step.goal) {
+            issues.push(issue(format!("steps[{index}].goal"), format!("第 {} 步一开始就已经成立，等于没有这一步；换一个此刻还没做成的目标", index + 1)));
         }
     }
     check_answer(&merged, state, chapter, &mut issues);

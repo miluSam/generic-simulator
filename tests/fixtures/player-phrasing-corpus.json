@@ -33,6 +33,7 @@
   },
   "teahouse": {
    "name": "听雨轩",
+   "aliases": {"陈老先生": ["陈爷爷"]},
    "labels": {"talk": "与{target}交谈", "look": "观察{target}", "go": "前往{target}"},
    "actions": [
     {"label": "烧水泡一壶茶", "verb": "OPERATE", "target": "炉子", "legacy": {"kind": "SELF", "intent": "brew_tea"}},
@@ -43,6 +44,7 @@
   },
   "grassland": {
    "name": "十二岁的放羊孩子小禾独自",
+   "aliases": {"乌日娜": ["阿妈", "大婶"]},
    "labels": {"talk": "与{target}说话", "look": "察看{target}", "go": "前往{target}"},
    "actions": [
     {"label": "抬头看天，辨风向与云色", "verb": "LOOK", "target": "天", "legacy": {"kind": "SELF", "intent": "read_weather"}},

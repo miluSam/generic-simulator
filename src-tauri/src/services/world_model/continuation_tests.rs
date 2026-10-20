@@ -61,6 +61,11 @@ fn an_opening_that_contradicts_the_state_or_a_step_already_done_is_sent_back() {
     done["chapter"]["steps"][0]["goal"] = json!({"type": "SLOT", "entity": "wheel", "slot": "状态", "value": "转着"});
     let issues = check_chapter(&world, &events, &[], &done).issues;
     assert!(issues.iter().any(|found| found.message.contains("一开始就已经成立")), "{issues:?}");
+    // 后面的步骤也一样（真实：护林站第三章「让炉火重新旺起来」，炉火第一章就生着了）
+    let mut later = second_chapter();
+    later["chapter"]["steps"][1]["goal"] = json!({"type": "SLOT", "entity": "gate", "slot": "位置", "value": "拉起"});
+    let issues = check_chapter(&world, &events, &[], &later).issues;
+    assert!(issues.iter().any(|found| found.message.contains("第 2 步一开始就已经成立")), "{issues:?}");
 }
 
 #[test]

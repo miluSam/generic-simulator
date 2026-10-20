@@ -217,6 +217,15 @@ export type ModelPlayState = {
   earlierChapters: { title: string; resolution: string }[];
 };
 
+/** 输入理解（第 6 阶段）：玩家写的一句话怎么读，以当前步骤为准 */
+export type ModelInputAction = { id: string; label: string; available: boolean; reason?: string | null };
+export type ModelInputReading =
+  | { kind: "STEP"; action: ModelInputAction }
+  | { kind: "ACTION"; action: ModelInputAction }
+  | { kind: "AMBIGUOUS"; actions: ModelInputAction[] }
+  | { kind: "BLOCKED"; reason: string; action?: ModelInputAction }
+  | { kind: "NARRATION" };
+
 /** 续章的结果：成了就是新的一章；没成就给出问题，世界不变 */
 export type ModelContinueResult =
   | { continued: true; state: ModelPlayState; autoFixes: number; repaired: number }
