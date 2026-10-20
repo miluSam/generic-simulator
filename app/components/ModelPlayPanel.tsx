@@ -107,7 +107,7 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
       <header>
         <p className="world-creation-kicker">第 {chapter.number} 章 · {chapter.title}</p>
         <h2>{view.name}</h2>
-        <p>你是{view.player}，在{view.location.name ?? "未知之处"}{view.held.length ? `；身上带着${view.held.join("、")}` : ""}
+        <p>{view.time ? `${view.time}。` : ""}你是{view.player}，在{view.location.name ?? "未知之处"}{view.held.length ? `；身上带着${view.held.join("、")}` : ""}
           {Object.entries(view.resources).map(([name, amount]) => `；${name} ${amount}`).join("")}</p>
       </header>
 

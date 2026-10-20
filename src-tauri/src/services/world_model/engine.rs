@@ -2,7 +2,7 @@
 //! 产出事件。执行器只读世界定义与当前状态，不写库；写库与重放见 store。
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{ActionDef, Condition, EffectKind, EntityKind, Event, Place, Verb, Visibility, WorldDef};
+use super::{ActionDef, Condition, EffectKind, EntityKind, Event, Place, Verb, Visibility, WorldDef, TIME_ENTITY, TIME_SLOT};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct WorldState {
@@ -24,6 +24,9 @@ impl WorldState {
             resources: world.initial.resources.clone(),
             ..Default::default()
         };
+        if let Some(time) = &world.time {
+            state.slots.insert((TIME_ENTITY.to_string(), TIME_SLOT.to_string()), time.start());
+        }
         for entity in &world.entities {
             for (slot, def) in &entity.slots {
                 state.slots.insert((entity.key.clone(), slot.clone()), def.initial.clone());
@@ -179,7 +182,13 @@ pub(crate) fn execute(world: &WorldDef, state: &WorldState, action_id: &str) -> 
         events.push(event);
     };
     if let (Verb::Go, Some(target)) = (action.verb, &action.target) {
+        let from = working.location.clone();
         push(&mut working, &mut events, Event::Arrived { location: target.clone() });
+        // 路线声明了要走多久
+        let segments = world.routes.iter().find(|route| route.from == from && &route.to == target).map_or(0, |route| route.time);
+        if let Some(event) = time_passes(world, &working, segments) {
+            push(&mut working, &mut events, event);
+        }
     }
     if let (Verb::Look | Verb::Search | Verb::Read, Some(target)) = (action.verb, &action.target) {
         for event in observe(world, &working, target) {
@@ -231,6 +240,10 @@ pub(crate) fn execute(world: &WorldDef, state: &WorldState, action_id: &str) -> 
                 let value = working.resources.get(resource).copied().unwrap_or(0) + amount;
                 Event::ResourceChanged { resource: resource.clone(), delta: *amount, value }
             }
+            EffectKind::AdvanceTime { segments } => match time_passes(world, &working, *segments) {
+                Some(event) => event,
+                None => continue,
+            },
             EffectKind::ConsumeItem { item } => {
                 if !working.holds(world, item) {
                     return Err(format!("身上没有{}", world.entity(item).map_or(item.as_str(), |e| e.name.as_str())));
@@ -241,6 +254,14 @@ pub(crate) fn execute(world: &WorldDef, state: &WorldState, action_id: &str) -> 
         push(&mut working, &mut events, event);
     }
     Ok(events)
+}
+
+/// 时间往后推进几段（没启用时间、或已是最后一段时没有变化）
+fn time_passes(world: &WorldDef, state: &WorldState, segments: i64) -> Option<Event> {
+    let time = world.time.as_ref().filter(|_| segments > 0)?;
+    let from = state.slot(TIME_ENTITY, TIME_SLOT).map(str::to_string).unwrap_or_else(|| time.start());
+    let to = time.advance(&from, segments);
+    (to != from).then(|| Event::SlotChanged { entity: TIME_ENTITY.into(), slot: TIME_SLOT.into(), from, to })
 }
 
 /// 看、翻、读一个实体：它「看过才知道」的状态记为已观察；物件或地点里放着的物品记为看到。

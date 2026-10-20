@@ -127,6 +127,41 @@ pub(crate) struct Route {
     pub to: String,
     #[serde(default)]
     pub locked: bool,
+    /// 走这段路要推进几个时间段（只在启用时间的世界；默认不推进）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub time: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+/// 世界的时间（设计 4.13，可选）：有限的几个时间段，按顺序推进，不会倒回去。
+/// 此刻的时间是保留实体 `world` 的状态「时间」，条件可以写 {"type":"SLOT","entity":"world","slot":"时间","value":"入夜"}。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TimeDef {
+    pub phases: Vec<String>,
+    /// 开场时的时间段，默认第一个
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+}
+
+/// 时间所在的保留实体与状态名
+pub(crate) const TIME_ENTITY: &str = "world";
+pub(crate) const TIME_SLOT: &str = "时间";
+
+impl TimeDef {
+    pub(crate) fn start(&self) -> String {
+        self.initial.clone().or_else(|| self.phases.first().cloned()).unwrap_or_default()
+    }
+
+    /// 从 `current` 往后推进几段（到最后一段为止）
+    pub(crate) fn advance(&self, current: &str, segments: i64) -> String {
+        let at = self.phases.iter().position(|phase| phase == current).unwrap_or(0);
+        let next = (at + segments.max(0) as usize).min(self.phases.len().saturating_sub(1));
+        self.phases.get(next).cloned().unwrap_or_else(|| current.to_string())
+    }
 }
 
 /// 前置条件与目标条件共用（设计 4.4、4.8）
@@ -152,6 +187,8 @@ pub(crate) enum EffectKind {
     ConsumeResource { resource: String, amount: i64 },
     RestoreResource { resource: String, amount: i64 },
     ConsumeItem { item: String },
+    /// 推进时间（只在启用时间的世界）
+    AdvanceTime { segments: i64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +263,8 @@ pub(crate) struct WorldDef {
     #[serde(default)]
     pub statements: Vec<Statement>,
     pub initial: InitialState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<TimeDef>,
 }
 
 impl WorldDef {
@@ -276,6 +315,17 @@ impl WorldDef {
                 }
             }
         }
+        if let Some(time) = &self.time {
+            if time.phases.len() < 2 || time.phases.iter().collect::<BTreeSet<_>>().len() != time.phases.len() {
+                return Err("时间至少要有两个不同的时间段".into());
+            }
+            if !time.phases.contains(&time.start()) {
+                return Err(format!("开场时间「{}」不在时间段里", time.start()));
+            }
+        }
+        if self.entity(TIME_ENTITY).is_some() {
+            return Err(format!("「{TIME_ENTITY}」是时间保留的标识，实体换一个 key"));
+        }
         let player = self.entity(&self.player).ok_or("缺少玩家人物")?;
         if player.kind != EntityKind::Actor {
             return Err("玩家必须是人物".into());
@@ -284,6 +334,9 @@ impl WorldDef {
             return Err(format!("玩家初始地点「{}」不是地点", self.initial.location));
         }
         for route in &self.routes {
+            if route.time < 0 || (route.time > 0 && self.time.is_none()) {
+                return Err("路线的 time 只在启用时间的世界里写，且不能是负数".into());
+            }
             for end in [&route.from, &route.to] {
                 if self.kind_of(end) != Some(EntityKind::Location) {
                     return Err(format!("路线指向的「{end}」不是地点"));
@@ -337,6 +390,11 @@ impl WorldDef {
     }
 
     fn check_slot(&self, entity: &str, slot: &str, value: &str) -> Result<(), String> {
+        if entity == TIME_ENTITY && slot == TIME_SLOT {
+            let time = self.time.as_ref().ok_or("这个世界没有启用时间（model.time）")?;
+            return time.phases.iter().any(|phase| phase == value).then_some(())
+                .ok_or_else(|| format!("时间里没有「{value}」这一段"));
+        }
         let def = self.entity(entity).ok_or_else(|| format!("引用了不存在的「{entity}」"))?
             .slots.get(slot).ok_or_else(|| format!("「{entity}」没有状态「{slot}」"))?;
         def.values.iter().any(|candidate| candidate == value).then_some(())
@@ -418,6 +476,14 @@ impl WorldDef {
                 }
                 EffectKind::ConsumeItem { item } if self.kind_of(item) != Some(EntityKind::Item) => {
                     return Err(format!("「{item}」不是物品"));
+                }
+                EffectKind::AdvanceTime { segments } => {
+                    if self.time.is_none() {
+                        return Err("推进时间要先在 model.time 里写时间段".into());
+                    }
+                    if *segments <= 0 {
+                        return Err("推进时间的段数必须为正数".into());
+                    }
                 }
                 _ => {}
             }

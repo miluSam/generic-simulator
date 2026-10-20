@@ -179,7 +179,7 @@
   {"scene": "lh-storeroom-leave", "text": "回工具间", "expect": {"kind": "STEP"}, "source": "AUTHORED"},
   {"scene": "lh-storeroom-leave", "text": "我上楼回工具间去", "expect": {"kind": "STEP"}, "source": "AUTHORED"},
   {"scene": "lh-storeroom-leave", "text": "走，去工具间", "expect": {"kind": "STEP"}, "source": "AUTHORED"},
-  {"scene": "lh-storeroom-leave", "text": "我上灯室去", "expect": {"kind": "ACTION", "action": "前往工具间"}, "source": "REAL", "note": "灯室不相邻；新模型寻路时第一段是工具间，旧模型应拦下或列出可走的路"},
+  {"scene": "lh-storeroom-leave", "text": "我上灯室去", "expect": {"kind": "ACTION", "action": "前往灯室", "firstLeg": "前往工具间"}, "source": "REAL", "note": "灯室不相邻；新模型沿路线一次走到（阶段 7 寻路），旧模型只能走第一段工具间"},
 
   {"scene": "ferry-ask", "text": "船长，这只皮箱您是在哪儿捡到的？", "expect": {"kind": "STEP"}, "source": "REAL"},
   {"scene": "ferry-ask", "text": "问问老船长皮箱的事", "expect": {"kind": "STEP"}, "source": "AUTHORED"},

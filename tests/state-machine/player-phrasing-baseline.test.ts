@@ -11,7 +11,8 @@ type WorldAction = { label: string; legacy: Legacy };
 type World = { name: string; labels: { talk: string; look: string; go: string }; actions: WorldAction[] };
 type Scene = { world: string; location: string; actors: string[]; items: string[]; exits: string[];
   step: { description: string; legacy: { kind: string; target: string; tool?: string } } };
-type Case = { scene: string; text: string; expect: { kind: string; action?: string }; source: string };
+// firstLeg：新模型一次走到（阶段 7 寻路），旧模型只能走第一段，基线按第一段算
+type Case = { scene: string; text: string; expect: { kind: string; action?: string; firstLeg?: string }; source: string };
 
 const worlds = corpus.worlds as Record<string, World>;
 const scenes = corpus.scenes as Record<string, Scene>;
@@ -78,7 +79,7 @@ function current(item: Case): { kind: string; action?: string } {
 }
 
 function hit(expected: Case["expect"], actual: { kind: string; action?: string }): boolean {
-  return expected.kind === actual.kind && (expected.kind !== "ACTION" || expected.action === actual.action);
+  return expected.kind === actual.kind && (expected.kind !== "ACTION" || (expected.firstLeg ?? expected.action) === actual.action);
 }
 
 describe("player phrasing corpus", () => {
@@ -91,7 +92,7 @@ describe("player phrasing corpus", () => {
       if (item.expect.kind === "ACTION") {
         const { model } = build(item.scene);
         const labels = model.actionGroups.flatMap((entry) => entry.actions.map((candidate) => candidate.label));
-        expect(labels, `${item.scene}: ${item.text}`).toContain(item.expect.action);
+        expect(labels, `${item.scene}: ${item.text}`).toContain(item.expect.firstLeg ?? item.expect.action);
       }
     }
     expect(new Set(cases.map((item) => item.text + item.scene)).size).toBe(cases.length);

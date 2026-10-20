@@ -40,7 +40,7 @@ name（2–8 字的具体名称）、summary、tone、background、secrets（作
 - label 是玩家看到的按钮文字，只承诺它的效果真的会做到的事。
 - 动作要做得了：目标在玩家所在地点（物品在身上也算）。preconditions 是额外条件，effects 按顺序执行，每个效果可带 when:[条件] 表示执行到这一步时条件成立才生效。
 - 条件（preconditions、when、步骤 goal 共用）：{"type":"AT","location"}、{"type":"SLOT","entity","slot","value"}、{"type":"HOLDS","item"}、{"type":"ITEM_AT","item","place"}、{"type":"REVEALED","material"}、{"type":"HEARD","statement"}、{"type":"RESOURCE","resource","atLeast"}。
-- 效果：{"type":"SET_SLOT","entity","slot","value"}、{"type":"MOVE_ITEM","item","to":位置}、{"type":"REVEAL","material"}、{"type":"UNLOCK","location"}、{"type":"CONSUME_RESOURCE","resource","amount"}、{"type":"RESTORE_RESOURCE","resource","amount"}、{"type":"CONSUME_ITEM","item"}。没有别的效果；想要的结果做不成就不要写进按钮、步骤与收尾。
+- 效果：{"type":"SET_SLOT","entity","slot","value"}、{"type":"MOVE_ITEM","item","to":位置}、{"type":"REVEAL","material"}、{"type":"UNLOCK","location"}、{"type":"CONSUME_RESOURCE","resource","amount"}、{"type":"RESTORE_RESOURCE","resource","amount"}、{"type":"CONSUME_ITEM","item"}、{"type":"ADVANCE_TIME","segments":1}（只在启用时间的世界）。没有别的效果；想要的结果做不成就不要写进按钮、步骤与收尾。
 - 位置：{"type":"HELD_BY","key":人物}、{"type":"AT","key":地点}、{"type":"IN","key":物件}。拿起物品用 TAKE + MOVE_ITEM 到玩家身上；一件物品只能有一个位置。
 
 ### model.materials：可观察材料 [{id,title,content,holder}]
@@ -48,6 +48,9 @@ name（2–8 字的具体名称）、summary、tone、background、secrets（作
 
 ### model.statements：人物会说的话 [{id,actor,text}]
 每条是这个人知道或相信的一件事，用他自己的话，≤300 字。和他交谈就会听到他的全部陈述。陈述只证明他这么说，可以说错；别人的事、他不知道的事不写进他的陈述；玩家没有陈述。
+
+### model.time（可选）：{"phases":["傍晚","入夜","深夜","黎明"],"initial":"傍晚"}
+只有时间真的影响玩法（天黑前得赶回、入夜后灯才有用）才写；不写就没有时间。时间段只往后走：用 ADVANCE_TIME 效果推进（歇一会儿、等到天黑），或在路线上写 "time":1 表示走这段路要过一段时间。条件可以写 {"type":"SLOT","entity":"world","slot":"时间","value":"入夜"}；"world" 是时间保留的标识，实体不要用这个 key。
 
 ### model.initial：{location:开场地点,resources:{"资源名":数值},items:{物品key:位置}}
 每件物品都要有初始位置。resources 是玩家的数值资源（气力、灯油），只在有动作消耗或要求时才写。

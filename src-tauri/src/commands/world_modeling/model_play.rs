@@ -16,10 +16,10 @@ use crate::app_state::AppState;
 use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, worldbuilding_json_params, ResolvedModelConfig};
 use crate::services::world_model::chapter::{extended_world, Additions, Chapter};
 use crate::services::world_model::play::{
-    act, actions_here, chapter_progress, input_scene, known_context, known_now, narration_violations, result_lines, steps_done,
+    actions_here, chapter_progress, input_scene, perform, repeats, known_context, known_now, narration_violations, result_lines, steps_done,
 };
 use crate::services::world_model::input::{interpret, Reading};
-use crate::services::world_model::{store, Event, Place, WorldDef, WorldState};
+use crate::services::world_model::{store, Event, Place, WorldDef, WorldState, TIME_ENTITY, TIME_SLOT};
 use crate::services::world_runtime::load_default_chat_model;
 
 const SKILL_KEY: &str = "world_model.narration";
@@ -34,7 +34,8 @@ const NARRATOR: &str = r#"你是文字冒险的旁白，用中文第二人称写
 5. thisTurn.kind=FAILED 表示动作做不了，写清楚为什么做不了（reason）。
 6. context.present 里带 descriptionBeforeChanges 的东西已经变了：那是它原来的样子。knownState 里带「原来」的状态已经从「原来」变成了「值」，描写这样东西时只写「值」的样子，不再写描述里与「原来」相符的情形（例如树枝已移开，就不能再写它横在线上）。
 7. 玩家身上只有 context.playerHolding 里的东西（本轮 results 里拿到的也算）。看到过、翻到过但没拿的东西还留在原处，不能写成拿着、捏着、揣着或带走。
-8. stepsCompleted 里的事刚刚做成，可以自然带一句；chapterFinished 为 true 时停在这里，不写收尾总结（收尾另行显示）。
+8. context.time 是此刻的时间段（启用时间的世界才有）：天色、光线按它写；results 里有 TIME 就是时间刚推进到那一段，不要自己推进时间。
+9. stepsCompleted 里的事刚刚做成，可以自然带一句；chapterFinished 为 true 时停在这里，不写收尾总结（收尾另行显示）。
 只输出一个 JSON 对象：{"narration":"……"}"#;
 
 fn open(state: &State<'_, AppState>) -> Result<(Connection, std::path::PathBuf), String> {
@@ -119,6 +120,7 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
         "player": name(world, &world.player),
         "location": {"name": here.map(|l| &l.name), "description": here.map(|l| &l.description)},
         "resources": state.resources, "held": held,
+        "time": state.slot(TIME_ENTITY, TIME_SLOT),
         "chapter": progress, "actions": actions, "turns": turns, "eventCount": events.len(),
         "earlierChapters": earlier.iter().map(|chapter| json!({"title": chapter.title, "resolution": chapter.resolution})).collect::<Vec<_>>(),
     }))
@@ -139,7 +141,9 @@ pub(crate) fn read_input(loaded: &Loaded, text: &str) -> Value {
     let scene = input_scene(&loaded.world, &loaded.state, goal);
     let shown = actions_here(&loaded.world, &loaded.state);
     let action = |id: &str| shown.iter().find(|action| action["id"] == id)
-        .map(|action| json!({"id": id, "label": action["label"], "available": action["available"], "reason": action["reason"]}));
+        .map(|action| json!({"id": id, "label": action["label"], "available": action["available"], "reason": action["reason"]}))
+        // 不相邻的地点：一次走过去
+        .or_else(|| scene.choices.iter().find(|choice| choice.id == id).map(|choice| json!({"id": id, "label": choice.label, "available": true, "reason": null})));
     match interpret(&scene, text) {
         Reading::Step { action: id } | Reading::Action { action: id } if action(&id).is_some_and(|found| found["available"] != true) => {
             let found = action(&id).unwrap_or_default();
@@ -202,7 +206,8 @@ fn save_calls(connection: &Connection, worldbook_id: i64, branch_id: i64, model:
 }
 
 /// 写叙述：越界就带着问题重写一次，仍越界不采用。调用期间不碰数据库。
-async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, after: &WorldState, request: Value) -> NarrationOutcome {
+/// `closing`：这一轮做完了本章时的收尾原文（收尾另用卡片显示，正文不能抄它）
+async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, after: &WorldState, request: Value, closing: Option<&str>) -> NarrationOutcome {
     let mut feedback: Option<Vec<String>> = None;
     let mut calls = Vec::new();
     for attempt in 0..2 {
@@ -240,7 +245,10 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
             calls.push(CallRecord { prompt, response: Some(result.content), tokens, latency, error: Some(("MODEL_OUTPUT_INVALID", "叙述不是有效 JSON".into())) });
             return NarrationOutcome { narration: None, note: Some("叙述格式无效，这一轮只显示结果".into()), calls };
         };
-        let problems = narration_violations(world, after, &narration);
+        let mut problems = narration_violations(world, after, &narration);
+        if let Some(chunk) = closing.and_then(|closing| repeats(&narration, closing)) {
+            problems.push(format!("把本章收尾写进了正文（{chunk}）；收尾另行显示，正文停在这一轮发生的事"));
+        }
         if problems.is_empty() {
             calls.push(CallRecord { prompt, response: Some(result.content), tokens, latency, error: None });
             return NarrationOutcome { narration: Some(narration), note: None, calls };
@@ -259,7 +267,7 @@ pub async fn model_play_turn(state: State<'_, AppState>, input: ModelPlayTurnInp
         (prepare_turn(&connection, &input)?, model, key)
     };
     let outcome = match &model {
-        Some(model) => narrate(model, &key, &prepared.world, &prepared.after, prepared.request.clone()).await,
+        Some(model) => narrate(model, &key, &prepared.world, &prepared.after, prepared.request.clone(), prepared.closing.as_deref()).await,
         None if prepared.kind == "NARRATION" => return Err("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".into()),
         None => NarrationOutcome { narration: None, note: Some("没有配置对话模型，这一轮只显示结果".into()), calls: Vec::new() },
     };
@@ -278,6 +286,8 @@ pub(crate) struct PreparedTurn {
     result: Vec<Value>,
     finished: bool,
     request: Value,
+    /// 做完本章时的收尾原文
+    closing: Option<String>,
 }
 
 pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) -> Result<PreparedTurn, String> {
@@ -289,11 +299,15 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) 
         return Err("这一章已经结束，可以继续下一章".into());
     }
     let text = input.text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+    let mut stopped_at = None;
     let (kind, events, reason, label) = match input.action_id.as_deref() {
         Some(id) => {
             let label = loaded.world.action(id).map(|action| action.label.clone()).ok_or("没有这个动作")?;
-            match act(&loaded.world, &loaded.state, id) {
-                Ok(events) => ("ACTION", events, None, Some(label)),
+            match perform(&loaded.world, &loaded.state, id) {
+                Ok((events, stopped)) => {
+                    stopped_at = stopped;
+                    ("ACTION", events, None, Some(label))
+                }
                 Err(reason) => ("FAILED", Vec::new(), Some(reason), Some(label)),
             }
         }
@@ -312,6 +326,9 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) 
     if let Some(reason) = &reason {
         result.push(json!({"kind": "FAILED", "text": format!("做不了：{reason}")}));
     }
+    if let Some(stopped) = &stopped_at {
+        result.push(json!({"kind": "FAILED", "text": stopped}));
+    }
     for step in &completed {
         result.push(json!({"kind": "STEP", "text": format!("完成：{step}")}));
     }
@@ -322,15 +339,16 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) 
         "context": known_context(&loaded.world, &known_now(&loaded.world, &all), &after),
         "thisTurn": {"kind": kind, "playerText": text, "action": label, "reason": reason, "results": result,
             "stepsCompleted": completed, "chapterFinished": finished},
-        "opening": loaded.events.is_empty().then_some(&loaded.chapter.opening),
+        "opening": (loaded.events.len() == loaded.start_event).then_some(&loaded.chapter.opening),
         "recentNarration": recent,
     });
-    Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, result, finished, request })
+    let closing = finished.then(|| loaded.chapter.resolution.clone());
+    Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, result, finished, request, closing })
 }
 
 pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInput, prepared: PreparedTurn,
     outcome: NarrationOutcome, model: Option<&ResolvedModelConfig>) -> Result<Value, String> {
-    let PreparedTurn { branch_id, kind, text, events, mut result, finished, .. } = prepared;
+    let PreparedTurn { branch_id, kind, text, events, mut result, finished, after, .. } = prepared;
     if let Some(model) = model {
         save_calls(connection, input.worldbook_id, branch_id, model, &outcome.calls)?;
     }
@@ -351,6 +369,11 @@ pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInpu
     if finished {
         transaction.execute("UPDATE WorldChapter SET status='DONE' WHERE worldbookId=?1 AND branchId=?2 AND seq=(SELECT MAX(seq) FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2)",
             params![input.worldbook_id, branch_id]).map_err(|_| "更新章节状态失败")?;
+    }
+    // 启用时间的世界：currentTime 由状态推出（设计 4.13），旧表里的这一栏跟着更新
+    if let Some(time) = after.slot(TIME_ENTITY, TIME_SLOT) {
+        transaction.execute("UPDATE SimulationState SET currentTime=?3, updatedAt=CURRENT_TIMESTAMP WHERE worldbookId=?1 AND branchId=?2",
+            params![input.worldbook_id, branch_id, time]).map_err(|_| "更新时间失败")?;
     }
     transaction.commit().map_err(|_| "保存回合失败")?;
     let loaded = load(connection, input.worldbook_id)?;

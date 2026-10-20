@@ -66,6 +66,7 @@ fn scene(corpus: &Value, id: &str) -> Scene {
         }
     }
     let exits = list("exits");
+    let mut extra = Vec::new();
     let elsewhere = routes.keys().filter(|place| **place != location).map(|place| {
         // 去那里的第一段路
         let mut first: BTreeMap<String, String> = BTreeMap::new();
@@ -83,8 +84,13 @@ fn scene(corpus: &Value, id: &str) -> Scene {
                 }
             }
         }
-        (aliases(place), first.get(place).map(|hop| format!("go:{hop}")))
+        // 不相邻但走得到的地点：新模型一次走过去（设计 4.12）
+        if first.contains_key(place) && !exits.contains(place) {
+            extra.push(choice(format!("go:{place}"), fill(world["labels"]["go"].as_str().unwrap(), place), Verb::Go, aliases(place), true));
+        }
+        (aliases(place), first.contains_key(place).then(|| format!("go:{place}")))
     }).collect();
+    choices.extend(extra);
     let step_look = matches!(step_verb, Verb::Look | Verb::Search | Verb::Read).then(|| step_id.clone());
     Scene { here: vec![location.clone()], choices, elsewhere, step_look, here_look: Some(format!("look:{location}")) }
 }

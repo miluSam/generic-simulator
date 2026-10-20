@@ -161,7 +161,8 @@ exports[`player phrasing corpus > records the current front-end baseline 1`] = `
         "kind": "BLOCK",
       },
       "expected": {
-        "action": "前往工具间",
+        "action": "前往灯室",
+        "firstLeg": "前往工具间",
         "kind": "ACTION",
       },
       "scene": "lh-storeroom-leave",

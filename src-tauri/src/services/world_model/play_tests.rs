@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::world_model::chapter::with_standard_actions;
 use crate::services::world_model::draft::check_draft;
-use crate::services::world_model::Material;
+use crate::services::world_model::{ActionDef, Effect, Material, TimeDef, TIME_ENTITY, TIME_SLOT};
 
 fn mill() -> (WorldDef, Chapter) {
     let draft = check_draft(&serde_json::from_str(include_str!("examples/mill.json")).unwrap()).draft.unwrap();
@@ -116,4 +116,53 @@ fn narration_that_states_unrevealed_text_or_the_wrong_state_is_caught() {
         content: "磨房外墙上的大木轮，轴上刻着「丙寅年周记修」。".into(), holder: "wheel".into() });
     assert!(narration_violations(&seen, &state, "窗外是磨房外墙上的大木轮。").is_empty());
     assert!(narration_violations(&seen, &state, "轴上刻着丙寅年周记修。")[0].contains("水轮轴上的刻字"));
+}
+
+#[test]
+fn going_somewhere_far_walks_each_leg_and_stops_where_a_leg_cannot_be_walked() {
+    let (mut world, _) = mill();
+    let state = WorldState::initial(&world);
+    // 从磨房到闸口：先回院子再上闸口
+    let (_, at_millroom) = run(&world, &["go:millroom"]);
+    assert_eq!(route_to(&world, &at_millroom, "sluice", false), Some(vec!["yard".to_string(), "sluice".to_string()]));
+    let (events, stopped) = travel(&world, &at_millroom, "sluice").unwrap();
+    assert!(stopped.is_none());
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::Arrived { .. })).count(), 2);
+    // 去闸口那段要力气，力气不够：走到院子就停下，说明原因
+    world.initial.resources.insert("力气".into(), 0);
+    let go = world.actions.iter_mut().find(|action| action.id == "go:sluice").unwrap();
+    go.preconditions.push(Condition::Resource { resource: "力气".into(), at_least: 1 });
+    let (_, tired) = run(&world, &["go:millroom"]);
+    let (events, stopped) = travel(&world, &tired, "sluice").unwrap();
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::Arrived { .. })).count(), 1);
+    assert!(stopped.unwrap().contains("走到磨坊院子就走不下去了"));
+    let _ = state;
+}
+
+#[test]
+fn time_moves_forward_on_declared_routes_and_effects_only() {
+    let (base, _) = mill();
+    let mut world = base.clone();
+    world.time = Some(TimeDef { phases: vec!["午后".into(), "傍晚".into(), "入夜".into()], initial: None });
+    for route in world.routes.iter_mut().filter(|route| route.to == "sluice" || route.from == "sluice") {
+        route.time = 1;
+    }
+    world.actions.push(ActionDef { id: "doze".into(), verb: Verb::Rest, target: None, object: None, label: "靠着麦袋打个盹".into(),
+        preconditions: Vec::new(), effects: vec![Effect { kind: EffectKind::AdvanceTime { segments: 5 }, when: Vec::new() }] });
+    assert!(world.validate().is_ok());
+    let start = WorldState::initial(&world);
+    assert_eq!(start.slot(TIME_ENTITY, TIME_SLOT), Some("午后"));
+    // 去磨房不花时间；去闸口那段路要一段时间
+    let (_, millroom) = run(&world, &["go:millroom"]);
+    assert_eq!(millroom.slot(TIME_ENTITY, TIME_SLOT), Some("午后"));
+    let (events, sluice) = run(&world, &["go:millroom", "go:sluice"]);
+    assert_eq!(sluice.slot(TIME_ENTITY, TIME_SLOT), Some("傍晚"));
+    assert!(result_lines(&world, &events).iter().any(|line| line["kind"] == "TIME" && line["text"] == "时间到了：傍晚"));
+    assert_eq!(known_context(&world, &known_now(&world, &events), &sluice)["time"], "傍晚");
+    // 推进到最后一段就停住，不会倒回去
+    let (_, late) = run(&world, &["doze"]);
+    assert_eq!(late.slot(TIME_ENTITY, TIME_SLOT), Some("入夜"));
+    // 条件可以写时间；没启用时间的世界不能写
+    assert!(world.check_condition(&Condition::Slot { entity: TIME_ENTITY.into(), slot: TIME_SLOT.into(), value: "入夜".into() }).is_ok());
+    assert!(base.check_condition(&Condition::Slot { entity: TIME_ENTITY.into(), slot: TIME_SLOT.into(), value: "入夜".into() }).is_err());
 }

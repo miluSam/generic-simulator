@@ -13,7 +13,7 @@ use super::chapter::{Chapter, Step};
 use super::engine::{availability, WorldState};
 use super::known::{known_facts, Known};
 use super::input::{Choice, Scene};
-use super::{Condition, EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef};
+use super::{Condition, EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef, TIME_ENTITY, TIME_SLOT};
 
 /// 交谈：听到这个人物还没听过的全部陈述（第 2 阶段预演也按此计算）
 pub(crate) fn talk_events(world: &WorldDef, state: &WorldState, actor: &str) -> Vec<Event> {
@@ -25,6 +25,70 @@ pub(crate) fn talk_events(world: &WorldDef, state: &WorldState, actor: &str) -> 
 
 /// 执行一个动作；交谈另外听到对方的陈述。做不了时返回原因。
 pub(crate) fn act(world: &WorldDef, state: &WorldState, action_id: &str) -> Result<Vec<Event>, String> {
+    perform(world, state, action_id).map(|(events, _)| events)
+}
+
+/// 同上，并带回走在半路停下的原因（去不相邻的地点时）
+pub(crate) fn perform(world: &WorldDef, state: &WorldState, action_id: &str) -> Result<(Vec<Event>, Option<String>), String> {
+    if let Some(action) = world.action(action_id).filter(|action| action.verb == Verb::Go) {
+        if let Some(target) = action.target.as_ref().filter(|target| **target != state.location && !state.exits(world).contains(*target)) {
+            return travel(world, state, target);
+        }
+    }
+    talk_aware(world, state, action_id).map(|events| (events, None))
+}
+
+/// 沿走得通的路线去某地的最短一条（不含出发地）；锁着的路不走（设计 4.12）
+pub(crate) fn route_to(world: &WorldDef, state: &WorldState, destination: &str, through_locks: bool) -> Option<Vec<String>> {
+    let mut previous: BTreeMap<String, String> = BTreeMap::new();
+    let mut queue = VecDeque::from([state.location.clone()]);
+    while let Some(at) = queue.pop_front() {
+        if at == destination {
+            let mut path = vec![at.clone()];
+            while let Some(before) = previous.get(path.last().unwrap()) {
+                if *before == state.location {
+                    break;
+                }
+                path.push(before.clone());
+            }
+            path.reverse();
+            return Some(path);
+        }
+        for route in world.routes.iter().filter(|route| route.from == at && (through_locks || !route.locked || state.unlocked.contains(&route.to))) {
+            if route.to != state.location && !previous.contains_key(&route.to) {
+                previous.insert(route.to.clone(), at.clone());
+                queue.push_back(route.to.clone());
+            }
+        }
+    }
+    None
+}
+
+/// 一段段走过去：每一段按那段的前往动作结算（条件、消耗、时间），走不下去就停在半路并说明
+pub(crate) fn travel(world: &WorldDef, state: &WorldState, destination: &str) -> Result<(Vec<Event>, Option<String>), String> {
+    let place = name(world, destination);
+    let Some(path) = route_to(world, state, destination, false) else {
+        return Err(if route_to(world, state, destination, true).is_some() { format!("去{place}的路锁着") } else { format!("从这里走不到{place}") });
+    };
+    let mut working = state.clone();
+    let mut events = Vec::new();
+    for hop in path {
+        let Some(go) = world.actions.iter().find(|action| action.verb == Verb::Go && action.target.as_deref() == Some(hop.as_str())) else {
+            return Err(format!("没有去{}的路", name(world, &hop)));
+        };
+        match super::engine::execute(world, &working, &go.id) {
+            Ok(produced) => {
+                produced.iter().for_each(|event| working.apply(event));
+                events.extend(produced);
+            }
+            Err(reason) if events.is_empty() => return Err(reason),
+            Err(reason) => return Ok((events, Some(format!("走到{}就走不下去了：{reason}", name(world, &working.location))))),
+        }
+    }
+    Ok((events, None))
+}
+
+fn talk_aware(world: &WorldDef, state: &WorldState, action_id: &str) -> Result<Vec<Event>, String> {
     let mut events = super::engine::execute(world, state, action_id)?;
     if let Some(action) = world.action(action_id).filter(|action| action.verb == Verb::Talk) {
         let mut after = state.clone();
@@ -68,7 +132,7 @@ fn already(state: &WorldState, effect: &EffectKind) -> bool {
         EffectKind::MoveItem { item, to } => state.items.get(item) == Some(to),
         EffectKind::Reveal { material } => state.revealed.contains(material),
         EffectKind::Unlock { location } => state.unlocked.contains(location),
-        EffectKind::ConsumeResource { .. } | EffectKind::RestoreResource { .. } | EffectKind::ConsumeItem { .. } => false,
+        EffectKind::ConsumeResource { .. } | EffectKind::RestoreResource { .. } | EffectKind::ConsumeItem { .. } | EffectKind::AdvanceTime { .. } => false,
     }
 }
 
@@ -115,6 +179,7 @@ pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
         let (kind, text) = match event {
             Event::ActionPerformed { .. } => return None,
             Event::Arrived { location } => ("ARRIVED", format!("来到{}", name(world, location))),
+            Event::SlotChanged { entity, to, .. } if entity == TIME_ENTITY => ("TIME", format!("时间到了：{to}")),
             Event::SlotChanged { entity, slot, to, .. } => ("CHANGED", format!("{}的{slot}：{to}", name(world, entity))),
             Event::SlotObserved { entity, slot, value } => ("OBSERVED", format!("{}的{slot}：{value}", name(world, entity))),
             Event::ContentsSeen { container, items } => ("SEEN", if items.is_empty() {
@@ -176,6 +241,8 @@ pub(crate) fn known_context(world: &WorldDef, known: &Known, state: &WorldState)
         .map(|s| json!({"speaker": name(world, &s.actor), "text": s.text})).collect::<Vec<_>>();
     let player = world.entity(&world.player);
     json!({
+        // 此刻的时间段（启用时间的世界）
+        "time": state.slot(TIME_ENTITY, TIME_SLOT),
         "player": {"name": player.map(|p| &p.name), "description": player.map(|p| &p.description),
             "role": player.and_then(|p| p.profile.as_ref()).map(|profile| &profile.role)},
         "location": {"name": here.map(|l| &l.name), "description": here.map(|l| &l.description)},
@@ -212,6 +279,12 @@ fn holds(narration: &str, head: &str) -> bool {
     VERBS.iter().any(|verb| narration.match_indices(verb).any(|(at, _)| {
         narration[at + verb.len()..].chars().take(6 + head.chars().count()).collect::<String>().contains(head)
     }))
+}
+
+/// 叙述与一段文字共有的连续 8 个字（收尾原文被抄进正文）
+pub(crate) fn repeats(narration: &str, text: &str) -> Option<String> {
+    let said = chunks(narration, 8);
+    chunks(text, 8).into_iter().find(|chunk| said.contains(chunk))
 }
 
 /// 叙述越界（旁白契约，设计 4.7）：写出还没揭示的材料或没听到的陈述（连续 8 个字相同），
@@ -286,27 +359,25 @@ pub(crate) fn input_scene(world: &WorldDef, state: &WorldState, goal: Option<&Co
             advances,
         })
     }).collect::<Vec<_>>();
-    // 沿走得通的路线找去每个地点的第一段
-    let mut first: BTreeMap<String, String> = BTreeMap::new();
-    let mut queue = VecDeque::new();
-    for exit in state.exits(world) {
-        first.insert(exit.clone(), exit.clone());
-        queue.push_back(exit);
-    }
-    while let Some(at) = queue.pop_front() {
-        for route in world.routes.iter().filter(|route| route.from == at && (!route.locked || state.unlocked.contains(&route.to))) {
-            if route.to != state.location && !first.contains_key(&route.to) {
-                let hop = first[&at].clone();
-                first.insert(route.to.clone(), hop);
-                queue.push_back(route.to.clone());
-            }
-        }
-    }
+    // 不相邻但走得到的地点：可以一次走过去（设计 4.12），输入「我上灯室去」就是它
+    let mut choices = choices;
     let elsewhere = world.entities.iter().filter(|entity| entity.kind == EntityKind::Location && entity.key != state.location).map(|place| {
+        let adjacent = choices.iter().find(|choice| choice.verb == Verb::Go && choice.target.first() == Some(&place.name)).map(|choice| choice.id.clone());
+        let hop = adjacent.or_else(|| {
+            route_to(world, state, &place.key, false)?;
+            let go = world.actions.iter().find(|action| action.verb == Verb::Go && action.target.as_deref() == Some(place.key.as_str()))?;
+            let advances = goal.is_some_and(|goal| act(world, state, &go.id).is_ok_and(|events| {
+                let mut after = state.clone();
+                events.iter().for_each(|event| after.apply(event));
+                after.holds_condition(world, goal)
+            }));
+            choices.push(Choice { id: go.id.clone(), label: go.label.clone(), verb: Verb::Go, target: names(&place.key), object: Vec::new(),
+                target_is_place: true, advances });
+            Some(go.id.clone())
+        });
         // 「去找老陈」：说出那里的人也算说到那个地方
         let residents = world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player
             && state.location_of(world, &entity.key).as_deref() == Some(place.key.as_str())).flat_map(|entity| names(&entity.key));
-        let hop = first.get(&place.key).map(|hop| format!("go:{hop}")).filter(|id| choices.iter().any(|choice| &choice.id == id));
         (names(&place.key).into_iter().chain(residents).collect::<Vec<_>>(), hop)
     }).collect();
     let step_look = choices.iter().find(|choice| choice.advances && matches!(choice.verb, Verb::Look | Verb::Search | Verb::Read)).map(|choice| choice.id.clone());

@@ -109,11 +109,13 @@ fn typed_lines_are_read_against_the_current_step() {
     play(&mut db, "go:millroom");
     assert_eq!(read(&db, "周伯，水轮怎么不转了？"), pair("STEP", "talk:zhoubo"));
     assert_eq!(read(&db, "问问他水轮的事"), pair("STEP", "talk:zhoubo"));
-    // 不相邻的闸口：先走第一段（回院子），不算按当前目标
-    assert_eq!(read(&db, "我去闸口看看"), pair("ACTION", "go:yard"));
+    // 不相邻的闸口：沿路线一次走过去（第 7 阶段寻路）
+    assert_eq!(read(&db, "我去闸口看看"), pair("ACTION", "go:sluice"));
     // 想做的动作此刻做不了：直接说原因
-    play(&mut db, "go:yard");
-    play(&mut db, "go:sluice");
+    let walked = play(&mut db, "go:sluice");
+    let lines = walked["turns"].as_array().unwrap().last().unwrap()["result"].as_array().unwrap().iter()
+        .map(|line| line["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(lines, ["来到磨坊院子", "来到上游闸口"], "一回合里逐段走到");
     let blocked = read_input(&load(&db, 1).unwrap(), "用柴刀把树枝砍开");
     assert_eq!(blocked["kind"], "BLOCKED", "{blocked}");
     assert!(blocked["reason"].as_str().unwrap().contains("柴刀"), "{blocked}");
@@ -154,13 +156,14 @@ fn scripted(replies: Vec<String>) -> (ResolvedModelConfig, std::thread::JoinHand
 fn a_narration_that_leaks_is_rewritten_once_and_dropped_if_it_still_leaks() {
     let db = seeded();
     let prepared = prepare_turn(&db, &input(Some("go:millroom"), None, 0)).unwrap();
-    let run = |replies: Vec<&str>| {
+    let run_with = |replies: Vec<&str>, closing: Option<&str>| {
         let (model, worker) = scripted(replies.into_iter().map(|text| json!({"narration": text}).to_string()).collect());
         let outcome = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
-            .block_on(narrate(&model, Path::new("unused.key"), &prepared.world, &prepared.after, prepared.request.clone()));
+            .block_on(narrate(&model, Path::new("unused.key"), &prepared.world, &prepared.after, prepared.request.clone(), closing));
         worker.join().unwrap();
         outcome
     };
+    let run = |replies: Vec<&str>| run_with(replies, None);
     // 第一稿把周伯还没说的话写了出来、还把水轮写成转着；重写后采用
     let fixed = run(vec!["周伯说雨后上游闸口常被树枝堵住，水轮转着。", "你走进磨房，水轮停着，周伯在石磨边。"]);
     assert_eq!(fixed.narration.as_deref(), Some("你走进磨房，水轮停着，周伯在石磨边。"));
@@ -169,4 +172,9 @@ fn a_narration_that_leaks_is_rewritten_once_and_dropped_if_it_still_leaks() {
     // 两稿都越界：不采用，只显示结果
     let dropped = run(vec!["水轮转着。", "水轮已经转着。"]);
     assert!(dropped.narration.is_none() && dropped.note.is_some());
+    // 做完本章的这一轮：正文抄了收尾就重写（收尾另用卡片显示）
+    let closing = "水轮又吱呀吱呀地转了起来，面粉的香气飘满了院子。";
+    let ended = run_with(vec!["你拉起闸门。水轮又吱呀吱呀地转了起来，面粉的香气飘满了院子。", "你转动绞盘，闸门一点点升起。"], Some(closing));
+    assert_eq!(ended.narration.as_deref(), Some("你转动绞盘，闸门一点点升起。"));
+    assert!(ended.calls[0].error.as_ref().unwrap().1.contains("收尾"));
 }
