@@ -141,6 +141,26 @@ impl AuthoringReviewRequest {
         Ok(Self { input, messages, prompt })
     }
 
+    /// 金标准回放：用当时发出的 input（plan 与整理好的来源）按现行合同重建完整核验。
+    /// 现行合同从 plan 取出的核验字段须与当时逐条相同，否则标注的路径已经不对应
+    #[cfg(test)]
+    pub(crate) fn next_chapter_replay(saved: &Value) -> Result<Self, String> {
+        if saved["contract"] != CONTRACT {
+            return Err("不是续章核验的 input".into());
+        }
+        let plan = saved["plan"].clone();
+        let claims = claims(&plan);
+        if json!(claims) != saved["claims"] {
+            return Err("现行合同的核验字段与当时不同".into());
+        }
+        let required = claims.iter().map(|claim| claim["path"].clone()).collect::<Vec<_>>();
+        let input = json!({"contract": CONTRACT, "plan": plan, "sources": saved["sources"], "claims": claims,
+            "requiredPaths": required, "materialContext": saved["materialContext"]});
+        let messages = vec![json!({"role": "system", "content": prompt()}), json!({"role": "user", "content": input.to_string()})];
+        let prompt = serde_json::to_string(&messages).map_err(|_| UNAVAILABLE)?;
+        Ok(Self { input, messages, prompt })
+    }
+
     /// 复核：只审改动过的字段与被指出过的字段；改到开场、步骤或收尾等章节文字时这些一起审
     pub(crate) fn next_chapter_recheck(plan: Value, sources: &ChapterSources, base_review_call_id: i64, seeds: &BTreeSet<String>) -> Result<Self, String> {
         let request = Self::next_chapter(plan, sources)?;
