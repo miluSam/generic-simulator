@@ -28,7 +28,7 @@ name（2–8 字的具体名称）、summary、tone、background、secrets（作
 - key 用小写英文、数字、连字符或下划线，全草案唯一；name 是显示名；aliases 是玩家可能的叫法（「码头」之于「岸边码头」）。
 - kind 只有四种：LOCATION 地点；ACTOR 人物（含玩家）；FIXTURE 场景里固定的物件（灯座、抽屉、木箱、闸门），不能拿走，可以有状态、可以装物品；ITEM 能拿在手里的物品。
 - ACTOR 与 FIXTURE 必须写 location（所在地点的 key）；LOCATION 与 ITEM 不写 location，物品的位置只写在 model.initial.items。
-- 每个地点写一句 description；物件与物品也写一句外观。人物写 profile:{role,biography,agenda?,motivation?}，玩家写 motivation，别人写 agenda（不公开）。
+- 每个地点写一句 description；物件与物品也写一句外观。人物写 profile:{role,biography,agenda?,motivation?,traits?}，玩家写 motivation，别人写 agenda（不公开）。traits:{reactivity,forgiveness}（0–1，不写按 0.5）是性情：reactivity 越大被冒犯时反应越大，forgiveness 越大越容易消气。
 - slots 是物件或物品会变的状态：{"状态名":{"values":[至少两个取值],"initial":"初始值","visibility":"VISIBLE"|"ON_LOOK"|"HIDDEN"}}。VISIBLE 在场就看得到（灯亮着），ON_LOOK 要看过这个物件才知道（油槽里还剩多少油），HIDDEN 只能经材料或别人说才知道。只给步骤会用到的东西写状态。
 
 ### model.routes：[{from,to,locked?}]
@@ -39,15 +39,17 @@ name（2–8 字的具体名称）、summary、tone、background、secrets（作
 - 宿主已自动提供：前往每个相连地点、与每个非玩家人物交谈、观察所在地点。不要再写这三类；只写针对具体物件、物品的动作。
 - label 是玩家看到的按钮文字，只承诺它的效果真的会做到的事。
 - 动作要做得了：目标在玩家所在地点（物品在身上也算）。preconditions 是额外条件，effects 按顺序执行，每个效果可带 when:[条件] 表示执行到这一步时条件成立才生效。
-- 条件（preconditions、when、步骤 goal 共用）：{"type":"AT","location"}、{"type":"SLOT","entity","slot","value"}、{"type":"HOLDS","item"}、{"type":"ITEM_AT","item","place"}、{"type":"REVEALED","material"}、{"type":"HEARD","statement"}、{"type":"RESOURCE","resource","atLeast"}。
-- 效果：{"type":"SET_SLOT","entity","slot","value"}、{"type":"MOVE_ITEM","item","to":位置}、{"type":"REVEAL","material"}、{"type":"UNLOCK","location"}、{"type":"CONSUME_RESOURCE","resource","amount"}、{"type":"RESTORE_RESOURCE","resource","amount"}、{"type":"CONSUME_ITEM","item"}、{"type":"ADVANCE_TIME","segments":1}（只在启用时间的世界）。没有别的效果；想要的结果做不成就不要写进按钮、步骤与收尾。
+- 条件（preconditions、when、步骤 goal 共用）：{"type":"AT","location"}、{"type":"SLOT","entity","slot","value"}、{"type":"HOLDS","item"}、{"type":"ITEM_AT","item","place"}、{"type":"REVEALED","material"}、{"type":"HEARD","statement"}、{"type":"RESOURCE","resource","atLeast"}、{"type":"RELATION","actor","measure","atLeast"?,"atMost"?}（人物此刻对玩家的 trust 信任 / affinity 好感，或他的 warmth 亲近 / anger 怒气 / fear 害怕，0–100；一开始信任、好感、亲近都是 50，怒气、害怕是 0）。
+- 效果：{"type":"SET_SLOT","entity","slot","value"}、{"type":"MOVE_ITEM","item","to":位置}、{"type":"REVEAL","material"}、{"type":"UNLOCK","location"}、{"type":"CONSUME_RESOURCE","resource","amount"}、{"type":"RESTORE_RESOURCE","resource","amount"}、{"type":"CONSUME_ITEM","item"}、{"type":"ADVANCE_TIME","segments":1}（只在启用时间的世界）、{"type":"ADJUST_RELATION","actor","measure","amount"}（改变某人的情绪或对玩家的关系，amount 是 -20 到 20 的整数，不为 0：给他送一壶酒，信任 +15）。没有别的效果；想要的结果做不成就不要写进按钮、步骤与收尾。
 - 位置：{"type":"HELD_BY","key":人物}、{"type":"AT","key":地点}、{"type":"IN","key":物件}。拿起物品用 TAKE + MOVE_ITEM 到玩家身上；一件物品只能有一个位置。
 
 ### model.materials：可观察材料 [{id,title,content,holder}]
 纸上的字、痕迹、外观、声音等玩家亲自观察到的内容，只写一次，挂在 holder（某个实体 key）上，只有执行了 REVEAL 它的动作才取得。content ≤1200 字。材料只写看得到、读得到的东西：写出的日期和署名可以照录，但凭笔迹、外观、位置相似不能断定是谁写的、是同一件东西；没看到某样东西只能说没看到；不写原因与身份的结论。材料可以留给后面的章节（暂时没有动作取得它），后面章节再加取得它的动作。
 
-### model.statements：人物会说的话 [{id,actor,text}]
-每条是这个人知道或相信的一件事，用他自己的话，≤300 字。和他交谈就会听到他的全部陈述。陈述只证明他这么说，可以说错；别人的事、他不知道的事不写进他的陈述；玩家没有陈述。
+### model.statements：人物会说的话 [{id,actor,text,when?}]
+每条是这个人知道或相信的一件事，用他自己的话，≤300 字。和他交谈就会听到他此刻肯说的全部陈述。陈述只证明他这么说，可以说错；别人的事、他不知道的事不写进他的陈述；玩家没有陈述。
+- when:[条件] 是说出这句话的条件，条件不成立时交谈不会说出（玩家只看到「他好像还有话没说」）：先问过某件事才肯说（HEARD 他的另一条陈述，下一次交谈才说）、天黑以后才说、信任够了才说（RELATION）。不写就是一问就说。
+- 玩家对人物说的话会让他的情绪与关系变化（辱骂、威胁伤关系，道歉消气，称赞略增好感），但这只是锦上添花：打字道歉、称赞补不回多少信任。必经步骤要听的话如果带 RELATION 条件，一定要有动作用 ADJUST_RELATION 让它在那一步之前做得到（例如先找到他丢的东西还给他、给他送去一壶酒），宿主预演只认这种动作。
 
 ### model.time（可选）：{"phases":["傍晚","入夜","深夜","黎明"],"initial":"傍晚"}
 只有时间真的影响玩法（天黑前得赶回、入夜后灯才有用）才写；不写就没有时间。时间段只往后走：用 ADVANCE_TIME 效果推进（歇一会儿、等到天黑），或在路线上写 "time":1 表示走这段路要过一段时间。条件可以写 {"type":"SLOT","entity":"world","slot":"时间","value":"入夜"}；"world" 是时间保留的标识，实体不要用这个 key。

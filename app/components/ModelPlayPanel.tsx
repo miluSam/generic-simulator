@@ -109,6 +109,7 @@ export function ModelPlayPanel({ worldbookId }: { worldbookId: number }) {
         <h2>{view.name}</h2>
         <p>{view.time ? `${view.time}。` : ""}你是{view.player}，在{view.location.name ?? "未知之处"}{view.held.length ? `；身上带着${view.held.join("、")}` : ""}
           {Object.entries(view.resources).map(([name, amount]) => `；${name} ${amount}`).join("")}</p>
+        {view.people?.length ? <p className="text-sm opacity-80">在场：{view.people.map((person) => `${person.name}（${person.mood}）`).join("、")}</p> : null}
       </header>
 
       <section aria-label="本章进度" className="rounded-xl border border-[var(--glass-border)] bg-[var(--card-bg)] px-4 py-3">
@@ -232,5 +233,6 @@ function TurnView({ turn }: { turn: ModelPlayTurn }) {
 function ResultLine({ line }: { line: ModelPlayResultLine }) {
   if (line.kind === "MATERIAL") return <><strong>{line.title}</strong>：<span className="whitespace-pre-wrap">{line.text}</span></>;
   if (line.kind === "STATEMENT") return <>{line.speaker}：「{line.text}」</>;
+  if (line.kind === "WITHHELD") return <em>{line.text}</em>;
   return <>{line.text}</>;
 }

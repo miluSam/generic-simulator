@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 /// 一个已建成的磨坊世界（新模型），活动分支 1
-fn seeded() -> Connection {
+pub(super) fn seeded() -> Connection {
     let db = crate::db::open_ephemeral_database().unwrap();
     let draft = check_draft(&serde_json::from_str(include_str!("../../services/world_model/examples/mill.json")).unwrap()).draft.unwrap();
     db.execute("INSERT INTO Worldbook(id,name,sourceType,rawDefinition,activeBranchId) VALUES(1,'河湾磨坊','WORLD_MODEL','{}',1)", []).unwrap();
@@ -15,7 +15,7 @@ fn seeded() -> Connection {
     db
 }
 
-fn input(action: Option<&str>, text: Option<&str>, expected: usize) -> ModelPlayTurnInput {
+pub(super) fn input(action: Option<&str>, text: Option<&str>, expected: usize) -> ModelPlayTurnInput {
     ModelPlayTurnInput { worldbook_id: 1, action_id: action.map(str::to_string), text: text.map(str::to_string), expected_events: expected }
 }
 
@@ -23,11 +23,11 @@ fn quiet(narration: Option<&str>) -> NarrationOutcome {
     NarrationOutcome { narration: narration.map(str::to_string), note: None, calls: Vec::new() }
 }
 
-fn play(db: &mut Connection, action: &str) -> Value {
+pub(super) fn play(db: &mut Connection, action: &str) -> Value {
     let expected = store::load_events(db, 1, 1).unwrap().len();
     let turn = input(Some(action), None, expected);
-    let prepared = prepare_turn(db, &turn).unwrap();
-    commit_turn(db, &turn, prepared, quiet(Some("你照做了。")), None).unwrap()
+    let prepared = prepare_turn(db, &turn, Some(&npc::neutral())).unwrap();
+    commit_turn(db, &turn, prepared, quiet(Some("你照做了。"))).unwrap()
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn a_chapter_plays_through_with_buttons_and_closes() {
     let status: String = db.query_row("SELECT status FROM WorldChapter WHERE worldbookId=1", [], |row| row.get(0)).unwrap();
     assert_eq!(status, "DONE");
     // 章节结束后不能再结算
-    assert!(prepare_turn(&db, &input(Some("look:sluice"), None, 999)).is_err());
+    assert!(prepare_turn(&db, &input(Some("look:sluice"), None, 999), Some(&npc::neutral())).is_err());
 }
 
 #[test]
@@ -69,11 +69,11 @@ fn an_impossible_action_is_recorded_with_its_reason_and_changes_nothing() {
 fn a_description_turn_changes_nothing_and_needs_a_narration() {
     let mut db = seeded();
     let turn = input(None, Some("我在院子里伸了个懒腰"), 0);
-    let prepared = prepare_turn(&db, &turn).unwrap();
+    let prepared = prepare_turn(&db, &turn, Some(&npc::neutral())).unwrap();
     assert_eq!(prepared.kind, "NARRATION");
-    let again = prepare_turn(&db, &turn).unwrap();
-    assert!(commit_turn(&mut db, &turn, again, quiet(None), None).is_err());
-    let view = commit_turn(&mut db, &turn, prepared, quiet(Some("你伸了个懒腰。")), None).unwrap();
+    let again = prepare_turn(&db, &turn, Some(&npc::neutral())).unwrap();
+    assert!(commit_turn(&mut db, &turn, again, quiet(None)).is_err());
+    let view = commit_turn(&mut db, &turn, prepared, quiet(Some("你伸了个懒腰。"))).unwrap();
     assert_eq!(view["turns"][0]["narration"], "你伸了个懒腰。");
     assert!(store::load_events(&db, 1, 1).unwrap().is_empty());
 }
@@ -82,10 +82,10 @@ fn a_description_turn_changes_nothing_and_needs_a_narration() {
 fn a_stale_screen_cannot_commit_over_a_newer_turn() {
     let mut db = seeded();
     let turn = input(Some("go:millroom"), None, 0);
-    let prepared = prepare_turn(&db, &turn).unwrap();
+    let prepared = prepare_turn(&db, &turn, Some(&npc::neutral())).unwrap();
     play(&mut db, "go:sluice");
-    assert!(commit_turn(&mut db, &turn, prepared, quiet(Some("x")), None).is_err());
-    assert!(prepare_turn(&db, &turn).is_err());
+    assert!(commit_turn(&mut db, &turn, prepared, quiet(Some("x"))).is_err());
+    assert!(prepare_turn(&db, &turn, Some(&npc::neutral())).is_err());
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn scripted(replies: Vec<String>) -> (ResolvedModelConfig, std::thread::JoinHand
 #[test]
 fn a_narration_that_leaks_is_rewritten_once_and_dropped_if_it_still_leaks() {
     let db = seeded();
-    let prepared = prepare_turn(&db, &input(Some("go:millroom"), None, 0)).unwrap();
+    let prepared = prepare_turn(&db, &input(Some("go:millroom"), None, 0), Some(&npc::neutral())).unwrap();
     let run_with = |replies: Vec<&str>, closing: Option<&str>| {
         let (model, worker) = scripted(replies.into_iter().map(|text| json!({"narration": text}).to_string()).collect());
         let outcome = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
@@ -177,4 +177,63 @@ fn a_narration_that_leaks_is_rewritten_once_and_dropped_if_it_still_leaks() {
     let ended = run_with(vec!["你拉起闸门。水轮又吱呀吱呀地转了起来，面粉的香气飘满了院子。", "你转动绞盘，闸门一点点升起。"], Some(closing));
     assert_eq!(ended.narration.as_deref(), Some("你转动绞盘，闸门一点点升起。"));
     assert!(ended.calls[0].error.as_ref().unwrap().1.contains("收尾"));
+}
+
+#[test]
+fn typed_words_to_a_person_are_answered_by_them_and_change_their_mood_and_memory() {
+    let mut db = seeded();
+    play(&mut db, "go:millroom");
+    let text = "你这个老糊涂，真没用！水轮怎么停了？";
+    let turn = input(Some("talk:zhoubo"), Some(text), store::load_events(&db, 1, 1).unwrap().len());
+    // 没配 Jev：判定与台词合成一次调用，结算时先不改情绪
+    let mut prepared = prepare_turn(&db, &turn, None).unwrap();
+    assert_eq!(dialogue::addressed(&prepared.world, &turn).as_deref(), Some("zhoubo"));
+    let tone = json!({"kind": "INSULT", "confidence": 0.9, "evidence": "真没用"});
+    let (model, worker) = scripted(vec![
+        // 第一稿把停着的水轮说成转着：带着问题重写
+        json!({"tone": tone, "speech": "周伯哼了一声：「水轮转着呢，你看什么？」"}).to_string(),
+        json!({"tone": {"kind": "NEUTRAL", "confidence": 0.9, "evidence": ""},
+            "speech": "周伯把烟袋往桌上一磕：「没用？雨后上游闸口常被树枝堵住，水下不来。工具架上有柴刀，自己去。」"}).to_string(),
+        // 自述核验：没有问题
+        json!({"unsupported": []}).to_string(),
+    ]);
+    let spoken = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+        .block_on(dialogue::speak(&model, Path::new("unused.key"), &prepared, "zhoubo", text, true));
+    worker.join().unwrap();
+    assert_eq!(spoken.outcome.calls.len(), 3);
+    assert_eq!(spoken.outcome.calls[0].error.as_ref().unwrap().0, "NARRATION_BOUNDARY");
+    let speech = spoken.outcome.narration.clone().unwrap();
+    assert!(speech.contains("烟袋"));
+    // 判定取第一次的回答（辱骂），经本地校验后改情绪；再记一条私有记忆
+    dialogue::settle(&mut prepared, "zhoubo", Some(text), dialogue::Tone::Merged(spoken.tone), Some(&speech));
+    assert!(prepared.events.iter().any(|event| matches!(event, Event::NpcMoodChanged { stimulus, .. } if stimulus == "INSULT")));
+    assert!(prepared.result.iter().any(|line| line["kind"] == "MOOD"));
+    let view = commit_turn(&mut db, &turn, prepared, spoken.outcome).unwrap();
+    assert_eq!(view["people"], json!([{"name": "周伯", "mood": "有点恼火"}]));
+    assert_eq!(view["turns"].as_array().unwrap().last().unwrap()["narration"], json!(speech));
+    let events = store::load_events(&db, 1, 1).unwrap();
+    let memories = npc::memories(&events, "zhoubo");
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0]["playerSaid"], text);
+    assert_eq!(memories[0]["playerTone"], "INSULT");
+    // 记忆随分支走：复制到另一分支后，原分支再交谈不影响它
+    store::restore_events(&db, 1, 2, Some(&store::snapshot_events(&db, 1, 1).unwrap())).unwrap();
+    play(&mut db, "talk:zhoubo");
+    assert_eq!(npc::memories(&store::load_events(&db, 1, 2).unwrap(), "zhoubo").len(), 1);
+    assert_eq!(npc::memories(&store::load_events(&db, 1, 1).unwrap(), "zhoubo").len(), 1, "点按钮又没听到新话：不记");
+}
+
+#[test]
+fn a_reading_that_cannot_be_trusted_leaves_the_mood_alone_and_the_talk_goes_on() {
+    let db = seeded();
+    let mut db = db;
+    play(&mut db, "go:millroom");
+    let text = "周伯，我不是在骂你，水轮怎么了？";
+    let turn = input(Some("talk:zhoubo"), Some(text), store::load_events(&db, 1, 1).unwrap().len());
+    let mut prepared = prepare_turn(&db, &turn, None).unwrap();
+    // 模型把否定当成辱骂，但证据「骂你」没有辱骂的词：本地校验不认，按判定不可靠处理
+    dialogue::settle(&mut prepared, "zhoubo", Some(text), dialogue::Tone::Merged(Some(json!({"kind": "INSULT", "confidence": 0.9, "evidence": "骂你"}))), None);
+    assert!(!prepared.events.iter().any(|event| matches!(event, Event::NpcMoodChanged { .. })));
+    assert!(prepared.events.iter().any(|event| matches!(event, Event::StatementHeard { .. })));
+    assert!(prepared.events.iter().any(|event| matches!(event, Event::NpcRemembered { stimulus, .. } if stimulus == "UNKNOWN")));
 }

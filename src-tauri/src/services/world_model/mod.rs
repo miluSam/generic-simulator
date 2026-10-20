@@ -14,6 +14,7 @@ pub(crate) mod chapter;
 pub(crate) mod continuation;
 pub(crate) mod draft;
 pub(crate) mod input;
+pub(crate) mod npc;
 pub(crate) mod play;
 mod engine;
 mod known;
@@ -107,6 +108,9 @@ pub(crate) struct ActorProfile {
     /// 玩家人物想做成什么
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub motivation: String,
+    /// 性情（设计 4.18）：反应多大、多容易消气，0–1，不写按 0.5
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traits: Option<npc::Traits>,
 }
 
 /// 物品唯一的位置（设计 4.3）
@@ -175,6 +179,15 @@ pub(crate) enum Condition {
     Revealed { material: String },
     Heard { statement: String },
     Resource { resource: String, at_least: i64 },
+    /// 人物此刻的情绪或对玩家的关系（0–100）在范围内（设计 4.18）
+    Relation {
+        actor: String,
+        measure: npc::Measure,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_least: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_most: Option<i64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +202,8 @@ pub(crate) enum EffectKind {
     ConsumeItem { item: String },
     /// 推进时间（只在启用时间的世界）
     AdvanceTime { segments: i64 },
+    /// 作者声明的改变关系的办法（送他一壶酒：信任 +15）；单次不超过 npc::MAX_ADJUST
+    AdjustRelation { actor: String, measure: npc::Measure, amount: i64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +250,9 @@ pub(crate) struct Statement {
     pub id: String,
     pub actor: String,
     pub text: String,
+    /// 只有这些条件此刻都成立时交谈才会说出（问过之后才说、信任够了才说）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Condition>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +387,14 @@ impl WorldDef {
                 return Err(format!("陈述「{}」的人物「{}」不存在", statement.id, statement.actor));
             }
         }
+        for statement in &self.statements {
+            for condition in &statement.when {
+                if condition == &(Condition::Heard { statement: statement.id.clone() }) {
+                    return Err(format!("陈述「{}」的条件不能是听到它自己", statement.id));
+                }
+                self.check_condition(condition).map_err(|error| format!("陈述「{}」的条件：{error}", statement.id))?;
+            }
+        }
         let mut action_ids = BTreeSet::new();
         for action in &self.actions {
             if !action_ids.insert(action.id.as_str()) {
@@ -419,6 +445,17 @@ impl WorldDef {
             Condition::Heard { statement } => self.statements.iter().any(|s| &s.id == statement).then_some(())
                 .ok_or_else(|| format!("陈述「{statement}」不存在")),
             Condition::Resource { .. } => Ok(()),
+            Condition::Relation { actor, at_least, at_most, .. } => {
+                if self.kind_of(actor) != Some(EntityKind::Actor) || actor == &self.player {
+                    return Err(format!("关系条件的「{actor}」不是玩家以外的人物"));
+                }
+                let in_range = |value: &Option<i64>| value.is_none_or(|value| (0..=100).contains(&value));
+                match (at_least, at_most) {
+                    (None, None) => Err("关系条件要写 atLeast 或 atMost".into()),
+                    _ if !in_range(at_least) || !in_range(at_most) => Err("关系条件的取值在 0 到 100 之间".into()),
+                    _ => Ok(()),
+                }
+            }
         }
     }
 
@@ -477,6 +514,14 @@ impl WorldDef {
                 EffectKind::ConsumeItem { item } if self.kind_of(item) != Some(EntityKind::Item) => {
                     return Err(format!("「{item}」不是物品"));
                 }
+                EffectKind::AdjustRelation { actor, amount, .. } => {
+                    if self.kind_of(actor) != Some(EntityKind::Actor) || actor == &self.player {
+                        return Err(format!("改变关系的「{actor}」不是玩家以外的人物"));
+                    }
+                    if *amount == 0 || amount.abs() > npc::MAX_ADJUST {
+                        return Err(format!("一次改变关系的量在 1 到 {} 之间（可以是负数）", npc::MAX_ADJUST));
+                    }
+                }
                 EffectKind::AdvanceTime { segments } => {
                     if self.time.is_none() {
                         return Err("推进时间要先在 model.time 里写时间段".into());
@@ -506,4 +551,10 @@ pub(crate) enum Event {
     StatementHeard { actor: String, statement: String },
     ResourceChanged { resource: String, delta: i64, value: i64 },
     Unlocked { location: String },
+    /// 人物的情绪与对玩家的关系变了（设计 4.18）。stimulus：玩家话语的分类，或 ACTION（作者声明的效果）、TIME（随时间淡去）
+    NpcMoodChanged { actor: String, stimulus: String, before: npc::Mood, after: npc::Mood },
+    /// 交谈时这个人还有陈述因条件不成立没说出（只提示，不写内容）
+    StatementsWithheld { actor: String },
+    /// 人物私有的一条记忆：只进这个人以后的对话
+    NpcRemembered { actor: String, player_said: String, npc_said: String, stimulus: String },
 }

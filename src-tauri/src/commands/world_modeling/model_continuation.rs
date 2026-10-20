@@ -24,12 +24,12 @@ const EXAMPLE: &str = include_str!("../../services/world_model/examples/mill_cha
 const CHAPTER_CONTRACT: &str = r#"## 当前任务：写下一章
 世界已经玩过若干章。你要从此刻接着写下一章，只输出一个 JSON 对象：{"chapter":{id,title,opening,question?,questionId?,steps,additions?,answer?,resolution,nextHook?}}
 
-- 来源：world.model 是世界里已有的全部东西（含之前各章新增的）；worldNow 是此刻的世界：玩家在哪（playerAt）、每个人物与物品在哪、每个状态的当前值（value，initial 是最初的值）、玩家已取得的材料（obtainedMaterials）与听过的话（heardStatements）；earlierChapters 是之前各章；direction 是玩家希望的方向（可能为空）；previousAttemptProblems 是上一次写的下一章没通过的具体问题（原文与理由），这次要避开。
+- 来源：world.model 是世界里已有的全部东西（含之前各章新增的）；worldNow 是此刻的世界：玩家在哪（playerAt）、每个人物与物品在哪、每个状态的当前值（value，initial 是最初的值）、玩家已取得的材料（obtainedMaterials）与听过的话（heardStatements）、每个人物此刻的情绪与对玩家的关系（npcs：mood 是一个词，trust、affinity 等是 0–100 的数值）；earlierChapters 是之前各章；direction 是玩家希望的方向（可能为空）；previousAttemptProblems 是上一次写的下一章没通过的具体问题（原文与理由），这次要避开。
 - 下一章接着上一章的收尾与 nextHook 往下走，不重复已经做完的事；题材、人物与语气保持一致。
-- opening：玩家此刻就在 worldNow.playerAt。一两句写眼前、为什么要做这件事，最后一句点出第一件事。状态按当前值写（上一章把水轮修好了，就写水轮转着；作者描述只是最初的样子）；东西在谁身上、人在哪里都照 worldNow；只写玩家已经知道的事（已取得的材料、听过的话、之前各章的收尾），没取得的材料与没听过的话不提前写；不替玩家做第一步。开场里人物说的话只能是玩家听过的陈述（heardStatements，保留原意）：要让某人交代新的事（嘱咐、托付、消息），就给他加一条新陈述，让第一步去和他交谈，或者把开场写成玩家自己的打算。≤800 字。
+- opening：玩家此刻就在 worldNow.playerAt。一两句写眼前、为什么要做这件事，最后一句点出第一件事。状态按当前值写（上一章把水轮修好了，就写水轮转着；作者描述只是最初的样子）；东西在谁身上、人在哪里都照 worldNow；只写玩家已经知道的事（已取得的材料、听过的话、之前各章的收尾），没取得的材料与没听过的话不提前写；不替玩家做第一步。人物的神态与 worldNow.npcs 一致（他此刻恼火，开场就不能写他笑呵呵地迎上来）。开场里人物说的话只能是玩家听过的陈述（heardStatements，保留原意）：要让某人交代新的事（嘱咐、托付、消息），就给他加一条新陈述，让第一步去和他交谈，或者把开场写成玩家自己的打算。≤800 字。
 - steps：1 到 4 步（通常两三步），有序，规则与第一章相同；第一步此刻不能已经成立；每一步都要从此刻做得到（宿主会从现在的状态预演）。
 - 已有的东西直接按 key / id 引用，不要重写或改名。之前没取得的旧材料，可以在本章加一个取得它的动作。
-- additions：本章新增的东西 {entities,routes,actions,materials,statements,items,slots}，每项写法与下面合同里 model 的同名部分完全相同。新地点要有路线连到已有地点（写一条就是双向）；新物品的位置写在 additions.items（只能给新物品）；新人物写 location 与 profile；已有人物可以加新的陈述（交谈时会听到他全部的话）。已有的物件或物品要用一个它还没有的状态时，写在 additions.slots：{"物件key":{"状态名":{"values":[...],"initial":"现在的值","visibility":...}}}，initial 是此刻的样子；已有的状态不能重新定义，改它的值用动作效果。动作 id、材料 id、陈述 id 与已有的不重复。每章最多新增 12 个实体、12 个动作、8 份材料、8 条陈述，不需要就不写 additions。
+- additions：本章新增的东西 {entities,routes,actions,materials,statements,items,slots}，每项写法与下面合同里 model 的同名部分完全相同。新地点要有路线连到已有地点（写一条就是双向）；新物品的位置写在 additions.items（只能给新物品）；新人物写 location 与 profile；已有人物可以加新的陈述（交谈时会听到他此刻条件成立的全部陈述）；陈述可以带 when 条件，关系条件按 worldNow.npcs 此刻的数值定，必经步骤要听的话带关系条件时，本章要有 ADJUST_RELATION 的动作在那一步之前做得到。已有的物件或物品要用一个它还没有的状态时，写在 additions.slots：{"物件key":{"状态名":{"values":[...],"initial":"现在的值","visibility":...}}}，initial 是此刻的样子；已有的状态不能重新定义，改它的值用动作效果。动作 id、材料 id、陈述 id 与已有的不重复。每章最多新增 12 个实体、12 个动作、8 份材料、8 条陈述，不需要就不写 additions。
 - 解谜题材：answerPlan 是建世界时固定的答案。本章回答其中某个问题时写 questionId，question 原样用计划里的问题，answer 的值与材料与计划逐项一致；之前各章答过的不当新发现重复。answer 只能引用已取得的或本章步骤取得的材料。非解谜题材不写 question、questionId、answer。
 - resolution 只归纳玩家知道的事，以及本章各步骤条件保证会发生的事（取得的材料、听到的陈述，保留是谁说的；做成的状态）；步骤没要求的可选动作不能写成已经做了，人物没有移动效果就不能写成已经离开；nextHook 是还没验证的下一步线索。
 - 只写这一章会用到的新东西，世界保持小。"#;

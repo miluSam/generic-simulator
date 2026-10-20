@@ -14,7 +14,7 @@ use super::draft::{
 };
 use super::engine::WorldState;
 use super::play::narration_violations;
-use super::{EntityKind, Event, Place, WorldDef};
+use super::{npc, EntityKind, Event, Place, WorldDef};
 
 /// 一章最多新增这么多（世界保持小，旧的东西优先复用）
 const MAX_NEW_ENTITIES: usize = 12;
@@ -306,6 +306,13 @@ pub(crate) fn world_now(world: &WorldDef, state: &WorldState) -> Value {
         "resources": state.resources, "lockedRoutes": locked,
         "obtainedMaterials": world.materials.iter().filter(|m| state.revealed.contains(&m.id)).map(|m| &m.id).collect::<Vec<_>>(),
         "heardStatements": world.statements.iter().filter(|s| state.heard.contains(&s.id)).map(|s| &s.id).collect::<Vec<_>>(),
+        // 人物此刻的情绪与对玩家的关系（0–100，默认信任 50）：新陈述的关系条件按它定，开场不能写成与它矛盾
+        "npcs": world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player).map(|entity| {
+            let mood = state.mood(&entity.key);
+            json!({"key": entity.key, "name": entity.name, "mood": npc::mood_word(&mood),
+                "trust": mood.trust.round(), "affinity": mood.affinity.round(), "warmth": mood.warmth.round(),
+                "anger": mood.anger.round(), "fear": mood.fear.round()})
+        }).collect::<Vec<_>>(),
     })
 }
 

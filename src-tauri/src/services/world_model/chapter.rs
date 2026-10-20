@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::engine::{availability, execute, WorldState};
+use super::npc::neutral;
+use super::play::talk_followups;
 use super::{ActionDef, Condition, EffectKind, EntityDef, EntityKind, Event, Material, Place, Route, SlotDef, Statement, Verb, WorldDef};
 
 /// 每一步最多试这么多个动作（多段移动也算在内，寻路在第 7 阶段）
@@ -285,6 +287,7 @@ fn impossible(world: &WorldDef, goal: &Condition) -> Option<String> {
             (actor == &world.player).then(|| "陈述必须是别的人物说的".into())
         }
         Condition::Resource { .. } => Some("步骤不能以资源数量为目标".into()),
+        Condition::Relation { .. } => Some("步骤不能以关系数值为目标；要等关系够了才说的话，把关系条件写在那句陈述的 when 里".into()),
         _ if producers.is_empty() => Some(format!("没有任何动作能让「{}」成立：补上能做到它的动作，或改成已有动作能达成的目标", describe(world, goal))),
         _ => None,
     }
@@ -316,6 +319,11 @@ fn describe(world: &WorldDef, goal: &Condition) -> String {
         Condition::Revealed { material } => format!("取得材料「{}」", world.materials.iter().find(|m| &m.id == material).map_or(material.as_str(), |m| m.title.as_str())),
         Condition::Heard { statement } => format!("听到陈述「{statement}」"),
         Condition::Resource { resource, at_least } => format!("{resource}至少 {at_least}"),
+        Condition::Relation { actor, measure, at_least, at_most } => match (at_least, at_most) {
+            (Some(least), None) => format!("{}的{}至少 {least}", name(actor), measure.label()),
+            (None, Some(most)) => format!("{}的{}至多 {most}", name(actor), measure.label()),
+            (least, most) => format!("{}的{}在 {}–{} 之间", name(actor), measure.label(), least.unwrap_or(0), most.unwrap_or(100)),
+        },
     }
 }
 
@@ -377,6 +385,25 @@ pub(crate) fn simulate(world: &WorldDef, state: &WorldState, steps: &[Step]) -> 
     Ok(plans)
 }
 
+/// 按预演走一遍：每句陈述在本章第几步（从 0 起）第一次听到。预演不通时为 None。
+pub(crate) fn heard_at_steps(world: &WorldDef, state: &WorldState, steps: &[Step]) -> Option<BTreeMap<String, usize>> {
+    let plans = simulate(world, state, steps).ok()?;
+    let mut current = state.clone();
+    let mut found = BTreeMap::new();
+    for (index, plan) in plans.iter().enumerate() {
+        for id in plan {
+            let (events, _) = super::play::perform(world, &current, id).ok()?;
+            for event in &events {
+                if let Event::StatementHeard { statement, .. } = event {
+                    found.entry(statement.clone()).or_insert(index);
+                }
+                current.apply(event);
+            }
+        }
+    }
+    Some(found)
+}
+
 fn search(world: &WorldDef, start: &WorldState, goal: &Condition) -> Option<(Vec<String>, WorldState)> {
     if start.holds_condition(world, goal) {
         return Some((Vec::new(), start.clone()));
@@ -393,9 +420,10 @@ fn search(world: &WorldDef, start: &WorldState, goal: &Condition) -> Option<(Vec
             for event in &events {
                 next.apply(event);
             }
-            if action.verb == Verb::Talk {
-                for statement in world.statements.iter().filter(|s| action.target.as_ref() == Some(&s.actor)) {
-                    next.apply(&Event::StatementHeard { actor: statement.actor.clone(), statement: statement.id.clone() });
+            // 交谈按点按钮算：只听到此刻条件成立的陈述。打字道歉、称赞不算提升关系的路（设计 4.18 不能卡死）
+            if let (Verb::Talk, Some(actor)) = (action.verb, &action.target) {
+                for event in talk_followups(world, &next, actor, Some(&neutral())) {
+                    next.apply(&event);
                 }
             }
             if !seen.insert(next.clone()) {
@@ -415,6 +443,19 @@ fn search(world: &WorldDef, start: &WorldState, goal: &Condition) -> Option<(Vec
 /// 达不成时说明原因：能让它成立的动作此刻为什么做不了
 fn unreachable(world: &WorldDef, state: &WorldState, index: usize, step: &Step) -> String {
     let head = format!("第 {} 步「{}」在前面步骤完成后，{MAX_ACTIONS_PER_STEP} 个动作内达不成", index + 1, step.description);
+    // 要听的话带着条件：说明是哪个条件，关系条件要有作者声明的提升办法
+    if let Condition::Heard { statement } = &step.goal {
+        if let Some(statement) = world.statements.iter().find(|s| &s.id == statement) {
+            let blocked = statement.when.iter().filter(|condition| !state.holds_condition(world, condition)).collect::<Vec<_>>();
+            if !blocked.is_empty() {
+                let relation = blocked.iter().any(|condition| matches!(condition, Condition::Relation { .. }));
+                return format!("{head}：这句话要等{}才会说{}", blocked.iter().map(|condition| describe(world, condition)).collect::<Vec<_>>().join("、"),
+                    if relation {
+                        "；关系只能靠作者声明的动作提升（效果 ADJUST_RELATION，例如送他一样东西：信任 +15，一次最多 20），玩家打字道歉、称赞不算。补上这样的动作并让它在这一步之前做得到，或去掉这个条件"
+                    } else { "，补上让它成立的安排，或去掉这个条件" });
+            }
+        }
+    }
     let reasons = producers(world, &step.goal).iter().map(|action| match availability(world, state, action) {
         Err(reason) => format!("「{}」此时做不了：{reason}", action.label),
         Ok(()) => format!("「{}」能做，但带条件的效果此时不会成立", action.label),

@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 
-fn evidence_spans(text: &str) -> Vec<String> {
+pub(crate) fn evidence_spans(text: &str) -> Vec<String> {
     text.split_inclusive(['。', '！', '？', '\n', '!', '?', ';', '；'])
         .flat_map(|sentence| {
             sentence
@@ -24,7 +24,7 @@ fn evidence_spans(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn questions(spans: &[String]) -> Value {
+pub(crate) fn questions(spans: &[String]) -> Value {
     let mut evidence=serde_json::Map::from_iter([("NONE".into(),json!("No span is direct evidence for the selected speech act; quotes, negations and third-party reports do not count."))]);
     for (index, span) in spans.iter().enumerate() {
         evidence.insert(format!("span{index}"), json!(span));
@@ -42,7 +42,7 @@ fn questions(spans: &[String]) -> Value {
     })
 }
 
-fn stimulus_from_answers(answers: &Value, spans: &[String]) -> Value {
+pub(crate) fn stimulus_from_answers(answers: &Value, spans: &[String]) -> Value {
     let neutral = || json!({"kind":"NEUTRAL","confidence":0.0,"evidence":""});
     // Host-only marker, never a selectable Jev option. Missing support must not
     // be recast as a genuine neutral verdict that would calm persistent emotion.

@@ -58,11 +58,11 @@ mod actor_status;
 #[path = "npc_clue_decision.rs"]
 pub(super) mod npc_clue_decision;
 #[path = "npc_decision.rs"]
-mod npc_decision;
+pub(crate) mod npc_decision;
 #[path = "npc_dialogue.rs"]
 mod npc_dialogue;
 #[path = "npc_self_claim.rs"]
-mod npc_self_claim;
+pub(crate) mod npc_self_claim;
 #[path = "npc_runtime.rs"]
 mod npc_runtime;
 #[path = "story_continuation.rs"]

@@ -15,11 +15,15 @@ use tauri::State;
 use crate::app_state::AppState;
 use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, worldbuilding_json_params, ResolvedModelConfig};
 use crate::services::world_model::chapter::{extended_world, Additions, Chapter};
+use crate::services::npc_state::NpcStimulus;
 use crate::services::world_model::play::{
-    actions_here, chapter_progress, input_scene, perform, repeats, known_context, known_now, narration_violations, result_lines, steps_done,
+    actions_here, chapter_progress, input_scene, perform_with, repeats, known_context, known_now, narration_violations, result_lines, steps_done,
 };
 use crate::services::world_model::input::{interpret, Reading};
-use crate::services::world_model::{store, Event, Place, WorldDef, WorldState, TIME_ENTITY, TIME_SLOT};
+use crate::services::world_model::{npc, store, EntityKind, Event, Place, Verb, WorldDef, WorldState, TIME_ENTITY, TIME_SLOT};
+
+#[path = "model_dialogue.rs"]
+mod dialogue;
 use crate::services::world_runtime::load_default_chat_model;
 
 const SKILL_KEY: &str = "world_model.narration";
@@ -29,7 +33,7 @@ const NARRATOR: &str = r#"你是文字冒险的旁白，用中文第二人称写
 旁白契约：
 1. 世界的事实只来自 context（玩家此刻已知的东西）与 thisTurn（宿主这一轮实际结算的结果）。不写这两者以外的事实：不新增物品、人物、痕迹、文字、声音线索或状态变化，不替玩家做别的动作，不预告以后会发现什么，也不断言「没有某样东西」。
 2. thisTurn.results 原样承认，不改写取值。材料原文与人物原话会单独完整显示给玩家，旁白概述即可，不必逐字照抄。
-3. results 里有 STATEMENT 时，让那个人用自己的口吻说出这些话，可以自然改写语气，但不能多说他没说的事实。本轮没有 STATEMENT 时，人物不开口说事实；context.heardStatements 是以前听过的话，只作参考，不让人物再说一遍。
+3. results 里有 STATEMENT 时，让那个人用自己的口吻说出这些话，可以自然改写语气，但不能多说他没说的事实。本轮没有 STATEMENT 时，人物不开口说事实；context.heardStatements 是以前听过的话，只作参考，不让人物再说一遍。context.present 里人物的 mood 是他此刻的心情，神态照它写；results 里有 WITHHELD 表示他还有话没说，不替他说，也不猜是什么。
 4. thisTurn.kind=NARRATION 表示玩家只是描写自己的动作、想法或说话：只写他的动作与感受、眼前已知的景象，世界不因此发生任何变化，也不发现新东西；他对人说的话，对方只能用已知的事回应或简单应答。玩家写的若与 context 不符（例如说手里拿着并不在身上的东西），不要当真：照事实写（他伸手一摸才想起东西还在原处，或只写他说了这句话）。
 5. thisTurn.kind=FAILED 表示动作做不了，写清楚为什么做不了（reason）。
 6. context.present 里带 descriptionBeforeChanges 的东西已经变了：那是它原来的样子。knownState 里带「原来」的状态已经从「原来」变成了「值」，描写这样东西时只写「值」的样子，不再写描述里与「原来」相符的情形（例如树枝已移开，就不能再写它横在线上）。
@@ -121,6 +125,10 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
         "location": {"name": here.map(|l| &l.name), "description": here.map(|l| &l.description)},
         "resources": state.resources, "held": held,
         "time": state.slot(TIME_ENTITY, TIME_SLOT),
+        // 在场的人和他此刻的样子（一个词，不显示数字）
+        "people": world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player
+            && state.location_of(world, &entity.key).as_deref() == Some(state.location.as_str()))
+            .map(|entity| json!({"name": entity.name, "mood": npc::mood_word(&state.mood(&entity.key))})).collect::<Vec<_>>(),
         "chapter": progress, "actions": actions, "turns": turns, "eventCount": events.len(),
         "earlierChapters": earlier.iter().map(|chapter| json!({"title": chapter.title, "resolution": chapter.resolution})).collect::<Vec<_>>(),
     }))
@@ -187,6 +195,9 @@ pub(crate) struct NarrationOutcome {
 
 /// 一次叙述调用的审计（模型调用期间不持有数据库连接，结束后一并写入）
 pub(crate) struct CallRecord {
+    skill: &'static str,
+    /// 模型名与提供方
+    by: (String, Option<String>),
     prompt: String,
     response: Option<String>,
     tokens: (Option<i64>, Option<i64>),
@@ -194,11 +205,11 @@ pub(crate) struct CallRecord {
     error: Option<(&'static str, String)>,
 }
 
-fn save_calls(connection: &Connection, worldbook_id: i64, branch_id: i64, model: &ResolvedModelConfig, calls: &[CallRecord]) -> Result<(), String> {
+fn save_calls(connection: &Connection, worldbook_id: i64, branch_id: i64, calls: &[CallRecord]) -> Result<(), String> {
     for call in calls {
         connection.execute(
             "INSERT INTO LlmCallLog(worldbookId,branchId,skillKey,skillVersion,worldSkillModuleKey,modelName,providerName,skill,response,inputTokens,outputTokens,latencyMs,errorType,errorMessage) VALUES(?1,?2,?3,1,'WORLD_MODEL',?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![worldbook_id, branch_id, SKILL_KEY, model.name, model.provider, call.prompt, call.response, call.tokens.0, call.tokens.1,
+            params![worldbook_id, branch_id, call.skill, call.by.0, call.by.1, call.prompt, call.response, call.tokens.0, call.tokens.1,
                 call.latency, call.error.as_ref().map(|e| e.0), call.error.as_ref().map(|e| e.1.clone())],
         ).map_err(|_| "保存叙述调用记录失败")?;
     }
@@ -210,6 +221,7 @@ fn save_calls(connection: &Connection, worldbook_id: i64, branch_id: i64, model:
 async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, after: &WorldState, request: Value, closing: Option<&str>) -> NarrationOutcome {
     let mut feedback: Option<Vec<String>> = None;
     let mut calls = Vec::new();
+    let by = (model.name.clone(), model.provider.clone());
     for attempt in 0..2 {
         let mut user = request.clone();
         if let Some(problems) = &feedback {
@@ -230,7 +242,7 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
             Err(error) => {
                 let message = crate::services::narrative_call_audit::safe_provider_failure_detail(&error.message)
                     .unwrap_or_else(|| "叙述模型调用失败".into());
-                calls.push(CallRecord { prompt, response: None, tokens: (None, None), latency, error: Some(("PROVIDER_CALL_FAILED", message.clone())) });
+                calls.push(CallRecord { skill: SKILL_KEY, by: by.clone(), prompt, response: None, tokens: (None, None), latency, error: Some(("PROVIDER_CALL_FAILED", message.clone())) });
                 // 空正文、偶发断线：同样的请求再试一次
                 if attempt == 0 && feedback.is_none() {
                     continue;
@@ -242,7 +254,7 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
         let narration = extract_json_payload(&result.content).ok()
             .and_then(|payload| payload["narration"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string));
         let Some(narration) = narration else {
-            calls.push(CallRecord { prompt, response: Some(result.content), tokens, latency, error: Some(("MODEL_OUTPUT_INVALID", "叙述不是有效 JSON".into())) });
+            calls.push(CallRecord { skill: SKILL_KEY, by: by.clone(), prompt, response: Some(result.content), tokens, latency, error: Some(("MODEL_OUTPUT_INVALID", "叙述不是有效 JSON".into())) });
             return NarrationOutcome { narration: None, note: Some("叙述格式无效，这一轮只显示结果".into()), calls };
         };
         let mut problems = narration_violations(world, after, &narration);
@@ -250,10 +262,10 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
             problems.push(format!("把本章收尾写进了正文（{chunk}）；收尾另行显示，正文停在这一轮发生的事"));
         }
         if problems.is_empty() {
-            calls.push(CallRecord { prompt, response: Some(result.content), tokens, latency, error: None });
+            calls.push(CallRecord { skill: SKILL_KEY, by: by.clone(), prompt, response: Some(result.content), tokens, latency, error: None });
             return NarrationOutcome { narration: Some(narration), note: None, calls };
         }
-        calls.push(CallRecord { prompt, response: Some(result.content), tokens, latency, error: Some(("NARRATION_BOUNDARY", problems.join("；"))) });
+        calls.push(CallRecord { skill: SKILL_KEY, by: by.clone(), prompt, response: Some(result.content), tokens, latency, error: Some(("NARRATION_BOUNDARY", problems.join("；"))) });
         feedback = Some(problems);
     }
     NarrationOutcome { narration: None, note: Some("叙述写出了玩家还不知道的事，没有采用；这一轮只显示结果".into()), calls }
@@ -261,18 +273,54 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
 
 #[tauri::command]
 pub async fn model_play_turn(state: State<'_, AppState>, input: ModelPlayTurnInput) -> Result<Value, String> {
-    let (prepared, model, key) = {
+    let paths = state.current_paths()?;
+    let (model, jev, key, addressee) = {
         let (connection, key) = open(&state)?;
         let model = load_default_chat_model(&connection).ok().flatten();
-        (prepare_turn(&connection, &input)?, model, key)
+        let loaded = load(&connection, input.worldbook_id)?;
+        let addressee = dialogue::addressed(&loaded.world, &input).map(|actor| (name(&loaded.world, &actor), actor));
+        (model, dialogue::decision_model(&connection), key, addressee)
     };
-    let outcome = match &model {
-        Some(model) => narrate(model, &key, &prepared.world, &prepared.after, prepared.request.clone(), prepared.closing.as_deref()).await,
-        None if prepared.kind == "NARRATION" => return Err("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".into()),
-        None => NarrationOutcome { narration: None, note: Some("没有配置对话模型，这一轮只显示结果".into()), calls: Vec::new() },
+    let text = input.text.as_deref().map(str::trim).filter(|text| !text.is_empty());
+    let mut calls = Vec::new();
+    // 玩家打字对人说话：配了 Jev 先判定这句话再结算交谈；没配时与台词合成一次调用，结算时先不改情绪
+    let tone = match (&addressee, &jev, text) {
+        (Some((npc_name, _)), Some(jev), Some(text)) => dialogue::Tone::Settled(dialogue::classify(&paths, jev, npc_name, text, &mut calls).await),
+        (Some(_), None, Some(_)) if model.is_some() => dialogue::Tone::Merged(None),
+        (Some(_), _, Some(_)) => dialogue::Tone::Settled(None),
+        _ => dialogue::Tone::Settled(Some(npc::neutral())),
     };
+    let mut prepared = {
+        let (connection, _) = open(&state)?;
+        let stimulus = match &tone {
+            dialogue::Tone::Settled(stimulus) => stimulus.as_ref(),
+            dialogue::Tone::Merged(_) => None,
+        };
+        prepare_turn(&connection, &input, stimulus)?
+    };
+    let speaking = addressee.as_ref().filter(|_| prepared.kind == "ACTION").map(|(_, actor)| actor.clone());
+    let (mut outcome, tone) = match (&model, &speaking, text) {
+        (Some(model), Some(actor), Some(text)) => {
+            let spoken = dialogue::speak(model, &key, &prepared, actor, text, matches!(tone, dialogue::Tone::Merged(_))).await;
+            let tone = match tone {
+                dialogue::Tone::Merged(_) => dialogue::Tone::Merged(spoken.tone),
+                settled => settled,
+            };
+            (spoken.outcome, tone)
+        }
+        (Some(model), _, _) => (narrate(model, &key, &prepared.world, &prepared.after, prepared.request.clone(), prepared.closing.as_deref()).await, tone),
+        (None, _, _) if prepared.kind == "NARRATION" => return Err("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".into()),
+        (None, _, _) => (NarrationOutcome { narration: None, note: Some("没有配置对话模型，这一轮只显示结果".into()), calls: Vec::new() }, tone),
+    };
+    // 交谈过的人记一条私有记忆（打字说话时连同他的回话）
+    if let Some(actor) = prepared.talked.clone() {
+        let spoken = speaking.as_ref().and(outcome.narration.clone());
+        dialogue::settle(&mut prepared, &actor, text.filter(|_| speaking.is_some()), tone, spoken.as_deref());
+    }
+    calls.append(&mut outcome.calls);
+    outcome.calls = calls;
     let (mut connection, _) = open(&state)?;
-    commit_turn(&mut connection, &input, prepared, outcome, model.as_ref())
+    commit_turn(&mut connection, &input, prepared, outcome)
 }
 
 /// 本地结算好的一回合，等叙述
@@ -283,6 +331,10 @@ pub(crate) struct PreparedTurn {
     kind: &'static str,
     text: Option<String>,
     events: Vec<Event>,
+    /// 到这一轮为止的全部事件（含这一轮）
+    history: Vec<Event>,
+    /// 这一轮交谈了的人
+    talked: Option<String>,
     result: Vec<Value>,
     finished: bool,
     request: Value,
@@ -290,7 +342,8 @@ pub(crate) struct PreparedTurn {
     closing: Option<String>,
 }
 
-pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) -> Result<PreparedTurn, String> {
+/// `stimulus`：交谈时玩家这句话的分类（点按钮按平常话）；None 表示这一轮结算时不按话语改情绪
+pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, stimulus: Option<&NpcStimulus>) -> Result<PreparedTurn, String> {
     let loaded = load(connection, input.worldbook_id)?;
     if loaded.events.len() != input.expected_events {
         return Err("世界状态已经变了，请看最新的画面再操作".into());
@@ -303,7 +356,7 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) 
     let (kind, events, reason, label) = match input.action_id.as_deref() {
         Some(id) => {
             let label = loaded.world.action(id).map(|action| action.label.clone()).ok_or("没有这个动作")?;
-            match perform(&loaded.world, &loaded.state, id) {
+            match perform_with(&loaded.world, &loaded.state, id, stimulus) {
                 Ok((events, stopped)) => {
                     stopped_at = stopped;
                     ("ACTION", events, None, Some(label))
@@ -343,15 +396,16 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput) 
         "recentNarration": recent,
     });
     let closing = finished.then(|| loaded.chapter.resolution.clone());
-    Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, result, finished, request, closing })
+    let talked = (kind == "ACTION").then(|| events.iter().find_map(|event| match event {
+        Event::ActionPerformed { verb: Verb::Talk, target, .. } => target.clone(),
+        _ => None,
+    })).flatten();
+    Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, history: all, talked, result, finished, request, closing })
 }
 
-pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInput, prepared: PreparedTurn,
-    outcome: NarrationOutcome, model: Option<&ResolvedModelConfig>) -> Result<Value, String> {
+pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInput, prepared: PreparedTurn, outcome: NarrationOutcome) -> Result<Value, String> {
     let PreparedTurn { branch_id, kind, text, events, mut result, finished, after, .. } = prepared;
-    if let Some(model) = model {
-        save_calls(connection, input.worldbook_id, branch_id, model, &outcome.calls)?;
-    }
+    save_calls(connection, input.worldbook_id, branch_id, &outcome.calls)?;
     if kind == "NARRATION" && outcome.narration.is_none() {
         return Err(outcome.note.unwrap_or_else(|| "叙述没写成".into()));
     }
@@ -383,3 +437,7 @@ pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInpu
 #[cfg(test)]
 #[path = "model_play_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "model_dialogue_live_tests.rs"]
+mod dialogue_live;

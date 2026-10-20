@@ -20,12 +20,12 @@ use crate::{
 };
 use std::time::Instant;
 
-pub(super) const SKILL_KEY: &str = "npc.self_claim_review";
+pub(crate) const SKILL_KEY: &str = "npc.self_claim_review";
 const MODULE_KEY: &str = "NPC_SELF_CLAIM_REVIEW";
 const MAX_TOKENS: u32 = 2048;
 const MAX_QUOTES: usize = 4;
 
-const SYSTEM: &str = "你是 NPC 台词核验器，只检查一件事：npcReply 里这个角色关于自己的经历、习惯、接触和在场的断言，\
+pub(crate) const SYSTEM: &str = "你是 NPC 台词核验器，只检查一件事：npcReply 里这个角色关于自己的经历、习惯、接触和在场的断言，\
     例如做过或没做过、见过或没见过、碰过或不碰、经手或不经手、当时在或不在、一直或从不，\
     是否能在 knownFacts、profile 或 personalMemories 中找到依据。\
     资料说“不清楚”“不熟”“那是某处的事”“只清楚自己经手登记的那部分”，只支持“不清楚”和职责归属，\
@@ -39,7 +39,7 @@ const SYSTEM: &str = "你是 NPC 台词核验器，只检查一件事：npcReply
     没有问题时 unsupported 为空数组。evidence 必须是 npcReply 的原文片段，尽量短，最多4条。";
 
 /// 核验输入只取本人资料与本轮话语；不含其他角色、世界秘密或宿主状态。
-pub(super) fn review_input(context: &Value, player_utterance: &str, reply: &str) -> Value {
+pub(crate) fn review_input(context: &Value, player_utterance: &str, reply: &str) -> Value {
     json!({
         "npcName": context["name"],
         "knownFacts": context["knownFacts"],
@@ -50,7 +50,7 @@ pub(super) fn review_input(context: &Value, player_utterance: &str, reply: &str)
     })
 }
 
-pub(super) fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
+pub(crate) fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
     let mut params = interactive_json_params(model, Some(json!({"temperature": 0})), MAX_TOKENS)?;
     // 与正文验收相同：只替换官方 DeepSeek 白名单的默认低推理，其他提供方不变。
     if let Some(values) = params.as_mut().and_then(Value::as_object_mut) {
@@ -63,7 +63,7 @@ pub(super) fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>
 }
 
 /// 只接受原文中确实存在的引用；任何格式问题都按核验失败处理，不猜测。
-pub(super) fn parse_unsupported(content: &str, reply: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parse_unsupported(content: &str, reply: &str) -> Result<Vec<String>, String> {
     let data = extract_json_payload(content).map_err(|_| "NPC 自述核验未返回 JSON".to_string())?;
     let items = data["unsupported"].as_array().ok_or("NPC 自述核验缺少 unsupported 列表")?;
     if items.len() > MAX_QUOTES {
@@ -100,7 +100,7 @@ fn is_dangling_topic(clause: &str) -> bool {
 }
 
 /// 删去引用所在的那一小句（以标点为界），保留句末标点。删完为空则返回 None，交给调用方保留原台词。
-pub(super) fn remove_unsupported(reply: &str, quotes: &[String]) -> Option<String> {
+pub(crate) fn remove_unsupported(reply: &str, quotes: &[String]) -> Option<String> {
     let mut text: Vec<char> = reply.chars().collect();
     for quote in quotes {
         let haystack: String = text.iter().collect();

@@ -2,6 +2,7 @@
 //! 产出事件。执行器只读世界定义与当前状态，不写库；写库与重放见 store。
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::npc::Mood;
 use super::{ActionDef, Condition, EffectKind, EntityKind, Event, Place, Verb, Visibility, WorldDef, TIME_ENTITY, TIME_SLOT};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -14,6 +15,8 @@ pub(crate) struct WorldState {
     pub heard: BTreeSet<String>,
     pub resources: BTreeMap<String, i64>,
     pub unlocked: BTreeSet<String>,
+    /// 人物的情绪与关系；没有记录的人按默认（平静、信任 50）
+    pub npcs: BTreeMap<String, Mood>,
 }
 
 impl WorldState {
@@ -69,8 +72,16 @@ impl WorldState {
             Event::Unlocked { location } => {
                 self.unlocked.insert(location.clone());
             }
-            Event::ActionPerformed { .. } | Event::SlotObserved { .. } | Event::ContentsSeen { .. } => {}
+            Event::NpcMoodChanged { actor, after, .. } => {
+                self.npcs.insert(actor.clone(), *after);
+            }
+            Event::ActionPerformed { .. } | Event::SlotObserved { .. } | Event::ContentsSeen { .. }
+            | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. } => {}
         }
+    }
+
+    pub(crate) fn mood(&self, actor: &str) -> Mood {
+        self.npcs.get(actor).copied().unwrap_or_default()
     }
 
     pub(crate) fn slot(&self, entity: &str, slot: &str) -> Option<&str> {
@@ -107,6 +118,10 @@ impl WorldState {
             Condition::Revealed { material } => self.revealed.contains(material),
             Condition::Heard { statement } => self.heard.contains(statement),
             Condition::Resource { resource, at_least } => self.resources.get(resource).copied().unwrap_or(0) >= *at_least,
+            Condition::Relation { actor, measure, at_least, at_most } => {
+                let value = self.mood(actor).get(*measure);
+                at_least.is_none_or(|least| value >= least as f64) && at_most.is_none_or(|most| value <= most as f64)
+            }
         }
     }
 
@@ -167,6 +182,10 @@ fn unmet(world: &WorldDef, condition: &Condition) -> String {
         Condition::Revealed { .. } => "还缺少要先查到的东西".into(),
         Condition::Heard { .. } => "还没听人说起这件事".into(),
         Condition::Resource { resource, at_least } => format!("{resource}不够（需要 {at_least}）"),
+        Condition::Relation { actor, measure, at_least, .. } => match at_least {
+            Some(_) => format!("{}的{}还不够", name(actor), measure.label()),
+            None => format!("{}的{}太高了", name(actor), measure.label()),
+        },
     }
 }
 
@@ -186,7 +205,7 @@ pub(crate) fn execute(world: &WorldDef, state: &WorldState, action_id: &str) -> 
         push(&mut working, &mut events, Event::Arrived { location: target.clone() });
         // 路线声明了要走多久
         let segments = world.routes.iter().find(|route| route.from == from && &route.to == target).map_or(0, |route| route.time);
-        if let Some(event) = time_passes(world, &working, segments) {
+        for event in time_passes(world, &working, segments) {
             push(&mut working, &mut events, event);
         }
     }
@@ -240,10 +259,20 @@ pub(crate) fn execute(world: &WorldDef, state: &WorldState, action_id: &str) -> 
                 let value = working.resources.get(resource).copied().unwrap_or(0) + amount;
                 Event::ResourceChanged { resource: resource.clone(), delta: *amount, value }
             }
-            EffectKind::AdvanceTime { segments } => match time_passes(world, &working, *segments) {
-                Some(event) => event,
-                None => continue,
-            },
+            EffectKind::AdvanceTime { segments } => {
+                for event in time_passes(world, &working, *segments) {
+                    push(&mut working, &mut events, event);
+                }
+                continue;
+            }
+            EffectKind::AdjustRelation { actor, measure, amount } => {
+                let before = working.mood(actor);
+                let after = before.adjusted(*measure, *amount);
+                if after == before {
+                    continue;
+                }
+                Event::NpcMoodChanged { actor: actor.clone(), stimulus: "ACTION".into(), before, after }
+            }
             EffectKind::ConsumeItem { item } => {
                 if !working.holds(world, item) {
                     return Err(format!("身上没有{}", world.entity(item).map_or(item.as_str(), |e| e.name.as_str())));
@@ -256,12 +285,19 @@ pub(crate) fn execute(world: &WorldDef, state: &WorldState, action_id: &str) -> 
     Ok(events)
 }
 
-/// 时间往后推进几段（没启用时间、或已是最后一段时没有变化）
-fn time_passes(world: &WorldDef, state: &WorldState, segments: i64) -> Option<Event> {
-    let time = world.time.as_ref().filter(|_| segments > 0)?;
+/// 时间往后推进几段（没启用时间、或已是最后一段时没有变化）；人物的怒气与害怕随之淡去
+fn time_passes(world: &WorldDef, state: &WorldState, segments: i64) -> Vec<Event> {
+    let Some(time) = world.time.as_ref().filter(|_| segments > 0) else { return Vec::new() };
     let from = state.slot(TIME_ENTITY, TIME_SLOT).map(str::to_string).unwrap_or_else(|| time.start());
     let to = time.advance(&from, segments);
-    (to != from).then(|| Event::SlotChanged { entity: TIME_ENTITY.into(), slot: TIME_SLOT.into(), from, to })
+    if to == from {
+        return Vec::new();
+    }
+    let index = |phase: &str| time.phases.iter().position(|candidate| candidate == phase).unwrap_or(0) as i64;
+    let passed = index(&to) - index(&from);
+    let mut events = vec![Event::SlotChanged { entity: TIME_ENTITY.into(), slot: TIME_SLOT.into(), from, to }];
+    events.extend(super::npc::fade(world, state, passed));
+    events
 }
 
 /// 看、翻、读一个实体：它「看过才知道」的状态记为已观察；物件或地点里放着的物品记为看到。

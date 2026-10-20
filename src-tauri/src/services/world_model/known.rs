@@ -48,7 +48,8 @@ pub(crate) fn known_facts(world: &WorldDef, events: &[Event]) -> Known {
             Event::StatementHeard { statement, .. } => {
                 known.heard.insert(statement.clone());
             }
-            Event::ResourceChanged { .. } | Event::Unlocked { .. } | Event::ActionPerformed { .. } => {}
+            Event::ResourceChanged { .. } | Event::Unlocked { .. } | Event::ActionPerformed { .. }
+            | Event::NpcMoodChanged { .. } | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. } => {}
         }
         // 每个事件之后都看一眼眼前：在场看得到的东西随时都知道
         look_around(world, &state, &mut known);

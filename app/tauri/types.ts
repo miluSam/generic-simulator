@@ -160,7 +160,7 @@ export type WorldModelOverview = {
 
 /** 新模型游玩：结果卡的一行（由事件生成，是这一轮的权威事实） */
 export type ModelPlayResultLine = {
-  kind: "ARRIVED" | "CHANGED" | "OBSERVED" | "SEEN" | "ITEM" | "MATERIAL" | "STATEMENT" | "RESOURCE" | "UNLOCKED" | "TIME" | "FAILED" | "STEP" | "NOTE" | string;
+  kind: "ARRIVED" | "CHANGED" | "OBSERVED" | "SEEN" | "ITEM" | "MATERIAL" | "STATEMENT" | "RESOURCE" | "UNLOCKED" | "TIME" | "FAILED" | "STEP" | "NOTE" | "MOOD" | "WITHHELD" | string;
   text: string;
   title?: string;
   speaker?: string;
@@ -197,6 +197,8 @@ export type ModelPlayState = {
   held: string[];
   /** 此刻的时间段（启用时间的世界才有） */
   time?: string | null;
+  /** 在场的人和他此刻的样子（一个词，不显示数字） */
+  people?: { name: string; mood: string }[];
   chapter: {
     /** 第几章 */
     number: number;

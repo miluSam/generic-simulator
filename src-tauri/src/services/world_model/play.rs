@@ -13,14 +13,33 @@ use super::chapter::{Chapter, Step};
 use super::engine::{availability, WorldState};
 use super::known::{known_facts, Known};
 use super::input::{Choice, Scene};
-use super::{Condition, EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef, TIME_ENTITY, TIME_SLOT};
+use super::{npc, Condition, EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef, TIME_ENTITY, TIME_SLOT};
+use crate::services::npc_state::NpcStimulus;
 
-/// 交谈：听到这个人物还没听过的全部陈述（第 2 阶段预演也按此计算）
+/// 交谈：听到这个人物还没听过、此刻条件成立的陈述（第 2 阶段预演也按此计算）。
+/// 条件按交谈前的状态判断（问过之后才说的事，下一次交谈才说）；有话因条件不成立没说出时记一笔，只提示不写内容。
 pub(crate) fn talk_events(world: &WorldDef, state: &WorldState, actor: &str) -> Vec<Event> {
-    world.statements.iter()
-        .filter(|statement| statement.actor == actor && !state.heard.contains(&statement.id))
+    let unheard = world.statements.iter().filter(|statement| statement.actor == actor && !state.heard.contains(&statement.id));
+    let (said, withheld): (Vec<_>, Vec<_>) = unheard.partition(|statement| statement.when.iter().all(|condition| state.holds_condition(world, condition)));
+    let mut events = said.into_iter()
         .map(|statement| Event::StatementHeard { actor: actor.to_string(), statement: statement.id.clone() })
-        .collect()
+        .collect::<Vec<_>>();
+    if !withheld.is_empty() {
+        events.push(Event::StatementsWithheld { actor: actor.to_string() });
+    }
+    events
+}
+
+/// 交谈动作之后：先按玩家的话改他的情绪与关系（没有可靠分类时不改），再听他此刻肯说的话
+pub(crate) fn talk_followups(world: &WorldDef, state: &WorldState, actor: &str, stimulus: Option<&NpcStimulus>) -> Vec<Event> {
+    let mut after = state.clone();
+    let mut events = Vec::new();
+    if let Some(event) = stimulus.and_then(|stimulus| npc::react(world, &after, actor, stimulus)) {
+        after.apply(&event);
+        events.push(event);
+    }
+    events.extend(talk_events(world, &after, actor));
+    events
 }
 
 /// 执行一个动作；交谈另外听到对方的陈述。做不了时返回原因。
@@ -28,14 +47,20 @@ pub(crate) fn act(world: &WorldDef, state: &WorldState, action_id: &str) -> Resu
     perform(world, state, action_id).map(|(events, _)| events)
 }
 
-/// 同上，并带回走在半路停下的原因（去不相邻的地点时）
+/// 同上，并带回走在半路停下的原因（去不相邻的地点时）。点按钮交谈按平常交谈算。
 pub(crate) fn perform(world: &WorldDef, state: &WorldState, action_id: &str) -> Result<(Vec<Event>, Option<String>), String> {
+    perform_with(world, state, action_id, Some(&npc::neutral()))
+}
+
+/// 交谈时带上玩家这句话的分类；None 表示这一轮不按话语改情绪（判定失败，或稍后与台词一起判定）
+pub(crate) fn perform_with(world: &WorldDef, state: &WorldState, action_id: &str, stimulus: Option<&NpcStimulus>)
+    -> Result<(Vec<Event>, Option<String>), String> {
     if let Some(action) = world.action(action_id).filter(|action| action.verb == Verb::Go) {
         if let Some(target) = action.target.as_ref().filter(|target| **target != state.location && !state.exits(world).contains(*target)) {
             return travel(world, state, target);
         }
     }
-    talk_aware(world, state, action_id).map(|events| (events, None))
+    talk_aware(world, state, action_id, stimulus).map(|events| (events, None))
 }
 
 /// 沿走得通的路线去某地的最短一条（不含出发地）；锁着的路不走（设计 4.12）
@@ -88,7 +113,7 @@ pub(crate) fn travel(world: &WorldDef, state: &WorldState, destination: &str) ->
     Ok((events, None))
 }
 
-fn talk_aware(world: &WorldDef, state: &WorldState, action_id: &str) -> Result<Vec<Event>, String> {
+fn talk_aware(world: &WorldDef, state: &WorldState, action_id: &str, stimulus: Option<&NpcStimulus>) -> Result<Vec<Event>, String> {
     let mut events = super::engine::execute(world, state, action_id)?;
     if let Some(action) = world.action(action_id).filter(|action| action.verb == Verb::Talk) {
         let mut after = state.clone();
@@ -96,7 +121,7 @@ fn talk_aware(world: &WorldDef, state: &WorldState, action_id: &str) -> Result<V
             after.apply(event);
         }
         if let Some(actor) = &action.target {
-            events.extend(talk_events(world, &after, actor));
+            events.extend(talk_followups(world, &after, actor, stimulus));
         }
     }
     Ok(events)
@@ -132,6 +157,7 @@ fn already(state: &WorldState, effect: &EffectKind) -> bool {
         EffectKind::MoveItem { item, to } => state.items.get(item) == Some(to),
         EffectKind::Reveal { material } => state.revealed.contains(material),
         EffectKind::Unlock { location } => state.unlocked.contains(location),
+        EffectKind::AdjustRelation { actor, measure, amount } => state.mood(actor).saturated(*measure, *amount),
         EffectKind::ConsumeResource { .. } | EffectKind::RestoreResource { .. } | EffectKind::ConsumeItem { .. } | EffectKind::AdvanceTime { .. } => false,
     }
 }
@@ -175,9 +201,15 @@ fn place_text(world: &WorldDef, place: &Place) -> String {
 
 /// 这一轮的事件写成给玩家看的结果（一条一行）。材料与陈述原文照录。
 pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
-    events.iter().filter_map(|event| {
+    events.iter().flat_map(|event| -> Vec<Value> {
         let (kind, text) = match event {
-            Event::ActionPerformed { .. } => return None,
+            Event::ActionPerformed { .. } | Event::NpcRemembered { .. } => return Vec::new(),
+            // 情绪与关系不显示数字，只写变化
+            Event::NpcMoodChanged { actor, before, after, .. } => {
+                return npc::change_lines(&name(world, actor), before, after).into_iter()
+                    .map(|text| json!({"kind": "MOOD", "text": text})).collect();
+            }
+            Event::StatementsWithheld { actor } => ("WITHHELD", format!("{}好像还有话没说", name(world, actor))),
             Event::Arrived { location } => ("ARRIVED", format!("来到{}", name(world, location))),
             Event::SlotChanged { entity, to, .. } if entity == TIME_ENTITY => ("TIME", format!("时间到了：{to}")),
             Event::SlotChanged { entity, slot, to, .. } => ("CHANGED", format!("{}的{slot}：{to}", name(world, entity))),
@@ -194,17 +226,17 @@ pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
                 other => format!("{}放到了{}", name(world, item), place_text(world, other)),
             }),
             Event::MaterialRevealed { material } => {
-                let material = world.materials.iter().find(|m| &m.id == material)?;
-                return Some(json!({"kind": "MATERIAL", "title": material.title, "text": material.content}));
+                return world.materials.iter().find(|m| &m.id == material)
+                    .map(|material| json!({"kind": "MATERIAL", "title": material.title, "text": material.content})).into_iter().collect();
             }
             Event::StatementHeard { actor, statement } => {
-                let statement = world.statements.iter().find(|s| &s.id == statement)?;
-                return Some(json!({"kind": "STATEMENT", "speaker": name(world, actor), "text": statement.text}));
+                return world.statements.iter().find(|s| &s.id == statement)
+                    .map(|statement| json!({"kind": "STATEMENT", "speaker": name(world, actor), "text": statement.text})).into_iter().collect();
             }
             Event::ResourceChanged { resource, delta, value } => ("RESOURCE", format!("{resource} {delta:+}，剩 {value}")),
             Event::Unlocked { location } => ("UNLOCKED", format!("通往{}的路打开了", name(world, location))),
         };
-        Some(json!({"kind": kind, "text": text}))
+        vec![json!({"kind": kind, "text": text})]
     }).collect()
 }
 
@@ -225,6 +257,10 @@ pub(crate) fn known_context(world: &WorldDef, known: &Known, state: &WorldState)
             let changed = entity.slots.iter().any(|(slot, def)| state.slot(&entity.key, slot).is_some_and(|value| value != def.initial));
             let mut value = json!({"name": entity.name, "kind": entity.kind,
                 "role": entity.profile.as_ref().map(|profile| &profile.role), "knownState": slots});
+            // 人物此刻的样子（一个词，旁白据此写神态）
+            if entity.kind == EntityKind::Actor {
+                value["mood"] = json!(npc::mood_word(&state.mood(&entity.key)));
+            }
             value[if changed { "descriptionBeforeChanges" } else { "description" }] = json!(entity.description);
             value
         }).collect::<Vec<_>>();
