@@ -14,6 +14,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const MODULES = [
   'world',
   'worlddef',
+  'state',
   'dice',
   'knowledge',
   'npc',
@@ -22,6 +23,8 @@ const MODULES = [
   'location',
   'chapter',
   'input',
+  'audit',
+  'visual',
 ] as const;
 
 let failed = 0;

@@ -1,0 +1,244 @@
+/**
+ * 生图模块自测
+ */
+
+import {
+  ANATOMY_NEGATIVE, buildNegative, buildPositivePrompt, buildRequest, CAMERA_FIRST_RULES,
+  currentAsset, MAX_ATTEMPTS, MAX_NEGATIVE_TERMS, onSubmitTimeout, passesMaterialFilter,
+  resolvePoll, seedForVariant, SERVICE_CAPABILITIES, shouldRetry, supersedeOld,
+  supportsNegative, TECHNICAL_NEGATIVE, validateServiceConfig, validateVisualPrompt,
+} from './index.ts';
+import type { AssetVersion, ImageJob, ServiceConfig, VisualPrompt } from './index.ts';
+
+let failures = 0;
+function check(name: string, passed: boolean, detail = ''): void {
+  if (passed) console.log(`  [OK]   ${name}`);
+  else { failures += 1; console.log(`  [FAIL] ${name}${detail ? ` —— ${detail}` : ''}`); }
+}
+function section(title: string): void {
+  console.log(`\n${'='.repeat(64)}\n${title}`);
+}
+
+// ── 一、素材筛选 ────────────────────────────────────────────
+section('一、素材筛选');
+
+check('四问全过才进',
+  passesMaterialFilter({ visibleToPlayer: true, inCurrentScene: true, revealed: true, meaningful: true }));
+check('不可见 → 排除',
+  !passesMaterialFilter({ visibleToPlayer: false, inCurrentScene: true, revealed: true, meaningful: true }));
+check('不在场景 → 排除',
+  !passesMaterialFilter({ visibleToPlayer: true, inCurrentScene: false, revealed: true, meaningful: true }));
+check('未揭示 → 排除',
+  !passesMaterialFilter({ visibleToPlayer: true, inCurrentScene: true, revealed: false, meaningful: true }));
+check('无意义 → 排除',
+  !passesMaterialFilter({ visibleToPlayer: true, inCurrentScene: true, revealed: true, meaningful: false }));
+
+// ── 二、正面提示词 ──────────────────────────────────────────
+section('二、正面提示词');
+
+const prompt: VisualPrompt = {
+  subject: 'elderly Chinese miller',
+  appearance: 'white hair, weathered face',
+  clothing: 'faded blue linen shirt',
+  expression: 'calm, slightly worried',
+  pose: 'standing by the millstone',
+  setting: 'stone mill interior, flour dust in air',
+  lighting: 'warm afternoon light from window',
+  style: 'realistic, muted colors',
+  composition: 'rule of thirds',
+  seed: 847291,
+};
+
+const positive = buildPositivePrompt(prompt, 'PORTRAIT');
+check('含主体', positive.includes('elderly Chinese miller'));
+check('含镜头规则', positive.includes(CAMERA_FIRST_RULES.PORTRAIT));
+check('镜头规则在细节之后', positive.indexOf('weathered face') < positive.indexOf('medium close-up'),
+  `${positive.indexOf('weathered face')} vs ${positive.indexOf('medium close-up')}`);
+check('空字段被跳过', (() => {
+  const sparse = buildPositivePrompt({ ...prompt, clothing: '', pose: '' }, 'SCENE');
+  return !sparse.includes(',,');
+})());
+check('提示词非空', positive.length > 50);
+
+check('四种镜头各有规则',
+  Object.keys(CAMERA_FIRST_RULES).length === 4);
+
+// ── 三、负面词四层 ──────────────────────────────────────────
+section('三、负面词四层');
+
+const negative = buildNegative({ presets: [], hasFigure: true });
+check('含技术层', negative.text.includes('lowres'));
+check('含人体层（有人物）', negative.text.includes('extra fingers'));
+check('层级可叠加', negative.termCount > 20, `${negative.termCount}`);
+
+const noFigure = buildNegative({ presets: [], hasFigure: false });
+check('无人不启人体层', !noFigure.text.includes('extra fingers'));
+check('无人时词更少', noFigure.termCount < negative.termCount,
+  `${noFigure.termCount} vs ${negative.termCount}`);
+
+const withStyle = buildNegative({ presets: [], hasFigure: true, styleKey: 'realistic' });
+check('风格层生效', withStyle.text.includes('3d render'));
+
+const withContent = buildNegative({
+  presets: [{ presetKey: 'c', layer: 'CONTENT', text: 'modern clothing, zipper', enabled: true }],
+  hasFigure: true,
+});
+check('内容层生效', withContent.text.includes('modern clothing'));
+
+const disabledContent = buildNegative({
+  presets: [{ presetKey: 'c', layer: 'CONTENT', text: 'modern clothing', enabled: false }],
+  hasFigure: true,
+});
+check('禁用的内容层不生效', !disabledContent.text.includes('modern clothing'));
+
+const duplicated = buildNegative({
+  presets: [{ presetKey: 'd', layer: 'CONTENT', text: 'lowres, blurry', enabled: true }],
+  hasFigure: false,
+});
+const lowresCount = (duplicated.text.match(/lowres/g) ?? []).length;
+check('去重生效', lowresCount === 1, `${lowresCount}`);
+
+// 关键：长度控制
+const hugePresets = Array.from({ length: 40 }, (_, index) => ({
+  presetKey: `p${index}`, layer: 'CONTENT' as const,
+  text: `term${index}a, term${index}b, term${index}c, term${index}d`,
+  enabled: true,
+}));
+const huge = buildNegative({ presets: hugePresets, hasFigure: true });
+check('超长被截断', huge.termCount <= MAX_NEGATIVE_TERMS, `${huge.termCount}`);
+check('报告截断', huge.truncated === true);
+check('上限 150', MAX_NEGATIVE_TERMS === 150);
+
+// ── 四、服务适配 ────────────────────────────────────────────
+section('四、服务适配');
+
+check('OpenAI 不支持负面词', !supportsNegative('OPENAI'));
+check('NovelAI 支持', supportsNegative('NOVELAI'));
+check('ComfyUI 支持', supportsNegative('COMFYUI'));
+
+const openaiConfig: ServiceConfig = {
+  service: 'OPENAI', endpoint: 'https://api.openai.com/v1', apiKey: 'sk-x',
+  model: 'gpt-image-1', width: 1024, height: 1536, steps: null, cfg: null, sampler: null,
+};
+const openaiRequest = buildRequest({
+  config: openaiConfig, positive: 'a mill', negative: 'lowres', seed: 123,
+});
+check('OpenAI 请求含 prompt', openaiRequest.prompt === 'a mill');
+check('OpenAI 请求不含 negative_prompt',
+  JSON.stringify(openaiRequest).includes('lowres') === false);
+
+const novelaiConfig: ServiceConfig = {
+  ...openaiConfig, service: 'NOVELAI', model: 'nai-4-5', steps: 28, cfg: 5,
+};
+const novelaiRequest = buildRequest({
+  config: novelaiConfig, positive: 'a mill', negative: 'lowres', seed: 123,
+});
+check('NovelAI 请求含负面词',
+  JSON.stringify(novelaiRequest).includes('lowres'));
+check('NovelAI 请求含种子',
+  JSON.stringify(novelaiRequest).includes('123'));
+
+const comfyConfig: ServiceConfig = { ...openaiConfig, service: 'COMFYUI', apiKey: null, steps: 20, cfg: 7 };
+const comfyRequest = buildRequest({
+  config: comfyConfig, positive: 'a mill', negative: 'lowres', seed: 123,
+});
+check('ComfyUI 请求含正负提示', JSON.stringify(comfyRequest).includes('a mill'));
+
+// ── 五、种子策略 ────────────────────────────────────────────
+section('五、种子策略');
+
+check('同变体同种子', seedForVariant(1000, 1) === seedForVariant(1000, 1));
+check('不同变体不同种子', seedForVariant(1000, 1) !== seedForVariant(1000, 2));
+check('种子在有效范围', (() => {
+  for (let index = 0; index < 100; index += 1) {
+    const seed = seedForVariant(847291, index);
+    if (seed < 0 || seed > 2147483647) return false;
+  }
+  return true;
+})());
+
+// 关键：同角色不同"回合"应该同种子（脸稳定）
+check('不按回合算种子（同变体恒定）', (() => {
+  // 变体 0 = 基础形象，无论第几回合都同种子
+  const a = seedForVariant(847291, 0);
+  const b = seedForVariant(847291, 0);
+  return a === b;
+})());
+
+// ── 六、队列与重试 ──────────────────────────────────────────
+section('六、队列与重试');
+
+const job: ImageJob = {
+  jobId: 'j1', worldbookId: 1, purpose: 'PORTRAIT', subjectKey: 'zhoubo',
+  prompt: 'elderly miller', negativePrompt: 'lowres', seed: 847291,
+  status: 'RUNNING', attempt: 0, externalId: null, errorKind: null,
+};
+
+const timeout = onSubmitTimeout(job);
+check('提交超时标 UNKNOWN', timeout.job.status === 'UNKNOWN');
+check('给出不重发建议', timeout.action.includes('不要立即重发'));
+check('UNKNOWN 不等于失败', timeout.job.status !== 'FAILED');
+
+check('第 1 次可重试', shouldRetry({ ...job, attempt: 1 }, 'TIMEOUT'));
+check('第 3 次不再重试', !shouldRetry({ ...job, attempt: MAX_ATTEMPTS }, 'TIMEOUT'));
+check('鉴权错误不重试', !shouldRetry({ ...job, attempt: 1 }, 'AUTH'));
+check('额度错误不重试', !shouldRetry({ ...job, attempt: 1 }, 'QUOTA'));
+check('解析错误不重试', !shouldRetry({ ...job, attempt: 1 }, 'PARSE_ERROR'));
+check('超时可重试', shouldRetry({ ...job, attempt: 1 }, 'TIMEOUT'));
+
+check('无记录 → 继续等',
+  resolvePoll({ historyFound: false, status: null }).status === 'RUNNING');
+check('成功 → DONE',
+  resolvePoll({ historyFound: true, status: 'success' }).status === 'DONE');
+check('报错 → FAILED',
+  resolvePoll({ historyFound: true, status: 'error' }).status === 'FAILED');
+check('还在跑 → RUNNING',
+  resolvePoll({ historyFound: true, status: 'running' }).status === 'RUNNING');
+
+// ── 七、产物版本 ────────────────────────────────────────────
+section('七、产物版本');
+
+const assets: AssetVersion[] = [
+  { assetId: 1, subjectKey: 'zhoubo', kind: 'PORTRAIT', supersededBy: null, createdAt: '2026-01-01' },
+  { assetId: 2, subjectKey: 'agui', kind: 'PORTRAIT', supersededBy: null, createdAt: '2026-01-01' },
+];
+
+const updated = supersedeOld({ assets, subjectKey: 'zhoubo', kind: 'PORTRAIT', newAssetId: 3 });
+check('旧版被标 superseded', updated.find((a) => a.assetId === 1)?.supersededBy === 3);
+check('其他角色不受影响', updated.find((a) => a.assetId === 2)?.supersededBy === null);
+check('不删除旧版', updated.length === assets.length);
+
+const withNew = [...updated, {
+  assetId: 3, subjectKey: 'zhoubo', kind: 'PORTRAIT', supersededBy: null, createdAt: '2026-01-02',
+}];
+check('当前版是新的', currentAsset(withNew, 'zhoubo', 'PORTRAIT')?.assetId === 3);
+check('可回看旧版', withNew.some((a) => a.assetId === 1));
+
+// ── 八、配置校验 ────────────────────────────────────────────
+section('八、配置校验');
+
+check('正常提示词无问题', validateVisualPrompt(prompt).length === 0,
+  validateVisualPrompt(prompt).join('; '));
+check('空主体被发现',
+  validateVisualPrompt({ ...prompt, subject: '' }).length > 0);
+check('外观场景都空被发现',
+  validateVisualPrompt({ ...prompt, appearance: '', setting: '' }).length > 0);
+check('种子越界被发现',
+  validateVisualPrompt({ ...prompt, seed: -1 }).length > 0);
+
+check('正常服务配置无问题', validateServiceConfig(openaiConfig).length === 0,
+  validateServiceConfig(openaiConfig).join('; '));
+check('尺寸非 8 倍数被发现',
+  validateServiceConfig({ ...openaiConfig, width: 1001 }).length > 0,
+  `1001 % 8 = ${1001 % 8}`);
+check('常见的 8 倍数不误报',
+  validateServiceConfig({ ...openaiConfig, width: 832, height: 1216 }).length === 0);
+check('OpenAI 缺 key 被发现',
+  validateServiceConfig({ ...openaiConfig, apiKey: null }).length > 0);
+check('ComfyUI 不需要 key',
+  validateServiceConfig({ ...comfyConfig, apiKey: null }).length === 0);
+
+// ── 汇总 ────────────────────────────────────────────────────
+console.log(`\n${'='.repeat(64)}`);
+if (failures === 0) console.log('结论：全部通过 ✓');
+else { console.log(`结论：${failures} 项失败 ✗`); process.exitCode = 1; }
