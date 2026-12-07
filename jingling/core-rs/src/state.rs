@@ -207,10 +207,7 @@ impl WorldState {
 
     /// 取一个 NPC 的关系
     pub fn relation_of(&self, actor_key: &str) -> Relation {
-        self.relations
-            .get(actor_key)
-            .copied()
-            .unwrap_or_default()
+        self.relations.get(actor_key).copied().unwrap_or_default()
     }
 
     /// 玩家是否听过某句话
@@ -275,7 +272,9 @@ pub fn apply(state: &WorldState, event: &Event) -> WorldState {
                 .insert(format!("{}|{}", listener_key, statement_id));
         }
 
-        Event::ResourceChanged { resource_key, to, .. } => {
+        Event::ResourceChanged {
+            resource_key, to, ..
+        } => {
             next.resources.insert(resource_key.clone(), (*to).max(0));
         }
 
@@ -314,10 +313,7 @@ pub struct RevisionedEvent {
 /// 重放事件序列
 ///
 /// 按 revision 升序执行。乱序会返回 `Err` 而不是静默出错。
-pub fn replay(
-    initial: WorldState,
-    events: &[RevisionedEvent],
-) -> Result<WorldState, String> {
+pub fn replay(initial: WorldState, events: &[RevisionedEvent]) -> Result<WorldState, String> {
     let mut sorted: Vec<&RevisionedEvent> = events.iter().collect();
     sorted.sort_by_key(|entry| entry.revision);
 
@@ -401,7 +397,10 @@ pub fn describe(event: &Event) -> String {
             listener_key,
             speaker_key,
             statement_id,
-        } => format!("{} 听到了 {} 的 {}", listener_key, speaker_key, statement_id),
+        } => format!(
+            "{} 听到了 {} 的 {}",
+            listener_key, speaker_key, statement_id
+        ),
         Event::ResourceChanged {
             resource_key,
             from,
@@ -611,7 +610,10 @@ mod tests {
         let replayed = replay(state, &events).expect("重放应成功");
         assert_eq!(replayed.revision, expected.revision);
         assert_eq!(replayed.location_key, expected.location_key);
-        assert_eq!(replayed.slot("gate", "channel"), expected.slot("gate", "channel"));
+        assert_eq!(
+            replayed.slot("gate", "channel"),
+            expected.slot("gate", "channel")
+        );
     }
 
     #[test]

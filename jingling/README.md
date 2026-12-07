@@ -28,14 +28,15 @@ node check-exports.ts    # 221 个导出
 
 ---
 
-## ⚠️ 两处限制，先说清楚
+## ⚠️ 一处限制，先说清楚
 
 | 限制 | 影响 |
 |---|---|
 | **没有 `tsc --noEmit`** | 49 个 TS 文件的类型正确性未验证。Node 的 type-stripping 只剥离标注，不检查类型 |
-| **没有 `cargo build`** | `core-rs/` 的 Rust 代码未编译验证。环境无 Rust 工具链 |
 
-两处都用能做的最大努力做了补偿（`check-exports.ts` / 与 TS 同构的测试用例），但**不能替代编译器**。
+**Rust 部分已编译验证**：`cargo build` / `cargo test`（57 项）/ `clippy -D warnings` / `fmt --check` 全过。
+
+TS 侧用 `check-exports.ts` 做了能做的最大补偿（244 个导出、14 个模块可加载、关键函数按预期返回），但**不能替代编译器**。
 
 ---
 
@@ -74,7 +75,7 @@ node check-exports.ts    # 221 个导出
 
 可直接 `node` 运行，用于**验证逻辑正确性**。
 
-### Rust 层（`core-rs/`，5 个模块）
+### Rust 层（`core-rs/`，5 个模块，57 项测试）
 
 项目真正运行的是 Rust。这里把核心逻辑移植过来：
 
@@ -89,7 +90,16 @@ core-rs/src/
 
 **零外部依赖**（不引入 rand/serde/anyhow），独立 crate，不改项目任何文件。
 
-⚠️ **未编译验证**。合并前必须 `cd core-rs && cargo test`。
+✅ **已编译验证**：
+
+```bash
+cd core-rs
+cargo test                    # 57 passed, 0 failed
+cargo clippy -- -D warnings   # 无警告
+cargo fmt --check             # 通过
+```
+
+环境：rustc 1.100.1 / MinGW-w64 GCC 16.2.0（ucrt，装在无空格路径 `D:\mingw64`）。
 
 ---
 

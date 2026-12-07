@@ -89,8 +89,16 @@ pub fn compute_modifier(
     extra: i32,
 ) -> i32 {
     let base = ability_modifier(attribute_score);
-    let prof = if proficient { proficiency_bonus(level) } else { 0 };
-    let exp = if expertise { proficiency_bonus(level) } else { 0 };
+    let prof = if proficient {
+        proficiency_bonus(level)
+    } else {
+        0
+    };
+    let exp = if expertise {
+        proficiency_bonus(level)
+    } else {
+        0
+    };
     base + prof + exp + extra
 }
 
@@ -186,6 +194,7 @@ pub fn coc_check(input: CocCheck) -> RollResult {
 
     let thresholds = coc_thresholds(input.skill_value);
 
+    // 大失败的两种情形合并写：掷出 100，或 96-99 且技能 < 50
     let outcome = if kept == 1 {
         RollOutcome::CriticalSuccess
     } else if kept <= thresholds.extreme {
@@ -194,9 +203,7 @@ pub fn coc_check(input: CocCheck) -> RollResult {
         RollOutcome::HardSuccess
     } else if kept <= thresholds.regular {
         RollOutcome::RegularSuccess
-    } else if kept == 100 {
-        RollOutcome::Fumble
-    } else if kept >= 96 && input.skill_value < 50 {
+    } else if kept == 100 || (kept >= 96 && input.skill_value < 50) {
         RollOutcome::Fumble
     } else {
         RollOutcome::Failure
@@ -236,7 +243,11 @@ pub fn sanity_check(
     let roll = rng.roll(100);
     let success = roll <= current_san;
 
-    let (count, sides) = if success { loss_on_success } else { loss_on_failure };
+    let (count, sides) = if success {
+        loss_on_success
+    } else {
+        loss_on_failure
+    };
     let raw_loss: u32 = if count == 0 || sides == 0 {
         0
     } else {

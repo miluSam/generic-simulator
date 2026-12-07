@@ -174,11 +174,7 @@ pub struct ForecastEntry {
 /// 生成时间轴预告
 ///
 /// 按当前增速推算"还有几回合到达下一个阈值"，落在 horizon 内就输出。
-pub fn forecast(
-    track: &PressureTrack,
-    current_turn: i64,
-    horizon: i64,
-) -> Vec<ForecastEntry> {
+pub fn forecast(track: &PressureTrack, current_turn: i64, horizon: i64) -> Vec<ForecastEntry> {
     if track.rate_per_turn <= 0 || !track.visible {
         return Vec::new();
     }

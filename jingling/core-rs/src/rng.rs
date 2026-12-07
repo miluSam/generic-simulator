@@ -17,7 +17,11 @@ impl DeterministicRng {
     /// 否则 xorshift 会永远输出 0。
     pub fn new(seed: u64) -> Self {
         Self {
-            state: if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed },
+            state: if seed == 0 {
+                0x9e37_79b9_7f4a_7c15
+            } else {
+                seed
+            },
         }
     }
 
@@ -108,7 +112,9 @@ pub fn pick_weighted(rng: &mut DeterministicRng, weights: &[u32]) -> Option<usiz
 }
 
 /// 从数组中均匀取一项
-pub fn pick_uniform<T>(rng: &mut DeterministicRng, items: &[T]) -> Option<&T> {
+///
+/// 返回值只借用 `items`，不借用 `rng`，所以生命周期只标在 `items` 上。
+pub fn pick_uniform<'a, T>(rng: &mut DeterministicRng, items: &'a [T]) -> Option<&'a T> {
     if items.is_empty() {
         return None;
     }

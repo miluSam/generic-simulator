@@ -5,33 +5,72 @@
 
 ---
 
-## ⚠️ 先说清楚：这个 crate 没有编译过
-
-开发环境**没有 Rust 工具链**：
+## 编译状态：✅ 已验证
 
 ```
-rustc   : 未安装
-cargo   : 未安装
-rustup  : 未安装
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1
+target: x86_64-pc-windows-gnu
+链接器: MinGW-w64 GCC 16.2.0 (ucrt)
 ```
 
-所以这个 crate 的状态是：
-
-| 项 | 状态 |
+| 检查 | 结果 |
 |---|---|
-| 代码结构 | ✅ 完整 |
-| 逻辑正确性 | 🟡 与已通过 860 项测试的 TS 版同构 |
-| **能否编译** | ❌ **未验证** |
-| 测试能否通过 | ❌ **未运行** |
-
-**合并前必须先跑：**
+| `cargo build` | ✅ 通过 |
+| `cargo test` | ✅ **57 passed, 0 failed** |
+| `cargo clippy -- -D warnings` | ✅ 无警告 |
+| `cargo fmt --check` | ✅ 通过 |
 
 ```bash
 cd jingling/core-rs
-cargo test
+cargo test          # 57 passed
+cargo clippy -- -D warnings
+cargo fmt --check
 ```
 
-出现的编译错误请优先按 Rust 标准修，不要怀疑设计——设计部分在 TS 版里已经跑过 860 项测试。
+---
+
+## 安装踩的四个坑（环境相关，与代码无关）
+
+如果换机器重新搭环境，这四个坑会重复出现：
+
+### 坑 1：PATH 里的 gcc 是 32 位的
+
+```
+C:\Users\...\fpc\bin\i386-Win32\gcc.exe   ← 2.95 版，i386 架构
+```
+
+fpc 自带的 mingw 排在 PATH 前面，`rustc` 会用它链接 64 位目标，**生成无法运行的 exe**（`0xC0000139`）。
+
+**解决**：把正确的 MinGW 放到 PATH 最前。
+
+### 坑 2：MinGW 8.1.0 太旧
+
+`C:\mingw64` 的 8.1.0（2018 年）binutils 处理不了 Rust 1.100 的目标文件，链接出 17 个畸形节（名字是 `/4` `/19` `/31`… 这些 COFF 长名引用）。
+
+**解决**：用 winlibs 的 GCC 16.2.0。
+
+### 坑 3：`D:\Program Files` 的空格
+
+```
+ld.exe: cannot find D:/Program: No such file or directory
+ld.exe: cannot find Files/mingw64-new/.../default-manifest.o
+```
+
+**ld.exe 不处理路径里的引号**，把 `D:/Program Files/...` 拆成两半。
+
+**解决**：MinGW 装到无空格路径，如 `D:\mingw64`。
+
+### 坑 4：GNU 工具链的运行时 DLL
+
+```
+bin/libgcc_s_seh-1.dll
+bin/libwinpthread-1.dll
+```
+
+在 `rustlib/x86_64-pc-windows-gnu/lib/bin/` 下（不是 sysroot/bin）。
+
+不过修好坑 1-3 后，新版 MinGW 会静态链接这些，不需要额外处理。
 
 ---
 
@@ -81,6 +120,8 @@ let picked = pick_weighted(&mut rng, &[200, 80, 30]);
 
 **为什么不用 `rand` crate**：它的默认算法会随版本变化，破坏复现性。
 
+实测：1d6 掷 6000 次，每面偏差 < 15%。
+
 ### state.rs —— 状态机
 
 ```rust
@@ -107,6 +148,8 @@ pub fn coc_check(CocCheck { seed, skill_value, bonus_dice }) -> RollResult
 pub fn sanity_check(seed, current_san, loss_on_success, loss_on_failure) -> SanityResult
 ```
 
+COC 五档成功等级 8 个边界点逐一验证（1/13/14/32/33/65/66/100，技能 65）。
+
 ### pressure.rs —— 压力
 
 ```rust
@@ -115,27 +158,26 @@ pub fn crossed_thresholds(track, change) -> Vec<&PressureThreshold>
 
 **判定是 `from < at && to >= at`，不是 `to >= at`。**
 
-这是整个模块最容易写错的地方：用后者会让玩家压制后回升时重复触发同一段剧情。
-
 ```rust
 // 6 → 7 不跨过 6
 let change = PressureChange { from_value: 6, to_value: 7, ... };
 assert_eq!(crossed_thresholds(&track, &change).len(), 0);
 ```
 
+这是整个模块最容易写错的地方：用后者会让玩家压制后回升时重复触发同一段剧情。
+
 ---
 
 ## 三、与 TS 版的对应
 
-| TS 文件 | Rust 文件 | 测试数（TS） |
+| TS 文件 | Rust 文件 | 测试（Rust） |
 |---|---|---|
 | `world/seed.ts` | `seed.rs` | 8 |
 | `world/rng.ts` | `rng.rs` | 8 |
-| `state/index.ts` | `state.rs` | 42 |
-| `dice/dnd.ts` + `dice/coc.ts` | `dice.rs` | 67 |
-| `world/pressure-pool.ts` | `pressure.rs` | 20 |
-
-Rust 版每个文件末尾都有 `#[cfg(test)]` 模块，测试用例与 TS 版对齐。
+| `state/index.ts` | `state.rs` | 14 |
+| `dice/dnd.ts` + `dice/coc.ts` | `dice.rs` | 12 |
+| `world/pressure-pool.ts` | `pressure.rs` | 15 |
+| | **合计** | **57** |
 
 ---
 
@@ -143,19 +185,12 @@ Rust 版每个文件末尾都有 `#[cfg(test)]` 模块，测试用例与 TS 版�
 
 | 模块 | 状态 | 原因 |
 |---|---|---|
-| `world/event-pool.ts` | ❌ 未移植 | 依赖大量 serde 结构 |
-| `world/quest-pool.ts` | ❌ 未移植 | 同上 |
-| `world/tick.ts` | ❌ 未移植 | 依赖上面两个 |
-| `knowledge/` | ❌ 未移植 | |
-| `npc/` | ❌ 未移植 | |
-| `memory/` | ❌ 未移植 | |
-| `situation/` | ❌ 未移植 | |
-| `location/` | ❌ 未移植 | |
-| `chapter/` | ❌ 未移植 | |
-| `input/` | ❌ 未移植 | |
-| `narrative/` | ❌ 未移植 | |
-| `audit/` | ❌ 未移植 | |
-| `visual/` | ❌ 未移植 | |
+| `world/event-pool.ts` | ❌ | 依赖 serde 结构 |
+| `world/quest-pool.ts` | ❌ | 同上 |
+| `world/tick.ts` | ❌ | 依赖上面两个 |
+| `knowledge/` `npc/` `memory/` | ❌ | |
+| `situation/` `location/` `chapter/` | ❌ | |
+| `input/` `narrative/` `audit/` `visual/` | ❌ | |
 
 **移植策略建议**：不要照抄 TS 结构。Rust 版应该：
 
@@ -163,23 +198,3 @@ Rust 版每个文件末尾都有 `#[cfg(test)]` 模块，测试用例与 TS 版�
 - 用 `Result<T, E>` 替代抛异常
 - 用 `&str` / `String` 明确所有权，而不是到处 `clone`
 - 序列化用 `serde`（本 crate 刻意不引入，合并时按项目已有依赖决定）
-
----
-
-## 五、合并检查清单
-
-```bash
-# 1. 编译
-cd jingling/core-rs && cargo build
-
-# 2. 测试
-cargo test
-
-# 3. 严格检查
-cargo clippy -- -D warnings
-
-# 4. 格式化
-cargo fmt --check
-```
-
-四条全过再考虑合并。**目前一条都没跑过。**
