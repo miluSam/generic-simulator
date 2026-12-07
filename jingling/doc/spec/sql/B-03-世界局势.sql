@@ -73,10 +73,10 @@ CREATE TABLE IF NOT EXISTS PlayerReputation (
   scopeType   TEXT NOT NULL DEFAULT 'GLOBAL'
               CHECK (scopeType IN ('GLOBAL','FACTION','LOCATION')),
   scope       TEXT NOT NULL,           -- 'GLOBAL' / factionKey / locationKey
-  value       INTEGER NOT NULL DEFAULT 0,
+  currentValue INTEGER NOT NULL DEFAULT 0,
 
   PRIMARY KEY (worldbookId, branchId, scopeType, scope),
-  CHECK (value BETWEEN -100 AND 100),
+  CHECK (currentValue BETWEEN -100 AND 100),
   -- ★ GLOBAL 的 scope 必须是字面量 'GLOBAL'
   CHECK (scopeType <> 'GLOBAL' OR scope = 'GLOBAL')
 );

@@ -169,10 +169,11 @@ END;
 -- ------------------------------------------------------------
 -- 3.2 压力值不能越界（防御性，表里已有 CHECK，这里防视图/触发器绕过）
 -- ------------------------------------------------------------
+-- 注意：列名是 currentValue（不是 value，改名原因见 spec/22 第 4 节）
 DROP TRIGGER IF EXISTS trg_pressure_range;
 CREATE TRIGGER trg_pressure_range
-BEFORE UPDATE OF value ON PressureTrack
-WHEN NEW.value < 0 OR NEW.value > NEW.maxValue
+BEFORE UPDATE OF currentValue ON PressureTrack
+WHEN NEW.currentValue < 0 OR NEW.currentValue > NEW.maxValue
 BEGIN
   SELECT RAISE(ABORT, '压力值必须落在 0 到 maxValue 之间');
 END;

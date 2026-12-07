@@ -139,13 +139,13 @@ except Exception as e:
 
 sec("五、触发器：压力越界")
 
-cur.execute("""INSERT INTO PressureTrack(worldbookId,branchId,trackKey,value,maxValue)
+cur.execute("""INSERT INTO PressureTrack(worldbookId,branchId,trackKey,currentValue,maxValue)
                VALUES(9,9,'chaos',5,10)""")
 con.commit()
 
 # 合法更新
 try:
-    cur.execute("UPDATE PressureTrack SET value=8 WHERE trackKey='chaos' AND worldbookId=9")
+    cur.execute("UPDATE PressureTrack SET currentValue=8 WHERE trackKey='chaos' AND worldbookId=9")
     con.commit()
     ok("合法压力更新通过", True)
 except Exception as e:
@@ -154,7 +154,7 @@ except Exception as e:
 
 # 越界：表 CHECK 与触发器都会拦，任一拦住即算通过
 try:
-    cur.execute("UPDATE PressureTrack SET value=15 WHERE trackKey='chaos' AND worldbookId=9")
+    cur.execute("UPDATE PressureTrack SET currentValue=15 WHERE trackKey='chaos' AND worldbookId=9")
     con.commit()
     ok("超出 maxValue 被拒", False, "竟然通过了")
 except Exception as e:
@@ -164,7 +164,7 @@ except Exception as e:
 
 # 负数
 try:
-    cur.execute("UPDATE PressureTrack SET value=-1 WHERE trackKey='chaos' AND worldbookId=9")
+    cur.execute("UPDATE PressureTrack SET currentValue=-1 WHERE trackKey='chaos' AND worldbookId=9")
     con.commit()
     ok("负数被拒", False, "竟然通过了")
 except Exception as e:

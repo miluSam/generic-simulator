@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS PressureTrack (
   trackScope    TEXT NOT NULL DEFAULT 'WORLD'
                 CHECK (trackScope IN ('WORLD','REGION','NPC','QUEST')),
 
-  value         INTEGER NOT NULL DEFAULT 0,
+  currentValue  INTEGER NOT NULL DEFAULT 0,
   maxValue      INTEGER NOT NULL DEFAULT 10,
   visible       INTEGER NOT NULL DEFAULT 1,
 
@@ -57,9 +57,9 @@ CREATE TABLE IF NOT EXISTS PressureTrack (
   updatedAt     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
   UNIQUE(worldbookId, branchId, trackKey),
-  CHECK (value >= 0),
+  CHECK (currentValue >= 0),
   CHECK (maxValue > 0),
-  CHECK (value <= maxValue),
+  CHECK (currentValue <= maxValue),
   CHECK (visible IN (0,1)),
   CHECK (ratePerTurn >= 0),
   CHECK (ratePerPhase >= 0)

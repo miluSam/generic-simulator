@@ -42,10 +42,10 @@ CREATE TABLE IF NOT EXISTS ActorAttribute (
   branchId    INTEGER NOT NULL,
   actorKey    TEXT NOT NULL,
   attrKey     TEXT NOT NULL,
-  value       INTEGER NOT NULL,
+  currentValue INTEGER NOT NULL,
 
   PRIMARY KEY (worldbookId, branchId, actorKey, attrKey),
-  CHECK (value BETWEEN 0 AND 999)
+  CHECK (currentValue BETWEEN 0 AND 999)
 );
 CREATE INDEX IF NOT EXISTS idx_attr_actor ON ActorAttribute(worldbookId, branchId, actorKey);
 
@@ -54,12 +54,12 @@ CREATE TABLE IF NOT EXISTS ActorSkill (
   branchId    INTEGER NOT NULL,
   actorKey    TEXT NOT NULL,
   skillKey    TEXT NOT NULL,
-  value       INTEGER NOT NULL,
+  currentValue INTEGER NOT NULL,
   proficient  INTEGER NOT NULL DEFAULT 0,
   expertise   INTEGER NOT NULL DEFAULT 0,
 
   PRIMARY KEY (worldbookId, branchId, actorKey, skillKey),
-  CHECK (value BETWEEN 0 AND 999),
+  CHECK (currentValue BETWEEN 0 AND 999),
   CHECK (proficient IN (0,1)),
   CHECK (expertise IN (0,1)),
   CHECK (expertise = 0 OR proficient = 1)   -- 专精必须先是熟练
