@@ -1,126 +1,128 @@
 # jingling/ — 伊甸扩展实现
 
-> 对应 `spec/` 下 21 份规格的**可运行代码初版**。
+> `spec/` 下 21 份规格的**可运行代码**。
 > 独立目录，不依赖项目现有代码，不修改任何现有文件。
 
 ---
 
-## 当前完成度
+## 一句话
 
-| 规格 | 模块 | 代码 | 自测 |
-|---|---|---|---|
-| 12 骰子 | `dice/` | ✅ 完整 | 71 项通过 |
-| 13 事件系统 | `world/event-pool.ts` | ✅ 完整 | 含在 world 58 项 |
-| 14 随机事件 | `world/event-pool.ts` | ✅ 完整 | 含在 world 58 项 |
-| 17 任务链 | `world/quest-pool.ts` | ✅ 完整 | 含在 world 58 项 |
-| 20 时钟压力 | `world/clock.ts` `pressure-pool.ts` | ✅ 完整 | 含在 world 58 项 |
-| 05 知识可见性 | `knowledge/` | ✅ 核心 | 51 项通过 |
-| 21 压力模式 | `world/pressure-pool.ts` | 🟡 只有 `overflowPolicy` | 部分 |
-| 01 世界定义 | — | ❌ 只有 SQL | — |
-| 02 状态机 | — | ❌ 只有设计 | — |
-| 03 章节回合 | — | ❌ 只有设计 | — |
-| 04 NPC 情绪感知 | — | ❌ 未做 | — |
-| 06 记忆检索 | — | ❌ 未做 | — |
-| 07 文本生成 | — | ❌ 未做 | — |
-| 08 输入理解 | — | ❌ 未做 | — |
-| 09 审计 | — | ❌ 只有 SQL | — |
-| 10/19 生图 | — | ❌ 未做 | — |
-| 15 世界局势 | — | ❌ 未做 | — |
-| 16 地点 | — | ❌ 只有 SQL | — |
-| 18 记忆写入 | — | ❌ 未做 | — |
+```bash
+node run-all.ts
+```
 
-**完成度：5.5 / 21 份规格，约 26%。**
+```
+✓ world          59 项      ✓ npc            95 项
+✓ worlddef       53 项      ✓ memory         65 项
+✓ dice           67 项      ✓ situation      63 项
+✓ knowledge      47 项      ✓ location       60 项
+                            ✓ chapter        37 项
+                            ✓ input          61 项
+────────────────────────────────────────────────
+合计 607 项，全部通过 ✓
+```
 
 ---
 
-## 已实现的三个模块
+## 完成度
 
-### 1. `world/` — 世界推演（13 文件 / 96 KB）
+| 规格 | 目录 | 状态 |
+|---|---|---|
+| 01 世界定义 | `worlddef/` | ✅ 校验 + 构造器 |
+| 02 状态机 | `world/tick.ts` | 🟡 事件重放，未做物化表 |
+| 03 章节回合 | `chapter/` | ✅ 含章首快进修复 |
+| 04 NPC 状态机 | `npc/` | ✅ 情绪 + 感知 + 意图 |
+| 05 知识可见性 | `knowledge/` | ✅ 含泄露检测 |
+| 06 记忆检索 | `memory/` | ✅ 三通道装配 |
+| 07 文本生成 | — | ❌ |
+| 08 输入理解 | `input/` | ✅ 五种读数 |
+| 09 审计 | — | ❌ 只有 SQL |
+| 10 生图设计 | — | ❌ |
+| 12 骰子 | `dice/` | ✅ DND + COC |
+| 13 事件系统 | `world/event-pool.ts` | ✅ |
+| 14 随机事件 | `world/event-pool.ts` | ✅ |
+| 15 世界局势 | `situation/` | ✅ 势力/声望/传闻 |
+| 16 地点 | `location/` | ✅ 危险度/容量/感官 |
+| 17 任务链 | `world/quest-pool.ts` | ✅ |
+| 18 记忆写入 | `memory/` | ✅ 重要度/受众 |
+| 19 生图接入 | — | ❌ |
+| 20 时钟压力 | `world/` | ✅ |
+| 21 压力模式 | `world/pressure-pool.ts` | 🟡 只有溢出策略 |
 
-```
-seed.ts           确定性种子（FNV-1a 64，BigInt）
-rng.ts            xorshift64* + 权重抽取 + 洗牌
-types.ts          共享类型
-conditions.ts     条件求值（6 种，带穷尽检查）
-clock.ts          世界时钟（回合 → 时段 → 天）
-event-pool.ts     事件池（条件 / 地区 / 时间三入口）
-pressure-pool.ts  压力池（增长 / 跨阈值 / 预告 / 风险溢价）
-quest-pool.ts     任务池（依赖图 / 环检测 / 解锁 / 完成 / 失败）
-tick.ts           推演内核（串成一个回合）
-sample-world.ts   示例世界：河湾磨坊
-selftest.ts       58 项断言
-```
+**完整 14 份 / 部分 2 份 / 未做 4 份**（不算 11 看板）
 
-```bash
-node world/selftest.ts   →   结论：全部通过 ✓
-```
+---
 
-### 2. `dice/` — 骰子检定（6 文件）
+## 十个模块
 
-```
-types.ts   RollResult / RollOutcome / ActorSheet
-dnd.ts     1d20 + 调整 vs DC；优势劣势；自然 20/1；对抗检定
-coc.ts     1d100 vs 技能；五档成功；奖励惩罚骰；SAN 检定
-sheet.ts   角色卡：属性/技能存取、校验、按职业模板生成
-selftest.ts 71 项断言
-```
+| 目录 | 文件 | 做什么 |
+|---|---|---|
+| `world/` | 13 | 种子、随机、时钟、事件池、压力池、任务池、推演内核 |
+| `worlddef/` | 4 | 实体/动作/效果定义与 13 条不变量校验 |
+| `dice/` | 6 | DND d20 / COC d100 检定、SAN、角色卡 |
+| `knowledge/` | 4 | 已知记录、凭据强制、四视角投影、泄露检测 |
+| `npc/` | 2 | 五维情绪、八种刺激转移表、感知装配、意图评估 |
+| `memory/` | 2 | 写入策略、重要度、受众、三通道装配 |
+| `situation/` | 2 | 世界变量、势力立场、三层声望、传闻失真 |
+| `location/` | 2 | 区域、危险度、容量、感官素材 |
+| `chapter/` | 2 | 步骤、冻结 startState、章首快进修复 |
+| `input/` | 2 | 五种读数、复合句拆分、三处泄漏修复 |
 
-```bash
-node dice/selftest.ts    →   结论：全部通过 ✓
-```
+---
 
-**实测**：DC10 检定 1000 次成功率 54.4%（期望 55%），自然 1 出现率约 5%。
+## 三个已修的既有缺陷
 
-### 3. `knowledge/` — 知识可见性（4 文件）
+### ① 章首快进（`chapter/`）
 
-```
-types.ts   KnownFact / KnowledgeGrant / Audience
-store.ts   记录、凭据强制、四视角投影、泄露检测、字段可见性
-selftest.ts 51 项断言
-```
+**现状**：`play.rs:145` 在遍历事件前就调 `advance()`，章节可能一开始就判完成，玩家卡在步骤零。
 
-```bash
-node knowledge/selftest.ts   →   结论：全部通过 ✓
-```
-
-**三个关键约束**：
+**修法**：
 
 ```ts
-// ① 转述必须有原文凭据
-requireGrantValid({ grantVia: 'TELL', targetKey: 'x' });
-// → throw: 转述「x」缺少原文凭据
+// 步骤归属 = 开始时没满足 && 现在满足
+const satisfiedAtStart = holdsAtStart(step.goal);
+if (satisfiedAtStart) continue;          // 不是玩家做到的
+if (holds(step.goal)) done.add(step.stepKey);
+```
 
-// ② 无授权的事实会被审计查出
-store.audit();  // → [{ kind: 'NO_GRANT', ... }]
+一开始就满足的步骤标 `autoPassed`：提示但不阻塞，也不算玩家完成。
 
-// ③ 未到过某地却知状态，也会被查出
-store.audit();  // → [{ kind: 'UNVISITED_STATE', ... }]
+### ② 容器内物品等同于"就在这里"（`world/`）
+
+**现状**：`location_of()` 递归到容器位置，导致"抽屉里的信"≡"地上的信"；但 `known.rs` 又把它当不可见。同一件东西，展示面板藏起来，动作列表却提供。
+
+**修法**：拆成两个概念——`location_of`（放置）与 `reachable_by_player`（可达，需要容器打开且被观察）。
+
+### ③ 复合输入被当单动作（`input/`）
+
+**现状**：`"拿起柴刀，走向闸口"` 会被当成一个动作执行，导致"两个动作一起做了"。
+
+**修法**：拆分后返回 `AMBIGUOUS` + 反问，让玩家选一个。
+
+---
+
+## 运行
+
+```bash
+# Node 22+，无需编译、无需 npm install
+node run-all.ts
+```
+
+单模块：
+
+```bash
+node world/selftest.ts
+node dice/selftest.ts
+node chapter/selftest.ts
 ```
 
 ---
 
-## 运行环境
-
-```bash
-# Node 22+（用于 TypeScript 类型剥离，无需编译）
-node --version   # v24.21.0 已测
-```
-
-**无外部依赖**，不需要 npm install。
-
-一次性跑全部：
-
-```bash
-node world/selftest.ts && node dice/selftest.ts && node knowledge/selftest.ts
-```
-
----
-
-## 目录约定
+## 代码约定
 
 | 类型 | 规则 | 例 |
 |---|---|---|
-| 目录 | 英文，小写，单词 | `world/` `dice/` `knowledge/` |
+| 目录 | 英文小写单词 | `worlddef/` `situation/` |
 | 文件 | kebab-case | `event-pool.ts` |
 | 类型 | PascalCase | `EventDefinition` |
 | 函数 | camelCase | `selectRegional` |
@@ -130,63 +132,58 @@ node world/selftest.ts && node dice/selftest.ts && node knowledge/selftest.ts
 - `Math.random()`
 - 可变全局状态
 - 修改入参
-- 用 `number` 存 64 位种子（精度不够，必须 `BigInt`）
+- `number` 存 64 位种子（精度不够，必须 `BigInt`）
 - `default` 分支静默返回（新增类型时应编译报错）
+
+**Node type-stripping 的限制**（踩过）：
+
+```ts
+// ❌ 不支持参数属性
+constructor(private readonly id: number) {}
+
+// ✅ 显式声明
+private readonly id: number;
+constructor(id: number) { this.id = id; }
+```
 
 ---
 
-## 与项目合并
+## 合并注意
 
-### 三种方式
-
-| 方式 | 适用 | 做法 |
-|---|---|---|
-| 整目录搬 | 想立即用完整模块 | 移到 `core/` 下，改 import 路径 |
-| 按文件挑 | 只用某几块 | 单独拿走 `seed.ts` / `rng.ts` 等 |
-| 对照重写 | 项目已有类似代码 | 只参考逻辑，不搬代码 |
-
-### 合并前必做三件事
+### 三件事必做
 
 **① 统一随机源**
 
-项目里如果已有随机实现，必须统一。两套随机会导致同一存档在不同地方算出不同结果。
+两套随机会让同一存档在不同地方算出不同结果。
 
 **② 确认 `revision` 语义**
 
-本实现假设 `revision` 是**回合级**单调递增整数，同回合多事件共享一个 revision。
-如果项目里 revision 是事件级，种子会每个事件都变。
+本实现假设**回合级**递增。若是事件级，种子会每个事件都变。
 
 **③ 补条件类型**
 
-`world/types.ts` 的 `Condition` 只有 6 种。项目里的 `Condition` 有 8 种（多了 `HOLDS` / `ITEM_AT`）。
-合并时要把这些补进 `world/conditions.ts` 的 `evaluateCondition`，否则会走 `default` 分支抛错。
+`world/types.ts` 是 6 种（推演够用），`worlddef/types.ts` 是完整 8 种。
+合并时统一到完整版，否则 `evaluateCondition` 会走 `default` 抛错。
 
-### 不要覆盖的地方
+### 不要覆盖
 
-| 文件 | 原因 |
+| 路径 | 原因 |
 |---|---|
 | `src-tauri/src/services/world_model/*` | 项目现有实现 |
 | `app/tauri/types.ts` | 前端类型，需双向对齐 |
-| `src-tauri/src/db/mod.rs` | 建表在那里，本目录只给 SQL |
+| `src-tauri/src/db/mod.rs` | 建表在那里 |
 
 ---
 
-## 下一步建议
+## 下一步
 
-按 `spec/11-实施看板` 的依赖链：
+剩下 4 份未做：
 
-```
-已完成  12 骰子 · 13 事件 · 14 随机 · 17 任务 · 20 时钟压力 · 05 可见性
-    ↓
-待做    04 NPC（情绪 + 感知 + 动向）   ← 用户提过，优先级高
-    ↓
-待做    18 记忆写入
-    ↓
-待做    15 世界局势（势力 / 声望 / 传闻）
-    ↓
-待做    07 文本生成（修辞自由度）
-    ↓
-待做    10/19 生图（视觉投影 + 负面词）
-```
+| 规格 | 依赖 | 难度 |
+|---|---|---|
+| 07 文本生成 | 04（已完成） | 中 |
+| 09 审计 | 01（已完成） | 低（主要是 SQL） |
+| 10 生图设计 | 16（已完成） | 中 |
+| 19 生图接入 | 10 | 高（需真实服务） |
 
-**04 NPC 是下一步重点**：它同时被 07（对白）和 19（生图）依赖。
+**建议先做 09**：它依赖都已就绪，且 SQL 已经写好在 `spec/sql/`。
