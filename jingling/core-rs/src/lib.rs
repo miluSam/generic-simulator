@@ -45,15 +45,27 @@
 //! cd jingling/core-rs && cargo test && cargo clippy -- -D warnings
 //! ```
 
+pub mod audit;
+pub mod chapter;
+pub mod clock;
+pub mod conditions;
 pub mod dice;
 pub mod effects;
 pub mod engine;
+pub mod event_pool;
+pub mod input;
+pub mod knowledge;
+pub mod location;
 pub mod memory;
+pub mod narrative;
 pub mod npc;
 pub mod pressure;
+pub mod quest_pool;
 pub mod rng;
 pub mod seed;
 pub mod state;
+pub mod tick;
+pub mod visual;
 pub mod worlddef;
 
 /// 库版本，便于日志区分

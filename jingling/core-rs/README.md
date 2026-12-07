@@ -17,7 +17,7 @@ target: x86_64-pc-windows-gnu
 | 检查 | 结果 |
 |---|---|
 | `cargo build` | ✅ 通过 |
-| `cargo test` | ✅ **105 passed, 0 failed** |
+| `cargo test` | ✅ **288 passed, 0 failed** |
 | `cargo clippy --all-targets -- -D warnings` | ✅ 无警告 |
 | `cargo fmt --check` | ✅ 通过 |
 
@@ -30,43 +30,68 @@ cargo fmt --check
 
 ---
 
-## 模块清单（10 个）
+## 模块清单（22 个模块 / 23 文件 / 11615 行）
 
-| 文件 | 行数级 | 对应规格 | 测试 |
+| 文件 | 行数 | 对应规格 | 测试 |
 |---|---|---|---|
-| `seed.rs` | 小 | 12 | 8 |
-| `rng.rs` | 小 | 12 | 8 |
-| `state.rs` | 中 | 02 | 14 |
-| `dice.rs` | 大 | 12 | 12 |
-| `pressure.rs` | 中 | 20 / 21 | 15 |
-| `worlddef.rs` | 中 | 01 | 5 |
-| `effects.rs` | 中 | 13 | 8 |
-| `npc.rs` | 中 | 04 | 11 |
-| `memory.rs` | 中 | 06 / 18 | 12 |
-| `engine.rs` | 大 | 20 §5.1 | 12 |
+| `seed.rs` | 126 | 12 | 8 |
+| `rng.rs` | 225 | 12 | 8 |
+| `state.rs` | 751 | 02 | 14 |
+| `dice.rs` | 489 | 12 | 12 |
+| `pressure.rs` | 432 | 20 / 21 | 15 |
+| `worlddef.rs` | 362 | 01 | 5 |
+| `effects.rs` | 430 | 13 | 8 |
+| `npc.rs` | 390 | 04 | 11 |
+| `memory.rs` | 384 | 06 / 18 | 12 |
+| `engine.rs` | 547 | 20 §5.1 | 12 |
+| `clock.rs` | 271 | 20 | 7 |
+| `conditions.rs` | 414 | 02 / 05 | 11 |
+| `event_pool.rs` | 797 | 13 / 14 | 12 |
+| `quest_pool.rs` | 669 | 17 | 16 |
+| `tick.rs` | 757 | 20 §5.1 | 10 |
+| `location.rs` | 485 | 16 | 16 |
+| `chapter.rs` | 517 | 03 | 15 |
+| `knowledge.rs` | 794 | 05 | 19 |
+| `input.rs` | 545 | 08 | 16 |
+| `narrative.rs` | 713 | 07 | 21 |
+| `audit.rs` | 584 | 09 | 13 |
+| `visual.rs` | 861 | 10 / 19 | 22 |
+| `lib.rs` | 72 | — | — |
 
-**105 项测试，全部通过。**
+**288 项测试，全部通过。**
 
 ---
 
-## 未移植的部分
+## 与 TS 侧的对应
 
-| 层 | 状态 | 说明 |
+| TS 模块 | Rust 模块 | 状态 |
 |---|---|---|
-| 世界推演（`world/tick.ts`） | ❌ | 时钟推进、压力增长、事件池抽取、任务链 |
-| 事件池（`event-pool.ts`） | ❌ | 条件/地区/时间三入口 |
-| 任务池（`quest-pool.ts`） | ❌ | 依赖图、环检测 |
-| 知识可见性（`knowledge/`） | ❌ | 凭据模型、四视角投影 |
-| 地点（`location/`） | ❌ | 危险度、容量、感官素材 |
-| 章节（`chapter/`） | ❌ | 冻结 startState |
-| 输入理解（`input/`） | ❌ | 五种读数 |
-| 叙事（`narrative/`） | ❌ | 三层修辞 |
-| 审计（`audit/`） | ❌ | prompt 拆列 |
-| 生图（`visual/`） | ❌ | 服务接入 |
+| `world/seed` `rng` `clock` `conditions` `event-pool` `quest-pool` `tick` | `seed` `rng` `clock` `conditions` `event_pool` `quest_pool` `tick` | ✅ |
+| `worlddef/` | `worlddef` | ✅ |
+| `state/` | `state` | ✅ |
+| `dice/` | `dice` | ✅ |
+| `knowledge/` | `knowledge` | ✅ |
+| `npc/` | `npc` | ✅ |
+| `memory/` | `memory` | ✅ |
+| `situation/` | — | ❌ 未移植（势力/声望/传闻） |
+| `location/` | `location` | ✅ |
+| `chapter/` | `chapter` | ✅ |
+| `input/` | `input` | ✅ |
+| `narrative/` | `narrative` | ✅ |
+| `audit/` | `audit` | ✅ |
+| `visual/` | `visual` | ✅ |
+| `engine/` | `engine` | ✅（玩家侧） |
 
-**所以 `engine::play_turn` 只覆盖"玩家侧五步"，不含世界推进。**
+**唯一未移植的是 `situation`（世界局势 / 势力 / 声望 / 传闻）**，
+其余全部在 Rust 侧有实现。
 
-TS 版是完整实现（920 项测试），Rust 版是可用的子集。
+### 两处刻意的边界
+
+1. **`engine::play_turn` 只做玩家侧五步**（动作/效果/情绪/记忆），
+   世界推演在 `tick::tick_world` 里，两者分开调用——
+   这样调用方可以选择跳过 tick（例如调试单个动作）。
+2. **`visual` 不做真实网络调用**，请求体构造到"可发出"为止。
+   HTTP 客户端由上层决定（Tauri 侧用 reqwest 或前端 fetch）。
 
 ---
 
