@@ -192,13 +192,25 @@ CREATE INDEX IF NOT EXISTS idx_access_loc ON LocationAccess(worldbookId, locatio
 -- ════════════════════════════════════════════════════════════
 -- 不建新表。地点状态通过 WorldSlotDef(entityKey=locationKey) 表达。
 -- 这里只加一个便利视图，便于查询"地点的当前状态"
+--
+-- ★ 修正：原写法 SELECT d.locationKey 是错的，
+--   WorldSlotDef 的列名是 entityKey，没有 locationKey。
+--   CREATE VIEW 不校验列名，所以建的时候不报错，
+--   但一旦发生 DDL（如 DROP TABLE）触发视图重解析，就会报
+--   "error in view LocationStateView: no such column: d.locationKey"。
+--   这里用别名把 entityKey 映射成 locationKey。
 
 CREATE VIEW IF NOT EXISTS LocationStateView AS
-SELECT d.worldbookId, d.locationKey, d.slotKey, d.initialValue, d.visibility
+SELECT
+  d.worldbookId            AS worldbookId,
+  d.entityKey              AS locationKey,
+  d.slotKey                AS slotKey,
+  d.initialValue           AS initialValue,
+  d.visibility             AS visibility
 FROM WorldSlotDef d
 JOIN WorldEntityDef e
-  ON e.worldbookId = d.worldbookId
- AND e.entityKey = d.entityKey
+  ON  e.worldbookId = d.worldbookId
+ AND  e.entityKey    = d.entityKey
 WHERE e.kind = 'LOCATION';
 
 COMMIT;
