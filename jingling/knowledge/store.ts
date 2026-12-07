@@ -110,17 +110,23 @@ export class KnowledgeStore {
   /**
    * 按视角投影。
    *
-   * AUTHOR 看到全部；其它视角按已知过滤。
+   * AUTHOR 看到全部；PLAYER 看自己已知；NPC 看传入的 `npcFacts`。
+   *
+   * ★ NPC 视角需要调用方提供该 NPC 自己的已知事实——
+   *   之前这里直接返回空投影，等于"NPC 什么都看不见"，是错的。
    */
-  project(audience: Audience): KnowledgeProjection {
+  project(
+    audience: Audience,
+    options?: { readonly npcFacts?: readonly KnownFact[] },
+  ): KnowledgeProjection {
     if (audience.kind === 'AUTHOR') {
       return this.buildProjection(audience, [...this.facts.values()]);
     }
 
-    // 非作者视角：只能看自己"知道"的事实
-    // 本实现里 KnowledgeStore 只存玩家已知；NPC 视角需要单独的 store
     if (audience.kind === 'NPC') {
-      return emptyProjection(audience);
+      // 没有传入该 NPC 的已知集合时，返回空并保持诚实（不假设他什么都知道）
+      const facts = options?.npcFacts ?? [];
+      return this.buildProjection(audience, facts);
     }
 
     return this.buildProjection(audience, [...this.facts.values()]);
@@ -274,18 +280,6 @@ export function requireGrantValid(grant: KnowledgeGrantInput): void {
   }
 }
 
-/** 空投影，给没有知识的视角用 */
-function emptyProjection(audience: Audience): KnowledgeProjection {
-  return {
-    audience,
-    visited: [],
-    slots: new Map<string, string>(),
-    itemPlaces: new Map<string, string>(),
-    materials: new Set<string>(),
-    statements: new Set<string>(),
-    personsMet: new Set<string>(),
-  };
-}
 
 /**
  * 判断某个字段在某视角下是否可见。

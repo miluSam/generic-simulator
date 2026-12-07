@@ -8,23 +8,23 @@
 ## 一句话
 
 ```bash
-node run-all.ts          # 14 个模块 860 项
-node check-exports.ts    # 221 个导出
+npm run verify        # 类型 ×2 + 导出 + 自测
 ```
 
 ```
-✓ world          59     ✓ chapter        37
-✓ worlddef       53     ✓ input          61
-✓ state          42     ✓ narrative      57
-✓ dice           67     ✓ audit          45
-✓ knowledge      47     ✓ visual        109
-✓ npc            95     ✓ memory         65
-✓ situation      63     ✓ location       60
+✓ world          59     ✓ location       60
+✓ worlddef       53     ✓ chapter        37
+✓ state          42     ✓ input          61
+✓ dice           67     ✓ narrative      57
+✓ knowledge      47     ✓ audit          45
+✓ npc            95     ✓ visual        109
+✓ memory         65     ✓ engine         60   ← 编排层
+✓ situation      63
 ────────────────────────────────────────
-合计 860 项，全部通过 ✓
+合计 920 项，15 个模块，全部通过 ✓
 ```
 
-**21 份规格全部有对应实现。**
+**21 份规格全部有对应实现，并且由 `engine/` 串成完整回合。**
 
 ---
 
@@ -94,7 +94,7 @@ npm run check:strict # tsc --noEmit（只查生产代码 + noUncheckedIndexedAcc
 
 ## 两个实现层
 
-### TS 层（14 个模块，860 项测试）
+### TS 层（15 个模块，920 项测试）
 
 可直接 `node` 运行，用于**验证逻辑正确性**。
 
@@ -125,6 +125,54 @@ cargo fmt --check             # 通过
 环境：rustc 1.100.1 / MinGW-w64 GCC 16.2.0（ucrt，装在无空格路径 `D:\mingw64`）。
 
 ---
+
+## 引擎层：把 15 个模块串成一个回合
+
+此前 14 个模块各自独立——`state` / `npc` / `memory` / `knowledge` / `chapter` 被 **0 个模块引用**。
+
+`engine/` 补上这一层，按 `spec/20 §5.1` 的顺序：
+
+```
+① input.parseInput          输入理解
+② 动作执行 + effects        ← 新增 effect 解释器
+③ npc 情绪衰减 + 刺激        ← 此前没被调用
+④ world.tickWorld           时钟/压力/事件选择/任务
+⑤ 事件 effects              ← 此前 effects 字段 0 次引用
+⑥ memory 写入               ← 此前没被调用
+⑦ chapter 推进              ← 此前没被调用
+⑧ narrative 校验            ← 此前没被调用
+```
+
+**职责划分**（关键）：
+
+| 结构 | 管什么 |
+|---|---|
+| `WorldState` | 实体状态：槽位 / 物品 / 资源 / 关系 / 已知 —— **唯一真相** |
+| `WorldSnapshot` | 世界状态：时钟 / 压力 / 任务 / 已触发 —— 与 state 不重叠 |
+
+用法：
+
+```ts
+const result = playTurn({
+  playerInput: '拿起柴刀',
+  world: MILL_WORLD,           // WorldContent
+  def: millDef,                // WorldDef
+  snapshot, state, moods, memories,
+  chapter: null,
+  worldbookId: 1, branchId: 1, revision: 1, turn: 1,
+});
+
+result.state          // 新状态（纯函数，入参不变）
+result.stateEvents    // 本回合产生的 state 事件
+result.triggeredEvents // 本回合触发的事件
+result.log            // 分模块日志 [INPUT] [ACTION] [MOOD] [EVENT] ...
+```
+
+`effects` 从"不透明字符串"升级成结构化类型（与 `worlddef` 的 `Effect` 同一套），
+事件后果由 `engine/effects.ts` 翻译成 `state.Event` 后应用——
+**"状态怎么变"仍然只有 `state.apply` 一处实现**。
+
+
 
 ## 十个模块（TS）
 

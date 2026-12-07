@@ -11,6 +11,7 @@
     "knowledge/**/*.ts",
     "npc/**/*.ts",
     "memory/**/*.ts",
+    "engine/**/*.ts",
     "situation/**/*.ts",
     "location/**/*.ts",
     "chapter/**/*.ts",

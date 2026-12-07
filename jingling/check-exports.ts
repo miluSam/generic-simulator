@@ -33,6 +33,7 @@ const MODULES: { name: string; entry: string }[] = [
   { name: 'knowledge', entry: 'knowledge/index.ts' },
   { name: 'npc', entry: 'npc/index.ts' },
   { name: 'memory', entry: 'memory/index.ts' },
+  { name: 'engine', entry: 'engine/index.ts' },
   { name: 'situation', entry: 'situation/index.ts' },
   { name: 'location', entry: 'location/index.ts' },
   { name: 'chapter', entry: 'chapter/index.ts' },

@@ -43,7 +43,14 @@ const VERB_KEYWORDS: readonly { readonly verb: Verb; readonly words: readonly st
   { verb: 'LOOK', words: ['看看', '看一眼', '观察', '端详', '瞧瞧', '打量'] },
   { verb: 'SEARCH', words: ['翻找', '搜', '搜寻', '翻动', '找找', '找'] },
   { verb: 'READ', words: ['读', '阅读', '看信', '查阅'] },
-  { verb: 'TALK', words: ['说', '问', '喊', '告诉', '交谈', '叫住', '搭话'] },
+  {
+    verb: 'TALK',
+    words: [
+      '说', '问', '喊', '告诉', '交谈', '叫住', '搭话',
+      // 社交行为也归到 TALK：具体是夸奖还是辱骂由 npc 模块的刺激判定
+      '骂', '道歉', '夸', '安慰', '谢', '劝',
+    ],
+  },
   { verb: 'USE', words: ['用', '使用', '拿它', '挥舞'] },
   { verb: 'OPERATE', words: ['操作', '转动', '拉动', '按下', '摇动'] },
   { verb: 'TAKE', words: ['拿起', '取', '拿走', '抓住', '捡', '拾'] },
