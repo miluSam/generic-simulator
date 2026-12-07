@@ -23,6 +23,7 @@ const MODULES = [
   'location',
   'chapter',
   'input',
+  'narrative',
   'audit',
   'visual',
 ] as const;

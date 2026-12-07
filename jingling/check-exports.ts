@@ -37,9 +37,16 @@ const MODULES: { name: string; entry: string }[] = [
   { name: 'location', entry: 'location/index.ts' },
   { name: 'chapter', entry: 'chapter/index.ts' },
   { name: 'input', entry: 'input/index.ts' },
+  { name: 'narrative', entry: 'narrative/index.ts' },
   { name: 'audit', entry: 'audit/index.ts' },
   { name: 'visual', entry: 'visual/index.ts' },
 ];
+
+/**
+ * 不是 TS 模块的目录，检查时跳过。
+ * core-rs 是 Rust crate，用 cargo test 验证，不在这里检查。
+ */
+const NON_TS_DIRS = new Set(['core-rs']);
 
 let failures = 0;
 
@@ -217,6 +224,7 @@ for (const dir of LOADED_DIRS_NOT_IN_MODULES(dirs)) {
 
 function LOADED_DIRS_NOT_IN_MODULES(allDirs: string[]): string[] {
   const known = new Set(MODULES.map((module) => module.name));
+  for (const dir of NON_TS_DIRS) known.add(dir);
   return allDirs.filter((dir) => !known.has(dir));
 }
 

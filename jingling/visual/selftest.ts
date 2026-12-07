@@ -7,6 +7,9 @@ import {
   currentAsset, MAX_ATTEMPTS, MAX_NEGATIVE_TERMS, onSubmitTimeout, passesMaterialFilter,
   resolvePoll, seedForVariant, SERVICE_CAPABILITIES, shouldRetry, supersedeOld,
   supportsNegative, TECHNICAL_NEGATIVE, validateServiceConfig, validateVisualPrompt,
+  deriveShotKind, expressionFromMood, EXPRESSION_PHRASES, filterMaterials,
+  isVisuallyRelevant, poseFromMood, projectActor, projectLocation, validateProjection,
+  visualOfSlot,
 } from './index.ts';
 import type { AssetVersion, ImageJob, ServiceConfig, VisualPrompt } from './index.ts';
 
@@ -237,6 +240,151 @@ check('OpenAI 缺 key 被发现',
   validateServiceConfig({ ...openaiConfig, apiKey: null }).length > 0);
 check('ComfyUI 不需要 key',
   validateServiceConfig({ ...comfyConfig, apiKey: null }).length === 0);
+
+// ── 九、视觉投影（spec/10） ────────────────────────────────
+section('九、视觉投影');
+
+const neutralMood = { anger: 0, fear: 0, warmth: 50, trust: 50, affinity: 50 };
+
+check('平静 → neutral', expressionFromMood(neutralMood) === EXPRESSION_PHRASES.neutral);
+check('怒 20 → 微恼',
+  expressionFromMood({ ...neutralMood, anger: 20 }) === EXPRESSION_PHRASES.irritated,
+  expressionFromMood({ ...neutralMood, anger: 20 }));
+check('怒 60 → 生气',
+  expressionFromMood({ ...neutralMood, anger: 60 }) === EXPRESSION_PHRASES.angry);
+check('怕 60 → 恐惧',
+  expressionFromMood({ ...neutralMood, fear: 60 }) === EXPRESSION_PHRASES.afraid);
+check('暖 80 → 温和',
+  expressionFromMood({ ...neutralMood, warmth: 80 }) === EXPRESSION_PHRASES.warm);
+check('只取主导情绪（怒与怕并存时取更强）', (() => {
+  const both = { anger: 50, fear: 80, warmth: 50, trust: 50, affinity: 50 };
+  return expressionFromMood(both) === EXPRESSION_PHRASES.afraid;
+})());
+
+check('愤怒 → 身体绷紧',
+  poseFromMood({ ...neutralMood, anger: 60 }).includes('rigid'));
+check('恐惧 → 缩肩',
+  poseFromMood({ ...neutralMood, fear: 60 }).includes('shoulders'));
+check('平静 → 自然站立',
+  poseFromMood(neutralMood).includes('naturally'));
+
+check('内置槽位映射：昏暗', visualOfSlot('昏暗') === 'dim, low light');
+check('内置槽位映射：凌乱', visualOfSlot('凌乱').includes('messy'));
+check('作者映射优先', visualOfSlot('凌乱', { 凌乱: 'author-custom' }) === 'author-custom');
+check('无映射时回退原值', visualOfSlot('未知值') === '未知值');
+
+check('光照槽位相关', isVisuallyRelevant('light'));
+check('整洁槽位相关', isVisuallyRelevant('tidiness'));
+check('无关槽位被过滤', !isVisuallyRelevant('secretNote'));
+
+// 场景投影
+const locationSnapshot = {
+  name: '磨房',
+  description: '石磨占了大半间屋子。',
+  indoor: true,
+  size: '宽敞' as const,
+  ambientAudio: '水轮吱呀',
+  ambientSmell: '面粉、陈木',
+  ambientTemp: '凉',
+  timeOfDay: '黄昏',
+  activeSlots: [
+    { slotKey: 'tidiness', value: '凌乱' },
+    { slotKey: 'light', value: '昏暗' },
+    { slotKey: 'secretNote', value: '有暗道' },
+  ],
+};
+
+const projected = projectLocation(locationSnapshot);
+check('场景含地点名', projected.setting.includes('磨房'));
+check('场景含尺寸', projected.setting.includes('spacious'));
+check('场景含室内', projected.setting.includes('interior'));
+check('场景含整洁度', projected.setting.includes('messy'));
+check('无关槽位不进提示词', !projected.setting.includes('暗道'),
+  projected.setting);
+check('黄昏光照', projected.lighting.includes('golden hour'));
+
+// 关键：声音气味转可见痕迹
+check('面粉味 → 可见粉尘', projected.setting.includes('flour dust'));
+check('水声 → 水轮可见', projected.setting.includes('water wheel'));
+
+const bloodLocation = projectLocation({
+  ...locationSnapshot, ambientSmell: '血腥', ambientAudio: null,
+  activeSlots: [],
+});
+check('血腥味 → 地面痕迹', bloodLocation.setting.includes('dark stains'));
+
+const noSensory = projectLocation({
+  ...locationSnapshot, ambientSmell: null, ambientAudio: null, activeSlots: [],
+});
+check('无感官素材时不编造', !noSensory.setting.includes('stains'));
+
+// 镜头推导
+check('SCENE 用途 → SCENE 镜头',
+  deriveShotKind({ purpose: 'SCENE', otherActorCount: 0 }) === 'SCENE');
+check('EMOTION 用途 → EMOTION 镜头',
+  deriveShotKind({ purpose: 'EMOTION', otherActorCount: 3 }) === 'EMOTION');
+check('单人 → PORTRAIT',
+  deriveShotKind({ purpose: 'PORTRAIT', otherActorCount: 0 }) === 'PORTRAIT');
+check('有他人在场 → DIALOGUE',
+  deriveShotKind({ purpose: 'PORTRAIT', otherActorCount: 1 }) === 'DIALOGUE');
+
+// 角色投影
+const actorSnapshot = {
+  actorKey: 'zhoubo',
+  name: '周伯',
+  appearancePrompt: 'elderly Chinese miller, white hair, weathered face',
+  clothingPrompt: 'faded blue linen shirt',
+  style: 'realistic, muted colors',
+  seedBase: 847291,
+  mood: { anger: 0, fear: 0, warmth: 70, trust: 70, affinity: 70 },
+  locationName: '磨房',
+};
+
+const portrait = projectActor({ actor: actorSnapshot, shot: 'PORTRAIT', variant: 0 });
+check('肖像含主体', portrait.subject.includes('周伯'));
+check('肖像含外观', portrait.appearance.includes('white hair'));
+check('肖像含服装', portrait.clothing.includes('faded blue'));
+check('肖像含表情', portrait.expression.length > 0);
+check('肖像含构图', portrait.composition.includes('medium close-up'));
+check('肖像种子非空', portrait.seed !== null);
+
+// 关键：同角色同变体种子恒定（脸稳定）
+const portraitAgain = projectActor({ actor: actorSnapshot, shot: 'PORTRAIT', variant: 0 });
+check('同变体同种子', portrait.seed === portraitAgain.seed);
+
+const portraitVariant = projectActor({ actor: actorSnapshot, shot: 'PORTRAIT', variant: 1 });
+check('不同变体不同种子', portrait.seed !== portraitVariant.seed);
+
+const emotionShot = projectActor({ actor: actorSnapshot, shot: 'EMOTION', variant: 0 });
+check('特写构图不同于肖像', emotionShot.composition !== portrait.composition);
+check('特写用柔光', emotionShot.lighting.includes('soft'));
+
+check('投影校验通过', validateProjection(portrait).length === 0,
+  validateProjection(portrait).join('; '));
+
+check('空主体被发现',
+  validateProjection({ ...portrait, subject: '' }).length > 0);
+check('缺构图被发现',
+  validateProjection({ ...portrait, composition: '' }).length > 0);
+check('缺表情被发现',
+  validateProjection({ ...portrait, expression: '' }).length > 0);
+
+const leakyPrompt = { ...portrait, clothing: 'shirt with agenda label' };
+check('私有关键词泄漏被发现',
+  validateProjection(leakyPrompt).some((p) => p.includes('私有')),
+  validateProjection(leakyPrompt).join('; '));
+
+// 素材批量筛选
+const materials = [
+  { id: 'a', visibleToPlayer: true, inCurrentScene: true, revealed: true, meaningful: true },
+  { id: 'b', visibleToPlayer: false, inCurrentScene: true, revealed: true, meaningful: true },
+  { id: 'c', visibleToPlayer: true, inCurrentScene: false, revealed: true, meaningful: true },
+  { id: 'd', visibleToPlayer: true, inCurrentScene: true, revealed: false, meaningful: true },
+  { id: 'e', visibleToPlayer: true, inCurrentScene: true, revealed: true, meaningful: false },
+];
+const passed = filterMaterials(materials);
+check('四问筛出 1 个', passed.length === 1, `${passed.length}`);
+check('筛出的正是全部通过的', passed[0]?.id === 'a');
 
 // ── 汇总 ────────────────────────────────────────────────────
 console.log(`\n${'='.repeat(64)}`);

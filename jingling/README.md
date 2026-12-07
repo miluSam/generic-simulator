@@ -8,19 +8,34 @@
 ## 一句话
 
 ```bash
-node run-all.ts
+node run-all.ts          # 14 个模块 860 项
+node check-exports.ts    # 221 个导出
 ```
 
 ```
-✓ world          59 项      ✓ npc            95 项
-✓ worlddef       53 项      ✓ memory         65 项
-✓ dice           67 项      ✓ situation      63 项
-✓ knowledge      47 项      ✓ location       60 项
-                            ✓ chapter        37 项
-                            ✓ input          61 项
-────────────────────────────────────────────────
-合计 607 项，全部通过 ✓
+✓ world          59     ✓ chapter        37
+✓ worlddef       53     ✓ input          61
+✓ state          42     ✓ narrative      57
+✓ dice           67     ✓ audit          45
+✓ knowledge      47     ✓ visual        109
+✓ npc            95     ✓ memory         65
+✓ situation      63     ✓ location       60
+────────────────────────────────────────
+合计 860 项，全部通过 ✓
 ```
+
+**21 份规格全部有对应实现。**
+
+---
+
+## ⚠️ 两处限制，先说清楚
+
+| 限制 | 影响 |
+|---|---|
+| **没有 `tsc --noEmit`** | 49 个 TS 文件的类型正确性未验证。Node 的 type-stripping 只剥离标注，不检查类型 |
+| **没有 `cargo build`** | `core-rs/` 的 Rust 代码未编译验证。环境无 Rust 工具链 |
+
+两处都用能做的最大努力做了补偿（`check-exports.ts` / 与 TS 同构的测试用例），但**不能替代编译器**。
 
 ---
 
@@ -29,31 +44,56 @@ node run-all.ts
 | 规格 | 目录 | 状态 |
 |---|---|---|
 | 01 世界定义 | `worlddef/` | ✅ 校验 + 构造器 |
-| 02 状态机 | `world/tick.ts` | 🟡 事件重放，未做物化表 |
+| 02 状态机 | `state/`（TS）+ `core-rs/state.rs` | ✅ 13 种事件 + 重放 |
 | 03 章节回合 | `chapter/` | ✅ 含章首快进修复 |
 | 04 NPC 状态机 | `npc/` | ✅ 情绪 + 感知 + 意图 |
 | 05 知识可见性 | `knowledge/` | ✅ 含泄露检测 |
 | 06 记忆检索 | `memory/` | ✅ 三通道装配 |
-| 07 文本生成 | — | ❌ |
+| 07 文本生成 | `narrative/` | ✅ 三层修辞 + 泄漏检查 |
 | 08 输入理解 | `input/` | ✅ 五种读数 |
-| 09 审计 | — | ❌ 只有 SQL |
-| 10 生图设计 | — | ❌ |
-| 12 骰子 | `dice/` | ✅ DND + COC |
+| 09 审计 | `audit/` | ✅ prompt 拆 8 层 |
+| 10 生图设计 | `visual/projection.ts` | ✅ 状态 → 提示词 |
+| 12 骰子 | `dice/`（TS）+ `core-rs/dice.rs` | ✅ DND + COC |
 | 13 事件系统 | `world/event-pool.ts` | ✅ |
 | 14 随机事件 | `world/event-pool.ts` | ✅ |
 | 15 世界局势 | `situation/` | ✅ 势力/声望/传闻 |
 | 16 地点 | `location/` | ✅ 危险度/容量/感官 |
 | 17 任务链 | `world/quest-pool.ts` | ✅ |
 | 18 记忆写入 | `memory/` | ✅ 重要度/受众 |
-| 19 生图接入 | — | ❌ |
-| 20 时钟压力 | `world/` | ✅ |
-| 21 压力模式 | `world/pressure-pool.ts` | 🟡 只有溢出策略 |
+| 19 生图接入 | `visual/index.ts` | ✅ 三服务 + 负面四层 |
+| 20 时钟压力 | `world/`（TS）+ `core-rs/pressure.rs` | ✅ |
+| 21 压力模式 | `world/pressure-pool.ts` | ✅ 溢出策略 |
 
-**完整 14 份 / 部分 2 份 / 未做 4 份**（不算 11 看板）
+**21 / 21 全部完成**（11 是索引，不算模块）。
 
 ---
 
-## 十个模块
+## 两个实现层
+
+### TS 层（14 个模块，860 项测试）
+
+可直接 `node` 运行，用于**验证逻辑正确性**。
+
+### Rust 层（`core-rs/`，5 个模块）
+
+项目真正运行的是 Rust。这里把核心逻辑移植过来：
+
+```
+core-rs/src/
+  seed.rs      确定性种子（FNV-1a 64）
+  rng.rs       xorshift64* + 权重抽取
+  state.rs     13 种事件 + 纯函数 apply + replay
+  dice.rs      DND d20 / COC d100 / SAN
+  pressure.rs  压力轨道 / 跨阈值 / 预告 / 风险溢价
+```
+
+**零外部依赖**（不引入 rand/serde/anyhow），独立 crate，不改项目任何文件。
+
+⚠️ **未编译验证**。合并前必须 `cd core-rs && cargo test`。
+
+---
+
+## 十个模块（TS）
 
 | 目录 | 文件 | 做什么 |
 |---|---|---|

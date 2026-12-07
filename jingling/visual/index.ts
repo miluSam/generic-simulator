@@ -433,3 +433,6 @@ export function validateServiceConfig(config: ServiceConfig): string[] {
 
   return problems;
 }
+
+// spec/10 视觉投影（状态 → 提示词），与 spec/19 的服务接入分开
+export * from './projection.ts';
