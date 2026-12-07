@@ -63,6 +63,7 @@ pub mod pressure;
 pub mod quest_pool;
 pub mod rng;
 pub mod seed;
+pub mod situation;
 pub mod state;
 pub mod tick;
 pub mod visual;

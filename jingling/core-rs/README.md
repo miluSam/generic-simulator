@@ -17,7 +17,7 @@ target: x86_64-pc-windows-gnu
 | 检查 | 结果 |
 |---|---|
 | `cargo build` | ✅ 通过 |
-| `cargo test` | ✅ **288 passed, 0 failed** |
+| `cargo test` | ✅ **314 passed, 0 failed** |
 | `cargo clippy --all-targets -- -D warnings` | ✅ 无警告 |
 | `cargo fmt --check` | ✅ 通过 |
 
@@ -30,7 +30,7 @@ cargo fmt --check
 
 ---
 
-## 模块清单（22 个模块 / 23 文件 / 11615 行）
+## 模块清单（23 个模块 / 24 文件 / 12301 行）
 
 | 文件 | 行数 | 对应规格 | 测试 |
 |---|---|---|---|
@@ -56,9 +56,10 @@ cargo fmt --check
 | `narrative.rs` | 713 | 07 | 21 |
 | `audit.rs` | 584 | 09 | 13 |
 | `visual.rs` | 861 | 10 / 19 | 22 |
+| `situation.rs` | 686 | 15 | 26 |
 | `lib.rs` | 72 | — | — |
 
-**288 项测试，全部通过。**
+**314 项测试，全部通过。**
 
 ---
 
@@ -73,7 +74,7 @@ cargo fmt --check
 | `knowledge/` | `knowledge` | ✅ |
 | `npc/` | `npc` | ✅ |
 | `memory/` | `memory` | ✅ |
-| `situation/` | — | ❌ 未移植（势力/声望/传闻） |
+| `situation/` | `situation` | ✅ |
 | `location/` | `location` | ✅ |
 | `chapter/` | `chapter` | ✅ |
 | `input/` | `input` | ✅ |
