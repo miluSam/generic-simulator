@@ -1,0 +1,23 @@
+[package]
+name = "jingling-world"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77.2"
+description = "伊甸世界推演内核 —— 可独立编译的参考实现"
+license = "MIT"
+
+# 设计原则：
+#   1. 零外部依赖 —— 只用标准库，避免与项目 Cargo.toml 的版本冲突
+#   2. 独立 crate —— 不改动项目任何现有文件，可单独 cargo test
+#   3. 纯函数优先 —— 所有状态变换都是 fn(State, Input) -> State
+#
+# ⚠️ 本 crate 未经 rustc 编译验证（当前环境无 Rust 工具链）。
+#    合并前必须先跑 `cargo test` 确认。
+
+[dependencies]
+# 有意留空：不引入 rand / serde / anyhow 等
+# 随机用自实现的 xorshift64*；序列化由调用方决定
+
+[profile.release]
+opt-level = 2
+lto = false

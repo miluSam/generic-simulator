@@ -1,0 +1,18 @@
+{
+  "name": "jingling-world",
+  "private": true,
+  "version": "0.1.0",
+  "description": "伊甸世界推演 —— TypeScript 参考实现",
+  "type": "module",
+  "scripts": {
+    "test": "node run-all.ts",
+    "exports": "node check-exports.ts",
+    "check": "tsc --noEmit",
+    "check:strict": "tsc -p tsconfig.strict.json",
+    "verify": "npm run check && npm run check:strict && npm run exports && npm run test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^5.9.3"
+  }
+}

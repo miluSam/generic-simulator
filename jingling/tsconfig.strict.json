@@ -1,0 +1,29 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true
+  },
+  "include": [
+    "world/**/*.ts",
+    "worlddef/**/*.ts",
+    "state/**/*.ts",
+    "dice/**/*.ts",
+    "knowledge/**/*.ts",
+    "npc/**/*.ts",
+    "memory/**/*.ts",
+    "situation/**/*.ts",
+    "location/**/*.ts",
+    "chapter/**/*.ts",
+    "input/**/*.ts",
+    "narrative/**/*.ts",
+    "audit/**/*.ts",
+    "visual/**/*.ts",
+    "check-exports.ts",
+    "run-all.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "core-rs",
+    "**/*selftest.ts"
+  ]
+}
