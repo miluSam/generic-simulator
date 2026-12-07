@@ -49,12 +49,14 @@ fn chat_review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, Stri
             values.insert("thinking".into(), json!({"type":"disabled"}));
         }
     }
+    let default_max_tokens =
+        crate::services::support::gemini_output_budget(model, 2048, REVIEW_MAX_TOKENS);
     params
         .get_or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or("正文核验参数必须是 JSON 对象")?
         .entry("max_tokens")
-        .or_insert_with(|| json!(2048));
+        .or_insert_with(|| json!(default_max_tokens));
     Ok(params)
 }
 
@@ -1359,6 +1361,36 @@ mod tests {
         }
         for (name, url, protocol, json_path, format) in [
             (
+                "gemini-2.5-flash",
+                "https://generativelanguage.googleapis.com",
+                "gemini-native",
+                "/generationConfig/responseMimeType",
+                json!("application/json"),
+            ),
+            (
+                "gemini-3.1-pro-preview",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "openai-chat",
+                "/response_format/type",
+                json!("json_object"),
+            ),
+        ] {
+            let model = ResolvedModelConfig {
+                network_mode: None,
+                name: name.into(),
+                provider: Some("Google AI Studio".into()),
+                api_url: url.into(),
+                api_key: None,
+                protocol: Some(protocol.into()),
+            };
+            let params = chat_review_params(&model).unwrap().unwrap();
+            assert_eq!(params["max_tokens"], REVIEW_MAX_TOKENS, "{name} {url}");
+            assert!(params.get("reasoning_effort").is_none());
+            assert!(params.get("thinking").is_none());
+            assert_eq!(params.pointer(json_path), Some(&format));
+        }
+        for (name, url, protocol, json_path, format) in [
+            (
                 "deepseek-flash",
                 "https://proxy.invalid/v1",
                 "openai-chat",
@@ -1392,13 +1424,6 @@ mod tests {
                 "openai-chat",
                 Some("/response_format/type"),
                 json!("json_object"),
-            ),
-            (
-                "gemini-custom",
-                "https://generativelanguage.googleapis.com",
-                "gemini-native",
-                Some("/generationConfig/responseMimeType"),
-                json!("application/json"),
             ),
             (
                 "local-model",

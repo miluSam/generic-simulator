@@ -154,15 +154,22 @@ pub(crate) fn safe_provider_failure_detail(error: &str) -> Option<String> {
                 .parse::<u16>()
                 .ok()
                 .filter(|code| (100..600).contains(code))?;
-            let expected = match code {
-                401 | 403 => "认证失败或无模型访问权限，请检查 API Key",
-                402 => "账户余额或计费额度不足，请检查服务商账户，或切换可用模型",
-                404 => "接口地址或模型 ID 不存在",
-                429 => "服务限流或额度不足",
-                500..=599 => "模型服务暂时不可用",
-                _ => "模型服务拒绝请求，请检查协议与参数配置",
+            let valid_detail = match code {
+                // Google AI Studio returns HTTP 400 API_KEY_INVALID on bad API keys;
+                // the adapter maps it to the same safe auth prompt without body echo.
+                400 => matches!(
+                    detail,
+                    "模型服务拒绝请求，请检查协议与参数配置"
+                        | "认证失败或无模型访问权限，请检查 API Key"
+                ),
+                401 | 403 => detail == "认证失败或无模型访问权限，请检查 API Key",
+                402 => detail == "账户余额或计费额度不足，请检查服务商账户，或切换可用模型",
+                404 => detail == "接口地址或模型 ID 不存在",
+                429 => detail == "服务限流或额度不足",
+                500..=599 => detail == "模型服务暂时不可用",
+                _ => detail == "模型服务拒绝请求，请检查协议与参数配置",
             };
-            (word == code.to_string() && detail == expected).then_some(code)
+            (word == code.to_string() && valid_detail).then_some(code)
         })
         .or_else(|| {
             let word = error.strip_prefix("Jev 判定服务返回 HTTP ")?;
@@ -203,6 +210,7 @@ pub(crate) fn safe_provider_failure_detail(error: &str) -> Option<String> {
         | "模型正文未正常完成（finish_reason=length），本轮结果无效"
         | "Claude 输出达到长度限制，本轮结果无效，请提高输出上限"
         | "Gemini 输出达到长度上限，本轮结果无效"
+        | "Gemini 思考耗尽输出上限，返回空正文"
         | "Ollama 输出达到长度上限，本轮结果无效" => {
             ("OUTPUT_LIMIT", "输出达到长度上限")
         }
@@ -236,6 +244,7 @@ pub(crate) fn safe_provider_failure_detail(error: &str) -> Option<String> {
         | "模型返回空正文，未收到有效的 delta.content"
         | "Claude 返回空正文"
         | "Gemini 返回空正文"
+        | "Gemini 仅返回思考内容，返回空正文"
         | "Ollama 返回空正文" => ("EMPTY_CONTENT", "模型返回空正文"),
         "模型流式响应意外结束，未收到结束标记，本轮结果无效"
         | "Claude 流式响应意外结束，本轮结果无效"

@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 
 use super::chapter::{self, extended_world, merged, Chapter, Issue};
 use super::draft::{
-    check_planned_answer, expand_routes, explain, replace_without_echo, uppercase_enums, PlannedQuestion,
-    MAX_MATERIAL_CHARS, MAX_OPENING_CHARS, MAX_STATEMENT_CHARS,
+    can_apply_span_replacement, check_planned_answer, expand_routes, explain, replace_without_echo, uppercase_enums,
+    PlannedQuestion, MAX_MATERIAL_CHARS, MAX_OPENING_CHARS, MAX_STATEMENT_CHARS,
 };
 use super::engine::WorldState;
 use super::play::narration_violations;
@@ -261,12 +261,20 @@ pub(crate) fn text_paths(raw: &Value) -> Vec<String> {
 
 /// 片段修订：只在文字位置上逐字替换，返回改动的条数
 pub(crate) fn replace_in_texts(raw: &mut Value, quote: &str, replacement: &str) -> usize {
+    replace_in_texts_anchored(raw, quote, replacement, &[])
+}
+
+/// 同上，带玩家当前所在地的名称/别名锚点（防止整句删除把开场里的当前位置一起删掉）
+pub(crate) fn replace_in_texts_anchored(raw: &mut Value, quote: &str, replacement: &str, anchors: &[String]) -> usize {
     let mut changed = 0;
     for path in text_paths(raw) {
         if let Some(Value::String(text)) = raw.pointer_mut(&path) {
             if text.contains(quote) {
-                *text = replace_without_echo(text, quote, replacement);
-                changed += 1;
+                let candidate = replace_without_echo(text, quote, replacement);
+                if can_apply_span_replacement(Some(&path), text, &candidate, replacement, anchors) && candidate != *text {
+                    *text = candidate;
+                    changed += 1;
+                }
             }
         }
     }

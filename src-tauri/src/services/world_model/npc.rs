@@ -240,17 +240,93 @@ pub(crate) fn hostile_doubt(text: &str, evidence: &str) -> Option<&'static str> 
     None
 }
 
-/// 本地校验过的一句话的分类：证据须是玩家原话、有对应的词（`npc_state`），辱骂威胁另过 `hostile_doubt`。
+/// 亲近陪伴、拉近距离、善意调侃或体贴关怀的口语词：在模型已给出高置信度 COMFORT/PRAISE 且原话逐字匹配时允许采信
+const RAPPORT_CUES: [&str; 26] = [
+    "一起看", "一起坐", "挤点", "挤一挤", "凑近", "挨着", "并排", "一块儿",
+    "增进感情", "陪你", "陪着", "坐下歇", "歇歇", "歇会儿", "有你在", "跟你一起",
+    "和你一起", "咱们一起", "我们一起", "多谢", "多亏", "幸亏", "辛苦你", "麻烦你",
+    "太好了", "好主意",
+];
+
+fn rapport_doubt(text: &str, evidence: &str) -> Option<&'static str> {
+    let start = text.find(evidence).unwrap_or(0);
+    let cue_pos = RAPPORT_CUES
+        .iter()
+        .filter_map(|cue| evidence.find(cue))
+        .min()
+        .map_or(start, |offset| start + offset);
+    let sentence_start = text[..cue_pos]
+        .rfind(['。', '！', '？', '!', '?', '\n'])
+        .map_or(0, |index| index + text[index..].chars().next().map_or(1, char::len_utf8));
+    let sentence_end = text[cue_pos..]
+        .find(['。', '！', '？', '!', '?', '\n'])
+        .map_or(text.len(), |index| cue_pos + index);
+    let sentence = &text[sentence_start..sentence_end];
+    let before = &text[sentence_start..cue_pos];
+    let clause = before
+        .rfind(['，', ',', '；', ';', '：', ':', '—'])
+        .map_or(before, |index| &before[index..]);
+    let has = |haystack: &str, words: &[&str]| words.iter().any(|word| haystack.contains(word));
+    let opened = before.chars().filter(|c| "「“\"‘『".contains(*c)).count();
+    let closed = before.chars().filter(|c| "」”’』".contains(*c)).count();
+    if opened > closed || before.matches('"').count() % 2 == 1 {
+        return Some("引述");
+    }
+    if has(sentence, &["如果", "要是", "假如", "万一", "假设", "倘若"]) {
+        return Some("假设");
+    }
+    if has(clause, &["不想", "不要", "不愿", "别跟", "别和", "才不", "谁要", "并不是", "不是"]) {
+        return Some("否定");
+    }
+    if has(before, &["他说", "她说", "他们说", "别人说", "人家说", "听说"]) {
+        return Some("转述");
+    }
+    if has(text, &["帮倒忙", "拉坏", "弄丢", "真是个天才"]) || HOSTILE_CUES.iter().any(|cue| text.contains(cue)) {
+        return Some("反讽或敌意");
+    }
+    None
+}
+
+/// 玩家原话是否包含值得交给对话模型细判的亲近/善意互动表达（当 Jev 窄词表判为 NEUTRAL 时，合并进同一次人物台词调用复判）
+pub(crate) fn has_rapport_candidate(text: &str) -> bool {
+    RAPPORT_CUES
+        .iter()
+        .any(|cue| text.contains(cue) && rapport_doubt(text, cue).is_none())
+}
+
+/// 本地校验过的一句话的分类：证据须是玩家原话、有对应的词（`npc_state` 或新模型亲近互动词表），辱骂威胁另过 `hostile_doubt`。
 /// 不可靠时为 None（不改数值，对话照常）。
 pub(crate) fn accept(raw: Option<&Value>, text: &str) -> Option<NpcStimulus> {
     let stimulus = crate::services::npc_state::parse_npc_stimulus(raw, text);
-    if stimulus.rejection_reason().is_some() {
-        return None;
+    if stimulus.rejection_reason().is_none() {
+        if matches!(stimulus.kind(), NpcStimulusKind::Insult | NpcStimulusKind::Threat)
+            && hostile_doubt(text, stimulus.evidence()).is_some()
+        {
+            return None;
+        }
+        return Some(stimulus);
     }
-    if matches!(stimulus.kind(), NpcStimulusKind::Insult | NpcStimulusKind::Threat) && hostile_doubt(text, stimulus.evidence()).is_some() {
-        return None;
+    if stimulus.rejection_reason() == Some("unsupported_evidence") {
+        let record = raw?.as_object()?;
+        let kind_str = record.get("kind")?.as_str()?;
+        let confidence = record.get("confidence")?.as_f64()?;
+        let evidence = record.get("evidence")?.as_str()?.trim();
+        let canonical = match kind_str {
+            "COMFORT" => "我陪着你",
+            "PRAISE" => "谢谢",
+            _ => return None,
+        };
+        if RAPPORT_CUES.iter().any(|cue| evidence.contains(cue)) && rapport_doubt(text, evidence).is_none() {
+            let mapped = crate::services::npc_state::parse_npc_stimulus(
+                Some(&json!({"kind": kind_str, "confidence": confidence, "evidence": canonical})),
+                canonical,
+            );
+            if mapped.rejection_reason().is_none() {
+                return Some(mapped);
+            }
+        }
     }
-    Some(stimulus)
+    None
 }
 
 /// 时间推进了几段：怒气与害怕按性情淡去（每段 8 × (0.5 + forgiveness)）
@@ -355,6 +431,7 @@ pub(crate) fn speaker_context(world: &WorldDef, after: &WorldState, history: &[E
             "time": after.slot(super::TIME_ENTITY, super::TIME_SLOT)},
         "saidBefore": said_before,
         "mustSayNow": said_now.iter().filter_map(mine).collect::<Vec<_>>(),
+        "replyMode": if said_now.is_empty() { "GENTLE_FOLLOWUP" } else { "NEW_STATEMENTS_FIRST" },
         "hasMoreButNotNow": withheld,
         "memories": memories(history, actor),
         "feeling": mood_for_dialogue(&after.mood(actor)),

@@ -18,11 +18,15 @@ use crate::services::npc_state::NpcStimulus;
 
 /// 交谈：听到这个人物还没听过、此刻条件成立的陈述（第 2 阶段预演也按此计算）。
 /// 条件按交谈前的状态判断（问过之后才说的事，下一次交谈才说）；有话因条件不成立没说出时记一笔，只提示不写内容。
+/// 多条未听陈述同时成立时，新解锁（带条件）或后加入的新章陈述排在前面；已听过的陈述绝不重发。
 pub(crate) fn talk_events(world: &WorldDef, state: &WorldState, actor: &str) -> Vec<Event> {
-    let unheard = world.statements.iter().filter(|statement| statement.actor == actor && !state.heard.contains(&statement.id));
-    let (said, withheld): (Vec<_>, Vec<_>) = unheard.partition(|statement| statement.when.iter().all(|condition| state.holds_condition(world, condition)));
+    let unheard = world.statements.iter().enumerate()
+        .filter(|(_, statement)| statement.actor == actor && !state.heard.contains(&statement.id));
+    let (mut said, withheld): (Vec<_>, Vec<_>) = unheard
+        .partition(|(_, statement)| statement.when.iter().all(|condition| state.holds_condition(world, condition)));
+    said.sort_by_key(|(index, statement)| (statement.when.is_empty(), std::cmp::Reverse(*index)));
     let mut events = said.into_iter()
-        .map(|statement| Event::StatementHeard { actor: actor.to_string(), statement: statement.id.clone() })
+        .map(|(_, statement)| Event::StatementHeard { actor: actor.to_string(), statement: statement.id.clone() })
         .collect::<Vec<_>>();
     if !withheld.is_empty() {
         events.push(Event::StatementsWithheld { actor: actor.to_string() });
@@ -295,6 +299,20 @@ pub(crate) fn known_context(world: &WorldDef, known: &Known, state: &WorldState)
 /// 玩家此刻的已知层（由全部事件推出）
 pub(crate) fn known_now(world: &WorldDef, events: &[Event]) -> Known {
     known_facts(world, events)
+}
+
+/// 这一轮旁白用的已知上下文：`heardStatements` 只保留本轮之前听过的旧话，与 `thisTurn.results` 里的新陈述严格分开，防止跨章重背旧话。
+pub(crate) fn narrator_context(world: &WorldDef, before_events: &[Event], all_events: &[Event], after: &WorldState) -> Value {
+    let known_all = known_now(world, all_events);
+    let heard_before = known_now(world, before_events).heard;
+    let mut ctx = known_context(world, &known_all, after);
+    ctx["heardStatements"] = json!(
+        world.statements.iter()
+            .filter(|s| heard_before.contains(&s.id))
+            .map(|s| json!({"speaker": name(world, &s.actor), "text": s.text}))
+            .collect::<Vec<_>>()
+    );
+    ctx
 }
 
 /// 连续 `len` 个字的片段

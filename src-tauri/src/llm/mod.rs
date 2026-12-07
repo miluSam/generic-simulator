@@ -68,15 +68,18 @@ pub fn model_protocol(model: &ResolvedModelConfig) -> ModelProtocol {
     }
     if let Ok(url) = reqwest::Url::parse(&model.api_url) {
         let path = url.path().trim_end_matches('/');
+        let path_lower = path.to_ascii_lowercase();
         // Explicit compatible endpoints always keep their existing wire format.
-        if path.ends_with("/chat/completions") || path.split('/').any(|part| part == "openai") {
+        if path_lower.ends_with("/chat/completions")
+            || path_lower.split('/').any(|part| part == "openai")
+        {
             return ModelProtocol::OpenAiChat;
         }
         match url.host_str().unwrap_or("") {
             "api.anthropic.com" => return ModelProtocol::AnthropicMessages,
             "generativelanguage.googleapis.com" => return ModelProtocol::GeminiNative,
             "localhost" | "127.0.0.1" | "[::1]"
-                if url.port() == Some(11434) && !path.ends_with("/v1") =>
+                if url.port() == Some(11434) && !path_lower.ends_with("/v1") =>
             {
                 return ModelProtocol::OllamaNative
             }
@@ -307,16 +310,27 @@ pub(crate) async fn call_openai_compatible_model_observed(
     params: Option<Value>,
     encryption_key_path: &Path,
 ) -> Result<ModelCallResult, ModelCallFailure> {
-    if model.protocol.as_deref() != Some("jev-systemone")
-        && model_protocol(model) == ModelProtocol::OpenAiChat
-    {
-        call_chat_completions(model, messages, params, encryption_key_path).await
-    } else {
-        call_openai_compatible_model(model, messages, params, encryption_key_path)
-            .await
-            .map_err(ModelCallFailure::from)
+    if model.protocol.as_deref() == Some("jev-systemone") {
+        return Err("Jev 是判定模型，请为文字生成选择文本模型".to_string().into());
+    }
+    match model_protocol(model) {
+        ModelProtocol::OpenAiChat => {
+            call_chat_completions(model, messages, params, encryption_key_path).await
+        }
+        ModelProtocol::GeminiNative => {
+            gemini::call_observed(model, messages, params, encryption_key_path).await
+        }
+        ModelProtocol::AnthropicMessages | ModelProtocol::OllamaNative => {
+            call_openai_compatible_model(model, messages, params, encryption_key_path)
+                .await
+                .map_err(ModelCallFailure::from)
+        }
     }
 }
+
+pub(crate) const GEMINI_HTTP_400_AUTH_ERROR: &str =
+    "模型调用失败：400 认证失败或无模型访问权限，请检查 API Key";
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 pub(super) fn http_status_error(status: u16) -> String {
     let detail = match status {
@@ -330,13 +344,99 @@ pub(super) fn http_status_error(status: u16) -> String {
     format!("模型调用失败：{status} {detail}")
 }
 
+/// Google AI Studio returns HTTP 400 (`INVALID_ARGUMENT` / `API_KEY_INVALID`)
+/// for invalid API keys on both native and OpenAI-compatible endpoints.
+/// Inspect only structured JSON fields and never echo the response body.
+pub(super) async fn http_error_from_response(response: reqwest::Response) -> String {
+    let status = response.status().as_u16();
+    if status == 400 {
+        if let Some(body) = read_bounded_bytes(response, MAX_ERROR_BODY_BYTES).await {
+            if is_google_api_key_error(&body) {
+                return GEMINI_HTTP_400_AUTH_ERROR.to_string();
+            }
+        }
+    }
+    http_status_error(status)
+}
+
+async fn read_bounded_bytes(response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        let remaining = limit.saturating_sub(bytes.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        bytes.extend_from_slice(&chunk[..take]);
+        if bytes.len() >= limit {
+            break;
+        }
+    }
+    Some(bytes)
+}
+
+fn is_google_api_key_error(body: &[u8]) -> bool {
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let error_obj = match &parsed {
+        Value::Object(map) => map.get("error").unwrap_or(&parsed),
+        Value::Array(items) => items
+            .first()
+            .and_then(|item| item.get("error").or(Some(item)))
+            .unwrap_or(&parsed),
+        _ => return false,
+    };
+    if let Some(details) = error_obj.get("details").and_then(Value::as_array) {
+        for detail in details {
+            if let Some(reason) = detail.get("reason").and_then(Value::as_str) {
+                if matches!(
+                    reason,
+                    "API_KEY_INVALID"
+                        | "API_KEY_EXPIRED"
+                        | "API_KEY_NOT_FOUND"
+                        | "API_KEY_SERVICE_BLOCKED"
+                        | "API_KEY_HTTP_REFERRER_BLOCKED"
+                        | "API_KEY_IP_ADDRESS_BLOCKED"
+                        | "API_KEY_ANDROID_APP_BLOCKED"
+                        | "API_KEY_IOS_APP_BLOCKED"
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(message) = error_obj.get("message").and_then(Value::as_str) {
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("api key not valid")
+            || lower.contains("api_key_invalid")
+            || lower.contains("api key expired")
+            || lower.contains("invalid api key")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 允许长输出的请求（作者核验把上限提到 32768，带推理时实测要107秒）在默认120秒内会被切断；
 /// 只按本次请求的 max_tokens 放宽到300秒，其余调用不变。
 const LLM_LONG_OUTPUT_TIMEOUT: Duration = Duration::from_secs(300);
 const LONG_OUTPUT_TOKENS: u64 = 16384;
 
-fn request_timeout(params: Option<&Value>) -> Duration {
-    let max_tokens = params.and_then(|params| params.get("max_tokens")).and_then(Value::as_u64);
+pub(super) fn request_timeout(params: Option<&Value>) -> Duration {
+    let max_tokens = params
+        .and_then(|params| {
+            params
+                .get("max_tokens")
+                .or_else(|| params.get("max_completion_tokens"))
+                .or_else(|| params.get("max_output_tokens"))
+                .or_else(|| params.get("maxOutputTokens"))
+                .or_else(|| params.pointer("/generationConfig/maxOutputTokens"))
+        })
+        .and_then(Value::as_u64);
     if max_tokens.is_some_and(|tokens| tokens > LONG_OUTPUT_TOKENS) {
         LLM_LONG_OUTPUT_TIMEOUT
     } else {
@@ -373,7 +473,7 @@ pub(super) fn transport_error(error: &reqwest::Error) -> String {
     transport_error_after(error, LLM_REQUEST_TIMEOUT)
 }
 
-fn transport_error_after(error: &reqwest::Error, timeout: Duration) -> String {
+pub(super) fn transport_error_after(error: &reqwest::Error, timeout: Duration) -> String {
     if error.is_timeout() {
         format!(
             "模型请求超时（{}秒），请稍后重试或检查模型响应速度",
@@ -434,7 +534,7 @@ async fn call_chat_completions(
         .map_err(|error| transport_error_after(&error, timeout))?;
 
     if !response.status().is_success() {
-        return Err(http_status_error(response.status().as_u16()).into());
+        return Err(http_error_from_response(response).await.into());
     }
 
     let body = response
@@ -514,6 +614,7 @@ where
 {
     let api_key = decrypt_if_present(&model.api_key, encryption_key_path)?;
     let endpoint = build_chat_completions_endpoint(model.api_url.as_str())?;
+    let timeout = request_timeout(params.as_ref());
     let body = build_request_body(
         model.name.as_str(),
         model.api_url.as_str(),
@@ -523,10 +624,10 @@ where
     );
     let client = model_client_builder(model)?
         .connect_timeout(LLM_CONNECT_TIMEOUT)
-        .timeout(LLM_REQUEST_TIMEOUT)
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|error| transport_error(&error))?;
+        .map_err(|error| transport_error_after(&error, timeout))?;
 
     let mut request = client.post(endpoint).json(&body);
     if let Some(key) = api_key {
@@ -535,10 +636,10 @@ where
 
     let response = send_before_reaching_provider(request)
         .await
-        .map_err(|error| transport_error(&error))?;
+        .map_err(|error| transport_error_after(&error, timeout))?;
 
     if !response.status().is_success() {
-        return Err(http_status_error(response.status().as_u16()));
+        return Err(http_error_from_response(response).await);
     }
 
     let mut full_text = String::new();
@@ -548,7 +649,7 @@ where
     let mut stream = response.bytes_stream();
 
     while let Some(item) = stream.next().await {
-        let bytes = item.map_err(|error| transport_error(&error))?;
+        let bytes = item.map_err(|error| transport_error_after(&error, timeout))?;
         for delta in decoder.push(&bytes)? {
             full_text.push_str(&delta);
             chunk_buffer.push_str(&delta);
@@ -588,7 +689,19 @@ fn build_chat_completions_endpoint(api_url: &str) -> Result<String, String> {
             "当前文字适配使用 Chat Completions，请填写 /v1 或 /chat/completions 地址".to_string(),
         );
     }
-    let path = if path.ends_with("/chat/completions") {
+    let is_google_ai_studio = url.host_str() == Some("generativelanguage.googleapis.com");
+    let path_lower = path.to_ascii_lowercase();
+    let path = if is_google_ai_studio
+        && matches!(
+            path_lower.as_str(),
+            "" | "/v1beta"
+                | "/v1"
+                | "/v1beta/openai"
+                | "/v1beta/openai/chat/completions"
+        )
+    {
+        "/v1beta/openai/chat/completions".to_string()
+    } else if path_lower.ends_with("/chat/completions") {
         path.to_string()
     } else if path.is_empty() && url.host_str() == Some("api.openai.com") {
         "/v1/chat/completions".to_string()
@@ -596,6 +709,22 @@ fn build_chat_completions_endpoint(api_url: &str) -> Result<String, String> {
         format!("{path}/chat/completions")
     };
     url.set_path(&path);
+    if is_google_ai_studio {
+        // Never transmit Google AI Studio API keys in URL query parameters.
+        let query: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| {
+                !key.eq_ignore_ascii_case("key")
+                    && !key.eq_ignore_ascii_case("api_key")
+                    && !key.eq_ignore_ascii_case("apikey")
+            })
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        url.set_query(None);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+    }
     url.set_fragment(None);
     Ok(url.to_string())
 }
@@ -617,15 +746,30 @@ fn build_request_body(
             }
         }
     }
+    let parsed_url = reqwest::Url::parse(api_url).ok();
+    let official_openai = parsed_url
+        .as_ref()
+        .is_some_and(|url| url.host_str() == Some("api.openai.com"));
+    let official_google_ai_studio = parsed_url
+        .as_ref()
+        .is_some_and(|url| url.host_str() == Some("generativelanguage.googleapis.com"));
+    let normalized_model = if official_google_ai_studio {
+        model_name
+            .trim()
+            .strip_prefix("models/")
+            .unwrap_or(model_name.trim())
+    } else {
+        model_name
+    };
     // Parameters may tune generation, but cannot replace the selected model,
     // scoped NPC messages, or the caller's transport mode.
-    body.insert("model".to_string(), Value::String(model_name.to_string()));
+    body.insert(
+        "model".to_string(),
+        Value::String(normalized_model.to_string()),
+    );
     body.insert("messages".to_string(), Value::Array(messages));
 
-    let official_openai = reqwest::Url::parse(api_url)
-        .ok()
-        .is_some_and(|url| url.host_str() == Some("api.openai.com"));
-    if !body.contains_key("temperature") && !official_openai {
+    if !body.contains_key("temperature") && !official_openai && !official_google_ai_studio {
         body.insert("temperature".to_string(), json!(0.7));
     }
 
@@ -781,6 +925,14 @@ mod protocol_tests {
         assert_eq!(request_timeout(None), LLM_REQUEST_TIMEOUT);
         assert_eq!(request_timeout(Some(&json!({"max_tokens":16384}))), LLM_REQUEST_TIMEOUT);
         assert_eq!(request_timeout(Some(&json!({"max_tokens":32768}))), LLM_LONG_OUTPUT_TIMEOUT);
+        assert_eq!(
+            request_timeout(Some(&json!({"max_completion_tokens":32768}))),
+            LLM_LONG_OUTPUT_TIMEOUT
+        );
+        assert_eq!(
+            request_timeout(Some(&json!({"generationConfig":{"maxOutputTokens":32768}}))),
+            LLM_LONG_OUTPUT_TIMEOUT
+        );
         assert_eq!(request_timeout(Some(&json!({"temperature":0}))), LLM_REQUEST_TIMEOUT);
     }
 
@@ -970,6 +1122,146 @@ mod protocol_tests {
         );
         assert_eq!(proxy["temperature"], 0.7);
         assert_eq!(proxy["max_tokens"], 100);
+    }
+
+    #[test]
+    fn google_ai_studio_protocol_endpoint_and_request_body_compatibility() {
+        for (url, protocol, expected) in [
+            (
+                "https://generativelanguage.googleapis.com",
+                Some("auto"),
+                ModelProtocol::GeminiNative,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta",
+                None,
+                ModelProtocol::GeminiNative,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash",
+                Some("auto"),
+                ModelProtocol::GeminiNative,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                Some("auto"),
+                ModelProtocol::OpenAiChat,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                None,
+                ModelProtocol::OpenAiChat,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/OpenAI",
+                Some("auto"),
+                ModelProtocol::OpenAiChat,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                Some("auto"),
+                ModelProtocol::OpenAiChat,
+            ),
+        ] {
+            assert_eq!(model_protocol(&model(url, protocol)), expected, "{url}");
+        }
+
+        for (input, expected) in [
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/OpenAI",
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            ),
+            (
+                "https://generativelanguage.googleapis.com/V1BETA/OpenAI/Chat/Completions",
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            ),
+            (
+                "https://generativelanguage.googleapis.com",
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta?KEY=AIzaSECRET_MUST_STRIP&api_key=AIzaSECRET2&apiKey=AIzaSECRET3",
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            ),
+        ] {
+            let resolved = build_chat_completions_endpoint(input).unwrap();
+            assert_eq!(resolved, expected, "{input}");
+            assert!(!resolved.contains("AIzaSECRET"));
+            assert!(!resolved.contains("/openai/v1/"));
+        }
+
+        let body = build_request_body(
+            "models/gemini-3.1-pro-preview",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            vec![json!({"role":"user","content":"hi"})],
+            Some(json!({"max_tokens": 2048})),
+            false,
+        );
+        assert_eq!(body["model"], "gemini-3.1-pro-preview");
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body["max_tokens"], 2048);
+
+        let with_temp = build_request_body(
+            "gemini-2.5-flash",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            vec![],
+            Some(json!({"temperature": 0.4})),
+            false,
+        );
+        assert_eq!(with_temp["temperature"], 0.4);
+    }
+
+    #[test]
+    fn google_api_key_400_detection_is_precise_and_never_leaks_secret() {
+        for body in [
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key. AIzaSECRET",
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]
+                }
+            })
+            .to_string(),
+            json!([{
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key.",
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{"reason": "API_KEY_INVALID"}]
+                }
+            }])
+            .to_string(),
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "API key expired. Please renew the API key.",
+                    "details": [{"reason": "API_KEY_EXPIRED"}]
+                }
+            })
+            .to_string(),
+        ] {
+            assert!(is_google_api_key_error(body.as_bytes()), "{body}");
+        }
+        for non_key in [
+            json!({"error": {"code": 400, "message": "Invalid JSON payload received. Unknown name \"foo\"", "status": "INVALID_ARGUMENT"}}).to_string(),
+            json!({"error": {"code": 400, "message": "User location is not supported for the API use.", "status": "FAILED_PRECONDITION"}}).to_string(),
+            "not json at all API_KEY_INVALID".to_string(),
+        ] {
+            assert!(!is_google_api_key_error(non_key.as_bytes()), "{non_key}");
+        }
     }
 }
 

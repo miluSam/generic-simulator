@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { MODEL_CONTINUATION_PROGRESS_EVENT } from "@core/state-machine/model-continuation-progress";
 import type {
   MatchCurrentActionInput,
   NpcClueRecheckDto,
@@ -58,7 +60,9 @@ import type {
   WorldModelOverview,
   ModelPlayState,
   ModelContinueResult,
+  ModelContinuationProgressEvent,
   ModelInputReading,
+  RerouteChapterInput,
   WorldbookVersionSummary,
   WorldSkillModuleDetail,
   WorldSkillSummary,
@@ -130,6 +134,12 @@ export const desktopApi = {
   /** 上一章结束后续写下一章（作者、本地检查、核验都通过才保存）；direction 是玩家希望的方向 */
   modelContinueChapter: (input: { worldbookId: number; direction?: string | null; previousProblems?: string[]; expectedEvents: number }) =>
     desktopInvoke<ModelContinueResult>("model_continue_chapter", { input }),
+  /** 章节中途按玩家想法改写本章剩余步骤与走向（作者、本地检查、核验通过才替换当前章并结算） */
+  modelRerouteChapter: (input: RerouteChapterInput) =>
+    desktopInvoke<ModelContinueResult>("model_reroute_chapter", { input }),
+  /** 监听新模型续章/中途改道的分阶段进度事件 */
+  listenModelContinuationProgress: (receive: (payload: ModelContinuationProgressEvent) => void) =>
+    listen<ModelContinuationProgressEvent>(MODEL_CONTINUATION_PROGRESS_EVENT, (event) => receive(event.payload)),
   /** 只对原草案重新核验一次（核验没能完成时用），不重新设计或改写草案 */
   retryWorldbuildingReview: (draftJson: string) =>
     desktopInvoke<WorldbuildingDialogueTurn>("retry_worldbuilding_review", { draftJson }),

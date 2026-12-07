@@ -298,6 +298,21 @@ pub async fn match_current_action(
     // signing the former would reject every subsequent exact confirmation.
     let request_state = state.freeze_paths_for_request()?;
     let paths = request_state.current_paths()?;
+    match_current_action_with_paths(&paths, input).await
+}
+
+#[cfg(test)]
+pub(crate) async fn match_current_action_for_test(
+    paths: &AppPaths,
+    input: MatchCurrentActionInput,
+) -> Result<CurrentActionMatchDto, String> {
+    match_current_action_with_paths(paths, input).await
+}
+
+async fn match_current_action_with_paths(
+    paths: &AppPaths,
+    input: MatchCurrentActionInput,
+) -> Result<CurrentActionMatchDto, String> {
     let _lease = MatchLease::acquire(&paths.database_path, input.worldbook_id, input.branch_id)?;
     if generation_status(&resolve_generation_scope(
         &paths.database_path,
@@ -338,7 +353,7 @@ pub async fn match_current_action(
         tx.commit().map_err(|_| "读取行动快照失败")?;
         (snapshot, candidates, model, request)
     };
-    execute_match(&paths, &input, snapshot, candidates, model, request).await
+    execute_match(paths, &input, snapshot, candidates, model, request).await
 }
 
 async fn execute_match(
@@ -354,10 +369,11 @@ async fn execute_match(
         json!({"role":"user","content":request.to_string()}),
     ];
     let prompt = serde_json::to_string(&messages).map_err(|_| "构造行动匹配请求失败")?;
+    let max_tokens = crate::services::support::gemini_output_budget(&model, 2048, 8192);
     let parameters = interactive_json_params(
         &model,
-        Some(json!({"temperature":0,"max_tokens":2048})),
-        2048,
+        Some(json!({"temperature":0,"max_tokens":max_tokens})),
+        max_tokens,
     )?;
     let mut audit = NarrativeCallAudit::default();
     audit.worldbook_version_id = snapshot.version_id;

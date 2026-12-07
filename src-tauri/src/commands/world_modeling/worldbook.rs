@@ -15,7 +15,7 @@ use world_gameplay_design::execute_worldbuilding_dialogue_audited;
 #[path = "authoring_pipeline.rs"]
 pub(crate) mod authoring_pipeline;
 #[path = "model_worldbuilding.rs"]
-mod model_worldbuilding;
+pub(crate) mod model_worldbuilding;
 #[path = "model_continuation.rs"]
 pub(crate) mod model_continuation;
 use world_gameplay_design::{execute_world_design_audited, WorldbuildingPhaseCallback};
@@ -499,7 +499,10 @@ pub async fn stream_worldbook_generation(
                     json!({ "role": "user", "content": user_prompt }),
                 ];
 
-                let params = skill.as_ref().and_then(|s| s.params.clone());
+                let params = worldbuilding_json_params(
+                    &model,
+                    skill.as_ref().and_then(|s| s.params.clone()),
+                )?;
                 let streamed = stream_openai_compatible_model(
                     &model,
                     messages,
@@ -934,15 +937,20 @@ fn safe_worldbuilding_provider_error(error: &str) -> String {
                 .parse::<u16>()
                 .ok()
                 .filter(|code| (100..600).contains(code))?;
-            let expected = match code {
-                401 | 403 => "认证失败或无模型访问权限，请检查 API Key",
-                402 => "账户余额或计费额度不足，请检查服务商账户，或切换可用模型",
-                404 => "接口地址或模型 ID 不存在",
-                429 => "服务限流或额度不足",
-                500..=599 => "模型服务暂时不可用",
-                _ => "模型服务拒绝请求，请检查协议与参数配置",
+            let valid_detail = match code {
+                400 => matches!(
+                    detail,
+                    "模型服务拒绝请求，请检查协议与参数配置"
+                        | "认证失败或无模型访问权限，请检查 API Key"
+                ),
+                401 | 403 => detail == "认证失败或无模型访问权限，请检查 API Key",
+                402 => detail == "账户余额或计费额度不足，请检查服务商账户，或切换可用模型",
+                404 => detail == "接口地址或模型 ID 不存在",
+                429 => detail == "服务限流或额度不足",
+                500..=599 => detail == "模型服务暂时不可用",
+                _ => detail == "模型服务拒绝请求，请检查协议与参数配置",
             };
-            (detail == expected).then_some(code)
+            valid_detail.then_some(code)
         });
     let timeout = error
         .strip_prefix("模型请求超时（")
@@ -962,6 +970,7 @@ fn safe_worldbuilding_provider_error(error: &str) -> String {
             | "模型流式响应未正常完成（finish_reason=length），本轮结果无效"
             | "Claude 输出达到长度限制，本轮结果无效，请提高输出上限"
             | "Gemini 输出达到长度上限，本轮结果无效"
+            | "Gemini 思考耗尽输出上限，返回空正文"
             | "Ollama 输出达到长度上限，本轮结果无效" => "输出达到长度上限",
             "模型正文未正常完成（长度限制、工具调用或内容过滤），本轮结果无效" => {
                 "正文未正常完成：可能为长度限制、工具调用或内容过滤，当前响应无法区分"
@@ -971,17 +980,24 @@ fn safe_worldbuilding_provider_error(error: &str) -> String {
                 "正文被内容过滤终止"
             }
             "模型正文未正常完成（finish_reason=tool_calls），本轮结果无效"
-            | "模型流式响应未正常完成（finish_reason=tool_calls），本轮结果无效" => {
+            | "模型流式响应未正常完成（finish_reason=tool_calls），本轮结果无效"
+            | "Ollama 返回工具调用，文字轮次无法完成" => {
                 "服务返回工具调用，文字回答未完成"
             }
             "模型正文未正常完成（finish_reason=unknown），本轮结果无效"
-            | "模型流式响应未正常完成（finish_reason=unknown），本轮结果无效" => {
+            | "模型流式响应未正常完成（finish_reason=unknown），本轮结果无效"
+            | "Claude 未正常完成文字回答，本轮结果无效"
+            | "Gemini 输出未正常完成，本轮结果无效"
+            | "Ollama 输出未正常完成，本轮结果无效" => {
                 "服务返回未识别的结束原因"
             }
+            "Claude 拒绝了本次请求，本轮结果无效"
+            | "Gemini 拒绝生成此请求，本轮结果无效" => "服务拒绝生成本次请求",
             "模型返回空正文，未收到有效的 message.content"
             | "模型返回空正文，未收到有效的 delta.content"
             | "Claude 返回空正文"
             | "Gemini 返回空正文"
+            | "Gemini 仅返回思考内容，返回空正文"
             | "Ollama 返回空正文" => "模型返回空正文",
             "模型流式响应意外结束，未收到结束标记，本轮结果无效"
             | "Claude 流式响应意外结束，本轮结果无效"
@@ -1007,6 +1023,14 @@ fn safe_worldbuilding_provider_error(error: &str) -> String {
             | "解析模型响应失败：Claude 未返回兼容的 JSON"
             | "Gemini 返回无效 JSON"
             | "Ollama 返回无效 JSON" => "服务响应不是有效 JSON",
+            "Gemini 响应缺少正常结束标记，本轮结果无效"
+            | "Ollama 响应缺少 done 标记"
+            | "Ollama 响应未正常完成，本轮结果无效" => "响应缺少有效的正常结束标记",
+            "Gemini 结束后仍返回正文，本轮结果无效"
+            | "Ollama 结束后仍返回事件，本轮结果无效" => "正常结束后仍返回内容或事件",
+            "Gemini 返回非文字内容，本轮结果无效" | "Ollama 返回非文字正文" => {
+                "文字调用返回非文字内容"
+            }
             _ => "请求或响应协议未成功",
         }
         .into()
@@ -1061,17 +1085,42 @@ impl WorldbuildingCallReceipt {
         skill_version: i64,
         module_key: Option<&str>,
     ) -> Result<(), String> {
+        self.save_scoped(
+            connection,
+            None,
+            model,
+            latency_ms,
+            skill_key,
+            skill_version,
+            module_key,
+        )
+    }
+
+    fn save_scoped(
+        &self,
+        connection: &Connection,
+        scope: Option<(i64, i64)>,
+        model: &ResolvedModelConfig,
+        latency_ms: i64,
+        skill_key: &str,
+        skill_version: i64,
+        module_key: Option<&str>,
+    ) -> Result<(), String> {
         let failure = self.failure.as_ref().map(WorldbuildingCallFailure::fields);
-        // A co-creation conversation does not own a world or branch yet. Never
-        // pass placeholder IDs to the narrative transaction audit service.
+        let (worldbook_id, branch_id) = scope
+            .map(|(world, branch)| (Some(world), Some(branch)))
+            .unwrap_or((None, None));
+        // Co-creation calls pass None so unbound drafts never write placeholder IDs;
+        // existing-world chapter continuation passes Some((worldbook_id, branch_id)).
         connection.execute(r#"INSERT INTO LlmCallLog (
             worldbookId,worldbookVersionId,branchId,skillKey,skillVersion,worldSkillModuleKey,
             modelName,providerName,skill,response,inputTokens,outputTokens,latencyMs,errorType,errorMessage
-        ) VALUES (NULL,NULL,NULL,?10,?11,?12,?1,?2,?3,?4,?5,?6,?7,?8,?9)"#,
+        ) VALUES (?13,NULL,?14,?10,?11,?12,?1,?2,?3,?4,?5,?6,?7,?8,?9)"#,
             params![model.name,model.provider,bounded_worldbuilding_audit_text(&self.prompt),
                 self.response.as_deref().map(bounded_worldbuilding_audit_text),
                 self.input_tokens.filter(|value| *value >= 0),self.output_tokens.filter(|value| *value >= 0),
-                latency_ms,failure.map(|value|value.0),failure.map(|value|value.1),skill_key,skill_version,module_key])
+                latency_ms,failure.map(|value|value.0),failure.map(|value|value.1),skill_key,skill_version,module_key,
+                worldbook_id,branch_id])
             .map_err(|_| "保存世界共创调用审计失败；请先查看运行观测，勿自动重复请求".to_string())?;
         Ok(())
     }

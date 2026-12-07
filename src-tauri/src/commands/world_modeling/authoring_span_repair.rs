@@ -11,20 +11,37 @@ pub(super) const SKILL_KEY: &str = "story.authoring_span_repair";
 const SYSTEM: &str = r#"你是世界草案的措辞修订员。作者核验已经逐条指出草案里不合规的原文（quote）和理由（reason）。
 只修改这些原文片段本身：给出替换后的句子，保留原意与上下文衔接，只去掉超出材料的部分——把身份、成因、确定性、时间判断改回可见特征、待核实或人物说法的归属；把旧观察写成现在仍然如此的，改成「先前看到」；把未证实的事写成事实的，改成「看样子」「还说不准」或注明是谁说的。
 不新增事实、人物、物品、地点或线索，不删掉线索本身，不改其它句子。若材料里的某句话被改，答案里引用它的 quote 与 value 也要一致：分别为它们各写一条替换。
-只输出一个 JSON 对象：{"edits":[{"quote":"草案中逐字出现的原文","replacement":"替换后的文字"}]}。quote 必须是草案里逐字存在的连续原文，可以比核验给的片段稍长以便语句通顺。开场或公开文字提前写出了玩家此刻还不知道的事（还没听到的话、还没取得的材料、还没发生的安排），改写仍会留下这件事时，把整句删掉：quote 写完整的一句（含句末的。！？），replacement 写空字符串；其它情况 replacement 不能为空。"#;
+只输出一个 JSON 对象：{"edits":[{"quote":"草案中逐字出现的原文","replacement":"替换后的文字"}]}。quote 必须是草案里逐字存在的连续原文，可以比核验给的片段稍长以便语句通顺。开场或公开文字提前写出了玩家此刻还不知道的事（还没听到的话、还没取得的材料、还没发生的安排），改写仍会留下这件事时，只有当该字段至少有两句完整句子、且被删那句不含玩家此刻所在地点与场景锚点、删后仍留有完整句子时，才可把整句删掉（quote 写含句末。！？的整句，replacement 写空字符串）；单句字段或含当前地点锚点的句子禁止整句删空，必须改写为只保留此刻所在地点、可见景物与待办意图。其它情况 replacement 不能为空。"#;
 
 /// 一次替换：草案里所有逐字出现 `quote` 的字符串都换成 `replacement`（规则字段除外）。
 fn replace_everywhere(value: &mut Value, quote: &str, replacement: &str) -> usize {
+    replace_everywhere_at(value, None, quote, replacement)
+}
+
+fn replace_everywhere_at(value: &mut Value, path_hint: Option<&str>, quote: &str, replacement: &str) -> usize {
     match value {
         Value::String(text) if text.contains(quote) => {
-            *text = text.replace(quote, replacement);
-            1
+            let candidate = crate::services::world_model::draft::replace_without_echo(text, quote, replacement);
+            if crate::services::world_model::draft::can_apply_span_replacement(path_hint, text, &candidate, replacement, &[])
+                && candidate != *text
+            {
+                *text = candidate;
+                1
+            } else {
+                0
+            }
         }
-        Value::Array(items) => items.iter_mut().map(|item| replace_everywhere(item, quote, replacement)).sum(),
+        Value::Array(items) => items.iter_mut().map(|item| replace_everywhere_at(item, path_hint, quote, replacement)).sum(),
         Value::Object(map) => map
             .iter_mut()
             .filter(|(key, _)| !["worldSkillBlueprint", "actionTemplates", "payloadSchema"].contains(&key.as_str()))
-            .map(|(_, item)| replace_everywhere(item, quote, replacement))
+            .map(|(key, item)| {
+                let next_hint = match key.as_str() {
+                    "opening" | "taskContext" | "prose" => Some("/opening"),
+                    _ => path_hint,
+                };
+                replace_everywhere_at(item, next_hint, quote, replacement)
+            })
             .sum(),
         _ => 0,
     }
@@ -68,6 +85,18 @@ pub(super) async fn repair_reviewed_spans(
 /// 同上，修订结果用给定的方式应用到草案
 pub(crate) async fn repair_reviewed_spans_with(
     connection: &mut Connection,
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    draft: &Value,
+    findings: &[Value],
+    apply: &(dyn Fn(&mut Value, &Value) -> usize + Sync),
+) -> Result<(Value, usize), String> {
+    repair_reviewed_spans_scoped(connection, None, model, encryption_key_path, draft, findings, apply).await
+}
+
+pub(crate) async fn repair_reviewed_spans_scoped(
+    connection: &mut Connection,
+    scope: Option<(i64, i64)>,
     model: &ResolvedModelConfig,
     encryption_key_path: &Path,
     draft: &Value,
@@ -126,7 +155,7 @@ pub(crate) async fn repair_reviewed_spans_with(
             }
         }
     };
-    receipt.save_as(connection, model, started.elapsed().as_millis() as i64, SKILL_KEY, 1, Some("AUTHORING_REVIEW"))?;
+    receipt.save_scoped(connection, scope, model, started.elapsed().as_millis() as i64, SKILL_KEY, 1, Some("AUTHORING_REVIEW"))?;
     result
 }
 
@@ -155,5 +184,72 @@ mod tests {
             draft["world"]["answerPlan"]["questions"][0]["materials"][0]["content"]);
         assert_eq!(draft["actionTemplates"][0]["labelTemplate"], "换了个人写");
         assert_eq!(apply_span_edits(&mut draft, &json!({"edits":"nope"})), 0);
+    }
+
+    #[test]
+    fn sentence_deletion_floor_blocks_emptying_single_sentence_or_stripping_scene_anchor() {
+        // 单句开场禁止整句删空
+        let mut single = json!({
+            "chapter": {"opening": "林舟站在物理办公室里，陈老师嘱咐他先去拿手电筒。"}
+        });
+        assert_eq!(
+            apply_span_edits(
+                &mut single,
+                &json!({"edits": [{"quote": "林舟站在物理办公室里，陈老师嘱咐他先去拿手电筒。", "replacement": ""}]})
+            ),
+            0
+        );
+        assert_eq!(single["chapter"]["opening"], "林舟站在物理办公室里，陈老师嘱咐他先去拿手电筒。");
+
+        // 新模型草案：第一句含唯一初始地点「物理办公室」时，禁止整句删除丢失场景锚点；但第二句剧透可整句删除
+        let mut model_draft = json!({
+            "model": {
+                "initial": {"location": "office"},
+                "entities": [{"key": "office", "kind": "LOCATION", "name": "物理办公室"}]
+            },
+            "chapter": {
+                "opening": "林舟站在物理办公室里，陈老师嘱咐他先核对清单。屋角的器材柜半掩着，桌上摊着登记本。"
+            }
+        });
+        assert_eq!(
+            apply_span_edits_with(
+                &mut model_draft,
+                &json!({"edits": [{"quote": "林舟站在物理办公室里，陈老师嘱咐他先核对清单。", "replacement": ""}]}),
+                &crate::services::world_model::draft::replace_in_texts
+            ),
+            0
+        );
+        // 保留当前地点锚点的改写正常生效
+        assert_eq!(
+            apply_span_edits_with(
+                &mut model_draft,
+                &json!({"edits": [{"quote": "林舟站在物理办公室里，陈老师嘱咐他先核对清单。", "replacement": "林舟站在物理办公室里。"}]}),
+                &crate::services::world_model::draft::replace_in_texts
+            ),
+            1
+        );
+        assert_eq!(
+            model_draft["chapter"]["opening"],
+            "林舟站在物理办公室里。屋角的器材柜半掩着，桌上摊着登记本。"
+        );
+        // 删除不含地点锚点的多余剧透句正常生效
+        let mut spoiler_tail = json!({
+            "model": {
+                "initial": {"location": "office"},
+                "entities": [{"key": "office", "kind": "LOCATION", "name": "物理办公室"}]
+            },
+            "chapter": {
+                "opening": "林舟站在物理办公室里，屋角器材柜半掩着。苏晚刚才说手电筒借给了王悦。"
+            }
+        });
+        assert_eq!(
+            apply_span_edits_with(
+                &mut spoiler_tail,
+                &json!({"edits": [{"quote": "苏晚刚才说手电筒借给了王悦。", "replacement": ""}]}),
+                &crate::services::world_model::draft::replace_in_texts
+            ),
+            1
+        );
+        assert_eq!(spoiler_tail["chapter"]["opening"], "林舟站在物理办公室里，屋角器材柜半掩着。");
     }
 }

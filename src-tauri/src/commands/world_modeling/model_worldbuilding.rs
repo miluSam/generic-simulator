@@ -77,7 +77,7 @@ fn example_prompt() -> String {
     )
 }
 
-pub(super) fn system_prompt(base_system_prompt: Option<&str>, base_user_prompt: &str) -> String {
+pub(crate) fn system_prompt(base_system_prompt: Option<&str>, base_user_prompt: &str) -> String {
     format!(
         r#"{base}
 
@@ -159,9 +159,35 @@ fn authored(payload: &Value) -> Option<&Value> {
 }
 
 /// 一次作者调用：第一轮流式（前端显示回复），自动修正轮不流式。调用记录与旧流程同表，标为新模型。
-/// 续章也用它（skill 为 story.continuation）。
+/// 续章传入所属 `(worldbook_id, branch_id)`；新世界共创传 `None`。
 pub(super) async fn call_author<F>(
     connection: &mut Connection,
+    skill: &str,
+    model: &ResolvedModelConfig,
+    messages: Vec<Value>,
+    request_params: Option<Value>,
+    encryption_key_path: &Path,
+    on_chunk: Option<F>,
+) -> Result<Option<Value>, String>
+where
+    F: FnMut(String) + Send,
+{
+    call_author_scoped(
+        connection,
+        None,
+        skill,
+        model,
+        messages,
+        request_params,
+        encryption_key_path,
+        on_chunk,
+    )
+    .await
+}
+
+pub(super) async fn call_author_scoped<F>(
+    connection: &mut Connection,
+    scope: Option<(i64, i64)>,
     skill: &str,
     model: &ResolvedModelConfig,
     messages: Vec<Value>,
@@ -217,7 +243,7 @@ where
             Ok(payload)
         }
     };
-    receipt.save_as(connection, model, latency_ms, skill, 2, Some("WORLD_MODEL"))?;
+    receipt.save_scoped(connection, scope, model, latency_ms, skill, 2, Some("WORLD_MODEL"))?;
     result
 }
 
@@ -231,7 +257,7 @@ fn block(dialogue: &mut WorldbuildingDialogueTurnDto, issues: Vec<String>) {
 }
 
 /// 新模型的一轮共创。`current_draft` 是上一轮的草案（没有就是新的对话）。
-pub(super) async fn run_model_dialogue<F>(
+pub(crate) async fn run_model_dialogue<F>(
     connection: &mut Connection,
     model: ResolvedModelConfig,
     base_messages: Vec<Value>,
@@ -387,7 +413,7 @@ pub(super) async fn review_again(
 
 /// 新模型草案建世界：核验凭据对这份草案逐字成立、本地检查通过才写入。写入旧表的只是侧栏、存档与
 /// 记忆需要的最少内容（世界、版本、主分支、人物、当前地点与章节名）；规则、状态与章节都在新表里。
-pub(super) fn create_model_world(connection: &mut Connection, draft_json: &str, review_call_id: Option<i64>) -> Result<i64, String> {
+pub(crate) fn create_model_world(connection: &mut Connection, draft_json: &str, review_call_id: Option<i64>) -> Result<i64, String> {
     use crate::services::world_model::{store, EntityKind};
     let raw: Value = serde_json::from_str(draft_json).map_err(|_| "AI 共创草案不是有效 JSON")?;
     let call_id = review_call_id.filter(|id| *id > 0).ok_or("AI 共创草案缺少已通过的作者核验，请继续整理草案")?;
@@ -435,10 +461,11 @@ pub(super) fn create_model_world(connection: &mut Connection, draft_json: &str, 
         }
     }
     let player_id = player_id.ok_or("缺少玩家人物")?;
+    let initial_time = world.time.as_ref().map_or_else(String::new, |time| time.start());
     transaction.execute(
-        "INSERT INTO SimulationState(worldbookId,worldbookVersionId,branchId,currentScene,currentTask,currentTime,globalState,resourceState,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,'',?6,?7,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+        "INSERT INTO SimulationState(worldbookId,worldbookVersionId,branchId,currentScene,currentTask,currentTime,globalState,resourceState,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
         params![worldbook_id, version_id, branch_id, name_of(&world.initial.location), draft.chapter.title,
-            json!({"worldModel": MODEL_VERSION}).to_string(), json!(world.initial.resources).to_string()],
+            initial_time, json!({"worldModel": MODEL_VERSION}).to_string(), json!(world.initial.resources).to_string()],
     ).map_err(|error| format!("创建初始模拟状态失败：{error}"))?;
     upsert_permanent_memory(&transaction, worldbook_id, branch_id, player_id, format!("world-core-{worldbook_id}"),
         format!("{}：{}", world_name, draft.world.summary), 100)?;

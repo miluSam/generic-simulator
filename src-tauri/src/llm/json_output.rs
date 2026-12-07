@@ -26,7 +26,13 @@ pub fn json_object_params(
     let host = url.host_str().unwrap_or_default();
     let known_endpoint = match protocol {
         ModelProtocol::OpenAiChat => {
-            url.scheme() == "https" && matches!(host, "api.deepseek.com" | "api.openai.com")
+            url.scheme() == "https"
+                && matches!(
+                    host,
+                    "api.deepseek.com"
+                        | "api.openai.com"
+                        | "generativelanguage.googleapis.com"
+                )
         }
         ModelProtocol::GeminiNative => {
             url.scheme() == "https" && host == "generativelanguage.googleapis.com"
@@ -294,6 +300,11 @@ mod tests {
                 None,
                 json!({"generationConfig":{"responseMimeType":"application/json"}}),
             ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                None,
+                json!({"response_format":{"type":"json_object"}}),
+            ),
             ("http://localhost:11434", None, json!({"format":"json"})),
             (
                 "http://127.0.0.1:13450",
@@ -322,10 +333,6 @@ mod tests {
             ("https://proxy.invalid/gemini", Some("gemini-native")),
             ("https://ollama.com", Some("ollama-native")),
             ("http://localhost:11434/v1", None),
-            (
-                "https://generativelanguage.googleapis.com/v1beta/openai",
-                None,
-            ),
             ("https://api.deepseek.com", Some("anthropic-messages")),
             ("https://api.anthropic.com", None),
             ("http://api.deepseek.com", None),

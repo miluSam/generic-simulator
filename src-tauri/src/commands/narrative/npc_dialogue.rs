@@ -408,10 +408,16 @@ fn apply_npc_json_mode(prepared: &mut PreparedWorldRuntimeSkill) {
     let Some(model) = prepared.selected_model.as_ref() else {
         return;
     };
-    let official_deepseek = reqwest::Url::parse(&model.api_url)
-        .ok()
+    let parsed_url = reqwest::Url::parse(&model.api_url).ok();
+    let official_deepseek = parsed_url
+        .as_ref()
         .is_some_and(|url| url.host_str() == Some("api.deepseek.com"));
-    if !official_deepseek || model_protocol(model) != ModelProtocol::OpenAiChat {
+    let official_ai_studio_openai = parsed_url.as_ref().is_some_and(|url| {
+        url.scheme() == "https" && url.host_str() == Some("generativelanguage.googleapis.com")
+    });
+    if (!official_deepseek && !official_ai_studio_openai)
+        || model_protocol(model) != ModelProtocol::OpenAiChat
+    {
         return;
     }
     // Both NPC contracts require JSON. Keep explicit advanced settings and never
@@ -426,8 +432,9 @@ fn apply_npc_json_mode(prepared: &mut PreparedWorldRuntimeSkill) {
             .or_insert_with(|| json!({"type": "json_object"}));
         // deepseek-flash 默认推理加 JSON 输出时，对白会只返回空白（真实 644/646/648 连续三次，
         // 玩家无法继续交谈）。只读回放 648：生产参数 4/4 空白，显式关闭推理 2/2 正常成句。
-        // 没有显式推理设置时才关闭；刺激判定不在此列。
-        if prepared.world_skill_module_key == "NPC_DIALOGUE"
+        // 没有显式推理设置时才关闭；刺激判定与其他供应商不在此列。
+        if official_deepseek
+            && prepared.world_skill_module_key == "NPC_DIALOGUE"
             && matches!(model.name.as_str(), "deepseek-flash" | "deepseek-v4-pro")
             && !["thinking", "reasoning_effort", "reasoning"].iter().any(|key| params.contains_key(*key))
         {

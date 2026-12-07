@@ -787,7 +787,13 @@ export function App() {
 
           {isDialogueSection ? <div className="min-h-0 flex-1">
           {activeSection === "worldPlay" && activeWorldbookId && data.worldbooks.some((world) => world.worldbookId === activeWorldbookId && world.sourceType === "WORLD_MODEL") ? (
-            <ModelPlayPanel key={`${data.systemState?.databasePath}:${activeWorldbookId}`} worldbookId={activeWorldbookId} />
+            <ModelPlayPanel
+              key={`${data.systemState?.databasePath}:${activeWorldbookId}`}
+              worldbookId={activeWorldbookId}
+              branches={data.branches}
+              snapshots={data.snapshots}
+              reloadDashboard={loadDashboard}
+            />
           ) : activeSection === "worldPlay" && activeWorldbookId ? (
             <ChatPanel
               key={`${data.systemState?.databasePath}:${activeWorldbookId}`}

@@ -1142,7 +1142,11 @@ fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
     if values.get("reasoning_effort").and_then(Value::as_str) == Some("low") {
         values.insert("thinking".into(), json!({"type":"enabled"}));
     }
-    values.entry("max_tokens").or_insert(json!(4096));
+    let default_max_tokens =
+        crate::services::support::gemini_output_budget(model, 4096, REVIEW_MAX_OUTPUT_TOKENS);
+    values
+        .entry("max_tokens")
+        .or_insert_with(|| json!(default_max_tokens));
     json_object_params(model, Some(params))
 }
 
@@ -1153,6 +1157,10 @@ fn review_test_params(
 ) -> Result<Option<Value>, String> {
     match mode {
         None | Some("DEFAULT") => review_params(model),
+        Some("GEMINI_LOW_32768") => Ok(crate::services::support::apply_gemini_low_thinking_default(
+            model,
+            review_params(model)?,
+        )),
         Some("LOW_16384") | Some("NON_THINKING_8192") => {
             let mut params =
                 interactive_json_params(model, None, 16384)?.unwrap_or_else(|| json!({}));

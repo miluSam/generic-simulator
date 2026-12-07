@@ -883,13 +883,15 @@ fn build_world_skill_draft(
         &mut system_prompt,
         &mut user_prompt,
     );
+    let request_params = crate::llm::json_object_params(model, meta_binding.params.clone())
+        .map_err(|error| format!("世界技能模块 {module_key} 参数校验失败：{error}"))?;
     let result = tauri::async_runtime::block_on(call_openai_compatible_model(
         model,
         vec![
             json!({"role": "system", "content": system_prompt}),
             json!({"role": "user", "content": user_prompt}),
         ],
-        meta_binding.params.clone(),
+        request_params,
         encryption_key_path,
     ))
     .map_err(|error| format!("世界技能模块 {module_key} 生成失败（模型调用错误）：{error}"))?;

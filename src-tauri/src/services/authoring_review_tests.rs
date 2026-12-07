@@ -861,6 +861,50 @@ fn dedicated_review_uses_reasoning_only_on_the_existing_official_model_allowlist
         assert!(params.get("thinking").is_none());
         assert_eq!(params["max_tokens"], 4096);
     }
+    for (url, name, protocol, expected_tokens, json_pointer, json_value) in [
+        (
+            "https://generativelanguage.googleapis.com",
+            "gemini-2.5-flash",
+            "gemini-native",
+            32768,
+            "/generationConfig/responseMimeType",
+            json!("application/json"),
+        ),
+        (
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-3.1-pro-preview",
+            "gemini-native",
+            32768,
+            "/generationConfig/responseMimeType",
+            json!("application/json"),
+        ),
+        (
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-2.5-pro",
+            "openai-chat",
+            32768,
+            "/response_format/type",
+            json!("json_object"),
+        ),
+        (
+            "https://generativelanguage.googleapis.com",
+            "gemini-2.0-flash",
+            "gemini-native",
+            8192,
+            "/generationConfig/responseMimeType",
+            json!("application/json"),
+        ),
+    ] {
+        let mut gemini = official.clone();
+        gemini.api_url = url.into();
+        gemini.name = name.into();
+        gemini.protocol = Some(protocol.into());
+        let params = review_params(&gemini).unwrap().unwrap();
+        assert!(params.get("thinking").is_none(), "{name} {url}");
+        assert!(params.get("reasoning_effort").is_none(), "{name} {url}");
+        assert_eq!(params["max_tokens"], expected_tokens, "{name} {url}");
+        assert_eq!(params.pointer(json_pointer), Some(&json_value), "{name} {url}");
+    }
 }
 
 #[test]

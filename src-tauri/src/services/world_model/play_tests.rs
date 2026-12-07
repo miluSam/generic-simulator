@@ -166,3 +166,62 @@ fn time_moves_forward_on_declared_routes_and_effects_only() {
     assert!(world.check_condition(&Condition::Slot { entity: TIME_ENTITY.into(), slot: TIME_SLOT.into(), value: "入夜".into() }).is_ok());
     assert!(base.check_condition(&Condition::Slot { entity: TIME_ENTITY.into(), slot: TIME_SLOT.into(), value: "入夜".into() }).is_err());
 }
+
+#[test]
+fn cross_chapter_talk_prioritizes_new_or_unlocked_statements_and_separates_earlier_heard_lines() {
+    let (mut world, _) = mill();
+    // 第一章已听过 zhoubo-sluice
+    let (ch1_events, mut state) = run(&world, &["go:millroom", "talk:zhoubo"]);
+    assert!(state.heard.contains("zhoubo-sluice"));
+
+    // 第二章新增一条无条件陈述和一条信任解锁陈述；再加入一条第一章遗留未听的旧陈述对照优先级
+    world.statements.insert(
+        1,
+        crate::services::world_model::Statement {
+            id: "zhoubo-old-extra".into(),
+            actor: "zhoubo".into(),
+            text: "院墙根那堆旧麦秸回头得归拢。".into(),
+            when: Vec::new(),
+        },
+    );
+    world.statements.push(crate::services::world_model::Statement {
+        id: "zhoubo-ch2-flour".into(),
+        actor: "zhoubo".into(),
+        text: "新磨好的面粉装在麻袋里了，帮我送去村口李婶家。".into(),
+        when: Vec::new(),
+    });
+    world.statements.push(crate::services::world_model::Statement {
+        id: "zhoubo-ch2-secret".into(),
+        actor: "zhoubo".into(),
+        text: "磨盘底下压着库房备用钥匙。".into(),
+        when: vec![Condition::Relation {
+            actor: "zhoubo".into(),
+            measure: npc::Measure::Trust,
+            at_least: Some(60),
+            at_most: None,
+        }],
+    });
+    state.npcs.insert("zhoubo".into(), state.mood("zhoubo").adjusted(npc::Measure::Trust, 15));
+
+    let ch2_talk = talk_events(&world, &state, "zhoubo");
+    let heard_ids = ch2_talk
+        .iter()
+        .filter_map(|event| match event {
+            Event::StatementHeard { statement, .. } => Some(statement.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // 第一章已听过的 zhoubo-sluice 绝不重发；新解锁条件陈述排最前，其次是新章新增陈述，最后才是更早遗留陈述
+    assert_eq!(heard_ids, vec!["zhoubo-ch2-secret", "zhoubo-ch2-flour", "zhoubo-old-extra"]);
+
+    let mut all_events = ch1_events.clone();
+    for event in &ch2_talk {
+        state.apply(event);
+        all_events.push(event.clone());
+    }
+    // narrator_context 的 heardStatements 只放本轮之前听过的旧话，不把本轮刚说的陈述混进去重复提示
+    let ctx = narrator_context(&world, &ch1_events, &all_events, &state);
+    let heard_before = ctx["heardStatements"].as_array().unwrap();
+    assert_eq!(heard_before.len(), 1);
+    assert!(heard_before[0]["text"].as_str().unwrap().contains("树枝堵住"));
+}

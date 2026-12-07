@@ -456,14 +456,86 @@ pub(crate) fn text_paths(raw: &Value) -> Vec<String> {
     paths
 }
 
+fn initial_location_anchors(raw: &Value) -> Vec<String> {
+    let Some(loc_key) = raw.pointer("/model/initial/location").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let Some(entities) = raw.pointer("/model/entities").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    entities.iter()
+        .find(|entity| entity.get("key").and_then(Value::as_str) == Some(loc_key))
+        .map(|entity| {
+            let mut names = Vec::new();
+            if let Some(name) = entity.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                names.push(name.trim().to_string());
+            }
+            if let Some(aliases) = entity.get("aliases").and_then(Value::as_array) {
+                names.extend(aliases.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+            }
+            names
+        })
+        .unwrap_or_default()
+}
+
+/// 整句删除保底：单句字段禁止删空；开场等场景锚点字段删句后仍须保留至少一句完整正文且不能丢失所在地点锚点。
+pub(crate) fn can_apply_span_replacement(
+    path: Option<&str>,
+    before: &str,
+    after: &str,
+    replacement: &str,
+    anchor_names: &[String],
+) -> bool {
+    if !replacement.trim().is_empty() {
+        return true;
+    }
+    let after_trimmed = after.trim();
+    if after_trimmed.is_empty() {
+        return false;
+    }
+    let sentences = |text: &str| text.chars().filter(|c| matches!(c, '。' | '！' | '？' | '!' | '?')).count();
+    if sentences(before) < 2 || sentences(after_trimmed) < 1 {
+        return false;
+    }
+    let visible = after_trimmed
+        .chars()
+        .filter(|c| !c.is_whitespace() && !"，。、；：！？「」“”‘’（）—…,.!?;:\"'()[]-".contains(*c))
+        .count();
+    let is_opening = path.is_some_and(|p| p.ends_with("/opening") || p.ends_with("/taskContext") || p.ends_with("/prose"));
+    if visible < if is_opening { 8 } else { 6 } {
+        return false;
+    }
+    if is_opening {
+        if !anchor_names.is_empty() {
+            let had_anchor = anchor_names.iter().any(|name| !name.is_empty() && before.contains(name.as_str()));
+            let keeps_anchor = anchor_names.iter().any(|name| !name.is_empty() && after_trimmed.contains(name.as_str()));
+            if had_anchor && !keeps_anchor {
+                return false;
+            }
+        } else {
+            const SPATIAL_CUES: [&str; 9] = ["站在", "身在", "身处", "来到", "回到", "走进", "留在", "守在", "坐在"];
+            let had_spatial = SPATIAL_CUES.iter().any(|cue| before.contains(cue));
+            let keeps_spatial = SPATIAL_CUES.iter().any(|cue| after_trimmed.contains(cue)) || after_trimmed.contains('在');
+            if had_spatial && !keeps_spatial {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// 片段修订：只在文字位置上逐字替换（不碰 key、id、条件与效果），返回改动的条数
 pub(crate) fn replace_in_texts(raw: &mut Value, quote: &str, replacement: &str) -> usize {
+    let anchors = initial_location_anchors(raw);
     let mut changed = 0;
     for path in text_paths(raw) {
         if let Some(Value::String(text)) = raw.pointer_mut(&path) {
             if text.contains(quote) {
-                *text = replace_without_echo(text, quote, replacement);
-                changed += 1;
+                let candidate = replace_without_echo(text, quote, replacement);
+                if can_apply_span_replacement(Some(&path), text, &candidate, replacement, &anchors) && candidate != *text {
+                    *text = candidate;
+                    changed += 1;
+                }
             }
         }
     }

@@ -4,13 +4,20 @@ export const modelPresets = [
   { id: "deepseek", label: "DeepSeek", provider: "deepseek", apiUrl: "https://api.deepseek.com", name: "deepseek-flash", callMethod: "openai-chat" },
   { id: "openai", label: "OpenAI", provider: "openai", apiUrl: "https://api.openai.com/v1", name: "", callMethod: "openai-chat" },
   { id: "anthropic", label: "Claude · Anthropic 官方", provider: "anthropic", apiUrl: "https://api.anthropic.com", name: "", callMethod: "anthropic-messages" },
-  { id: "gemini", label: "Gemini · Google 官方", provider: "gemini", apiUrl: "https://generativelanguage.googleapis.com", name: "", callMethod: "gemini-native" },
+  { id: "gemini", label: "Gemini · Google AI Studio", provider: "gemini", apiUrl: "https://generativelanguage.googleapis.com", name: "gemini-3.8-flash", callMethod: "gemini-native" },
   { id: "ollama", label: "Ollama · 本地模型", provider: "ollama", apiUrl: "http://localhost:11434", name: "", callMethod: "ollama-native" },
   { id: "jev", label: "Jev · 剧情判定", provider: "jev", apiUrl: "https://api.typesafe.ai", name: "jev-1.13.0", callMethod: "jev-systemone" },
   { id: "custom", label: "自定义兼容接口 / 网关", provider: null, apiUrl: null, name: "", callMethod: "auto" },
 ] as const;
 
 export type ModelPresetId = typeof modelPresets[number]["id"];
+
+export const geminiSuggestedModels = [
+  { id: "gemini-3.8-flash", hint: "默认推荐" },
+  { id: "gemini-3.1-pro-preview", hint: "旗舰预览" },
+  { id: "gemini-2.5-pro", hint: "深度推理" },
+  { id: "gemini-2.5-flash", hint: "经典均衡" },
+] as const;
 
 export const modelProtocols = [
   { value: "auto", label: "自动识别" },
@@ -48,6 +55,92 @@ export function modelDraftWithProtocol(draft: SaveModelInput, callMethod: string
 
 export function modelDraftWithType(draft: SaveModelInput, modelType: string): SaveModelInput {
   return { ...draft, modelType, callMethod: modelType === "DECISION" ? "jev-systemone" : draft.callMethod === "jev-systemone" ? "auto" : draft.callMethod };
+}
+
+function parseHttpUrl(raw: string | null | undefined): URL | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function isGoogleAiStudioUrl(apiUrl: string | null | undefined): boolean {
+  const url = parseHttpUrl(apiUrl);
+  return url?.hostname.toLowerCase() === "generativelanguage.googleapis.com";
+}
+
+export function isOpenAiCompatibleUrl(apiUrl: string | null | undefined): boolean {
+  const url = parseHttpUrl(apiUrl);
+  if (!url) return false;
+  const segments = url.pathname.replace(/\/+$/, "").split("/").filter(Boolean).map((segment) => segment.toLowerCase());
+  return segments.includes("openai") || `/${segments.join("/")}`.endsWith("/chat/completions");
+}
+
+export function hasApiKeyInUrl(apiUrl: string | null | undefined): boolean {
+  const url = parseHttpUrl(apiUrl);
+  if (!url) return false;
+  return Array.from(url.searchParams.entries()).some(([param, value]) => {
+    const lower = param.toLowerCase();
+    return lower === "key" || lower === "api_key" || lower === "apikey" || value.startsWith("AIza");
+  });
+}
+
+export function isGeminiModelDraft(draft: Pick<SaveModelInput, "provider" | "apiUrl" | "callMethod">): boolean {
+  const protocol = draft.callMethod?.trim().toLowerCase() ?? "";
+  if (protocol === "gemini-native" || protocol === "gemini") return true;
+  if (draft.provider?.trim().toLowerCase() === "gemini") return true;
+  return isGoogleAiStudioUrl(draft.apiUrl);
+}
+
+export type ModelProtocolUrlMismatch = {
+  message: string;
+  suggestedProtocol: "openai-chat" | "gemini-native";
+  suggestedLabel: string;
+};
+
+export function modelProtocolUrlMismatch(
+  draft: Pick<SaveModelInput, "apiUrl" | "callMethod" | "modelType">,
+): ModelProtocolUrlMismatch | null {
+  if (draft.modelType === "DECISION") return null;
+  const protocol = draft.callMethod?.trim().toLowerCase() ?? "";
+  if (!protocol || protocol === "auto") return null;
+  if ((protocol === "gemini-native" || protocol === "gemini") && isOpenAiCompatibleUrl(draft.apiUrl)) {
+    return {
+      message: "当前 API 地址是 OpenAI 兼容端点，请将调用协议改为「OpenAI Chat Completions 兼容」或「自动识别」，或改用 https://generativelanguage.googleapis.com。",
+      suggestedProtocol: "openai-chat",
+      suggestedLabel: "OpenAI Chat Completions 兼容",
+    };
+  }
+  if ((protocol === "openai-chat" || protocol === "openai" || protocol === "openai-compatible" || protocol === "chat-completions")
+    && isGoogleAiStudioUrl(draft.apiUrl)
+    && !isOpenAiCompatibleUrl(draft.apiUrl)) {
+    return {
+      message: "当前 API 地址是 Google AI Studio 原生端点，请将调用协议改为「Gemini 原生」或「自动识别」，或改用 https://generativelanguage.googleapis.com/v1beta/openai。",
+      suggestedProtocol: "gemini-native",
+      suggestedLabel: "Gemini 原生",
+    };
+  }
+  return null;
+}
+
+export function modelDraftWithApiUrl(draft: SaveModelInput, apiUrl: string): SaveModelInput {
+  const next: SaveModelInput = { ...draft, apiUrl: apiUrl || null };
+  if (draft.modelType !== "CHAT") return next;
+  const protocol = draft.callMethod?.trim().toLowerCase() ?? "";
+  if ((protocol === "gemini-native" || protocol === "gemini") && isOpenAiCompatibleUrl(apiUrl)) {
+    return { ...next, callMethod: "openai-chat" };
+  }
+  if ((protocol === "openai-chat" || protocol === "openai" || protocol === "openai-compatible" || protocol === "chat-completions")
+    && isGoogleAiStudioUrl(apiUrl)
+    && !isOpenAiCompatibleUrl(apiUrl)) {
+    return { ...next, callMethod: "gemini-native" };
+  }
+  return next;
 }
 
 export function modelDraftHasUnsavedChanges(draft: SaveModelInput, model: ModelSummary): boolean {
@@ -128,9 +221,12 @@ export function validateModelDraft(draft: SaveModelInput): string | null {
     const url = new URL(draft.apiUrl.trim());
     if (!["http:", "https:"].includes(url.protocol) || !url.hostname) return "API 地址需要以 http:// 或 https:// 开头。";
     if (url.username || url.password) return "请将密钥填入密钥栏，不要放在 API 地址中。";
+    if (hasApiKeyInUrl(draft.apiUrl)) return "请将 API Key 填入密钥栏，不要放在 API 地址参数中。";
   } catch {
     return "API 地址格式不正确，请填写完整的 http:// 或 https:// 地址。";
   }
+  const mismatch = modelProtocolUrlMismatch(draft);
+  if (mismatch) return mismatch.message;
   return null;
 }
 

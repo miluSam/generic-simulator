@@ -35,9 +35,33 @@ pub(crate) async fn review_with_repair(
     subject: &dyn ReviewSubject,
     on_phase: &mut (dyn FnMut(&'static str) + Send),
 ) -> PipelineOutcome {
+    review_with_repair_scoped(
+        connection,
+        None,
+        model,
+        encryption_key_path,
+        draft,
+        chain,
+        subject,
+        on_phase,
+    )
+    .await
+}
+
+pub(crate) async fn review_with_repair_scoped(
+    connection: &mut Connection,
+    scope: Option<(i64, i64)>,
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    draft: &mut Value,
+    chain: Option<RejectedReviewChain>,
+    subject: &dyn ReviewSubject,
+    on_phase: &mut (dyn FnMut(&'static str) + Send),
+) -> PipelineOutcome {
     let mut repaired = 0;
     let mut flagged = chain.as_ref().map(|chain| chain.flagged.clone()).unwrap_or_default();
     let mut base = chain.map(|chain| (chain.base_id, chain.base_plan));
+    let review_scope = scope.map(|(worldbook_id, branch_id)| (worldbook_id, None, branch_id));
     for round in 0..=AUTO_SPAN_REPAIR_ROUNDS {
         let full = match subject.full(draft) {
             Ok(request) => request,
@@ -47,7 +71,7 @@ pub(crate) async fn review_with_repair(
             .and_then(|(base_id, base_plan)| subject.recheck(draft, &full, *base_id, base_plan, &flagged))
             .unwrap_or(full);
         let outcome = authoring_review::execute_review(model, &request, encryption_key_path).await;
-        let Ok(call_id) = outcome.save(connection, model, None) else {
+        let Ok(call_id) = outcome.save(connection, model, review_scope) else {
             return PipelineOutcome::Blocked(vec!["作者核验记录保存失败，当前不能创建世界，请先检查运行观测".into()]);
         };
         if outcome.approved {
@@ -63,7 +87,7 @@ pub(crate) async fn review_with_repair(
         }
         on_phase("world_repair");
         let apply = |draft: &mut Value, edits: &Value| subject.apply_edits(draft, edits);
-        match authoring_span_repair::repair_reviewed_spans_with(connection, model, encryption_key_path, draft, &findings, &apply).await {
+        match authoring_span_repair::repair_reviewed_spans_scoped(connection, scope, model, encryption_key_path, draft, &findings, &apply).await {
             Ok((revised, applied)) if applied > 0 => match subject.local_check(revised) {
                 Ok(revised) => {
                     *draft = revised;

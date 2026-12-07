@@ -267,9 +267,11 @@ pub(super) fn prepare_continuation_skill(
         }
     }
     if model_protocol(&model) == ModelProtocol::OpenAiChat
-        && reqwest::Url::parse(&model.api_url)
-            .ok()
-            .is_some_and(|url| url.host_str() == Some("api.deepseek.com"))
+        && reqwest::Url::parse(&model.api_url).ok().is_some_and(|url| {
+            url.host_str() == Some("api.deepseek.com")
+                || (url.scheme() == "https"
+                    && url.host_str() == Some("generativelanguage.googleapis.com"))
+        })
     {
         prepared
             .params

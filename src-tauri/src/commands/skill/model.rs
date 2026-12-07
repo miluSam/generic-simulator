@@ -665,25 +665,23 @@ fn connection_probe_params(model: &ResolvedModelConfig) -> serde_json::Value {
         ModelProtocol::OllamaNative => return json!({"max_tokens":128,"think":false}),
         ModelProtocol::OpenAiChat => {}
     }
-    if reqwest::Url::parse(&model.api_url)
+    let host = reqwest::Url::parse(&model.api_url)
         .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .as_deref()
-        == Some("api.openai.com")
-    {
+        .and_then(|url| url.host_str().map(str::to_owned));
+    if host.as_deref() == Some("api.openai.com") {
         // OpenAI reasoning models reject max_tokens; leave sampling/reasoning
         // at the model's supported defaults and allow room for thinking.
         return json!({"max_completion_tokens":2048});
     }
+    if host.as_deref() == Some("generativelanguage.googleapis.com") {
+        // Gemini 2.5/3 models via Google AI Studio's OpenAI-compatible endpoint
+        // default to thinking; avoid tiny budgets and forced temperature=0.
+        return json!({"max_tokens":2048});
+    }
     let mut params = json!({"temperature": 0, "max_tokens": 128});
     // DeepSeek defaults to thinking mode. Disable it only for this small
     // connectivity probe, leaving all normal generation settings untouched.
-    if reqwest::Url::parse(&model.api_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .as_deref()
-        == Some("api.deepseek.com")
-    {
+    if host.as_deref() == Some("api.deepseek.com") {
         params["thinking"] = json!({"type": "disabled"});
     }
     params
@@ -702,6 +700,9 @@ fn connection_test_error(error: &str) -> String {
         .and_then(|status| status.parse::<u16>().ok())
     {
         return match status {
+            400 if error == crate::llm::GEMINI_HTTP_400_AUTH_ERROR => {
+                "认证失败，请检查 API Key 及模型访问权限。".to_string()
+            }
             401 | 403 => "认证失败，请检查 API Key 及模型访问权限。".to_string(),
             404 => "服务地址或模型 ID 不存在，请检查 API 地址与模型名称。".to_string(),
             429 => "服务限流或额度不足，请稍后重试并检查账户额度。".to_string(),
@@ -716,7 +717,7 @@ fn connection_test_error(error: &str) -> String {
         "无法解密已保存的密钥，请重新填写 API Key。".to_string()
     } else if error.starts_with("Jev ") {
         "Jev 服务响应未通过判定协议校验，请检查模型 ID、服务版本及 API 地址。".to_string()
-    } else if error.contains("解析模型响应") {
+    } else if error.contains("解析模型响应") || error == "Gemini 返回无效 JSON" {
         "服务响应不是兼容的聊天 JSON，请检查 API 地址。".to_string()
     } else {
         "无法完成模型连接测试，请检查 API 地址、模型名称、API Key 和网络。".to_string()
@@ -1193,6 +1194,15 @@ mod tests {
             connection_probe_params(&model),
             json!({"max_tokens":128,"think":false})
         );
+        // Google AI Studio OpenAI-compatible endpoint must also reserve room for thinking.
+        model.protocol = Some("auto".into());
+        model.api_url = "https://generativelanguage.googleapis.com/v1beta/openai".into();
+        assert_eq!(connection_probe_params(&model), json!({"max_tokens":2048}));
+        model.protocol = Some("openai-chat".into());
+        assert_eq!(connection_probe_params(&model), json!({"max_tokens":2048}));
+        model.protocol = Some("auto".into());
+        model.api_url = "https://generativelanguage.googleapis.com".into();
+        assert_eq!(connection_probe_params(&model), json!({"max_tokens":2048}));
     }
 
     fn read_local_request_chunk(
@@ -1421,5 +1431,298 @@ mod tests {
                 assert!(!result.message.contains("provider-private-reply"));
             }
         }
+    }
+
+    #[test]
+    fn gemini_connection_probe_handles_thinking_parts_and_400_api_key_invalid() {
+        assert_eq!(
+            connection_test_error(crate::llm::GEMINI_HTTP_400_AUTH_ERROR),
+            "认证失败，请检查 API Key 及模型访问权限。"
+        );
+        assert_eq!(
+            connection_test_error("Gemini 思考耗尽输出上限，返回空正文"),
+            "服务已响应，但模型没有返回正文，请检查模型的推理模式及接入配置。"
+        );
+        assert_eq!(
+            connection_test_error("Gemini 仅返回思考内容，返回空正文"),
+            "服务已响应，但模型没有返回正文，请检查模型的推理模式及接入配置。"
+        );
+        assert_eq!(
+            connection_test_error("Gemini 返回无效 JSON"),
+            "服务响应不是兼容的聊天 JSON，请检查 API 地址。"
+        );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1) Gemini native probe succeeds when thinking parts accompany visible "OK".
+        let (api_url, server) = mock_server_at(
+            "200 OK",
+            json!({
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"text": "internal thought", "thought": true},
+                            {"text": "OK"}
+                        ]
+                    },
+                    "finishReason": "STOP"
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": 12,
+                    "candidatesTokenCount": 1,
+                    "thoughtsTokenCount": 42
+                }
+            }),
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+        );
+        let base_url = api_url.trim_end_matches("/v1").to_string();
+        let ok = runtime
+            .block_on(probe_model_connection(
+                91,
+                ResolvedModelConfig {
+                    protocol: Some("gemini-native".into()),
+                    network_mode: None,
+                    name: "gemini-2.5-pro".into(),
+                    provider: Some("gemini".into()),
+                    api_url: base_url,
+                    api_key: Some("AIzaTEST_KEY".into()),
+                },
+                Path::new("unused-test-key"),
+            ))
+            .unwrap();
+        let req = server.join().unwrap();
+        assert_eq!(req["generationConfig"]["maxOutputTokens"], 2048);
+        assert_eq!(ok.model_id, 91);
+
+        // 2) Gemini native HTTP 400 API_KEY_INVALID maps to auth error without leaking key.
+        let (api_url, server) = mock_server_at(
+            "400 Bad Request",
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key. AIzaSECRET_LEAK",
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{"reason": "API_KEY_INVALID"}]
+                }
+            }),
+            "/v1beta/models/gemini-3.1-pro-preview:generateContent",
+        );
+        let base_url = api_url.trim_end_matches("/v1").to_string();
+        let err = runtime
+            .block_on(probe_model_connection(
+                92,
+                ResolvedModelConfig {
+                    protocol: Some("gemini-native".into()),
+                    network_mode: None,
+                    name: "gemini-3.1-pro-preview".into(),
+                    provider: Some("gemini".into()),
+                    api_url: base_url,
+                    api_key: Some("AIzaSECRET_LEAK".into()),
+                },
+                Path::new("unused-test-key"),
+            ))
+            .unwrap_err();
+        let _ = server.join().unwrap();
+        assert_eq!(err, "认证失败，请检查 API Key 及模型访问权限。");
+        assert!(!err.contains("AIzaSECRET_LEAK"));
+
+        // 3) Gemini native HTTP 400 non-key error stays HTTP 400 category.
+        let (api_url, server) = mock_server_at(
+            "400 Bad Request",
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "Invalid argument AIzaSECRET_LEAK",
+                    "status": "INVALID_ARGUMENT"
+                }
+            }),
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+        );
+        let base_url = api_url.trim_end_matches("/v1").to_string();
+        let err = runtime
+            .block_on(probe_model_connection(
+                93,
+                ResolvedModelConfig {
+                    protocol: Some("gemini-native".into()),
+                    network_mode: None,
+                    name: "gemini-2.5-flash".into(),
+                    provider: Some("gemini".into()),
+                    api_url: base_url,
+                    api_key: None,
+                },
+                Path::new("unused-test-key"),
+            ))
+            .unwrap_err();
+        let _ = server.join().unwrap();
+        assert_eq!(err, "模型服务返回 HTTP 400，请检查服务状态和接入配置。");
+        assert!(!err.contains("AIzaSECRET_LEAK"));
+
+        // 4) Gemini OpenAI-compatible /v1beta/openai hits /v1beta/openai/chat/completions and maps 400 API_KEY_INVALID.
+        let (api_url, server) = mock_server_at(
+            "400 Bad Request",
+            json!([{
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. AIzaSECRET_OPENAI",
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{"reason": "API_KEY_INVALID"}]
+                }
+            }]),
+            "/v1beta/openai/chat/completions",
+        );
+        let openai_compat_url = format!("{}/v1beta/openai", api_url.trim_end_matches("/v1"));
+        let err = runtime
+            .block_on(probe_model_connection(
+                94,
+                ResolvedModelConfig {
+                    protocol: Some("auto".into()),
+                    network_mode: None,
+                    name: "gemini-2.5-flash".into(),
+                    provider: Some("gemini".into()),
+                    api_url: openai_compat_url,
+                    api_key: Some("AIzaSECRET_OPENAI".into()),
+                },
+                Path::new("unused-test-key"),
+            ))
+            .unwrap_err();
+        let _ = server.join().unwrap();
+        assert_eq!(err, "认证失败，请检查 API Key 及模型访问权限。");
+        assert!(!err.contains("AIzaSECRET_OPENAI"));
+
+        // 5) gemini-3.8-flash native & OpenAI-compat probe uses 2048 budget, never injects "minimal" or thinkingConfig,
+        // and receives full 32768 / 8192 pipeline budgets via services::support::gemini_output_budget.
+        let mut flash_38 = ResolvedModelConfig {
+            protocol: Some("gemini-native".into()),
+            network_mode: None,
+            name: "gemini-3.8-flash".into(),
+            provider: Some("gemini".into()),
+            api_url: "https://generativelanguage.googleapis.com".into(),
+            api_key: None,
+        };
+        assert_eq!(connection_probe_params(&flash_38), json!({"max_tokens": 2048}));
+        assert_eq!(
+            crate::services::support::gemini_output_budget(&flash_38, 4096, 32768),
+            32768
+        );
+        assert_eq!(
+            crate::services::support::gemini_output_budget(&flash_38, 2048, 8192),
+            8192
+        );
+        flash_38.protocol = Some("auto".into());
+        flash_38.api_url = "https://generativelanguage.googleapis.com/v1beta/openai".into();
+        assert_eq!(connection_probe_params(&flash_38), json!({"max_tokens": 2048}));
+        assert_eq!(
+            crate::services::support::gemini_output_budget(&flash_38, 4096, 32768),
+            32768
+        );
+
+        let (api_url, server) = mock_server_at(
+            "200 OK",
+            json!({
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"text": "gemini-3.8-flash internal reasoning", "thought": true},
+                            {"text": "OK", "thoughtSignature": "CiQBSIG"}
+                        ]
+                    },
+                    "finishReason": "STOP"
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": 14,
+                    "candidatesTokenCount": 1,
+                    "thoughtsTokenCount": 36
+                }
+            }),
+            "/v1beta/models/gemini-3.8-flash:generateContent",
+        );
+        let base_url = api_url.trim_end_matches("/v1").to_string();
+        let ok = runtime
+            .block_on(probe_model_connection(
+                95,
+                ResolvedModelConfig {
+                    protocol: Some("gemini-native".into()),
+                    network_mode: None,
+                    name: "gemini-3.8-flash".into(),
+                    provider: Some("gemini".into()),
+                    api_url: base_url,
+                    api_key: Some("AIzaTEST_38_KEY".into()),
+                },
+                Path::new("unused-test-key"),
+            ))
+            .unwrap();
+        let req = server.join().unwrap();
+        assert_eq!(req["generationConfig"]["maxOutputTokens"], 2048);
+        assert!(req["generationConfig"].get("thinkingConfig").is_none());
+        assert!(!req.to_string().contains("minimal"));
+        assert_eq!(ok.model_id, 95);
+    }
+
+    #[test]
+    #[ignore = "explicit paid live probe of test_model_connection on an isolated DB copy"]
+    fn live_probe_gemini_3_8_flash_connection_test_20261202() -> Result<(), String> {
+        if std::env::var("YIDIAN_GEMINI_LIVE_PROBE").as_deref()
+            != Ok("RUN_GEMINI_38_PROBE_20261202")
+        {
+            return Err("需要设置 YIDIAN_GEMINI_LIVE_PROBE=RUN_GEMINI_38_PROBE_20261202".into());
+        }
+        let iso_dir = std::path::PathBuf::from(
+            std::env::var("YIDIAN_GEMINI_LIVE_DIR")
+                .map_err(|_| "缺少 YIDIAN_GEMINI_LIVE_DIR")?,
+        );
+        let allowed_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../.codex-tmp/gemini-38-live-20261202")
+            .canonicalize()
+            .map_err(|_| "隔离根目录不存在")?;
+        let canonical_dir = iso_dir.canonicalize().map_err(|_| "隔离目录不存在")?;
+        if !canonical_dir.starts_with(&allowed_root) {
+            return Err("隔离目录必须位于 .codex-tmp/gemini-38-live-20261202 之下".into());
+        }
+        let db_path = canonical_dir.join("generic-simulator.db");
+        let key_path = canonical_dir.join("encryption.key");
+        let conn = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|error| format!("只读打开隔离库失败：{error}"))?;
+        let model = load_probe_model(&conn, 13)?;
+        assert_eq!(model.name, "gemini-3.8-flash");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let native_res = runtime.block_on(probe_model_connection(13, model.clone(), &key_path))?;
+
+        // Also test Google AI Studio OpenAI-compatible endpoint with the same key & model.
+        let mut compat_model = model;
+        compat_model.api_url = "https://generativelanguage.googleapis.com/v1beta/openai".into();
+        compat_model.protocol = Some("auto".into());
+        let compat_res = runtime.block_on(probe_model_connection(13, compat_model, &key_path))?;
+
+        let report = json!({
+            "nativeConnectionTest": {
+                "modelId": native_res.model_id,
+                "modelName": native_res.model_name,
+                "latencyMs": native_res.latency_ms,
+                "message": native_res.message,
+            },
+            "openaiCompatConnectionTest": {
+                "modelId": compat_res.model_id,
+                "modelName": compat_res.model_name,
+                "latencyMs": compat_res.latency_ms,
+                "message": compat_res.message,
+            }
+        });
+        let report_path = canonical_dir.join("connection-probe-report.json");
+        std::fs::write(
+            &report_path,
+            serde_json::to_string_pretty(&report).unwrap(),
+        )
+        .map_err(|error| format!("写入连接测试报告失败：{error}"))?;
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        Ok(())
     }
 }

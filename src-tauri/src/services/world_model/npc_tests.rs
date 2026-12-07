@@ -178,10 +178,12 @@ fn the_speaker_sees_only_their_own_words_memories_and_mood() {
     assert!(!text.contains("欠面粉"), "玩家没取得的材料他看不到");
     assert!(text.contains("周伯好") && !text.contains("李婶好"), "只有他自己的记忆");
     assert_eq!(context["feeling"]["mood"], "平静");
-    // 下一次交谈：说过的话在 saidBefore，这一轮没有要说的
+    assert_eq!(context["replyMode"], "NEW_STATEMENTS_FIRST");
+    // 下一次交谈：说过的话在 saidBefore，这一轮没有要说的，切换为温和承接模式避免重复背诵旧陈述
     let later = speaker_context(&world, &state, &history, "zhoubo", &[], false);
     assert_eq!(later["saidBefore"].as_array().unwrap().len(), 1);
     assert_eq!(later["mustSayNow"], json!([]));
+    assert_eq!(later["replyMode"], "GENTLE_FOLLOWUP");
 }
 
 const TONE_CORPUS: &str = include_str!("../../../../tests/fixtures/npc-tone-corpus.json");
@@ -218,4 +220,42 @@ fn the_tone_corpus_never_lets_a_non_hostile_line_hurt_the_relationship() {
     assert!(false_hostile.is_empty(), "{}", false_hostile.join("\n"));
     assert!(missed.is_empty(), "{}", missed.join("\n"));
     assert!(probes >= 80, "{probes}");
+}
+
+#[test]
+fn rapport_proposals_boost_affinity_and_warmth_while_negations_and_reports_stay_neutral() {
+    let (world, _) = guarded(false);
+    let mut state = WorldState::initial(&world);
+    let before = state.mood("zhoubo");
+    let line = "挤点一起看还能增进感情";
+    assert!(has_rapport_candidate(line));
+    let accepted = accept(
+        Some(&json!({"kind": "COMFORT", "confidence": 0.9, "evidence": "挤点一起看还能增进感情"})),
+        line,
+    )
+    .expect("亲近陪伴提议应被采信");
+    let event = react(&world, &state, "zhoubo", &accepted).expect("应触发好感与亲近度上升");
+    state.apply(&event);
+    let after = state.mood("zhoubo");
+    assert!(after.affinity > before.affinity && after.warmth > before.warmth, "{after:?}");
+    let lines = result_lines(&world, &[event]);
+    assert!(lines.iter().any(|l| l["kind"] == "MOOD" && l["text"] == "周伯的好感上升了"), "{lines:?}");
+
+    for rejected in [
+        ("我不想和你一起看。", "一起看"),
+        ("别人说挤点一起看还能增进感情。", "挤点一起看还能增进感情"),
+        ("要是挤点一起看呢？", "挤点一起看"),
+        ("谢谢你啊，帮倒忙，还说一起看。", "一起看"),
+    ] {
+        assert!(!has_rapport_candidate(rejected.0), "{}", rejected.0);
+        assert!(
+            accept(
+                Some(&json!({"kind": "COMFORT", "confidence": 0.95, "evidence": rejected.1})),
+                rejected.0
+            )
+            .is_none(),
+            "{}",
+            rejected.0
+        );
+    }
 }

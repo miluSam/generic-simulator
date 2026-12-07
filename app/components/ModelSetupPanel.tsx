@@ -1,8 +1,8 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { desktopApi } from "../tauri/api";
 import type { ModelNetworkMode, ModelSummary, SaveModelInput } from "../tauri/types";
-import { defaultChatModel, isAvailableChatModel, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithProtocol, modelDraftWithType, modelPresets, modelProtocolOptions, testSavedModelConnection, validateModelDraft, type ModelConnectionFeedback, type ModelPresetId } from "@core/skill/model-setup";
-import { createModelEditorState, modelEditorDirty, modelEditorReducer, type ModelEditorAction } from "./model-setup-editor";
+import { defaultChatModel, geminiSuggestedModels, hasApiKeyInUrl, isAvailableChatModel, isGeminiModelDraft, isGoogleAiStudioUrl, isOpenAiCompatibleUrl, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithApiUrl, modelDraftWithProtocol, modelDraftWithType, modelPresets, modelProtocolOptions, modelProtocolUrlMismatch, testSavedModelConnection, validateModelDraft, type ModelConnectionFeedback, type ModelPresetId } from "@core/skill/model-setup";
+import { createModelEditorState, modelEditorDirty, modelEditorReducer, type ModelEditorAction, type ModelEditorState } from "./model-setup-editor";
 import "./model-setup.css";
 
 const inputClass = "min-h-10 w-full min-w-0 rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-3 py-2.5 text-sm text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--play-accent)] focus:ring-1 focus:ring-[var(--play-accent)]";
@@ -47,10 +47,15 @@ function Action({ children, onClick, disabled, primary = false, danger = false, 
   </button>;
 }
 
-export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNotice }: {
+export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNotice, initialEditor }: {
   models: ModelSummary[]; isLoading: boolean; reloadDashboard: () => Promise<void>; startupNotice: string | null;
+  initialEditor?: ModelEditorState;
 }) {
-  const [editor, dispatchEditor] = useReducer(modelEditorReducer, undefined, createModelEditorState);
+  const [editor, dispatchEditor] = useReducer(
+    modelEditorReducer,
+    initialEditor,
+    (provided) => provided ?? createModelEditorState(),
+  );
   const { draft, preset } = editor;
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -66,6 +71,10 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
   const busy = pending !== null;
   const editorOpen = editor.open ?? (!isLoading && models.length === 0);
   const dirty = modelEditorDirty(editor);
+  const geminiDraft = isGeminiModelDraft(draft);
+  const apiKeyInUrl = hasApiKeyInUrl(draft.apiUrl);
+  const protocolMismatch = modelProtocolUrlMismatch(draft);
+  const aiStudioOpenAiUrl = isGoogleAiStudioUrl(draft.apiUrl) && isOpenAiCompatibleUrl(draft.apiUrl);
   const orderedModels = [...models].sort((a, b) => Number(b.isDefaultChat) - Number(a.isDefaultChat));
   useEffect(() => {
     if (!editorOpen || !editorFocusRequested.current) return;
@@ -169,14 +178,45 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
         </label> : null}
         <fieldset disabled={busy || Boolean(editor.pendingTarget)} className="min-w-0 space-y-4 disabled:opacity-65">
           {draft.modelType === "DECISION" ? <p className="rounded-lg bg-[var(--play-soft)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">可选 NPC 话语与意图判定，不生成台词；启用后替换当前判定接入。</p> : null}
-          <div className="model-basics"><Field label="API 地址" value={draft.apiUrl ?? ""} onChange={(value) => setText("apiUrl", value)}
-            placeholder="https://api.deepseek.com" />
+          {geminiDraft && draft.modelType !== "DECISION" ? <div className="model-provider-guide">
+            <p className="font-medium text-[var(--text-primary)]">Google AI Studio 接入</p>
+            <p className="mt-1">支持 aistudio.google.com 的 API Key（密钥仅保存在本地加密存储，先保存再点「测试连接」）。原生地址与 /v1beta/openai 兼容地址均可用；国内环境保持默认「跟随环境（默认）」即可，通常无需切直连。</p>
+          </div> : null}
+          <div className="model-basics"><Field label="API 地址" value={draft.apiUrl ?? ""} onChange={(value) => updateDraft((current) => modelDraftWithApiUrl(current, value))}
+            placeholder={geminiDraft ? "https://generativelanguage.googleapis.com" : "https://api.deepseek.com"}
+            helper={aiStudioOpenAiUrl ? "已识别 Google AI Studio OpenAI 兼容地址；也可使用原生地址 https://generativelanguage.googleapis.com。"
+              : geminiDraft ? "原生地址默认即可；也支持 /v1beta/openai 兼容地址，密钥请填在下方密钥栏。"
+              : undefined} />
           <Field label="模型 ID" value={draft.name} onChange={(name) => updateDraft((current) => ({ ...current, name }))}
-            placeholder={draft.callMethod === "ollama-native" ? "填写本机已安装的模型名称" : "填写服务商提供的模型 ID"}
-            helper={draft.callMethod === "ollama-native" ? "与本机已安装模型的完整名称一致，包含标签。" : "使用模型 ID，不是昵称。"} />
+            placeholder={draft.callMethod === "ollama-native" ? "填写本机已安装的模型名称" : geminiDraft ? "例如 gemini-3.8-flash" : "填写服务商提供的模型 ID"}
+            helper={draft.callMethod === "ollama-native" ? "与本机已安装模型的完整名称一致，包含标签。" : geminiDraft ? "可点选下方常用模型，也可手动输入任意新模型 ID。" : "使用模型 ID，不是昵称。"} />
+          {geminiDraft && draft.modelType !== "DECISION" ? <div className="model-suggestions" role="group" aria-label="常用 Gemini 模型">
+            <span className="model-suggestions-label">常用 Google AI Studio 模型</span>
+            <div className="model-suggestion-list">
+              {geminiSuggestedModels.map((item) => {
+                const selected = draft.name.trim() === item.id;
+                return <button key={item.id} type="button" aria-pressed={selected}
+                  className="model-suggestion-chip"
+                  onClick={() => updateDraft((current) => ({ ...current, name: item.id }))}>
+                  <span className="font-mono text-[11px]">{item.id}</span>
+                  <span className="model-suggestion-hint">{item.hint}</span>
+                </button>;
+              })}
+            </div>
+          </div> : null}
+          {apiKeyInUrl ? <p role="alert" className="model-inline-warning">请将 API Key 填入密钥栏，不要放在 API 地址参数中。</p> : null}
+          {!apiKeyInUrl && protocolMismatch ? <div role="alert" className="model-inline-warning">
+            <p>{protocolMismatch.message}</p>
+            <div className="mt-2">
+              <Action onClick={() => updateDraft((current) => modelDraftWithProtocol(current, protocolMismatch.suggestedProtocol))}>
+                切换为「{protocolMismatch.suggestedLabel}」
+              </Action>
+            </div>
+          </div> : null}
           <SecretInput key={`api-${draft.id ?? "new"}`} label="API 密钥" value={draft.apiKey ?? ""} onChange={(value) => setText("apiKey", value)}
             helper={editing?.hasApiKey ? "已保存密钥。留空保留原值；填写新值后保存可替换。"
               : draft.callMethod === "ollama-native" ? "本地 Ollama 通常不需要密钥，可留空；如经认证网关访问，按网关要求填写。"
+              : geminiDraft ? "填写 Google AI Studio（aistudio.google.com）的 API Key（AIza...），仅加密保存在本地。"
               : "填写服务商提供的密钥。无认证的本地接口可以留空。"} /></div>
           <details className="border-y border-[var(--glass-border)] py-1">
             <summary className={summaryClass}>高级设置 <span className="ml-1 font-normal text-[var(--text-muted)]">协议、网络与认证</span></summary>
@@ -204,7 +244,7 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
                 }}>
                   <option value="DEFAULT">跟随环境（默认）</option><option value="DIRECT">直连</option>
                 </select>
-                <span className="block text-[11px] leading-5 text-[var(--text-faint)]">仅影响此模型。默认使用应用进程的代理环境；直连不使用代理。保存后再测试连接，不会自动切换。</span>
+                <span className="block text-[11px] leading-5 text-[var(--text-faint)]">仅影响此模型。默认使用应用进程的代理环境（访问 Google AI Studio 等海外服务建议保持默认）；直连不使用代理。保存后再测试连接，不会自动切换。</span>
               </label>
               <Field label="提供商标识（Provider）" value={draft.provider ?? ""} onChange={(value) => setText("provider", value)} />
               <SecretInput key={`ak-${draft.id ?? "new"}`} label="Access Key ID" value={draft.accessKeyId ?? ""} onChange={(value) => setText("accessKeyId", value)} helper={editing?.hasAccessKeyId ? "已保存；留空保留。" : "仅服务商要求时填写。"} />

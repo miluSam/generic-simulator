@@ -194,13 +194,18 @@ pub(in crate::commands::narrative) async fn verify_saved_npc_clue(
         format!("{system}\n\n{user}"),
     ));
     let started = std::time::Instant::now();
+    let max_tokens = crate::services::support::gemini_output_budget(model, 4096, 8192);
     let result = crate::llm::call_openai_compatible_model_observed(
         model,
         vec![
             json!({"role":"system","content":system}),
             json!({"role":"user","content":user}),
         ],
-        crate::llm::interactive_json_params(model, Some(json!({"max_tokens":4096})), 4096)?,
+        crate::llm::interactive_json_params(
+            model,
+            Some(json!({"max_tokens":max_tokens})),
+            max_tokens,
+        )?,
         &paths.encryption_key_path,
     )
     .await
@@ -224,7 +229,7 @@ pub(in crate::commands::narrative) async fn verify_saved_npc_clue(
         result.completion_tokens,
         None,
     );
-    let data: Value = serde_json::from_str(&result.content).map_err(|_| {
+    let data: Value = crate::llm::extract_json_payload(&result.content).map_err(|_| {
         audit.fail(attempt, CallFailure::Json);
         "原话核验未返回有效 JSON".to_string()
     })?;

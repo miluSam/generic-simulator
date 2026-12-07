@@ -126,6 +126,33 @@ pub(crate) fn append_chapter(connection: &Connection, worldbook_id: i64, branch_
     Ok(seq)
 }
 
+/// 按玩家想法改写本分支当前正在进行的章节：保持最新 ACTIVE 章节的 seq 不变，起点推进到改道此刻的事件数与回合数。
+pub(crate) fn replace_active_chapter(
+    connection: &Connection,
+    worldbook_id: i64,
+    branch_id: i64,
+    chapter: &Value,
+    starts: (usize, usize),
+) -> Result<i64, String> {
+    let seq: i64 = connection
+        .query_row(
+            "SELECT seq FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2 AND status='ACTIVE' ORDER BY seq DESC LIMIT 1",
+            params![worldbook_id, branch_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "当前没有进行中的章节可改写")?;
+    let updated = connection
+        .execute(
+            "UPDATE WorldChapter SET chapter=?3, status='ACTIVE', startEvent=?4, startTurn=?5 WHERE worldbookId=?1 AND branchId=?2 AND seq=?6",
+            params![worldbook_id, branch_id, chapter.to_string(), starts.0 as i64, starts.1 as i64, seq],
+        )
+        .map_err(|_| "保存改写后的章节失败")?;
+    if updated == 0 {
+        return Err("保存改写后的章节失败".into());
+    }
+    Ok(seq)
+}
+
 /// 存下的一章：序号、章节、状态，以及它从第几个事件、第几个回合开始（之前的属于前面的章节）
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StoredChapter {

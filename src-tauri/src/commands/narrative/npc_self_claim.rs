@@ -51,7 +51,13 @@ pub(crate) fn review_input(context: &Value, player_utterance: &str, reply: &str)
 }
 
 pub(crate) fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
-    let mut params = interactive_json_params(model, Some(json!({"temperature": 0})), MAX_TOKENS)?;
+    let max_tokens = crate::services::support::gemini_output_budget(model, MAX_TOKENS, 8192);
+    let seed = if crate::services::support::is_gemini_model_target(model) {
+        json!({"temperature": 0, "max_tokens": max_tokens})
+    } else {
+        json!({"temperature": 0})
+    };
+    let mut params = interactive_json_params(model, Some(seed), max_tokens)?;
     // 与正文验收相同：只替换官方 DeepSeek 白名单的默认低推理，其他提供方不变。
     if let Some(values) = params.as_mut().and_then(Value::as_object_mut) {
         if values.get("reasoning_effort") == Some(&json!("low")) {
@@ -59,7 +65,7 @@ pub(crate) fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>
             values.insert("thinking".into(), json!({"type": "disabled"}));
         }
     }
-    Ok(params)
+    Ok(crate::services::support::apply_gemini_low_thinking_default(model, params))
 }
 
 /// 只接受原文中确实存在的引用；任何格式问题都按核验失败处理，不猜测。

@@ -180,16 +180,57 @@ fn mask(text: &str, spans: &[(usize, usize)]) -> String {
     out
 }
 
-/// 在看这一处（「看看」「查看」，或单独一个「看」，但「看见」「看着」不算）
-fn inspects(clause: &str) -> bool {
-    if INSPECT.iter().any(|word| clause.contains(word)) {
-        return true;
-    }
-    let mut rest = clause.to_string();
-    for phrase in ["看见", "看着", "看到", "看样子", "看来", "好看", "难看", "看不清"] {
+/// 非「查看所在地点」的社交、活动、观感或抽象「看」搭配，避免无目标时误落入观察地点
+const NON_INSPECT_LOOK: [&str; 59] = [
+    "看见", "看着", "看到", "看样子", "看来", "好看", "难看", "看不清", "看不见", "看不到",
+    "看不出", "看得出", "看看情况", "看情况", "看心情", "看天气", "看看热闹", "看热闹",
+    "看戏", "看看电影", "看电影", "看演出", "看看风景", "看风景", "看看日出", "看日出",
+    "看看日落", "看日落", "看晚霞", "看看月偏食", "看月偏食", "看看月食", "看月食",
+    "看看月亮", "看月亮", "看看星星", "看星星", "看流星", "看彗星", "看夜景",
+    "一起去看看", "一起去看", "一起看看", "一起看", "一块儿看", "一块看", "一同看",
+    "陪你去看", "陪你看看", "陪你看", "陪我去看", "陪我看看", "陪我看", "陪他看", "陪她看",
+    "看你", "看我", "看他", "看她",
+];
+
+const NON_INSPECT_LOOK_EXTRA: [&str; 2] = ["看咱们", "看我们"];
+
+fn strip_non_inspect_look(text: &str) -> String {
+    let mut rest = text.to_string();
+    for phrase in NON_INSPECT_LOOK.iter().chain(&NON_INSPECT_LOOK_EXTRA) {
         rest = rest.replace(phrase, "");
     }
-    rest.contains('看')
+    // 排除「给……看」「让……看」（含给/让 + 1~4 字称呼/代词 + 看/看看）
+    let chars: Vec<char> = rest.chars().collect();
+    let mut keep = vec![true; chars.len()];
+    let mut i = 0;
+    while i < chars.len() {
+        if matches!(chars[i], '给' | '让') {
+            let limit = (i + 6).min(chars.len());
+            if let Some(pos) = (i + 1..limit).find(|&j| chars[j] == '看') {
+                keep[pos] = false;
+                if pos + 1 < chars.len() && chars[pos + 1] == '看' {
+                    keep[pos + 1] = false;
+                }
+                i = pos + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    chars
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(ch, kept)| kept.then_some(ch))
+        .collect()
+}
+
+/// 在看这一处（「看看」「查看」，或单独一个「看」，但「看见」「看着」「一起看」「看月食」等不算）
+fn inspects(clause: &str) -> bool {
+    let cleaned = strip_non_inspect_look(clause);
+    if INSPECT.iter().any(|word| cleaned.contains(word)) {
+        return true;
+    }
+    cleaned.contains('看')
 }
 
 /// 句子里的否定（不做、别做），「会不会」「有没有」「不对劲」这类不算
@@ -284,7 +325,10 @@ fn candidates(scene: &Scene, clause: &str, index: usize, found: &mut Found) {
             found.add(&choice.id, 3, index);
             continue;
         }
-        if !has_verb(&masked, choice.verb) {
+        let masked_for_place_look = (choice.verb == Verb::Look && choice.target_is_place)
+            .then(|| strip_non_inspect_look(&masked));
+        let verb_text = masked_for_place_look.as_deref().unwrap_or(&masked);
+        if !has_verb(verb_text, choice.verb) {
             continue;
         }
         let named = match (choice.target.is_empty(), choice.verb) {
@@ -294,7 +338,7 @@ fn candidates(scene: &Scene, clause: &str, index: usize, found: &mut Found) {
             // 「推开茶库门进去」：进去时门里的地点也算说到了
             (false, Verb::Go) if entering && target.0 > 0 => target.0,
             // 「听」只用来听具体的东西，不是查看所在地点
-            (false, Verb::Look) if choice.target_is_place && !verbs(Verb::Look).iter().any(|word| *word != "听" && masked.contains(word)) => 0,
+            (false, Verb::Look) if choice.target_is_place && !verbs(Verb::Look).iter().any(|word| *word != "听" && verb_text.contains(word)) => 0,
             (false, _) => alive(target).max(if choice.object.is_empty() { 0 } else { alive(object).min(1) }),
         };
         if named > 0 {
@@ -318,6 +362,52 @@ fn candidates(scene: &Scene, clause: &str, index: usize, found: &mut Found) {
 
 /// 向人要东西的说法：开口跟人要，算要东西的那个动作，不算闲聊
 const REQUEST: [&str; 7] = ["还给我", "还回来", "要回", "借给我", "给我", "递给我", "借我"];
+
+/// 在场有人且未命中任何具体实物/移动/操作动作时，用于识别对在场人物的口语提议、商量或调侃
+const INTERPERSONAL_CUES: [&str; 24] = [
+    "一起", "一块儿", "咱们", "咱俩", "我们", "要不", "不如", "干脆", "算了",
+    "好不好", "行不行", "行吗", "行吧", "好吗", "成不成", "怎么样",
+    "增进感情", "别借了", "不用借", "不借了", "够坐", "挤一挤", "挤点", "别去借",
+];
+
+fn has_quoted_speech(text: &str) -> bool {
+    for (open, close) in [('「', '」'), ('『', '』'), ('“', '”')] {
+        if let Some(start) = text.find(open) {
+            let rest = &text[start + open.len_utf8()..];
+            if let Some(end) = rest.find(close) {
+                if !rest[..end].trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(start) = text.find('"') {
+        let rest = &text[start + 1..];
+        if let Some(end) = rest.find('"') {
+            if !rest[..end].trim().is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn resolve_talks(hits: &[&Choice]) -> Option<Reading> {
+    match hits {
+        [] => None,
+        [one] => Some(if one.advances {
+            Reading::Step { action: one.id.clone() }
+        } else {
+            Reading::Action { action: one.id.clone() }
+        }),
+        many => Some(match many.iter().find(|choice| choice.advances) {
+            Some(step) => Reading::Step { action: step.id.clone() },
+            None => Reading::Ambiguous {
+                actions: many.iter().map(|choice| choice.id.clone()).collect(),
+            },
+        }),
+    }
+}
 
 /// 话是对在场的哪个人说的：开头直接称呼、「问/跟……说」带名字、或者对「你/您」发问
 fn addressed(scene: &Scene, text: &str, positive: &[&String]) -> Option<Reading> {
@@ -355,7 +445,7 @@ fn addressed(scene: &Scene, text: &str, positive: &[&String]) -> Option<Reading>
         hits = talks.clone();
     }
     if hits.is_empty() {
-        let speech = positive.iter().any(|clause| (clause.contains('你') || clause.contains('您')))
+        let speech = positive.iter().any(|clause| clause.contains('你') || clause.contains('您'))
             && (text.contains('？') || text.contains('?') || text.contains('吗') || text.contains('呢') || text.contains('说'));
         if speech {
             hits = talks.clone();
@@ -373,14 +463,47 @@ fn addressed(scene: &Scene, text: &str, positive: &[&String]) -> Option<Reading>
             return Some(Reading::Step { action: hit.0.clone() });
         }
     }
-    match hits.as_slice() {
-        [] => None,
-        [one] => Some(if one.advances { Reading::Step { action: one.id.clone() } } else { Reading::Action { action: one.id.clone() } }),
-        many => Some(match many.iter().find(|choice| choice.advances) {
-            Some(step) => Reading::Step { action: step.id.clone() },
-            None => Reading::Ambiguous { actions: many.iter().map(|choice| choice.id.clone()).collect() },
-        }),
+    resolve_talks(&hits)
+}
+
+/// 未命中具体实物/移动/操作动作且非静态发呆描写时，若在场有可交谈人物且句子带有明显人际提议/商量/调侃/引号对白语义，
+/// 读作与在场人物交谈（排除明确拒绝交谈本身的句子，如「先别问船长了」）。
+fn colloquial_addressed(
+    scene: &Scene,
+    text: &str,
+    positive: &[&String],
+    refused: &Found,
+    contemplative: bool,
+) -> Option<Reading> {
+    if contemplative {
+        return None;
     }
+    let talks = scene
+        .choices
+        .iter()
+        .filter(|choice| choice.verb == Verb::Talk && !choice.target.is_empty())
+        .collect::<Vec<_>>();
+    if talks.is_empty() {
+        return None;
+    }
+    if refused
+        .hits
+        .iter()
+        .any(|hit| talks.iter().any(|talk| talk.id == hit.0))
+    {
+        return None;
+    }
+    let has_cue = has_quoted_speech(text)
+        || positive
+            .iter()
+            .any(|clause| INTERPERSONAL_CUES.iter().any(|cue| clause.contains(cue)))
+        || ["别借了", "不用借", "不借了", "别去借"]
+            .iter()
+            .any(|cue| text.contains(cue));
+    if !has_cue {
+        return None;
+    }
+    resolve_talks(&talks)
 }
 
 /// 读一句话
@@ -457,6 +580,9 @@ pub(crate) fn interpret(scene: &Scene, text: &str) -> Reading {
         picked.retain(|hit| Some(&hit.0) != scene.here_look.as_ref());
     }
     if picked.is_empty() {
+        if let Some(talk) = colloquial_addressed(scene, text, &positive, &refused, contemplative) {
+            return talk;
+        }
         if !refused.hits.is_empty() {
             return Reading::Blocked { reason: "你写的是先不做；想做什么就直接写".into() };
         }

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { createModelDraft, defaultChatModel, isAvailableChatModel, modelConnectionFailureMessage, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithProtocol, modelDraftWithType, modelInputFromSummary, modelProtocolOptions, testSavedModelConnection, validateModelDraft, worldSkillDraftFromPublished, type ModelPresetId } from "@core/skill/model-setup";
+import { createModelDraft, defaultChatModel, geminiSuggestedModels, hasApiKeyInUrl, isAvailableChatModel, isGeminiModelDraft, modelConnectionFailureMessage, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithApiUrl, modelDraftWithProtocol, modelDraftWithType, modelInputFromSummary, modelProtocolOptions, modelProtocolUrlMismatch, testSavedModelConnection, validateModelDraft, worldSkillDraftFromPublished, type ModelPresetId } from "@core/skill/model-setup";
 import { ModelSetupPanel, SecretInput } from "@app/components/ModelSetupPanel";
 import { createModelEditorState, modelEditorDirty, modelEditorReducer } from "@app/components/model-setup-editor";
 import { ModelBindingSelect } from "@app/components/ModelBindingSelect";
@@ -264,13 +264,153 @@ describe("model setup", () => {
   it.each([
     ["openai", "https://api.openai.com/v1", "openai-chat"],
     ["anthropic", "https://api.anthropic.com", "anthropic-messages"],
-    ["gemini", "https://generativelanguage.googleapis.com", "gemini-native"],
     ["ollama", "http://localhost:11434", "ollama-native"],
     ["custom", null, "auto"],
   ] as [ModelPresetId, string | null, string][])("maps the %s preset to its native or compatible protocol", (preset, apiUrl, callMethod) => {
     const draft = createModelDraft(preset);
     expect(draft).toMatchObject({ apiUrl, callMethod, name: "", apiKey: null, accessKeyId: null, secretAccessKey: null });
     expect(modelProtocolOptions(draft.callMethod).some((option) => option.value === callMethod)).toBe(true);
+  });
+
+  it("creates an out-of-the-box Google AI Studio Gemini preset without inventing credentials", () => {
+    const draft = createModelDraft("gemini");
+    expect(draft).toMatchObject({
+      name: "gemini-3.8-flash",
+      provider: "gemini",
+      apiUrl: "https://generativelanguage.googleapis.com",
+      callMethod: "gemini-native",
+      modelType: "CHAT",
+      networkMode: "DEFAULT",
+      apiKey: null,
+      accessKeyId: null,
+      secretAccessKey: null,
+    });
+    expect(validateModelDraft(draft)).toBeNull();
+    expect(modelProtocolOptions(draft.callMethod).some((option) => option.value === "gemini-native")).toBe(true);
+    expect(geminiSuggestedModels.map((item) => item.id)).toEqual([
+      "gemini-3.8-flash",
+      "gemini-3.1-pro-preview",
+      "gemini-2.5-pro",
+      "gemini-2.5-flash",
+    ]);
+  });
+
+  it("rejects API keys placed in URL query parameters and guards Gemini protocol/URL mismatches", () => {
+    const gemini = createModelDraft("gemini");
+    for (const leakyUrl of [
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSySyntheticTestKey",
+      "https://generativelanguage.googleapis.com/v1beta/openai?api_key=synthetic",
+      "https://generativelanguage.googleapis.com/v1beta?apikey=synthetic",
+      "https://generativelanguage.googleapis.com/v1beta?token=AIzaSySyntheticTestKey",
+    ]) {
+      expect(hasApiKeyInUrl(leakyUrl)).toBe(true);
+      expect(validateModelDraft({ ...gemini, apiUrl: leakyUrl })).toBe("请将 API Key 填入密钥栏，不要放在 API 地址参数中。");
+    }
+
+    // Mismatched protocol vs URL
+    const nativeWithOpenAiUrl = { ...gemini, apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai", callMethod: "gemini-native" };
+    expect(modelProtocolUrlMismatch(nativeWithOpenAiUrl)).toMatchObject({ suggestedProtocol: "openai-chat" });
+    expect(validateModelDraft(nativeWithOpenAiUrl)).toContain("OpenAI 兼容端点");
+    expect(validateModelDraft({ ...nativeWithOpenAiUrl, apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai/" })).toContain("OpenAI 兼容端点");
+    expect(validateModelDraft({ ...nativeWithOpenAiUrl, apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" })).toContain("OpenAI 兼容端点");
+
+    const openAiWithNativeUrl = { ...gemini, apiUrl: "https://generativelanguage.googleapis.com", callMethod: "openai-chat" };
+    expect(modelProtocolUrlMismatch(openAiWithNativeUrl)).toMatchObject({ suggestedProtocol: "gemini-native" });
+    expect(validateModelDraft(openAiWithNativeUrl)).toContain("Google AI Studio 原生端点");
+    expect(validateModelDraft({ ...openAiWithNativeUrl, apiUrl: "https://generativelanguage.googleapis.com/v1beta" })).toContain("Google AI Studio 原生端点");
+
+    // Valid native, OpenAI-compatible, auto, and third-party proxy combinations
+    expect(validateModelDraft({ ...gemini, apiUrl: "https://generativelanguage.googleapis.com/v1beta", callMethod: "gemini-native" })).toBeNull();
+    expect(validateModelDraft({ ...gemini, apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai", callMethod: "openai-chat" })).toBeNull();
+    expect(validateModelDraft({ ...gemini, apiUrl: "https://generativelanguage.googleapis.com", callMethod: "auto" })).toBeNull();
+    expect(validateModelDraft({ ...gemini, apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai", callMethod: "auto" })).toBeNull();
+    expect(validateModelDraft({ ...gemini, apiUrl: "https://proxy.example.com/v1", callMethod: "openai-chat" })).toBeNull();
+  });
+
+  it("auto-aligns Gemini native and OpenAI-compatible protocol when pasting Google AI Studio URLs", () => {
+    const gemini = createModelDraft("gemini");
+    const switchedToOpenAi = modelDraftWithApiUrl(gemini, "https://generativelanguage.googleapis.com/v1beta/openai");
+    expect(switchedToOpenAi).toMatchObject({
+      apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      callMethod: "openai-chat",
+      name: "gemini-3.8-flash",
+      networkMode: "DEFAULT",
+    });
+    expect(validateModelDraft(switchedToOpenAi)).toBeNull();
+
+    const switchedBackToNative = modelDraftWithApiUrl(switchedToOpenAi, "https://generativelanguage.googleapis.com");
+    expect(switchedBackToNative).toMatchObject({
+      apiUrl: "https://generativelanguage.googleapis.com",
+      callMethod: "gemini-native",
+    });
+    expect(validateModelDraft(switchedBackToNative)).toBeNull();
+
+    // Auto protocol stays auto for both Google AI Studio endpoints
+    const customAuto = { ...createModelDraft("custom"), name: "gemini-2.5-flash" };
+    expect(modelDraftWithApiUrl(customAuto, "https://generativelanguage.googleapis.com").callMethod).toBe("auto");
+    expect(modelDraftWithApiUrl(customAuto, "https://generativelanguage.googleapis.com/v1beta/openai").callMethod).toBe("auto");
+    expect(isGeminiModelDraft(modelDraftWithApiUrl(customAuto, "https://generativelanguage.googleapis.com"))).toBe(true);
+    expect(isGeminiModelDraft(createModelDraft("deepseek"))).toBe(false);
+
+    // Decision drafts stay Jev
+    const jev = createModelDraft("jev");
+    expect(modelDraftWithApiUrl(jev, "https://generativelanguage.googleapis.com/v1beta/openai").callMethod).toBe("jev-systemone");
+  });
+
+  it("renders Google AI Studio guidance, model quick-picks, and inline anti-footgun warnings", () => {
+    const geminiState = modelEditorReducer(createModelEditorState(), { type: "new", preset: "gemini" });
+    const html = renderToStaticMarkup(createElement(ModelSetupPanel, {
+      models: [], isLoading: false, startupNotice: null, reloadDashboard: async () => {}, initialEditor: geminiState,
+    }));
+    for (const text of [
+      "Google AI Studio 接入",
+      "aistudio.google.com",
+      "常用 Google AI Studio 模型",
+      "例如 gemini-3.8-flash",
+      "gemini-3.8-flash",
+      "gemini-3.1-pro-preview",
+      "gemini-2.5-pro",
+      "gemini-2.5-flash",
+      "跟随环境（默认）",
+    ]) expect(html).toContain(text);
+    expect(html).toContain('value="gemini-3.8-flash"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).not.toContain("跟随系统");
+    expect(html).not.toMatch(/<details[^>]*\bopen(?:=|[ >])/);
+
+    // Editing a saved Gemini model with a custom model ID still offers suggestions without restricting manual input
+    const savedGemini = model({
+      id: 7, name: "gemini-2.5-flash-lite", provider: "gemini",
+      apiUrl: "https://generativelanguage.googleapis.com", callMethod: "gemini-native", isDefaultChat: false,
+    });
+    const editState = modelEditorReducer(createModelEditorState(), { type: "edit", model: savedGemini });
+    const editHtml = renderToStaticMarkup(createElement(ModelSetupPanel, {
+      models: [savedGemini], isLoading: false, startupNotice: null, reloadDashboard: async () => {}, initialEditor: editState,
+    }));
+    expect(editHtml).toContain('value="gemini-2.5-flash-lite"');
+    expect(editHtml).toContain("常用 Google AI Studio 模型");
+    expect(editHtml).toContain("已保存密钥。留空保留原值");
+
+    // Inline warning for ?key= in API URL
+    const leakyState = modelEditorReducer(geminiState, {
+      type: "update",
+      update: (draft) => ({ ...draft, apiUrl: "https://generativelanguage.googleapis.com/v1beta?key=AIzaSySynthetic" }),
+    });
+    const leakyHtml = renderToStaticMarkup(createElement(ModelSetupPanel, {
+      models: [], isLoading: false, startupNotice: null, reloadDashboard: async () => {}, initialEditor: leakyState,
+    }));
+    expect(leakyHtml).toContain("请将 API Key 填入密钥栏，不要放在 API 地址参数中。");
+
+    // Inline mismatch warning with one-click protocol fix action
+    const mismatchState = modelEditorReducer(geminiState, {
+      type: "update",
+      update: (draft) => ({ ...draft, apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai", callMethod: "gemini-native" }),
+    });
+    const mismatchHtml = renderToStaticMarkup(createElement(ModelSetupPanel, {
+      models: [], isLoading: false, startupNotice: null, reloadDashboard: async () => {}, initialEditor: mismatchState,
+    }));
+    expect(mismatchHtml).toContain("OpenAI 兼容端点");
+    expect(mismatchHtml).toContain("切换为「OpenAI Chat Completions 兼容」");
   });
 
   it("preserves unknown legacy callMethod values until the user explicitly changes them", () => {

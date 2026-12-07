@@ -442,7 +442,7 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
     }
     let variant = required_env("YIDIAN_AUTHOR_REVIEW_GOLD_VARIANT")?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.codex-tmp/desktop-smoke")
+        .join("../.codex-tmp")
         .canonicalize()
         .map_err(|_| "隔离目录不存在")?;
     let database = existing_absolute_file(&required_env("YIDIAN_AUTHOR_REVIEW_DATABASE")?)?;
@@ -470,17 +470,42 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
         .map_err(|_| "不能只读打开隔离数据库")?;
     db.pragma_update(None, "query_only", true)
         .map_err(|_| "不能启用只读模式")?;
-    let mut model=db.query_row("SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",[],|r|Ok(ResolvedModelConfig{name:r.get(0)?,provider:r.get(1)?,api_url:r.get(2)?,api_key:r.get(3)?,protocol:r.get(4)?,network_mode:r.get(5)?})).map_err(|_|"既有文本模型1不可用")?;
+    let model_id: i64 = env::var("YIDIAN_AUTHOR_REVIEW_MODEL_ID")
+        .ok()
+        .map(|raw| raw.trim().parse::<i64>().map_err(|_| "模型 ID 必须是整数"))
+        .transpose()?
+        .unwrap_or(1);
+    let mut model = db
+        .query_row(
+            "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=?1 AND modelType='CHAT' AND isActive=1",
+            [model_id],
+            |r| {
+                Ok(ResolvedModelConfig {
+                    name: r.get(0)?,
+                    provider: r.get(1)?,
+                    api_url: r.get(2)?,
+                    api_key: r.get(3)?,
+                    protocol: r.get(4)?,
+                    network_mode: r.get(5)?,
+                })
+            },
+        )
+        .map_err(|_| format!("指定的文本模型 {model_id} 不可用"))?;
     let url = reqwest::Url::parse(&model.api_url).map_err(|_| "模型地址无效")?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("api.deepseek.com")
-        || model.name != "deepseek-flash"
-        || crate::llm::model_protocol(&model) != crate::llm::ModelProtocol::OpenAiChat
-    {
-        return Err("金标准回放仅允许已配置的官方DeepSeek模型1".into());
+    let official_deepseek = url.scheme() == "https"
+        && url.host_str() == Some("api.deepseek.com")
+        && model.name == "deepseek-flash"
+        && crate::llm::model_protocol(&model) == crate::llm::ModelProtocol::OpenAiChat;
+    let official_gemini = url.scheme() == "https"
+        && url.host_str() == Some("generativelanguage.googleapis.com")
+        && crate::services::support::is_gemini_model_target(&model);
+    if !official_deepseek && !official_gemini {
+        return Err("金标准回放仅允许已配置的官方 DeepSeek 或官方 Google AI Studio Gemini 模型".into());
     }
-    // Explicit test-only routing; do not edit the user's saved configuration.
-    model.network_mode = Some("DIRECT".into());
+    // DeepSeek 历史对照固定直连；Google AI Studio 保留模型自身的网络路由设置（如系统代理 DEFAULT）。
+    if official_deepseek {
+        model.network_mode = Some("DIRECT".into());
+    }
     // 可选：用测试专用的推理档位对照（2026-10-18 核验太慢，对照关闭推理后判定是否一致）
     let params_mode = env::var("YIDIAN_AUTHOR_REVIEW_GOLD_PARAMS").ok();
     let params = review_test_params(&model, params_mode.as_deref())?;
@@ -501,7 +526,7 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
         .open(&report_path)
         .map_err(|_| "报告已存在或无法创建，不覆盖或续跑")?;
     let mut report = json!({"kind":"AUTHORING_REVIEW_GOLD_RUN","variant":variant,"paramsMode":params_mode,"readOnlyDatabase":true,
-        "networkMode":"DIRECT","modelName":model.name,"params":params,"maximumCalls":all.len(),"retries":0,
+        "networkMode":model.network_mode.clone().unwrap_or_else(|| "DEFAULT".into()),"modelId":model_id,"modelName":model.name,"params":params,"maximumCalls":all.len(),"retries":0,
         "concurrency":CONCURRENCY,"startedAtMs":timestamp_ms(),"cases":[],"summary":null});
     persist_report(&mut file, &report)?;
     let mut pending = stream::iter(all.iter().zip(&requests).map(|(case, request)| {

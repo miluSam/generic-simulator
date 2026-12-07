@@ -187,3 +187,135 @@ fn asking_someone_to_hand_back_what_the_step_needs() {
     assert_eq!(interpret(&scene, "跟王悦要回手电筒"), Reading::Step { action: "ask-back".into() });
     assert_eq!(interpret(&scene, "王悦，你月偏食那天看到了吗？"), Reading::Action { action: "talk:wangyue".into() });
 }
+
+fn linxi_astronomy_scene(wangyue_advances: bool, include_wangyue: bool, include_suwan: bool) -> Scene {
+    let mut choices = Vec::new();
+    if include_wangyue {
+        choices.push(Choice {
+            id: "talk:wangyue".into(),
+            label: "与王悦交谈".into(),
+            verb: Verb::Talk,
+            target: vec!["王悦".into()],
+            object: Vec::new(),
+            target_is_place: false,
+            advances: wangyue_advances,
+        });
+    }
+    if include_suwan {
+        choices.push(Choice {
+            id: "talk:suwan".into(),
+            label: "与苏晚交谈".into(),
+            verb: Verb::Talk,
+            target: vec!["苏晚".into()],
+            object: Vec::new(),
+            target_is_place: false,
+            advances: false,
+        });
+    }
+    choices.push(Choice {
+        id: "go:office".into(),
+        label: "前往物理办公室".into(),
+        verb: Verb::Go,
+        target: vec!["物理办公室".into()],
+        object: Vec::new(),
+        target_is_place: true,
+        advances: false,
+    });
+    choices.push(Choice {
+        id: "look:classroom".into(),
+        label: "观察高二（3）班教室".into(),
+        verb: Verb::Look,
+        target: vec!["高二（3）班教室".into(), "教室".into()],
+        object: Vec::new(),
+        target_is_place: true,
+        advances: false,
+    });
+    Scene {
+        here: vec!["高二（3）班教室".into(), "教室".into()],
+        choices,
+        elsewhere: vec![(vec!["物理办公室".into()], Some("go:office".into()))],
+        step_look: None,
+        here_look: Some("look:classroom".into()),
+    }
+}
+
+#[test]
+fn social_look_and_colloquial_proposals_do_not_misread_as_place_inspection() {
+    // 临溪天文社第 4 章《多一把椅子》：在场只有王悦且交谈推进当前步骤
+    let step_scene = linxi_astronomy_scene(true, true, false);
+    for proposal in [
+        "挤点一起看还能增进感情",
+        "别去物理办公室借了，咱们挤一挤一起看",
+        "要不别借了，咱俩挤挤看行不行？",
+        "「挤一挤就够坐了」",
+        "别借了",
+        "在教室里一起看月食吧，咱们挤一挤",
+    ] {
+        assert_eq!(
+            interpret(&step_scene, proposal),
+            Reading::Step { action: "talk:wangyue".into() },
+            "proposal: {proposal}"
+        );
+    }
+
+    // 交谈不推进当前步骤时返回 Action
+    let action_scene = linxi_astronomy_scene(false, true, false);
+    assert_eq!(
+        interpret(&action_scene, "挤点一起看还能增进感情"),
+        Reading::Action { action: "talk:wangyue".into() }
+    );
+
+    // 具体移动/查看与静态发呆描写、拒绝交谈均不受影响
+    assert_eq!(
+        interpret(&step_scene, "去物理办公室借折叠椅"),
+        Reading::Action { action: "go:office".into() }
+    );
+    for inspect_phrase in ["看看这里", "四处看看", "仔细观察", "观察教室"] {
+        assert_eq!(
+            interpret(&step_scene, inspect_phrase),
+            Reading::Action { action: "look:classroom".into() },
+            "inspect: {inspect_phrase}"
+        );
+    }
+    assert_eq!(interpret(&step_scene, "静静发呆，一起听风声"), Reading::Narration);
+    assert!(matches!(
+        interpret(&step_scene, "先别问王悦了，算了"),
+        Reading::Blocked { .. }
+    ));
+
+    // 无人在场时，社交/抽象/活动类「看」绝不误落入「观察教室」
+    let empty_scene = linxi_astronomy_scene(false, false, false);
+    for non_inspect in [
+        "挤点一起看还能增进感情",
+        "陪你看月食",
+        "看看星星",
+        "看情况",
+        "看热闹",
+        "给王悦看",
+        "让王悦看看",
+    ] {
+        assert_eq!(
+            interpret(&empty_scene, non_inspect),
+            Reading::Narration,
+            "non_inspect: {non_inspect}"
+        );
+    }
+    assert_eq!(
+        interpret(&empty_scene, "看看这里"),
+        Reading::Action { action: "look:classroom".into() }
+    );
+
+    // 多人在场：有推进当前步骤的人物选它，否则 Ambiguous
+    let multi_step = linxi_astronomy_scene(true, true, true);
+    assert_eq!(
+        interpret(&multi_step, "挤点一起看还能增进感情"),
+        Reading::Step { action: "talk:wangyue".into() }
+    );
+    let multi_ambig = linxi_astronomy_scene(false, true, true);
+    assert_eq!(
+        interpret(&multi_ambig, "挤点一起看还能增进感情"),
+        Reading::Ambiguous {
+            actions: vec!["talk:wangyue".into(), "talk:suwan".into()]
+        }
+    );
+}

@@ -4,6 +4,7 @@
 //! 就不改变任何状态。叙述由模型写，只拿到玩家已知层与这一轮的结果，写出越界内容（没揭示的材料、
 //! 没听到的话、写反的状态）就交回重写一次，仍越界就不采用、只显示结果。动作的结果不依赖叙述：
 //! 叙述调用失败时照常结算，玩家不会卡住。
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -12,15 +13,19 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::State;
 
-use crate::app_state::AppState;
+use crate::app_state::{AppPaths, AppState};
 use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, worldbuilding_json_params, ResolvedModelConfig};
 use crate::services::world_model::chapter::{extended_world, Additions, Chapter};
-use crate::services::npc_state::NpcStimulus;
+use crate::services::npc_state::{NpcStimulus, NpcStimulusKind};
 use crate::services::world_model::play::{
-    actions_here, chapter_progress, input_scene, perform_with, repeats, known_context, known_now, narration_violations, result_lines, steps_done,
+    actions_here, chapter_progress, input_scene, narration_violations, narrator_context,
+    perform_with, repeats, result_lines, steps_done,
 };
 use crate::services::world_model::input::{interpret, Reading};
-use crate::services::world_model::{npc, store, EntityKind, Event, Place, Verb, WorldDef, WorldState, TIME_ENTITY, TIME_SLOT};
+use crate::services::world_model::{
+    known_facts, npc, store, Condition, EntityKind, Event, Place, Verb, Visibility, WorldDef,
+    WorldState, TIME_ENTITY, TIME_SLOT,
+};
 
 #[path = "model_dialogue.rs"]
 mod dialogue;
@@ -33,7 +38,7 @@ const NARRATOR: &str = r#"你是文字冒险的旁白，用中文第二人称写
 旁白契约：
 1. 世界的事实只来自 context（玩家此刻已知的东西）与 thisTurn（宿主这一轮实际结算的结果）。不写这两者以外的事实：不新增物品、人物、痕迹、文字、声音线索或状态变化，不替玩家做别的动作，不预告以后会发现什么，也不断言「没有某样东西」。
 2. thisTurn.results 原样承认，不改写取值。材料原文与人物原话会单独完整显示给玩家，旁白概述即可，不必逐字照抄。
-3. results 里有 STATEMENT 时，让那个人用自己的口吻说出这些话，可以自然改写语气，但不能多说他没说的事实。本轮没有 STATEMENT 时，人物不开口说事实；context.heardStatements 是以前听过的话，只作参考，不让人物再说一遍。context.present 里人物的 mood 是他此刻的心情，神态照它写；results 里有 WITHHELD 表示他还有话没说，不替他说，也不猜是什么。
+3. results 里有 STATEMENT 时，只让那个人用自己的口吻说出本轮 results 里的这些新话，可以自然改写语气，但不能多说他没说的事实，也不要把 context.heardStatements 里以前早就听过的旧话再顺带重背一遍。本轮没有 STATEMENT 时，人物不开口说新事实；context.heardStatements 是以前听过的旧话，只作背景参考，绝不让人物再重复背诵刷屏（若是交谈回合且 talkFollowup=GENTLE_NO_REPEAT，只写对方按心情与当前场景简短温和承接一两句）。context.present 里人物的 mood 是他此刻的心情，神态照它写；results 里有 WITHHELD 表示他还有话没说，不替他说，也不猜是什么。
 4. thisTurn.kind=NARRATION 表示玩家只是描写自己的动作、想法或说话：只写他的动作与感受、眼前已知的景象，世界不因此发生任何变化，也不发现新东西；他对人说的话，对方只能用已知的事回应或简单应答。玩家写的若与 context 不符（例如说手里拿着并不在身上的东西），不要当真：照事实写（他伸手一摸才想起东西还在原处，或只写他说了这句话）。
 5. thisTurn.kind=FAILED 表示动作做不了，写清楚为什么做不了（reason）。
 6. context.present 里带 descriptionBeforeChanges 的东西已经变了：那是它原来的样子。knownState 里带「原来」的状态已经从「原来」变成了「值」，描写这样东西时只写「值」的样子，不再写描述里与「原来」相符的情形（例如树枝已移开，就不能再写它横在线上）。
@@ -66,6 +71,41 @@ pub(crate) struct Loaded {
     pub definition: Value,
 }
 
+fn collect_referenced_statements(base: &WorldDef, earlier: &[Chapter], current: &Chapter) -> BTreeSet<String> {
+    let mut refs = BTreeSet::new();
+    let mut scan = |conds: &[Condition]| {
+        for cond in conds {
+            if let Condition::Heard { statement } = cond {
+                refs.insert(statement.clone());
+            }
+        }
+    };
+    for action in &base.actions {
+        scan(&action.preconditions);
+        for effect in &action.effects {
+            scan(&effect.when);
+        }
+    }
+    for stmt in &base.statements {
+        scan(&stmt.when);
+    }
+    for ch in earlier.iter().chain(std::iter::once(current)) {
+        for step in &ch.steps {
+            scan(std::slice::from_ref(&step.goal));
+        }
+        for action in &ch.additions.actions {
+            scan(&action.preconditions);
+            for effect in &action.effects {
+                scan(&effect.when);
+            }
+        }
+        for stmt in &ch.additions.statements {
+            scan(&stmt.when);
+        }
+    }
+    refs
+}
+
 pub(crate) fn load(connection: &Connection, worldbook_id: i64) -> Result<Loaded, String> {
     let definition = store::load_definition(connection, worldbook_id)?.ok_or("这个世界不是新模型世界")?;
     let base: WorldDef = serde_json::from_value(definition["model"].clone()).map_err(|_| "世界模型格式无效")?;
@@ -78,21 +118,44 @@ pub(crate) fn load(connection: &Connection, worldbook_id: i64) -> Result<Loaded,
     let mut chapters = stored.iter().map(|stored| serde_json::from_value::<Chapter>(stored.chapter.clone()).map_err(|_| "章节格式无效".to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let chapter = chapters.pop().ok_or("世界还没有章节")?;
-    // 各章新增的东西都留在世界里
+    let events = store::load_events(connection, worldbook_id, branch_id)?;
+    let heard_ids = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::StatementHeard { statement, .. } => Some(statement.clone()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let referenced = collect_referenced_statements(&base, &chapters, &chapter);
+    // 各章新增的东西都留在世界里；已完结旧章里从未听过、无条件且不再被引用的过时陈述自动退场，避免跨章说出过时台词
     let mut additions = Additions::default();
-    for added in chapters.iter().chain(std::iter::once(&chapter)).map(|chapter| &chapter.additions) {
+    for (is_earlier, added) in chapters
+        .iter()
+        .map(|ch| (true, &ch.additions))
+        .chain(std::iter::once((false, &chapter.additions)))
+    {
         additions.entities.extend(added.entities.iter().cloned());
         additions.routes.extend(added.routes.iter().cloned());
         additions.actions.extend(added.actions.iter().cloned());
         additions.materials.extend(added.materials.iter().cloned());
-        additions.statements.extend(added.statements.iter().cloned());
+        additions.statements.extend(
+            added
+                .statements
+                .iter()
+                .filter(|stmt| {
+                    !is_earlier
+                        || heard_ids.contains(&stmt.id)
+                        || !stmt.when.is_empty()
+                        || referenced.contains(&stmt.id)
+                })
+                .cloned(),
+        );
         additions.items.extend(added.items.iter().map(|(item, place)| (item.clone(), place.clone())));
         for (key, slots) in &added.slots {
             additions.slots.entry(key.clone()).or_default().extend(slots.iter().map(|(slot, def)| (slot.clone(), def.clone())));
         }
     }
     let world = extended_world(&base, &additions);
-    let events = store::load_events(connection, worldbook_id, branch_id)?;
     let state = WorldState::replay(&world, &events);
     Ok(Loaded { branch_id, base, world, chapter, start_event, start_turn, earlier: chapters, events, state, definition })
 }
@@ -101,34 +164,404 @@ fn name(world: &WorldDef, key: &str) -> String {
     world.entity(key).map_or(key.to_string(), |entity| entity.name.clone())
 }
 
+/// 只输出玩家已知且非 HIDDEN 的状态槽标签（未观测的 ON_LOOK 与任何 HIDDEN 槽绝不进入前端面板）
+fn known_visible_slots(world: &WorldDef, known_slots: &BTreeMap<(String, String), String>, entity_key: &str) -> Vec<Value> {
+    let Some(entity) = world.entity(entity_key) else { return Vec::new() };
+    entity
+        .slots
+        .iter()
+        .filter(|(_, def)| def.visibility != Visibility::Hidden)
+        .filter_map(|(slot, _)| {
+            known_slots
+                .get(&(entity_key.to_string(), slot.clone()))
+                .map(|value| json!({"slot": slot, "value": value}))
+        })
+        .collect()
+}
+
+fn entity_actions(world: &WorldDef, shown_actions: &[Value], entity_key: &str) -> Vec<Value> {
+    shown_actions
+        .iter()
+        .filter(|action| {
+            action["id"]
+                .as_str()
+                .and_then(|id| world.action(id))
+                .is_some_and(|def| {
+                    def.target.as_deref() == Some(entity_key) || def.object.as_deref() == Some(entity_key)
+                })
+        })
+        .map(|action| {
+            json!({
+                "id": action["id"],
+                "label": action["label"],
+                "available": action["available"],
+                "reason": action["reason"],
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) -> Result<Value, String> {
     let Loaded { world, chapter, events, state, definition, branch_id, start_event, start_turn, earlier, .. } = loaded;
     let info = &definition["world"];
+    let known = known_facts(world, events);
     let here = world.entity(&state.location);
-    let held = state.items.iter().filter(|(_, place)| *place == &Place::HeldBy(world.player.clone()))
-        .map(|(item, _)| name(world, item)).collect::<Vec<_>>();
+    let held_keys = world
+        .entities
+        .iter()
+        .filter(|e| e.kind == EntityKind::Item && state.items.get(&e.key) == Some(&Place::HeldBy(world.player.clone())))
+        .map(|e| e.key.clone())
+        .chain(
+            state
+                .items
+                .iter()
+                .filter(|(k, place)| *place == &Place::HeldBy(world.player.clone()) && world.entity(k).is_none())
+                .map(|(k, _)| k.clone()),
+        )
+        .collect::<Vec<_>>();
+    let held = held_keys.iter().map(|item| name(world, item)).collect::<Vec<_>>();
     let mut progress = chapter_progress(world, events, *start_event, chapter);
     progress["number"] = json!(earlier.len() + 1);
     let finished = progress["finished"] == true;
     let actions = if finished { Vec::new() } else { actions_here(world, state) };
+
+    let all_turns = store::load_turns(connection, worldbook_id, *branch_id)?;
+    let stored_chapters = store::load_chapters(connection, worldbook_id, *branch_id)?;
     // 只显示本章的回合；之前各章只留标题与收尾
-    let turns = store::load_turns(connection, worldbook_id, *branch_id)?.into_iter().skip(*start_turn).map(|turn| {
+    let turns = all_turns.iter().skip(*start_turn).cloned().map(|turn| {
         let label = turn.action_id.as_deref().and_then(|id| world.action(id)).map(|action| action.label.clone());
         let mut value = json!(turn);
         value["actionLabel"] = json!(label);
         value
     }).collect::<Vec<_>>();
+
+    // 1. 玩家角色详情（仅公开描述、身份、玩家动机与已知非隐藏状态槽）
+    let player_entity = world.entity(&world.player);
+    let player_profile = player_entity.and_then(|e| e.profile.as_ref());
+    let player_detail = json!({
+        "key": world.player,
+        "name": name(world, &world.player),
+        "role": player_profile.map(|p| p.role.trim()).filter(|s| !s.is_empty()),
+        "description": player_entity.map(|e| e.description.as_str()).unwrap_or_default(),
+        "motivation": player_profile.map(|p| p.motivation.as_str()).unwrap_or_default(),
+        "slots": known_visible_slots(world, &known.slots, &world.player),
+    });
+
+    // 2. 随身背包物品详情卡片（含已知非隐藏状态槽与当前可用/受阻动作）
+    let inventory = held_keys
+        .iter()
+        .map(|item_key| {
+            let entity = world.entity(item_key);
+            json!({
+                "key": item_key,
+                "name": name(world, item_key),
+                "description": entity.map(|e| e.description.as_str()).unwrap_or_default(),
+                "slots": known_visible_slots(world, &known.slots, item_key),
+                "actions": entity_actions(world, &actions, item_key),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    // 3. 人物与跨章私聊档案（严格不输出 agenda、biography 与未听陈述）
+    let done_steps = steps_done(world, events, *start_event, &chapter.steps);
+    let current_goal = chapter.steps.get(done_steps).map(|step| &step.goal);
+    let scene_for_nav = input_scene(world, state, current_goal);
+    let chapter_seq_for_turn = |turn_idx: usize| -> i64 {
+        stored_chapters
+            .iter()
+            .rfind(|ch| ch.start_turn <= turn_idx)
+            .map(|ch| ch.seq)
+            .unwrap_or(1)
+    };
+    let mut npcs = world
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, entity)| entity.kind == EntityKind::Actor && entity.key != world.player)
+        .filter_map(|(order_idx, entity)| {
+            let loc_key = state.location_of(world, &entity.key);
+            let present = loc_key.as_deref() == Some(state.location.as_str());
+            let met_by_visit = loc_key.as_deref().is_some_and(|loc| known.visited.contains(loc));
+            let chat_history = all_turns
+                .iter()
+                .enumerate()
+                .filter_map(|(turn_idx, turn)| {
+                    let act_id = turn.action_id.as_deref()?;
+                    let targets_actor = act_id == format!("talk:{}", entity.key)
+                        || world.action(act_id).is_some_and(|def| {
+                            def.verb == Verb::Talk && def.target.as_deref() == Some(entity.key.as_str())
+                        });
+                    if !targets_actor {
+                        return None;
+                    }
+                    let result_arr = turn.result.as_array();
+                    if result_arr.is_some_and(|items| items.iter().any(|r| r["kind"] == "FAILED")) {
+                        return None;
+                    }
+                    let statements = result_arr
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| {
+                            r["kind"] == "STATEMENT"
+                                && r["speaker"].as_str().is_none_or(|sp| sp == entity.name)
+                        })
+                        .filter_map(|r| r["text"].as_str().map(str::to_string))
+                        .collect::<Vec<_>>();
+                    let mood_changes = result_arr
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| {
+                            r["kind"] == "MOOD"
+                                && r["text"].as_str().is_some_and(|t| t.starts_with(&entity.name))
+                        })
+                        .filter_map(|r| r["text"].as_str().map(str::to_string))
+                        .collect::<Vec<_>>();
+                    let action_label = world.action(act_id).map(|def| def.label.clone());
+                    Some(json!({
+                        "id": turn.id,
+                        "chapterSeq": chapter_seq_for_turn(turn_idx),
+                        "inputText": turn.input_text,
+                        "actionLabel": action_label,
+                        "narration": turn.narration,
+                        "statements": statements,
+                        "moodChanges": mood_changes,
+                    }))
+                })
+                .collect::<Vec<_>>();
+            let heard_statements = world
+                .statements
+                .iter()
+                .filter(|s| s.actor == entity.key && known.heard.contains(&s.id))
+                .map(|s| json!({"id": s.id, "text": s.text}))
+                .collect::<Vec<_>>();
+            let talked = !chat_history.is_empty()
+                || !heard_statements.is_empty()
+                || events.iter().any(|ev| match ev {
+                    Event::ActionPerformed { verb: Verb::Talk, target: Some(t), .. } => t == &entity.key,
+                    Event::NpcRemembered { actor, .. } => actor == &entity.key,
+                    _ => false,
+                });
+            if !present && !met_by_visit && !talked {
+                return None;
+            }
+            let mood = state.mood(&entity.key);
+            let shown_talk = actions.iter().find(|a| {
+                a["id"].as_str().and_then(|id| world.action(id)).is_some_and(|def| {
+                    def.verb == Verb::Talk && def.target.as_deref() == Some(entity.key.as_str())
+                })
+            });
+            let fallback_talk = world
+                .actions
+                .iter()
+                .find(|def| def.verb == Verb::Talk && def.target.as_deref() == Some(entity.key.as_str()))
+                .map(|def| def.id.clone());
+            let talk_action_id = shown_talk
+                .and_then(|a| a["id"].as_str().map(str::to_string))
+                .or(fallback_talk);
+            let can_talk_now = !finished && present && shown_talk.is_some_and(|a| a["available"] == true);
+            let (go_action_id, go_action_label) = if !present && !finished {
+                loc_key
+                    .as_deref()
+                    .and_then(|dest| {
+                        actions
+                            .iter()
+                            .find(|a| {
+                                a["available"] == true
+                                    && a["id"].as_str().and_then(|id| world.action(id)).is_some_and(|def| {
+                                        def.verb == Verb::Go && def.target.as_deref() == Some(dest)
+                                    })
+                            })
+                            .and_then(|a| Some((a["id"].as_str()?.to_string(), a["label"].as_str()?.to_string())))
+                            .or_else(|| {
+                                scene_for_nav
+                                    .choices
+                                    .iter()
+                                    .find(|c| {
+                                        c.verb == Verb::Go
+                                            && world.action(&c.id).and_then(|def| def.target.as_deref()) == Some(dest)
+                                    })
+                                    .map(|c| (c.id.clone(), c.label.clone()))
+                            })
+                    })
+                    .map_or((None, None), |(id, label)| (Some(id), Some(label)))
+            } else {
+                (None, None)
+            };
+            let location_name = loc_key
+                .as_deref()
+                .filter(|loc| present || known.visited.contains(*loc) || go_action_id.is_some())
+                .map(|loc| name(world, loc));
+            let withheld_hint = events
+                .iter()
+                .any(|ev| matches!(ev, Event::StatementsWithheld { actor } if actor == &entity.key))
+                && world
+                    .statements
+                    .iter()
+                    .any(|s| s.actor == entity.key && !known.heard.contains(&s.id));
+
+            Some((
+                !present,
+                order_idx,
+                json!({
+                    "key": entity.key,
+                    "name": entity.name,
+                    "role": entity.profile.as_ref().map(|p| p.role.trim()).filter(|s| !s.is_empty()),
+                    "description": entity.description,
+                    "present": present,
+                    "locationName": location_name,
+                    "mood": npc::mood_word(&mood),
+                    "trust": mood.trust,
+                    "affinity": mood.affinity,
+                    "warmth": mood.warmth,
+                    "anger": mood.anger,
+                    "fear": mood.fear,
+                    "talked": talked,
+                    "talkActionId": talk_action_id,
+                    "canTalkNow": can_talk_now,
+                    "goActionId": go_action_id,
+                    "goActionLabel": go_action_label,
+                    "withheldHint": withheld_hint,
+                    "heardStatements": heard_statements,
+                    "chatHistory": chat_history,
+                }),
+            ))
+        })
+        .collect::<Vec<_>>();
+    npcs.sort_by_key(|(not_present, order_idx, _)| (*not_present, *order_idx));
+    let npcs = npcs.into_iter().map(|(_, _, val)| val).collect::<Vec<_>>();
+
+    // 4. 当前场景详情（固定物件、已翻找可见的容器内物品、地面可见物品与出口）
+    let fixtures = world
+        .entities
+        .iter()
+        .filter(|e| {
+            e.kind == EntityKind::Fixture
+                && state.location_of(world, &e.key).as_deref() == Some(state.location.as_str())
+        })
+        .map(|fixture| {
+            let in_fixture = Place::In(fixture.key.clone());
+            let contained_items = world
+                .entities
+                .iter()
+                .filter(|item| {
+                    item.kind == EntityKind::Item
+                        && known.items.get(&item.key) == Some(&in_fixture)
+                        && state.items.get(&item.key) == Some(&in_fixture)
+                })
+                .map(|item| {
+                    json!({
+                        "key": item.key,
+                        "name": item.name,
+                        "description": item.description,
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "key": fixture.key,
+                "name": fixture.name,
+                "description": fixture.description,
+                "slots": known_visible_slots(world, &known.slots, &fixture.key),
+                "containedItems": contained_items,
+                "actions": entity_actions(world, &actions, &fixture.key),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let on_ground = Place::At(state.location.clone());
+    let ground_items = world
+        .entities
+        .iter()
+        .filter(|item| {
+            item.kind == EntityKind::Item
+                && known.items.get(&item.key) == Some(&on_ground)
+                && state.items.get(&item.key) == Some(&on_ground)
+        })
+        .map(|item| {
+            json!({
+                "key": item.key,
+                "name": item.name,
+                "description": item.description,
+                "slots": known_visible_slots(world, &known.slots, &item.key),
+                "actions": entity_actions(world, &actions, &item.key),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let mut seen_exits = BTreeSet::new();
+    let exits = world
+        .routes
+        .iter()
+        .filter(|route| route.from == state.location && seen_exits.insert(route.to.clone()))
+        .map(|route| {
+            let dest_key = &route.to;
+            let dest = world.entity(dest_key);
+            let visited = known.visited.contains(dest_key);
+            let locked = route.locked && !state.unlocked.contains(dest_key);
+            let go_shown = actions.iter().find(|a| {
+                a["id"].as_str().and_then(|id| world.action(id)).is_some_and(|def| {
+                    def.verb == Verb::Go && def.target.as_deref() == Some(dest_key.as_str())
+                })
+            });
+            json!({
+                "key": dest_key,
+                "name": name(world, dest_key),
+                "description": dest.map(|d| d.description.as_str()).unwrap_or_default(),
+                "visited": visited,
+                "locked": locked,
+                "actionId": go_shown.and_then(|a| a["id"].as_str()),
+                "actionLabel": go_shown.and_then(|a| a["label"].as_str()),
+                "available": go_shown.and_then(|a| a["available"].as_bool()).unwrap_or(false),
+                "reason": go_shown.and_then(|a| a["reason"].as_str()),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let scene_detail = json!({
+        "key": state.location,
+        "name": here.map(|l| l.name.as_str()).unwrap_or(state.location.as_str()),
+        "description": here.map(|l| l.description.as_str()).unwrap_or_default(),
+        "fixtures": fixtures,
+        "groundItems": ground_items,
+        "exits": exits,
+    });
+
+    // 5. 全分支已获材料与已听人物线索归档（严格仅限 known.revealed 与 known.heard）
+    let journal = json!({
+        "materials": world
+            .materials
+            .iter()
+            .filter(|m| known.revealed.contains(&m.id))
+            .map(|m| json!({"id": m.id, "title": m.title, "text": m.content}))
+            .collect::<Vec<_>>(),
+        "statements": world
+            .statements
+            .iter()
+            .filter(|s| known.heard.contains(&s.id))
+            .map(|s| json!({
+                "id": s.id,
+                "speakerKey": s.actor,
+                "speakerName": name(world, &s.actor),
+                "text": s.text,
+            }))
+            .collect::<Vec<_>>(),
+    });
+
     Ok(json!({
         "worldbookId": worldbook_id, "branchId": branch_id,
         "name": info["name"], "summary": info["summary"],
         "player": name(world, &world.player),
+        "playerDetail": player_detail,
         "location": {"name": here.map(|l| &l.name), "description": here.map(|l| &l.description)},
         "resources": state.resources, "held": held,
+        "inventory": inventory,
         "time": state.slot(TIME_ENTITY, TIME_SLOT),
         // 在场的人和他此刻的样子（一个词，不显示数字）
         "people": world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player
             && state.location_of(world, &entity.key).as_deref() == Some(state.location.as_str()))
             .map(|entity| json!({"name": entity.name, "mood": npc::mood_word(&state.mood(&entity.key))})).collect::<Vec<_>>(),
+        "npcs": npcs,
+        "sceneDetail": scene_detail,
+        "journal": journal,
         "chapter": progress, "actions": actions, "turns": turns, "eventCount": events.len(),
         "earlierChapters": earlier.iter().map(|chapter| json!({"title": chapter.title, "resolution": chapter.resolution})).collect::<Vec<_>>(),
     }))
@@ -229,9 +662,11 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
         }
         let messages = vec![json!({"role": "system", "content": NARRATOR}), json!({"role": "user", "content": user.to_string()})];
         let prompt = serde_json::to_string(&messages).unwrap_or_default();
-        // 叙述不需要推理：在核实过的 DeepSeek 白名单上关掉思考（推理吃掉额度时正文会是空的）
-        let params = match worldbuilding_json_params(model, Some(json!({"max_tokens": 1024}))) {
-            Ok(params) => params,
+        // 叙述不需要推理：在核实过的 DeepSeek 白名单上关掉思考（推理吃掉额度时正文会是空的）；
+        // Gemini 2.5/3 默认开启思考且共享 maxOutputTokens，需留足思考与正文空间。
+        let max_tokens = crate::services::support::gemini_output_budget(model, 1024, 8192);
+        let params = match worldbuilding_json_params(model, Some(json!({"max_tokens": max_tokens}))) {
+            Ok(params) => crate::services::support::apply_gemini_low_thinking_default(model, params),
             Err(error) => return NarrationOutcome { narration: None, note: Some(error), calls },
         };
         let started = Instant::now();
@@ -242,7 +677,14 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
             Err(error) => {
                 let message = crate::services::narrative_call_audit::safe_provider_failure_detail(&error.message)
                     .unwrap_or_else(|| "叙述模型调用失败".into());
-                calls.push(CallRecord { skill: SKILL_KEY, by: by.clone(), prompt, response: None, tokens: (None, None), latency, error: Some(("PROVIDER_CALL_FAILED", message.clone())) });
+                let (observed_response, observed_tokens) = match error.response {
+                    Some(observed) => (
+                        (!observed.content.is_empty()).then_some(observed.content),
+                        (observed.prompt_tokens, observed.completion_tokens),
+                    ),
+                    None => (None, (None, None)),
+                };
+                calls.push(CallRecord { skill: SKILL_KEY, by: by.clone(), prompt, response: observed_response, tokens: observed_tokens, latency, error: Some(("PROVIDER_CALL_FAILED", message.clone())) });
                 // 空正文、偶发断线：同样的请求再试一次
                 if attempt == 0 && feedback.is_none() {
                     continue;
@@ -271,6 +713,33 @@ async fn narrate(model: &ResolvedModelConfig, key: &Path, world: &WorldDef, afte
     NarrationOutcome { narration: None, note: Some("叙述写出了玩家还不知道的事，没有采用；这一轮只显示结果".into()), calls }
 }
 
+async fn resolve_initial_tone(
+    paths: Option<&AppPaths>,
+    jev: Option<&ResolvedModelConfig>,
+    has_chat_model: bool,
+    addressee: Option<&(String, String)>,
+    text: Option<&str>,
+    calls: &mut Vec<CallRecord>,
+) -> dialogue::Tone {
+    match (addressee, paths, jev, text) {
+        (Some((npc_name, _)), Some(paths), Some(jev), Some(text)) => {
+            let classified = dialogue::classify(paths, jev, npc_name, text, calls).await;
+            // Jev 仅识别固定基础词；当玩家说出「一起看」「增进感情」等亲近提议而 Jev 判为 NEUTRAL/None 时，合并进同一次人物台词调用复判
+            if classified.as_ref().is_none_or(|s| s.kind() == NpcStimulusKind::Neutral)
+                && has_chat_model
+                && npc::has_rapport_candidate(text)
+            {
+                dialogue::Tone::Merged(None)
+            } else {
+                dialogue::Tone::Settled(classified)
+            }
+        }
+        (Some(_), _, _, Some(_)) if has_chat_model => dialogue::Tone::Merged(None),
+        (Some(_), _, _, Some(_)) => dialogue::Tone::Settled(None),
+        _ => dialogue::Tone::Settled(Some(npc::neutral())),
+    }
+}
+
 #[tauri::command]
 pub async fn model_play_turn(state: State<'_, AppState>, input: ModelPlayTurnInput) -> Result<Value, String> {
     let paths = state.current_paths()?;
@@ -284,12 +753,7 @@ pub async fn model_play_turn(state: State<'_, AppState>, input: ModelPlayTurnInp
     let text = input.text.as_deref().map(str::trim).filter(|text| !text.is_empty());
     let mut calls = Vec::new();
     // 玩家打字对人说话：配了 Jev 先判定这句话再结算交谈；没配时与台词合成一次调用，结算时先不改情绪
-    let tone = match (&addressee, &jev, text) {
-        (Some((npc_name, _)), Some(jev), Some(text)) => dialogue::Tone::Settled(dialogue::classify(&paths, jev, npc_name, text, &mut calls).await),
-        (Some(_), None, Some(_)) if model.is_some() => dialogue::Tone::Merged(None),
-        (Some(_), _, Some(_)) => dialogue::Tone::Settled(None),
-        _ => dialogue::Tone::Settled(Some(npc::neutral())),
-    };
+    let tone = resolve_initial_tone(Some(&paths), jev.as_ref(), model.is_some(), addressee.as_ref(), text, &mut calls).await;
     let mut prepared = {
         let (connection, _) = open(&state)?;
         let stimulus = match &tone {
@@ -321,6 +785,48 @@ pub async fn model_play_turn(state: State<'_, AppState>, input: ModelPlayTurnInp
     outcome.calls = calls;
     let (mut connection, _) = open(&state)?;
     commit_turn(&mut connection, &input, prepared, outcome)
+}
+
+/// 在既有连接上执行完整一回合结算与叙述/对白（供动态改道落库后的首步即时互动复用）
+pub(crate) async fn run_turn_in_connection(
+    connection: &mut Connection,
+    app_paths: Option<&AppPaths>,
+    model: Option<&ResolvedModelConfig>,
+    key: &Path,
+    input: &ModelPlayTurnInput,
+) -> Result<Value, String> {
+    let loaded = load(connection, input.worldbook_id)?;
+    let addressee = dialogue::addressed(&loaded.world, input).map(|actor| (name(&loaded.world, &actor), actor));
+    let jev = app_paths.and_then(|_| dialogue::decision_model(connection));
+    let text = input.text.as_deref().map(str::trim).filter(|text| !text.is_empty());
+    let mut calls = Vec::new();
+    let tone = resolve_initial_tone(app_paths, jev.as_ref(), model.is_some(), addressee.as_ref(), text, &mut calls).await;
+    let stimulus = match &tone {
+        dialogue::Tone::Settled(stimulus) => stimulus.as_ref(),
+        dialogue::Tone::Merged(_) => None,
+    };
+    let mut prepared = prepare_turn(connection, input, stimulus)?;
+    let speaking = addressee.as_ref().filter(|_| prepared.kind == "ACTION").map(|(_, actor)| actor.clone());
+    let (mut outcome, tone) = match (model, &speaking, text) {
+        (Some(model), Some(actor), Some(text)) => {
+            let spoken = dialogue::speak(model, key, &prepared, actor, text, matches!(tone, dialogue::Tone::Merged(_))).await;
+            let tone = match tone {
+                dialogue::Tone::Merged(_) => dialogue::Tone::Merged(spoken.tone),
+                settled => settled,
+            };
+            (spoken.outcome, tone)
+        }
+        (Some(model), _, _) => (narrate(model, key, &prepared.world, &prepared.after, prepared.request.clone(), prepared.closing.as_deref()).await, tone),
+        (None, _, _) if prepared.kind == "NARRATION" => return Err("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。".into()),
+        (None, _, _) => (NarrationOutcome { narration: None, note: Some("没有配置对话模型，这一轮只显示结果".into()), calls: Vec::new() }, tone),
+    };
+    if let Some(actor) = prepared.talked.clone() {
+        let spoken = speaking.as_ref().and(outcome.narration.clone());
+        dialogue::settle(&mut prepared, &actor, text.filter(|_| speaking.is_some()), tone, spoken.as_deref());
+    }
+    calls.append(&mut outcome.calls);
+    outcome.calls = calls;
+    commit_turn(connection, input, prepared, outcome)
 }
 
 /// 本地结算好的一回合，等叙述
@@ -388,18 +894,25 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
     let finished = after_done == loaded.chapter.steps.len();
     let recent = store::load_turns(connection, input.worldbook_id, loaded.branch_id)?.into_iter().rev().take(RECENT_TURNS)
         .filter_map(|turn| turn.narration).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>();
-    let request = json!({
-        "context": known_context(&loaded.world, &known_now(&loaded.world, &all), &after),
-        "thisTurn": {"kind": kind, "playerText": text, "action": label, "reason": reason, "results": result,
-            "stepsCompleted": completed, "chapterFinished": finished},
-        "opening": (loaded.events.len() == loaded.start_event).then_some(&loaded.chapter.opening),
-        "recentNarration": recent,
-    });
-    let closing = finished.then(|| loaded.chapter.resolution.clone());
     let talked = (kind == "ACTION").then(|| events.iter().find_map(|event| match event {
         Event::ActionPerformed { verb: Verb::Talk, target, .. } => target.clone(),
         _ => None,
     })).flatten();
+    let has_new_statement = events.iter().any(|event| matches!(event, Event::StatementHeard { .. }));
+    let mut this_turn = json!({
+        "kind": kind, "playerText": text, "action": label, "reason": reason, "results": result,
+        "stepsCompleted": completed, "chapterFinished": finished,
+    });
+    if talked.is_some() && !has_new_statement {
+        this_turn["talkFollowup"] = json!("GENTLE_NO_REPEAT");
+    }
+    let request = json!({
+        "context": narrator_context(&loaded.world, &loaded.events, &all, &after),
+        "thisTurn": this_turn,
+        "opening": (loaded.events.len() == loaded.start_event).then_some(&loaded.chapter.opening),
+        "recentNarration": recent,
+    });
+    let closing = finished.then(|| loaded.chapter.resolution.clone());
     Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, history: all, talked, result, finished, request, closing })
 }
 

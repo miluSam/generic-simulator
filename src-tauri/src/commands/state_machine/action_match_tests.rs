@@ -664,3 +664,95 @@ fn localhost_match_has_one_audit_and_no_business_writes_even_when_provider_or_js
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn gemini_native_action_match_uses_thinking_safe_budget_and_filters_thoughts() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "action-match-gemini-{}.sqlite",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let source = database();
+        source
+            .execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])
+            .unwrap();
+    }
+    let db = Connection::open(&path).unwrap();
+    let snapshot = load(&db, 1, 1).unwrap();
+    let candidates = catalog(&snapshot.context, &snapshot.scene).unwrap();
+    let request = public_request(
+        &snapshot.scene,
+        &snapshot.context.current_task,
+        &input().input_text,
+        &candidates,
+    )
+    .unwrap();
+    drop(db);
+
+    let reply = matched();
+    let wire = json!({
+        "candidates": [{
+            "content": {
+                "parts": [
+                    {"text": "NEVER_LOG_MATCH_THOUGHT", "thought": true},
+                    {"text": reply.to_string()}
+                ]
+            },
+            "finishReason": "STOP"
+        }],
+        "usageMetadata": {
+            "promptTokenCount": 55,
+            "candidatesTokenCount": 14,
+            "thoughtsTokenCount": 120
+        }
+    })
+    .to_string();
+    let (mut model, worker) = mock(wire, "200 OK");
+    model.name = "gemini-2.5-pro".into();
+    model.provider = Some("gemini".into());
+    model.protocol = Some("gemini-native".into());
+    model.api_url = model.api_url.split('?').next().unwrap().trim_end_matches("/v1").to_string();
+    model.api_key = None;
+
+    let mut paths = crate::app_state::AppPaths {
+        app_data_dir: std::env::temp_dir(),
+        database_path: path.clone(),
+        vector_dir: "unused".into(),
+        vector_model_dir: "unused".into(),
+        log_dir: "unused".into(),
+        settings_path: "unused".into(),
+        clean_uninstall_script_path: "unused".into(),
+        encryption_key_path: "unused".into(),
+        legacy_database_path: None,
+    };
+    paths.database_path = path.clone();
+
+    let matched = runtime
+        .block_on(execute_match(&paths, &input(), snapshot, candidates, model, request))
+        .unwrap();
+    let sent = worker.join().unwrap();
+    assert_eq!(sent["generationConfig"]["maxOutputTokens"], 8192);
+    assert_eq!(sent["generationConfig"]["temperature"], 0);
+    assert_eq!(matched.status, "MATCHED");
+
+    let db = Connection::open(&path).unwrap();
+    let (provider_name, response, in_tok, out_tok): (Option<String>, String, Option<i64>, Option<i64>) = db
+        .query_row(
+            "SELECT providerName,response,inputTokens,outputTokens FROM LlmCallLog",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(provider_name.as_deref(), Some("gemini"));
+    assert_eq!(response, reply.to_string());
+    assert_eq!(in_tok, Some(55));
+    assert!(matches!(out_tok, Some(14 | 134)));
+    assert!(!response.contains("NEVER_LOG_MATCH_THOUGHT"));
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}

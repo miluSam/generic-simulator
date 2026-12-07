@@ -219,6 +219,114 @@ export type ModelPlayState = {
   eventCount: number;
   /** 之前各章：标题与收尾 */
   earlierChapters: { title: string; resolution: string }[];
+  /** 玩家角色详情（仅含已知状态槽） */
+  playerDetail?: ModelPlayPlayerDetail;
+  /** 随身物品详情、已知状态槽与可执行动作 */
+  inventory?: ModelPlayInventoryItem[];
+  /** 在场及已识人物列表（含跨章节私聊记录与关系数值，不含未揭示私密设定） */
+  npcs?: ModelPlayNpcDetail[];
+  /** 当前地点物件、地上可见物品与出口 */
+  sceneDetail?: ModelPlaySceneDetail;
+  /** 全分支已收集材料与已听陈述档案 */
+  journal?: ModelPlayJournal;
+};
+
+export type ModelPlaySlot = { slot: string; value: string };
+
+export type ModelPlayPlayerDetail = {
+  key: string;
+  name: string;
+  role: string | null;
+  description: string;
+  motivation: string;
+  slots: ModelPlaySlot[];
+};
+
+export type ModelPlayInventoryItem = {
+  key: string;
+  name: string;
+  description: string;
+  slots: ModelPlaySlot[];
+  actions: ModelPlayAction[];
+};
+
+export type ModelPlayNpcStatement = { id: string; text: string };
+
+export type ModelPlayNpcChatEntry = {
+  id: number;
+  chapterSeq: number;
+  inputText: string | null;
+  actionLabel: string | null;
+  narration: string | null;
+  statements: string[];
+  moodChanges: string[];
+};
+
+export type ModelPlayNpcDetail = {
+  key: string;
+  name: string;
+  role: string | null;
+  description: string;
+  present: boolean;
+  locationName: string | null;
+  mood: string;
+  trust: number;
+  affinity: number;
+  warmth: number;
+  anger: number;
+  fear: number;
+  talked: boolean;
+  talkActionId: string | null;
+  canTalkNow: boolean;
+  goActionId: string | null;
+  goActionLabel: string | null;
+  withheldHint: boolean;
+  heardStatements: ModelPlayNpcStatement[];
+  chatHistory: ModelPlayNpcChatEntry[];
+};
+
+export type ModelPlayContainedItem = {
+  key: string;
+  name: string;
+  description: string;
+};
+
+export type ModelPlaySceneObject = {
+  key: string;
+  name: string;
+  description: string;
+  slots: ModelPlaySlot[];
+  actions: ModelPlayAction[];
+};
+
+export type ModelPlaySceneFixture = ModelPlaySceneObject & {
+  containedItems: ModelPlayContainedItem[];
+};
+
+export type ModelPlaySceneExit = {
+  key: string;
+  name: string;
+  description: string;
+  visited: boolean;
+  locked: boolean;
+  actionId: string | null;
+  actionLabel: string | null;
+  available: boolean;
+  reason: string | null;
+};
+
+export type ModelPlaySceneDetail = {
+  key: string;
+  name: string;
+  description: string;
+  fixtures: ModelPlaySceneFixture[];
+  groundItems: ModelPlaySceneObject[];
+  exits: ModelPlaySceneExit[];
+};
+
+export type ModelPlayJournal = {
+  materials: { id: string; title: string; text: string }[];
+  statements: { id: string; speakerKey: string; speakerName: string; text: string }[];
 };
 
 /** 输入理解（第 6 阶段）：玩家写的一句话怎么读，以当前步骤为准 */
@@ -230,10 +338,35 @@ export type ModelInputReading =
   | { kind: "BLOCKED"; reason: string; action?: ModelInputAction }
   | { kind: "NARRATION" };
 
-/** 续章的结果：成了就是新的一章；没成就给出问题，世界不变 */
+/** 续章或中途改道的结果：成了就是新的一章；没成就给出问题，世界不变 */
 export type ModelContinueResult =
-  | { continued: true; state: ModelPlayState; autoFixes: number; repaired: number }
+  | { continued: true; state: ModelPlayState; autoFixes?: number; repaired?: number }
   | { continued: false; problems: string[]; note: string; forAuthor: string[] };
+
+/** 章节中途按玩家想法动态改道入参（model_reroute_chapter） */
+export type RerouteChapterInput = {
+  worldbookId: number;
+  playerIntent: string;
+  previousProblems?: string[];
+  expectedEvents: number;
+};
+
+/** 新模型续章的实时分阶段进度事件（model-world-continuation-progress） */
+export type ModelContinuationProgressStage =
+  | "authoring"
+  | "local_check"
+  | "local_fix"
+  | "reviewing"
+  | "repairing"
+  | "rechecking"
+  | "saving";
+
+export type ModelContinuationProgressEvent = {
+  worldId: number;
+  stage: ModelContinuationProgressStage | string;
+  label: string;
+  round?: number | null;
+};
 
 export type WorldbuildingDialogueTurn = {
   assistantReply: string;
