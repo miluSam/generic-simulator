@@ -69,8 +69,9 @@ export function dndCheck(input: {
   const diceCount = input.mode === 'NORMAL' ? 1 : 2;
   const dice = rng.rollMany(diceCount, 20);
 
+  // dice 至少一个元素（rollMany 保证），?? 1 只为满足 noUncheckedIndexedAccess
   const kept = input.mode === 'NORMAL'
-    ? dice[0]
+    ? (dice[0] ?? 1)
     : input.mode === 'ADVANTAGE'
       ? Math.max(...dice)
       : Math.min(...dice);

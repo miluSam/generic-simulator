@@ -149,8 +149,9 @@ export function buildNegative(input: {
   }
 
   // ③ 风格层
-  if (input.styleKey && STYLE_NEGATIVES[input.styleKey]) {
-    parts.push(STYLE_NEGATIVES[input.styleKey]);
+  const styleNegative = input.styleKey ? STYLE_NEGATIVES[input.styleKey] : undefined;
+  if (styleNegative) {
+    parts.push(styleNegative);
   }
 
   // ④ 内容层：作者配置

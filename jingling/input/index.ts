@@ -189,8 +189,8 @@ export function parseInput(raw: string): ParseResult {
     for (const part of parts) {
       const matched = matchVerb(part);
       // 无动词的片段继承前一个动作的动词
-      const inheritedVerb = matched?.verb
-        ?? (candidates.length > 0 ? candidates[candidates.length - 1].verb : null);
+      const previous = candidates[candidates.length - 1];
+      const inheritedVerb = matched?.verb ?? previous?.verb ?? null;
       candidates.push({ text: part, verb: inheritedVerb });
     }
 

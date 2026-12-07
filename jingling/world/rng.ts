@@ -116,7 +116,7 @@ export function pickWeighted<T>(
  */
 export function pickUniform<T>(rng: DeterministicRng, items: readonly T[]): T | null {
   if (items.length === 0) return null;
-  return items[rng.nextInt(items.length)];
+  return items[rng.nextInt(items.length)] ?? null;
 }
 
 /**
@@ -128,7 +128,10 @@ export function shuffled<T>(rng: DeterministicRng, items: readonly T[]): T[] {
   for (let index = result.length - 1; index > 0; index -= 1) {
     const swap = rng.nextInt(index + 1);
     const temp = result[index];
-    result[index] = result[swap];
+    const other = result[swap];
+    // 两者都在 [0, result.length) 内，非空断言只为满足 noUncheckedIndexedAccess
+    if (temp === undefined || other === undefined) continue;
+    result[index] = other;
     result[swap] = temp;
   }
   return result;

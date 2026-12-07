@@ -28,15 +28,38 @@ node check-exports.ts    # 221 个导出
 
 ---
 
-## ⚠️ 一处限制，先说清楚
+## 验证：四项全部通过
 
-| 限制 | 影响 |
+```bash
+npm install          # 一次，装 typescript + @types/node
+
+npm run test         # 14 模块 860 项自测
+npm run exports      # 244 个导出完整性
+npm run check        # tsc --noEmit（全量）
+npm run check:strict # tsc --noEmit（只查生产代码 + noUncheckedIndexedAccess）
+```
+
+| 检查 | 结果 |
 |---|---|
-| **没有 `tsc --noEmit`** | 49 个 TS 文件的类型正确性未验证。Node 的 type-stripping 只剥离标注，不检查类型 |
+| 自测 | ✅ 860 项 |
+| 导出完整性 | ✅ 244 个导出 / 14 模块 |
+| 类型（全量） | ✅ **0 错误** |
+| 类型（严格） | ✅ **0 错误** |
+| Rust 编译 | ✅ 57 项测试 |
+| Rust clippy | ✅ 无警告 |
 
-**Rust 部分已编译验证**：`cargo build` / `cargo test`（57 项）/ `clippy -D warnings` / `fmt --check` 全过。
+### 为什么有两套 tsconfig
 
-TS 侧用 `check-exports.ts` 做了能做的最大补偿（244 个导出、14 个模块可加载、关键函数按预期返回），但**不能替代编译器**。
+| 配置 | 范围 | `noUncheckedIndexedAccess` |
+|---|---|---|
+| `tsconfig.json` | 全部 TS 文件 | 关 |
+| `tsconfig.strict.json` | **只查生产代码**（排除 `*selftest.ts`） | **开** |
+
+严格模式修了生产代码里 19 处真实的越界风险（`dice[0]` / `STANCE_ORDER[i]` / `items[i]` 等在 `noUncheckedIndexedAccess` 下都返回 `T | undefined`）。
+
+测试文件里有 49 处同类问题，但测试数据的长度是构造时确定的，为此放宽该项并把严格检查聚焦到生产代码——**测试代码仍受其它所有严格项检查**。
+
+
 
 ---
 

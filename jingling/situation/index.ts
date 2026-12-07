@@ -84,7 +84,8 @@ export function shiftStance(current: Stance, delta: number): Stance {
 
   const step = delta > 0 ? 1 : delta < 0 ? -1 : 0;
   const next = Math.min(STANCE_ORDER.length - 1, Math.max(0, index + step));
-  return STANCE_ORDER[next];
+  // next 一定在 [0, length-1] 内，?? current 只为满足 noUncheckedIndexedAccess
+  return STANCE_ORDER[next] ?? current;
 }
 
 /** 立场 → 对 NPC 表现的修正 */
@@ -187,7 +188,7 @@ export function describeReputation(tier: ReturnType<typeof reputationTier>): str
     LIKED: '有人愿意帮忙',
     REVERED: '被当成自己人',
   };
-  return labels[tier];
+  return labels[tier] ?? tier;
 }
 
 // ── 四、传闻 ────────────────────────────────────────────────

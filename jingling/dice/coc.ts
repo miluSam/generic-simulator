@@ -48,11 +48,12 @@ export function cocCheck(input: {
 
   // 掷 1 + extraDice 个 d100，按奖励/惩罚取优/取劣
   const dice = rng.rollMany(1 + extraDice, 100);
+  // dice 至少有一个元素（rollMany 保证），?? 1 只为满足 noUncheckedIndexedAccess
   const kept = bonus > 0
     ? Math.min(...dice)
     : bonus < 0
       ? Math.max(...dice)
-      : dice[0];
+      : (dice[0] ?? 1);
 
   const thresholds = cocThresholds(input.skillValue);
 
@@ -97,8 +98,9 @@ export function parseDiceExpression(expression: string): { count: number; sides:
 
   const match = /^(\d+)d(\d+)$/.exec(normalized);
   if (match) {
-    const count = Number.parseInt(match[1], 10);
-    const sides = Number.parseInt(match[2], 10);
+    // 正则已保证两个捕获组存在；?? '0' 只为满足 noUncheckedIndexedAccess
+    const count = Number.parseInt(match[1] ?? '0', 10);
+    const sides = Number.parseInt(match[2] ?? '0', 10);
     if (count < 0 || sides < 1) {
       throw new Error(`非法骰子表达式：${expression}`);
     }

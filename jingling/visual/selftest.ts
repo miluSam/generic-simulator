@@ -211,7 +211,7 @@ check('旧版被标 superseded', updated.find((a) => a.assetId === 1)?.supersede
 check('其他角色不受影响', updated.find((a) => a.assetId === 2)?.supersededBy === null);
 check('不删除旧版', updated.length === assets.length);
 
-const withNew = [...updated, {
+const withNew: AssetVersion[] = [...updated, {
   assetId: 3, subjectKey: 'zhoubo', kind: 'PORTRAIT', supersededBy: null, createdAt: '2026-01-02',
 }];
 check('当前版是新的', currentAsset(withNew, 'zhoubo', 'PORTRAIT')?.assetId === 3);

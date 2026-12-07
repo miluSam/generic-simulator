@@ -92,7 +92,7 @@ export function advanceClock(state: ClockState, config: ClockConfig): ClockTick 
 
   return {
     clock,
-    phase: config.phases[nextPhaseIndex] ?? config.phases[0],
+    phase: config.phases[nextPhaseIndex] ?? config.phases[0] ?? '',
     phaseChanged,
     dayChanged,
   };
@@ -100,7 +100,7 @@ export function advanceClock(state: ClockState, config: ClockConfig): ClockTick 
 
 /** 当前时段名 */
 export function currentPhase(state: ClockState, config: ClockConfig): string {
-  return config.phases[state.phaseIndex] ?? config.phases[0];
+  return config.phases[state.phaseIndex] ?? config.phases[0] ?? '';
 }
 
 /**

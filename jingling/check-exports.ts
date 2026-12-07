@@ -44,9 +44,10 @@ const MODULES: { name: string; entry: string }[] = [
 
 /**
  * 不是 TS 模块的目录，检查时跳过。
- * core-rs 是 Rust crate，用 cargo test 验证，不在这里检查。
+ * core-rs 是 Rust crate，用 cargo test 验证；
+ * node_modules 是依赖，不参与本项目的模块检查。
  */
-const NON_TS_DIRS = new Set(['core-rs']);
+const NON_TS_DIRS = new Set(['core-rs', 'node_modules']);
 
 let failures = 0;
 
