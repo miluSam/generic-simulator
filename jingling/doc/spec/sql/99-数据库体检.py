@@ -67,12 +67,24 @@ for t in tables:
     cols[t] = [(r[1], r[2], r[3], r[4], r[5]) for r in cur.execute(f"pragma table_info('{t}')")]
 
 # 索引覆盖的列
+# ★ 陷阱：不能在遍历 cur 的同时用同一个 cursor 执行新查询，
+#   外层迭代器会被内层查询覆盖，只读到第一条。
+#   实测现象：Quest 有 3 个索引，旧写法只拿到 1 个，
+#   导致"58 处无索引"的误报。必须先 fetchall()。
 idx_cols = {}   # table -> set(column)
+auto_idx_cols = {}   # table -> set(column)，只统计 UNIQUE/PK 自动索引
 for t in tables:
-    for r in cur.execute(f"pragma index_list('{t}')"):
+    for r in cur.execute(f"pragma index_list('{t}')").fetchall():
         idx_name = r[1]
-        for c in cur.execute(f"pragma index_info('{idx_name}')"):
-            idx_cols.setdefault(t, set()).add(c[2])
+        origin = r[3] if len(r) > 3 else 'c'
+        # ★ 变量名不能叫 cols，会覆盖上面的列字典
+        indexed_names = [c[2] for c in cur.execute(f"pragma index_info('{idx_name}')").fetchall()]
+        for col in indexed_names:
+            if col is None:
+                continue
+            idx_cols.setdefault(t, set()).add(col)
+            if origin in ('u', 'pk'):
+                auto_idx_cols.setdefault(t, set()).add(col)
 
 print("\n" + "=" * 70)
 print("一、命名一致性")
@@ -115,10 +127,18 @@ for t, cs in cols.items():
         missing_idx.append((t, name))
 
 print(f"  像外键但无索引的列：{len(missing_idx)} 处")
-for t, n in missing_idx[:30]:
+for t, n in missing_idx[:40]:
+    has_auto = n in auto_idx_cols.get(t, set())
+    mark = "  (有自动索引)" if has_auto else ""
+    print(f"    {t}.{n}{mark}")
+if len(missing_idx) > 40:
+    print(f"    ... 另有 {len(missing_idx) - 40} 处")
+
+# 只统计"真正无索引"的（排除自动索引列，那些本来就不缺）
+real_missing = [(t, n) for t, n in missing_idx if n not in auto_idx_cols.get(t, set())]
+print(f"\n  扣除 UNIQUE/PK 自动索引后，真正缺索引：{len(real_missing)} 处")
+for t, n in real_missing[:25]:
     print(f"    {t}.{n}")
-if len(missing_idx) > 30:
-    print(f"    ... 另有 {len(missing_idx) - 30} 处")
 
 print("\n" + "=" * 70)
 print("三、NOT NULL 与默认值")
