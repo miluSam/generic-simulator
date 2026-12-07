@@ -5,6 +5,8 @@
  * 命名与 spec/ 下的规格保持一致，便于后续与项目现有代码合并。
  */
 
+import type { Effect } from '../worlddef/types.ts';
+
 /** 事件类别，决定事件在推演里的优先级与文本口径 */
 export type EventCategory =
   | 'STORY'      // 剧情事件，通常只发生一次
@@ -85,8 +87,13 @@ export interface EventDefinition {
     readonly chance?: number;
   };
 
-  /** 后果（这里用不透明字符串，实际项目里对应 EffectKind） */
-  readonly effects: readonly string[];
+  /**
+   * 后果。
+   *
+   * 与 `worlddef/types.ts` 的 `Effect` 同一套类型——事件触发后由
+   * `engine/effects.ts` 解释成实际的状态变化。
+   */
+  readonly effects: readonly Effect[];
 
   /** 链式后继 */
   readonly nextEvents: readonly {

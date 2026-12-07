@@ -395,3 +395,6 @@ export function describeOrigin(origin: MemoryOrigin): string {
   };
   return labels[origin];
 }
+
+// 存储层（class，状态化）
+export * from './store.ts';

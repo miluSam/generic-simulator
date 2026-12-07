@@ -19,6 +19,7 @@ const MODULES = [
   'knowledge',
   'npc',
   'memory',
+  'engine',
   'situation',
   'location',
   'chapter',

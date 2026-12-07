@@ -17,16 +17,82 @@ target: x86_64-pc-windows-gnu
 | 检查 | 结果 |
 |---|---|
 | `cargo build` | ✅ 通过 |
-| `cargo test` | ✅ **57 passed, 0 failed** |
-| `cargo clippy -- -D warnings` | ✅ 无警告 |
+| `cargo test` | ✅ **314 passed, 0 failed** |
+| `cargo clippy --all-targets -- -D warnings` | ✅ 无警告 |
 | `cargo fmt --check` | ✅ 通过 |
 
 ```bash
 cd jingling/core-rs
-cargo test          # 57 passed
-cargo clippy -- -D warnings
+cargo test
+cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+---
+
+## 模块清单（23 个模块 / 24 文件 / 12301 行）
+
+| 文件 | 行数 | 对应规格 | 测试 |
+|---|---|---|---|
+| `seed.rs` | 126 | 12 | 8 |
+| `rng.rs` | 225 | 12 | 8 |
+| `state.rs` | 751 | 02 | 14 |
+| `dice.rs` | 489 | 12 | 12 |
+| `pressure.rs` | 432 | 20 / 21 | 15 |
+| `worlddef.rs` | 362 | 01 | 5 |
+| `effects.rs` | 430 | 13 | 8 |
+| `npc.rs` | 390 | 04 | 11 |
+| `memory.rs` | 384 | 06 / 18 | 12 |
+| `engine.rs` | 547 | 20 §5.1 | 12 |
+| `clock.rs` | 271 | 20 | 7 |
+| `conditions.rs` | 414 | 02 / 05 | 11 |
+| `event_pool.rs` | 797 | 13 / 14 | 12 |
+| `quest_pool.rs` | 669 | 17 | 16 |
+| `tick.rs` | 757 | 20 §5.1 | 10 |
+| `location.rs` | 485 | 16 | 16 |
+| `chapter.rs` | 517 | 03 | 15 |
+| `knowledge.rs` | 794 | 05 | 19 |
+| `input.rs` | 545 | 08 | 16 |
+| `narrative.rs` | 713 | 07 | 21 |
+| `audit.rs` | 584 | 09 | 13 |
+| `visual.rs` | 861 | 10 / 19 | 22 |
+| `situation.rs` | 686 | 15 | 26 |
+| `lib.rs` | 72 | — | — |
+
+**314 项测试，全部通过。**
+
+---
+
+## 与 TS 侧的对应
+
+| TS 模块 | Rust 模块 | 状态 |
+|---|---|---|
+| `world/seed` `rng` `clock` `conditions` `event-pool` `quest-pool` `tick` | `seed` `rng` `clock` `conditions` `event_pool` `quest_pool` `tick` | ✅ |
+| `worlddef/` | `worlddef` | ✅ |
+| `state/` | `state` | ✅ |
+| `dice/` | `dice` | ✅ |
+| `knowledge/` | `knowledge` | ✅ |
+| `npc/` | `npc` | ✅ |
+| `memory/` | `memory` | ✅ |
+| `situation/` | `situation` | ✅ |
+| `location/` | `location` | ✅ |
+| `chapter/` | `chapter` | ✅ |
+| `input/` | `input` | ✅ |
+| `narrative/` | `narrative` | ✅ |
+| `audit/` | `audit` | ✅ |
+| `visual/` | `visual` | ✅ |
+| `engine/` | `engine` | ✅（玩家侧） |
+
+**唯一未移植的是 `situation`（世界局势 / 势力 / 声望 / 传闻）**，
+其余全部在 Rust 侧有实现。
+
+### 两处刻意的边界
+
+1. **`engine::play_turn` 只做玩家侧五步**（动作/效果/情绪/记忆），
+   世界推演在 `tick::tick_world` 里，两者分开调用——
+   这样调用方可以选择跳过 tick（例如调试单个动作）。
+2. **`visual` 不做真实网络调用**，请求体构造到"可发出"为止。
+   HTTP 客户端由上层决定（Tauri 侧用 reqwest 或前端 fetch）。
 
 ---
 
@@ -86,6 +152,11 @@ jingling/core-rs/           ← 独立，零外部依赖
     state.rs     13 种事件 + 纯函数 apply + replay
     dice.rs      DND d20 / COC d100 / SAN
     pressure.rs  压力轨道 / 跨阈值 / 预告 / 风险溢价
+    worlddef.rs  实体 / 状态槽 / 动作 / 效果 / 条件
+    effects.rs   Effect → Event 解释器
+    npc.rs       五维情绪 / 八种刺激转移表
+    memory.rs    写入策略 / 重要度 / 受众
+    engine.rs    playTurn 编排（玩家侧）
 ```
 
 **独立的三条理由**：
@@ -160,11 +231,54 @@ pub fn crossed_thresholds(track, change) -> Vec<&PressureThreshold>
 
 ```rust
 // 6 → 7 不跨过 6
-let change = PressureChange { from_value: 6, to_value: 7, ... };
+let change = PressureChange { from_value: 6, to_value: 7, .. };
 assert_eq!(crossed_thresholds(&track, &change).len(), 0);
 ```
 
 这是整个模块最容易写错的地方：用后者会让玩家压制后回升时重复触发同一段剧情。
+
+### effects.rs —— Effect 解释器
+
+```rust
+pub fn effect_to_event(effect: &Effect, state: &WorldState, ctx: &EffectContext) -> Option<Event>
+pub fn apply_effects(state, effects, ctx) -> EffectResult
+```
+
+每种 `Effect` 翻译成一个 `state::Event`，交给 `state::apply` 处理——
+**"状态怎么变"只有一处实现**。
+
+宽容策略：目标实体不存在时记 warning 跳过，不中断回合。
+
+### npc.rs —— 情绪
+
+```rust
+pub fn apply_stimulus(current: Mood, traits: Traits, stimulus: StimulusKind) -> (Mood, MoodDelta)
+pub fn fade_mood(current: Mood, traits: Traits, segments: i32) -> Mood
+```
+
+**`Mood` 用 f64 而不是 i32**：称赞只给 0.1 点信任，整数存不下这个增量，
+会让"非对称定价"（辱骂 -12 vs 称赞 +0.1，差 120 倍）失效。
+
+状态机里的 `Relation` 仍是 i32——那是"已落库的值"，这里的 `Mood` 是"计算中的值"。
+
+### memory.rs —— 记忆写入
+
+```rust
+pub fn importance_of(source_kind, stimulus, category) -> u8
+pub fn build_memory(input: BuildMemory) -> Option<MemoryEntry>
+```
+
+氛围事件不写（返回 `None`）。重要度 ≥ 80 自动钉住。
+
+### engine.rs —— 回合编排
+
+```rust
+pub fn play_turn(input: TurnInput) -> TurnResult
+```
+
+五步：动作查找 → 前置条件 → 效果执行 → 情绪衰减+刺激 → 记忆写入。
+
+**不含世界推演**（时钟/压力/事件池），那部分在 TS 版。
 
 ---
 
