@@ -17,16 +17,56 @@ target: x86_64-pc-windows-gnu
 | 检查 | 结果 |
 |---|---|
 | `cargo build` | ✅ 通过 |
-| `cargo test` | ✅ **57 passed, 0 failed** |
-| `cargo clippy -- -D warnings` | ✅ 无警告 |
+| `cargo test` | ✅ **105 passed, 0 failed** |
+| `cargo clippy --all-targets -- -D warnings` | ✅ 无警告 |
 | `cargo fmt --check` | ✅ 通过 |
 
 ```bash
 cd jingling/core-rs
-cargo test          # 57 passed
-cargo clippy -- -D warnings
+cargo test
+cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+---
+
+## 模块清单（10 个）
+
+| 文件 | 行数级 | 对应规格 | 测试 |
+|---|---|---|---|
+| `seed.rs` | 小 | 12 | 8 |
+| `rng.rs` | 小 | 12 | 8 |
+| `state.rs` | 中 | 02 | 14 |
+| `dice.rs` | 大 | 12 | 12 |
+| `pressure.rs` | 中 | 20 / 21 | 15 |
+| `worlddef.rs` | 中 | 01 | 5 |
+| `effects.rs` | 中 | 13 | 8 |
+| `npc.rs` | 中 | 04 | 11 |
+| `memory.rs` | 中 | 06 / 18 | 12 |
+| `engine.rs` | 大 | 20 §5.1 | 12 |
+
+**105 项测试，全部通过。**
+
+---
+
+## 未移植的部分
+
+| 层 | 状态 | 说明 |
+|---|---|---|
+| 世界推演（`world/tick.ts`） | ❌ | 时钟推进、压力增长、事件池抽取、任务链 |
+| 事件池（`event-pool.ts`） | ❌ | 条件/地区/时间三入口 |
+| 任务池（`quest-pool.ts`） | ❌ | 依赖图、环检测 |
+| 知识可见性（`knowledge/`） | ❌ | 凭据模型、四视角投影 |
+| 地点（`location/`） | ❌ | 危险度、容量、感官素材 |
+| 章节（`chapter/`） | ❌ | 冻结 startState |
+| 输入理解（`input/`） | ❌ | 五种读数 |
+| 叙事（`narrative/`） | ❌ | 三层修辞 |
+| 审计（`audit/`） | ❌ | prompt 拆列 |
+| 生图（`visual/`） | ❌ | 服务接入 |
+
+**所以 `engine::play_turn` 只覆盖"玩家侧五步"，不含世界推进。**
+
+TS 版是完整实现（920 项测试），Rust 版是可用的子集。
 
 ---
 
@@ -86,6 +126,11 @@ jingling/core-rs/           ← 独立，零外部依赖
     state.rs     13 种事件 + 纯函数 apply + replay
     dice.rs      DND d20 / COC d100 / SAN
     pressure.rs  压力轨道 / 跨阈值 / 预告 / 风险溢价
+    worlddef.rs  实体 / 状态槽 / 动作 / 效果 / 条件
+    effects.rs   Effect → Event 解释器
+    npc.rs       五维情绪 / 八种刺激转移表
+    memory.rs    写入策略 / 重要度 / 受众
+    engine.rs    playTurn 编排（玩家侧）
 ```
 
 **独立的三条理由**：
@@ -160,11 +205,54 @@ pub fn crossed_thresholds(track, change) -> Vec<&PressureThreshold>
 
 ```rust
 // 6 → 7 不跨过 6
-let change = PressureChange { from_value: 6, to_value: 7, ... };
+let change = PressureChange { from_value: 6, to_value: 7, .. };
 assert_eq!(crossed_thresholds(&track, &change).len(), 0);
 ```
 
 这是整个模块最容易写错的地方：用后者会让玩家压制后回升时重复触发同一段剧情。
+
+### effects.rs —— Effect 解释器
+
+```rust
+pub fn effect_to_event(effect: &Effect, state: &WorldState, ctx: &EffectContext) -> Option<Event>
+pub fn apply_effects(state, effects, ctx) -> EffectResult
+```
+
+每种 `Effect` 翻译成一个 `state::Event`，交给 `state::apply` 处理——
+**"状态怎么变"只有一处实现**。
+
+宽容策略：目标实体不存在时记 warning 跳过，不中断回合。
+
+### npc.rs —— 情绪
+
+```rust
+pub fn apply_stimulus(current: Mood, traits: Traits, stimulus: StimulusKind) -> (Mood, MoodDelta)
+pub fn fade_mood(current: Mood, traits: Traits, segments: i32) -> Mood
+```
+
+**`Mood` 用 f64 而不是 i32**：称赞只给 0.1 点信任，整数存不下这个增量，
+会让"非对称定价"（辱骂 -12 vs 称赞 +0.1，差 120 倍）失效。
+
+状态机里的 `Relation` 仍是 i32——那是"已落库的值"，这里的 `Mood` 是"计算中的值"。
+
+### memory.rs —— 记忆写入
+
+```rust
+pub fn importance_of(source_kind, stimulus, category) -> u8
+pub fn build_memory(input: BuildMemory) -> Option<MemoryEntry>
+```
+
+氛围事件不写（返回 `None`）。重要度 ≥ 80 自动钉住。
+
+### engine.rs —— 回合编排
+
+```rust
+pub fn play_turn(input: TurnInput) -> TurnResult
+```
+
+五步：动作查找 → 前置条件 → 效果执行 → 情绪衰减+刺激 → 记忆写入。
+
+**不含世界推演**（时钟/压力/事件池），那部分在 TS 版。
 
 ---
 
