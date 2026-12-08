@@ -3,6 +3,7 @@ import { desktopApi } from "@app/tauri/api";
 import type {
   BranchSummary,
   ModelInputReading,
+  ModelPlayLockTarget,
   ModelPlayResultLine,
   ModelPlayState,
   ModelPlayTurn,
@@ -478,6 +479,20 @@ export function ModelPlayPanel({
     }
   }, [archiveBusy, busy, continuing, reloadDashboard, rerouting, view, worldbookId]);
 
+  const handleToggleFieldLock = useCallback(async (target: ModelPlayLockTarget, locked: boolean) => {
+    if (!view || busy || rerouting || archiveBusy) return;
+    const targetWorldId = worldbookId;
+    setError(null);
+    try {
+      const next = await desktopApi.modelToggleFieldLock({ worldbookId: targetWorldId, target, locked });
+      if (!mountedRef.current || activeWorldRef.current !== targetWorldId) return;
+      setView(next);
+    } catch (reason) {
+      if (!mountedRef.current || activeWorldRef.current !== targetWorldId) return;
+      setError(String(reason));
+    }
+  }, [archiveBusy, busy, rerouting, view, worldbookId]);
+
   const openInventory = useCallback((itemKey?: string) => {
     setSelectedItemKey(itemKey ?? null);
     setActiveDrawer("inventory");
@@ -831,6 +846,8 @@ export function ModelPlayPanel({
             setActiveDrawer(null);
             void submit(actionId, null);
           }}
+          onPrefillInput={(draftLine) => setText(draftLine)}
+          onToggleFieldLock={(target, locked) => { void handleToggleFieldLock(target, locked); }}
           onClose={() => setActiveDrawer(null)}
         />
       ) : null}

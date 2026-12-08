@@ -394,4 +394,140 @@ describe("model play full workspace", () => {
     expect(modelNpcTone("紧张", 0, 50)).toBe("afraid");
     expect(modelNpcTone("冷淡", 0, 0)).toBe("cold");
   });
+
+  it("enforces three-zero compatibility when modules is absent and renders genre modules on demand", () => {
+    // 1. 校园日常（modules 未启用）：状态栏与角色背包抽屉 0 新增模块 DOM 节点
+    const dailyView = richModelPlayState({ modules: null });
+    const dailyHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 36,
+      initialView: dailyView,
+      initialDrawer: "inventory",
+      initialRailOpen: true,
+    }));
+    for (const forbidden of [
+      "rail-progression-badge",
+      "rail-vitals",
+      "rail-currencies",
+      "rail-status-tags",
+      "model-module-attr-grid",
+      "model-ability-card",
+      "model-sheet-table",
+    ]) {
+      expect(dailyHtml).not.toContain(forbidden);
+    }
+
+    // 2. 诡秘悬疑（启用全部模块 + 扩展台账）：按需渲染序列、理智警告区间、英制货币折算、属性加值与锁、功法与扩展表
+    const eldritchView = richModelPlayState({
+      name: "廷根夜巡",
+      player: "克莱恩",
+      resources: {},
+      modules: {
+        progression: {
+          label: "非凡途径·占卜家",
+          currentKey: "seq9_seer",
+          currentName: "序列9·占卜家",
+          currentRank: 1,
+          nextTier: { key: "seq8_clown", name: "序列8·小丑", rank: 2 },
+        },
+        vitals: {
+          items: [
+            {
+              key: "sanity",
+              label: "理智",
+              style: "SANITY",
+              value: 48,
+              min: 0,
+              max: 100,
+              baseMax: 100,
+              band: { id: "murmur", label: "耳畔低语", checkModifier: -10, isDefault: false },
+            },
+            {
+              key: "spirituality",
+              label: "灵性",
+              style: "MANA",
+              value: 26,
+              min: 0,
+              max: 30,
+              baseMax: 30,
+              band: null,
+            },
+          ],
+        },
+        statusTags: [
+          { key: "vision_on", label: "灵视开启", checkModifier: 10, remainingTurns: 2, source: "灵视" },
+        ],
+        economy: {
+          currencies: [
+            { key: "pence", name: "鲁恩货币", amount: 546, formatted: "2 金镑 5 苏勒 6 便士" },
+          ],
+        },
+        attributes: {
+          items: [
+            { key: "inspiration", name: "灵感", description: "灵性直觉", base: 65, bonus: 0, effective: 65, min: 1, max: 99, locked: true },
+            { key: "agility", name: "敏捷", description: "身手反应", base: 50, bonus: 15, effective: 65, min: 1, max: 99, locked: false },
+          ],
+        },
+        abilities: {
+          label: "非凡能力与仪式",
+          items: [
+            {
+              key: "spirit_vision",
+              name: "灵视",
+              category: "非凡能力",
+              description: "观察以太体与情绪气场颜色。",
+              level: 1,
+              maxLevel: 1,
+              cost: [{ key: "spirituality", label: "灵性", amount: 2 }],
+              scalingAttribute: "inspiration",
+              scalingAttributeName: "灵感",
+              checkBonus: 15,
+            },
+          ],
+        },
+        sheets: {
+          items: [
+            {
+              key: "sealed_artifacts",
+              title: "封印物记录",
+              columns: [
+                { key: "code", label: "编号", kind: "TEXT", options: [] },
+                { key: "risk", label: "危险度", kind: "TEXT", options: [] },
+              ],
+              rows: [
+                { id: "art_2_049", locked: false, cells: { code: "2-049", risk: "极高" }, lockedColumns: ["code"] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    const eldritchHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 99,
+      initialView: eldritchView,
+      initialDrawer: "inventory",
+      initialRailOpen: true,
+    }));
+    for (const expected of [
+      "序列9·占卜家",
+      "下一阶：序列8·小丑",
+      "理智",
+      "耳畔低语",
+      "48",
+      "/100",
+      "灵视开启",
+      "2回合",
+      "2 金镑 5 苏勒 6 便士",
+      "灵感",
+      "已锁",
+      "50+15",
+      "消耗 灵性 2",
+      "施展 灵视",
+      "封印物记录",
+      "2-049",
+      "格锁",
+    ]) {
+      expect(eldritchHtml).toContain(expected);
+    }
+  });
 });

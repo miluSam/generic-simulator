@@ -48,6 +48,7 @@ pub fn run() {
             commands::world_modeling::model_play::get_model_play_state,
             commands::world_modeling::model_play::interpret_player_input,
             commands::world_modeling::model_play::model_play_turn,
+            commands::world_modeling::model_play::model_toggle_field_lock,
             commands::world_modeling::worldbook::model_continuation::model_continue_chapter,
             commands::world_modeling::worldbook::model_continuation::model_reroute_chapter,
             commands::world_modeling::worldbook::stream_worldbuilding_dialogue_turn,

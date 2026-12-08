@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use super::chapter::{self, AnswerStatus, AnswerValue, Chapter, Issue};
 use super::engine::WorldState;
+use super::modules::WorldModules;
 use super::{ActionDef, EntityDef, EntityKind, InitialState, Material, Route, Statement, TimeDef, WorldDef};
 
 /// 草案的 `modelVersion`：有它才走新模型
@@ -122,7 +123,7 @@ pub(crate) fn uppercase_enums(value: &mut Value) -> bool {
         Value::Object(map) => {
             let mut changed = false;
             for (key, item) in map.iter_mut() {
-                if matches!(key.as_str(), "kind" | "verb" | "visibility" | "type" | "status") {
+                if matches!(key.as_str(), "kind" | "verb" | "visibility" | "type" | "status" | "style" | "system" | "modifierFormula") {
                     if let Value::String(text) = item {
                         let upper = text.trim().to_uppercase();
                         if &upper != text {
@@ -176,6 +177,10 @@ fn parse_model(raw: Option<&Value>, issues: &mut Vec<Issue>) -> Option<WorldDef>
         None | Some(Value::Null) => None,
         Some(value) => parse_one(value, "model.time", issues),
     };
+    let modules: Option<WorldModules> = match model.get("modules") {
+        None | Some(Value::Null) => None,
+        Some(value) => parse_one(value, "model.modules", issues),
+    };
     let initial: Option<InitialState> = match model.get("initial") {
         Some(value) => parse_one(value, "model.initial", issues),
         None => {
@@ -186,7 +191,7 @@ fn parse_model(raw: Option<&Value>, issues: &mut Vec<Issue>) -> Option<WorldDef>
     if issues.len() > before {
         return None;
     }
-    Some(WorldDef { player, entities, routes: expand_routes(routes), actions, materials, statements, initial: initial?, time })
+    Some(WorldDef { player, entities, routes: expand_routes(routes), actions, materials, statements, initial: initial?, time, modules })
 }
 
 /// 草案只按草案本身检查；返回整理结果与全部意见。意见为空才可进入核验。

@@ -131,7 +131,7 @@ fn going_somewhere_far_walks_each_leg_and_stops_where_a_leg_cannot_be_walked() {
     // 去闸口那段要力气，力气不够：走到院子就停下，说明原因
     world.initial.resources.insert("力气".into(), 0);
     let go = world.actions.iter_mut().find(|action| action.id == "go:sluice").unwrap();
-    go.preconditions.push(Condition::Resource { resource: "力气".into(), at_least: 1 });
+    go.preconditions.push(Condition::Resource { resource: "力气".into(), at_least: Some(1), at_most: None });
     let (_, tired) = run(&world, &["go:millroom"]);
     let (events, stopped) = travel(&world, &tired, "sluice").unwrap();
     assert_eq!(events.iter().filter(|event| matches!(event, Event::Arrived { .. })).count(), 1);

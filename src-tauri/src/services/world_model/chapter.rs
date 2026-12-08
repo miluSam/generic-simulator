@@ -5,13 +5,14 @@
 //!   只改本地副本；
 //! - validate：结构、引用、答案与材料的对应，错误写明哪一步、哪个字段、怎么改；
 //! - simulate：从当前状态出发按步骤顺序搜索动作序列，每步都要在有限步内能达成、资源够用。
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::engine::{availability, execute, WorldState};
-use super::npc::neutral;
+use super::modules::{AbilitiesModule, AbilityDef, CustomSheetsModule, SheetDef, StatusTag};
+use super::npc::{neutral, Mood};
 use super::play::talk_followups;
 use super::{ActionDef, Condition, EffectKind, EntityDef, EntityKind, Event, Material, Place, Route, SlotDef, Statement, Verb, WorldDef};
 
@@ -75,6 +76,12 @@ pub(crate) struct Additions {
     /// 给已有的物件或物品加的新状态：实体 key → 状态名 → 定义（续章用）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slots: BTreeMap<String, BTreeMap<String, SlotDef>>,
+    /// 本章新增的功法/非凡能力（挂入 modules.abilities，满足拜师/得秘籍跨章习得）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abilities: Vec<AbilityDef>,
+    /// 本章新增的自定义扩展表（挂入 modules.sheets）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<SheetDef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +171,30 @@ pub(crate) fn merged(world: &WorldDef, additions: &Additions) -> WorldDef {
         if let Some(entity) = merged.entities.iter_mut().find(|entity| &entity.key == key) {
             for (slot, def) in slots {
                 entity.slots.entry(slot.clone()).or_insert_with(|| def.clone());
+            }
+        }
+    }
+    if !additions.abilities.is_empty() {
+        let abilities = merged
+            .modules
+            .get_or_insert_with(Default::default)
+            .abilities
+            .get_or_insert_with(|| AbilitiesModule { label: "功法与能力".into(), defs: Vec::new() });
+        for def in &additions.abilities {
+            if !abilities.defs.iter().any(|existing| existing.key == def.key) {
+                abilities.defs.push(def.clone());
+            }
+        }
+    }
+    if !additions.sheets.is_empty() {
+        let sheets = merged
+            .modules
+            .get_or_insert_with(Default::default)
+            .sheets
+            .get_or_insert_with(CustomSheetsModule::default);
+        for def in &additions.sheets {
+            if !sheets.defs.iter().any(|existing| existing.key == def.key) {
+                sheets.defs.push(def.clone());
             }
         }
     }
@@ -288,6 +319,8 @@ fn impossible(world: &WorldDef, goal: &Condition) -> Option<String> {
         }
         Condition::Resource { .. } => Some("步骤不能以资源数量为目标".into()),
         Condition::Relation { .. } => Some("步骤不能以关系数值为目标；要等关系够了才说的话，把关系条件写在那句陈述的 when 里".into()),
+        Condition::Attribute { .. } => Some("步骤不能以属性数值为目标".into()),
+        Condition::VitalBand { .. } => Some("步骤不能以状态条区间为目标".into()),
         _ if producers.is_empty() => Some(format!("没有任何动作能让「{}」成立：补上能做到它的动作，或改成已有动作能达成的目标", describe(world, goal))),
         _ => None,
     }
@@ -304,6 +337,19 @@ fn producers<'a>(world: &'a WorldDef, goal: &Condition) -> Vec<&'a ActionDef> {
             (EffectKind::SetSlot { entity, slot, value }, Condition::Slot { entity: e, slot: s, value: v }) => entity == e && slot == s && value == v,
             (EffectKind::MoveItem { item, to }, Condition::ItemAt { item: wanted, place }) => item == wanted && to == place,
             (EffectKind::MoveItem { item, to }, Condition::Holds { item: wanted }) => item == wanted && to == &Place::HeldBy(world.player.clone()),
+            (EffectKind::AdvanceProgression { to }, Condition::Progression { at_least, exact }) => {
+                let exact_ok = exact.as_deref().is_none_or(|wanted| wanted == to.as_str());
+                let least_ok = at_least.as_deref().is_none_or(|wanted| {
+                    let modules = world.modules.as_ref();
+                    let to_rank = modules.and_then(|m| m.tier_def(to)).map(|t| t.rank);
+                    let min_rank = modules.and_then(|m| m.tier_def(wanted)).map(|t| t.rank);
+                    matches!((to_rank, min_rank), (Some(a), Some(b)) if a >= b)
+                });
+                exact_ok && least_ok
+            }
+            (EffectKind::GrantAbility { ability, level }, Condition::HasAbility { ability: wanted, min_level }) => {
+                ability == wanted && level >= min_level
+            }
             _ => false,
         }),
     }).collect()
@@ -318,12 +364,45 @@ fn describe(world: &WorldDef, goal: &Condition) -> String {
         Condition::ItemAt { item, .. } => format!("把{}放到位", name(item)),
         Condition::Revealed { material } => format!("取得材料「{}」", world.materials.iter().find(|m| &m.id == material).map_or(material.as_str(), |m| m.title.as_str())),
         Condition::Heard { statement } => format!("听到陈述「{statement}」"),
-        Condition::Resource { resource, at_least } => format!("{resource}至少 {at_least}"),
+        Condition::Resource { resource, at_least, at_most } => match (at_least, at_most) {
+            (Some(least), None) => format!("{resource}至少 {least}"),
+            (None, Some(most)) => format!("{resource}至多 {most}"),
+            (Some(least), Some(most)) => format!("{resource}在 {least}–{most} 之间"),
+            (None, None) => resource.clone(),
+        },
         Condition::Relation { actor, measure, at_least, at_most } => match (at_least, at_most) {
             (Some(least), None) => format!("{}的{}至少 {least}", name(actor), measure.label()),
             (None, Some(most)) => format!("{}的{}至多 {most}", name(actor), measure.label()),
             (least, most) => format!("{}的{}在 {}–{} 之间", name(actor), measure.label(), least.unwrap_or(0), most.unwrap_or(100)),
         },
+        Condition::Attribute { key, at_least, at_most } => {
+            let label = world.modules.as_ref().and_then(|m| m.attribute_def(key)).map_or(key.as_str(), |d| d.name.as_str());
+            match (at_least, at_most) {
+                (Some(least), None) => format!("{label}至少 {least}"),
+                (None, Some(most)) => format!("{label}至多 {most}"),
+                (Some(least), Some(most)) => format!("{label}在 {least}–{most} 之间"),
+                (None, None) => label.to_string(),
+            }
+        }
+        Condition::VitalBand { vital, band } => {
+            let vital_def = world.modules.as_ref().and_then(|m| m.vital_def(vital));
+            let vlabel = vital_def.map_or(vital.as_str(), |d| d.label.as_str());
+            let blabel = vital_def.and_then(|d| d.band(band)).map_or(band.as_str(), |b| b.label.as_str());
+            format!("{vlabel}处于「{blabel}」")
+        }
+        Condition::Progression { at_least, exact } => {
+            let key = exact.as_deref().or(at_least.as_deref()).unwrap_or_default();
+            let tlabel = world.modules.as_ref().and_then(|m| m.tier_def(key)).map_or(key, |t| t.name.as_str());
+            format!("达到「{tlabel}」")
+        }
+        Condition::HasAbility { ability, min_level } => {
+            let alabel = world.modules.as_ref().and_then(|m| m.ability_def(ability)).map_or(ability.as_str(), |a| a.name.as_str());
+            if *min_level <= 1 {
+                format!("习得「{alabel}」")
+            } else {
+                format!("「{alabel}」达到 {min_level} 级")
+            }
+        }
     }
 }
 
@@ -404,11 +483,49 @@ pub(crate) fn heard_at_steps(world: &WorldDef, state: &WorldState, steps: &[Step
     Some(found)
 }
 
+/// BFS 环路判重投影键：剥离纯展示扩展表 `sheets` 与玩家锁定集合 `locked_fields`，防止状态空间无谓膨胀。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SearchKey {
+    location: String,
+    slots: BTreeMap<(String, String), String>,
+    items: BTreeMap<String, Place>,
+    actors: BTreeMap<String, String>,
+    revealed: BTreeSet<String>,
+    heard: BTreeSet<String>,
+    resources: BTreeMap<String, i64>,
+    unlocked: BTreeSet<String>,
+    npcs: BTreeMap<String, Mood>,
+    attributes: BTreeMap<String, i64>,
+    progression: Option<String>,
+    abilities: BTreeMap<String, i64>,
+    status_tags: BTreeMap<String, Vec<StatusTag>>,
+}
+
+impl From<&WorldState> for SearchKey {
+    fn from(state: &WorldState) -> Self {
+        Self {
+            location: state.location.clone(),
+            slots: state.slots.clone(),
+            items: state.items.clone(),
+            actors: state.actors.clone(),
+            revealed: state.revealed.clone(),
+            heard: state.heard.clone(),
+            resources: state.resources.clone(),
+            unlocked: state.unlocked.clone(),
+            npcs: state.npcs.clone(),
+            attributes: state.attributes.clone(),
+            progression: state.progression.clone(),
+            abilities: state.abilities.clone(),
+            status_tags: state.status_tags.clone(),
+        }
+    }
+}
+
 fn search(world: &WorldDef, start: &WorldState, goal: &Condition) -> Option<(Vec<String>, WorldState)> {
     if start.holds_condition(world, goal) {
         return Some((Vec::new(), start.clone()));
     }
-    let mut seen = HashSet::from([start.clone()]);
+    let mut seen = HashSet::from([SearchKey::from(start)]);
     let mut queue = VecDeque::from([(start.clone(), Vec::<String>::new())]);
     while let Some((state, path)) = queue.pop_front() {
         if path.len() >= MAX_ACTIONS_PER_STEP {
@@ -426,7 +543,7 @@ fn search(world: &WorldDef, start: &WorldState, goal: &Condition) -> Option<(Vec
                     next.apply(&event);
                 }
             }
-            if !seen.insert(next.clone()) {
+            if !seen.insert(SearchKey::from(&next)) {
                 continue;
             }
             let mut path = path.clone();

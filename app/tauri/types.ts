@@ -229,6 +229,115 @@ export type ModelPlayState = {
   sceneDetail?: ModelPlaySceneDetail;
   /** 全分支已收集材料与已听陈述档案 */
   journal?: ModelPlayJournal;
+  /** 可插拔玩法模块运行时视图（未启用模块的世界完全省略该键，零界面噪音） */
+  modules?: ModelPlayModules | null;
+};
+
+export type ModelPlayLockTarget =
+  | { type: "ATTRIBUTE"; key: string }
+  | { type: "SLOT"; entity: string; slot: string }
+  | { type: "SHEET_ROW"; sheet: string; rowId: string }
+  | { type: "SHEET_CELL"; sheet: string; rowId: string; column: string };
+
+export type ModelPlayAttributeItem = {
+  key: string;
+  name: string;
+  description: string;
+  base: number;
+  bonus: number;
+  effective: number;
+  min: number;
+  max: number;
+  locked: boolean;
+};
+
+export type ModelPlayVitalStyle = "HEALTH" | "MANA" | "SANITY" | "STAMINA" | "CORRUPTION";
+
+export type ModelPlayVitalBand = {
+  id: string;
+  label: string;
+  checkModifier: number;
+  isDefault: boolean;
+};
+
+export type ModelPlayVitalItem = {
+  key: string;
+  label: string;
+  style: ModelPlayVitalStyle;
+  value: number;
+  min: number;
+  max: number;
+  baseMax: number;
+  band: ModelPlayVitalBand | null;
+};
+
+export type ModelPlayProgression = {
+  label: string;
+  currentKey: string;
+  currentName: string;
+  currentRank: number;
+  nextTier: { key: string; name: string; rank: number } | null;
+};
+
+export type ModelPlayAbilityItem = {
+  key: string;
+  name: string;
+  category: string;
+  description: string;
+  level: number;
+  maxLevel: number;
+  cost: { key: string; label: string; amount: number }[];
+  scalingAttribute: string | null;
+  scalingAttributeName: string | null;
+  checkBonus: number;
+};
+
+export type ModelPlayCurrencyItem = {
+  key: string;
+  name: string;
+  amount: number;
+  formatted: string;
+};
+
+export type ModelPlayStatusTag = {
+  key: string;
+  label: string;
+  checkModifier: number;
+  remainingTurns?: number | null;
+  source?: string;
+};
+
+export type ModelPlaySheetColumn = {
+  key: string;
+  label: string;
+  kind: "TEXT" | "NUMBER" | "ENUM";
+  options: string[];
+};
+
+export type ModelPlaySheetRow = {
+  id: string;
+  locked: boolean;
+  cells: Record<string, string>;
+  lockedColumns: string[];
+};
+
+export type ModelPlaySheet = {
+  key: string;
+  title: string;
+  columns: ModelPlaySheetColumn[];
+  rows: ModelPlaySheetRow[];
+};
+
+export type ModelPlayModules = {
+  attributes?: { items: ModelPlayAttributeItem[] };
+  vitals?: { items: ModelPlayVitalItem[] };
+  progression?: ModelPlayProgression;
+  abilities?: { label: string; items: ModelPlayAbilityItem[] };
+  economy?: { currencies: ModelPlayCurrencyItem[] };
+  dice?: { system: string; modifierFormula: string; allowAdvantage: boolean };
+  sheets?: { items: ModelPlaySheet[] };
+  statusTags?: ModelPlayStatusTag[];
+  lockedFields?: ModelPlayLockTarget[];
 };
 
 export type ModelPlaySlot = { slot: string; value: string };

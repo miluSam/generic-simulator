@@ -22,6 +22,7 @@ use crate::services::world_model::play::{
     perform_with, repeats, result_lines, steps_done,
 };
 use crate::services::world_model::input::{interpret, Reading};
+use crate::services::world_model::modules::LockTarget;
 use crate::services::world_model::{
     known_facts, npc, store, Condition, EntityKind, Event, Place, Verb, Visibility, WorldDef,
     WorldState, TIME_ENTITY, TIME_SLOT,
@@ -154,6 +155,16 @@ pub(crate) fn load(connection: &Connection, worldbook_id: i64) -> Result<Loaded,
         for (key, slots) in &added.slots {
             additions.slots.entry(key.clone()).or_default().extend(slots.iter().map(|(slot, def)| (slot.clone(), def.clone())));
         }
+        for ability in &added.abilities {
+            if !additions.abilities.iter().any(|existing| existing.key == ability.key) {
+                additions.abilities.push(ability.clone());
+            }
+        }
+        for sheet in &added.sheets {
+            if !additions.sheets.iter().any(|existing| existing.key == sheet.key) {
+                additions.sheets.push(sheet.clone());
+            }
+        }
     }
     let world = extended_world(&base, &additions);
     let state = WorldState::replay(&world, &events);
@@ -199,6 +210,236 @@ fn entity_actions(world: &WorldDef, shown_actions: &[Value], entity_key: &str) -
             })
         })
         .collect()
+}
+
+fn build_modules_view(world: &WorldDef, state: &WorldState, known: &crate::services::world_model::known::Known) -> Option<Value> {
+    let modules = world.modules.as_ref().filter(|m| !m.is_empty())?;
+    let mut out = serde_json::Map::new();
+
+    if let Some(attributes) = &modules.attributes {
+        let items = attributes
+            .defs
+            .iter()
+            .map(|def| {
+                let base = state.base_attribute(world, &def.key);
+                let bonus = modules.attribute_bonus(state.progression.as_deref(), &def.key);
+                let locked = state.is_locked(&LockTarget::Attribute { key: def.key.clone() });
+                json!({
+                    "key": def.key,
+                    "name": def.name,
+                    "description": def.description,
+                    "base": base,
+                    "bonus": bonus,
+                    "effective": base + bonus,
+                    "min": def.min,
+                    "max": def.max,
+                    "locked": locked,
+                })
+            })
+            .collect::<Vec<_>>();
+        out.insert("attributes".into(), json!({ "items": items }));
+    }
+
+    if let Some(vitals) = &modules.vitals {
+        let items = vitals
+            .defs
+            .iter()
+            .map(|def| {
+                let value = state.resources.get(&def.key).copied().unwrap_or(def.initial);
+                let max = state.effective_vital_max(world, &def.key).unwrap_or(def.max);
+                let default_band_id = def.band_for(def.initial).map(|b| b.id.as_str());
+                let band = def.band_for(value).map(|b| {
+                    let is_default = default_band_id == Some(b.id.as_str()) && b.check_modifier == 0;
+                    json!({
+                        "id": b.id,
+                        "label": b.label,
+                        "checkModifier": b.check_modifier,
+                        "isDefault": is_default,
+                    })
+                });
+                json!({
+                    "key": def.key,
+                    "label": def.label,
+                    "style": def.style,
+                    "value": value,
+                    "min": def.min,
+                    "max": max,
+                    "baseMax": def.max,
+                    "band": band,
+                })
+            })
+            .collect::<Vec<_>>();
+        out.insert("vitals".into(), json!({ "items": items }));
+    }
+
+    if let Some(progression) = &modules.progression {
+        let current_key = state
+            .progression
+            .as_deref()
+            .unwrap_or(progression.initial.as_str());
+        let current = modules.tier_def(current_key);
+        let current_rank = current.map_or(0, |t| t.rank);
+        let next_tier = progression
+            .tiers
+            .iter()
+            .filter(|tier| tier.rank > current_rank)
+            .min_by_key(|tier| tier.rank)
+            .map(|tier| json!({ "key": tier.key, "name": tier.name, "rank": tier.rank }));
+        out.insert(
+            "progression".into(),
+            json!({
+                "label": progression.label,
+                "currentKey": current_key,
+                "currentName": current.map_or(current_key, |t| t.name.as_str()),
+                "currentRank": current_rank,
+                "nextTier": next_tier,
+            }),
+        );
+    }
+
+    if let Some(abilities) = &modules.abilities {
+        let items = abilities
+            .defs
+            .iter()
+            .filter_map(|def| {
+                let level = state.ability_level(&def.key);
+                if level <= 0 {
+                    return None;
+                }
+                let cost = def
+                    .cost
+                    .iter()
+                    .map(|(res_key, amount)| {
+                        let label = modules
+                            .vital_def(res_key)
+                            .map(|v| v.label.as_str())
+                            .or_else(|| modules.currency_def(res_key).map(|c| c.name.as_str()))
+                            .unwrap_or(res_key.as_str());
+                        json!({ "key": res_key, "label": label, "amount": amount })
+                    })
+                    .collect::<Vec<_>>();
+                let scaling_name = def
+                    .scaling_attribute
+                    .as_deref()
+                    .and_then(|k| modules.attribute_def(k))
+                    .map(|a| a.name.as_str());
+                Some(json!({
+                    "key": def.key,
+                    "name": def.name,
+                    "category": def.category,
+                    "description": def.description,
+                    "level": level,
+                    "maxLevel": def.max_level,
+                    "cost": cost,
+                    "scalingAttribute": def.scaling_attribute,
+                    "scalingAttributeName": scaling_name,
+                    "checkBonus": def.check_bonus,
+                }))
+            })
+            .collect::<Vec<_>>();
+        out.insert(
+            "abilities".into(),
+            json!({ "label": abilities.label, "items": items }),
+        );
+    }
+
+    if let Some(economy) = &modules.economy {
+        let currencies = economy
+            .currencies
+            .iter()
+            .map(|def| {
+                let amount = state.resources.get(&def.key).copied().unwrap_or(def.initial);
+                json!({
+                    "key": def.key,
+                    "name": def.name,
+                    "amount": amount,
+                    "formatted": def.format_amount(amount),
+                })
+            })
+            .collect::<Vec<_>>();
+        out.insert("economy".into(), json!({ "currencies": currencies }));
+    }
+
+    if let Some(dice) = &modules.dice {
+        out.insert(
+            "dice".into(),
+            json!({
+                "system": dice.system,
+                "modifierFormula": dice.modifier_formula,
+                "allowAdvantage": dice.allow_advantage,
+            }),
+        );
+    }
+
+    if let Some(sheets) = &modules.sheets {
+        let items = sheets
+            .defs
+            .iter()
+            .filter(|def| known.visible_sheets.contains(&def.key))
+            .map(|def| {
+                let runtime_rows = state.sheets.get(&def.key);
+                let mut rows = Vec::new();
+                if let Some(map) = runtime_rows {
+                    for (row_id, cells) in map {
+                        let row_locked = state.is_locked(&LockTarget::SheetRow {
+                            sheet: def.key.clone(),
+                            row_id: row_id.clone(),
+                        });
+                        let locked_columns = def
+                            .columns
+                            .iter()
+                            .filter(|col| {
+                                state.locked_fields.contains(&LockTarget::SheetCell {
+                                    sheet: def.key.clone(),
+                                    row_id: row_id.clone(),
+                                    column: col.key.clone(),
+                                })
+                            })
+                            .map(|col| col.key.clone())
+                            .collect::<Vec<_>>();
+                        rows.push(json!({
+                            "id": row_id,
+                            "locked": row_locked,
+                            "cells": cells,
+                            "lockedColumns": locked_columns,
+                        }));
+                    }
+                }
+                let columns = def
+                    .columns
+                    .iter()
+                    .map(|col| {
+                        json!({
+                            "key": col.key,
+                            "label": col.label,
+                            "kind": col.kind,
+                            "options": col.options,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "key": def.key,
+                    "title": def.title,
+                    "columns": columns,
+                    "rows": rows,
+                })
+            })
+            .collect::<Vec<_>>();
+        out.insert("sheets".into(), json!({ "items": items }));
+    }
+
+    let status_tags = state
+        .status_tags
+        .get(&world.player)
+        .cloned()
+        .unwrap_or_default();
+    out.insert("statusTags".into(), json!(status_tags));
+    out.insert(
+        "lockedFields".into(),
+        json!(state.locked_fields.iter().collect::<Vec<_>>()),
+    );
+
+    Some(Value::Object(out))
 }
 
 pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) -> Result<Value, String> {
@@ -546,13 +787,29 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
             .collect::<Vec<_>>(),
     });
 
-    Ok(json!({
+    let managed_resources = world
+        .modules
+        .as_ref()
+        .map(|m| m.managed_resource_keys())
+        .unwrap_or_default();
+    let visible_resources = if managed_resources.is_empty() {
+        state.resources.clone()
+    } else {
+        state
+            .resources
+            .iter()
+            .filter(|(k, _)| !managed_resources.contains(*k))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect::<BTreeMap<_, _>>()
+    };
+
+    let mut payload = json!({
         "worldbookId": worldbook_id, "branchId": branch_id,
         "name": info["name"], "summary": info["summary"],
         "player": name(world, &world.player),
         "playerDetail": player_detail,
         "location": {"name": here.map(|l| &l.name), "description": here.map(|l| &l.description)},
-        "resources": state.resources, "held": held,
+        "resources": visible_resources, "held": held,
         "inventory": inventory,
         "time": state.slot(TIME_ENTITY, TIME_SLOT),
         // 在场的人和他此刻的样子（一个词，不显示数字）
@@ -564,7 +821,11 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
         "journal": journal,
         "chapter": progress, "actions": actions, "turns": turns, "eventCount": events.len(),
         "earlierChapters": earlier.iter().map(|chapter| json!({"title": chapter.title, "resolution": chapter.resolution})).collect::<Vec<_>>(),
-    }))
+    });
+    if let Some(modules_view) = build_modules_view(world, state, &known) {
+        payload["modules"] = modules_view;
+    }
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -572,6 +833,93 @@ pub fn get_model_play_state(state: State<'_, AppState>, worldbook_id: i64) -> Re
     let (connection, _) = open(&state)?;
     let loaded = load(&connection, worldbook_id)?;
     view(&connection, worldbook_id, &loaded)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelToggleFieldLockInput {
+    pub worldbook_id: i64,
+    pub target: LockTarget,
+    pub locked: bool,
+}
+
+fn validate_lock_target(world: &WorldDef, known: &crate::services::world_model::known::Known, state: &WorldState, target: &LockTarget) -> Result<(), String> {
+    match target {
+        LockTarget::Attribute { key } => {
+            world
+                .modules
+                .as_ref()
+                .and_then(|m| m.attribute_def(key))
+                .ok_or_else(|| format!("属性「{key}」不存在"))?;
+            Ok(())
+        }
+        LockTarget::Slot { entity, slot } => {
+            let def = world
+                .entity(entity)
+                .and_then(|e| e.slots.get(slot))
+                .ok_or_else(|| format!("实体「{entity}」的状态「{slot}」不存在"))?;
+            if def.visibility == Visibility::Hidden || !known.slots.contains_key(&(entity.clone(), slot.clone())) {
+                return Err("只能锁定当前已知的公开状态".into());
+            }
+            Ok(())
+        }
+        LockTarget::SheetRow { sheet, row_id } => {
+            let def = world
+                .modules
+                .as_ref()
+                .and_then(|m| m.sheet_def(sheet))
+                .ok_or_else(|| format!("扩展表「{sheet}」不存在"))?;
+            if !known.visible_sheets.contains(&def.key) {
+                return Err("只能锁定当前可见的扩展表".into());
+            }
+            if !state.sheets.get(sheet).is_some_and(|rows| rows.contains_key(row_id)) {
+                return Err(format!("扩展表「{}」中不存在行「{row_id}」", def.title));
+            }
+            Ok(())
+        }
+        LockTarget::SheetCell { sheet, row_id, column } => {
+            let def = world
+                .modules
+                .as_ref()
+                .and_then(|m| m.sheet_def(sheet))
+                .ok_or_else(|| format!("扩展表「{sheet}」不存在"))?;
+            if !known.visible_sheets.contains(&def.key) {
+                return Err("只能锁定当前可见的扩展表".into());
+            }
+            if !def.columns.iter().any(|c| &c.key == column) {
+                return Err(format!("扩展表「{}」中不存在列「{column}」", def.title));
+            }
+            if !state.sheets.get(sheet).is_some_and(|rows| rows.contains_key(row_id)) {
+                return Err(format!("扩展表「{}」中不存在行「{row_id}」", def.title));
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn toggle_field_lock_with_conn(connection: &mut Connection, input: &ModelToggleFieldLockInput) -> Result<Value, String> {
+    let loaded = load(connection, input.worldbook_id)?;
+    let known = known_facts(&loaded.world, &loaded.events);
+    validate_lock_target(&loaded.world, &known, &loaded.state, &input.target)?;
+    let currently_locked = loaded.state.locked_fields.contains(&input.target);
+    if currently_locked != input.locked {
+        let event = if input.locked {
+            Event::FieldLocked { target: input.target.clone() }
+        } else {
+            Event::FieldUnlocked { target: input.target.clone() }
+        };
+        let tx = connection.transaction().map_err(|_| "开启事务失败")?;
+        store::append_events(&tx, input.worldbook_id, loaded.branch_id, None, &[event])?;
+        tx.commit().map_err(|_| "保存锁定状态失败")?;
+    }
+    let refreshed = load(connection, input.worldbook_id)?;
+    view(connection, input.worldbook_id, &refreshed)
+}
+
+#[tauri::command]
+pub fn model_toggle_field_lock(state: State<'_, AppState>, input: ModelToggleFieldLockInput) -> Result<Value, String> {
+    let (mut connection, _) = open(&state)?;
+    toggle_field_lock_with_conn(&mut connection, &input)
 }
 
 /// 玩家写的一句话怎么读（第 6 阶段，设计 4.11）：以当前步骤为准，给出要做的动作、几个可选的动作、

@@ -13,7 +13,7 @@ use super::chapter::{Chapter, Step};
 use super::engine::{availability, WorldState};
 use super::known::{known_facts, Known};
 use super::input::{Choice, Scene};
-use super::{npc, Condition, EffectKind, EntityDef, EntityKind, Event, Place, Verb, WorldDef, TIME_ENTITY, TIME_SLOT};
+use super::{npc, Condition, EffectKind, EntityDef, EntityKind, Event, Place, Verb, Visibility, WorldDef, TIME_ENTITY, TIME_SLOT};
 use crate::services::npc_state::NpcStimulus;
 
 /// 交谈：听到这个人物还没听过、此刻条件成立的陈述（第 2 阶段预演也按此计算）。
@@ -162,7 +162,10 @@ fn already(state: &WorldState, effect: &EffectKind) -> bool {
         EffectKind::Reveal { material } => state.revealed.contains(material),
         EffectKind::Unlock { location } => state.unlocked.contains(location),
         EffectKind::AdjustRelation { actor, measure, amount } => state.mood(actor).saturated(*measure, *amount),
-        EffectKind::ConsumeResource { .. } | EffectKind::RestoreResource { .. } | EffectKind::ConsumeItem { .. } | EffectKind::AdvanceTime { .. } => false,
+        EffectKind::AdvanceProgression { to } => state.progression.as_deref() == Some(to.as_str()),
+        EffectKind::GrantAbility { ability, level } => state.ability_level(ability) >= *level,
+        EffectKind::ConsumeResource { .. } | EffectKind::RestoreResource { .. } | EffectKind::DamageVital { .. }
+        | EffectKind::AdjustAttribute { .. } | EffectKind::ConsumeItem { .. } | EffectKind::AdvanceTime { .. } => false,
     }
 }
 
@@ -207,7 +210,8 @@ fn place_text(world: &WorldDef, place: &Place) -> String {
 pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
     events.iter().flat_map(|event| -> Vec<Value> {
         let (kind, text) = match event {
-            Event::ActionPerformed { .. } | Event::NpcRemembered { .. } => return Vec::new(),
+            Event::ActionPerformed { .. } | Event::NpcRemembered { .. }
+            | Event::StatusTagTicked { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. } => return Vec::new(),
             // 情绪与关系不显示数字，只写变化
             Event::NpcMoodChanged { actor, before, after, .. } => {
                 return npc::change_lines(&name(world, actor), before, after).into_iter()
@@ -237,8 +241,45 @@ pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
                 return world.statements.iter().find(|s| &s.id == statement)
                     .map(|statement| json!({"kind": "STATEMENT", "speaker": name(world, actor), "text": statement.text})).into_iter().collect();
             }
-            Event::ResourceChanged { resource, delta, value } => ("RESOURCE", format!("{resource} {delta:+}，剩 {value}")),
+            Event::ResourceChanged { resource, delta, value } => {
+                let label = world
+                    .modules
+                    .as_ref()
+                    .and_then(|m| {
+                        m.vital_def(resource)
+                            .map(|v| v.label.as_str())
+                            .or_else(|| m.currency_def(resource).map(|c| c.name.as_str()))
+                    })
+                    .unwrap_or(resource.as_str());
+                ("RESOURCE", format!("{label} {delta:+}，当前 {value}"))
+            }
             Event::Unlocked { location } => ("UNLOCKED", format!("通往{}的路打开了", name(world, location))),
+            Event::AttributeChanged { key, delta, value } => {
+                let label = world.modules.as_ref().and_then(|m| m.attribute_def(key)).map_or(key.as_str(), |d| d.name.as_str());
+                ("ATTRIBUTE", format!("{label} {delta:+}（基础 {value}）"))
+            }
+            Event::ProgressionChanged { to, .. } => {
+                let label = world.modules.as_ref().and_then(|m| m.tier_def(to)).map_or(to.as_str(), |t| t.name.as_str());
+                ("PROGRESSION", format!("境界/序列晋升：{label}"))
+            }
+            Event::AbilityChanged { ability, level } => {
+                let label = world.modules.as_ref().and_then(|m| m.ability_def(ability)).map_or(ability.as_str(), |a| a.name.as_str());
+                ("ABILITY", format!("习得/提升「{label}」（{level} 级）"))
+            }
+            Event::StatusTagAdded { tag, .. } => ("STATUS", format!("获得状态：{}", tag.label)),
+            Event::StatusTagExpired { label, .. } => ("STATUS_EXPIRED", format!("状态消退：{label}")),
+            Event::SheetRowUpserted { sheet, .. } => {
+                let Some(def) = world.modules.as_ref().and_then(|m| m.sheet_def(sheet)).filter(|d| d.visibility != Visibility::Hidden) else {
+                    return Vec::new();
+                };
+                ("SHEET", format!("更新了「{}」记录", def.title))
+            }
+            Event::SheetRowDeleted { sheet, .. } => {
+                let Some(def) = world.modules.as_ref().and_then(|m| m.sheet_def(sheet)).filter(|d| d.visibility != Visibility::Hidden) else {
+                    return Vec::new();
+                };
+                ("SHEET", format!("移除了「{}」中的一条记录", def.title))
+            }
         };
         vec![json!({"kind": kind, "text": text})]
     }).collect()

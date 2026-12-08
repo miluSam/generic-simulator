@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   BranchSummary,
   ModelPlayInventoryItem,
+  ModelPlayLockTarget,
   ModelPlayNpcDetail,
   ModelPlaySlot,
   ModelPlayState,
+  ModelPlayVitalItem,
   SnapshotSummary,
 } from "@app/tauri/types";
 import { WORLD_THEMES, writeWorldThemeOverride, type ResolvedWorldTheme } from "@core/ui/world-theme";
@@ -154,6 +156,10 @@ export function ModelPlayStatusRail({
     : null;
   const stepRatio = totalSteps > 0 ? doneSteps / totalSteps : 0;
   const resourceEntries = Object.entries(view.resources);
+  const modules = view.modules ?? null;
+  const vitals = modules?.vitals?.items ?? [];
+  const currencies = modules?.economy?.currencies ?? [];
+  const statusTags = modules?.statusTags ?? [];
 
   return (
     <aside id="model-play-status-rail" className="play-status-rail" aria-label="实时状态">
@@ -164,6 +170,66 @@ export function ModelPlayStatusRail({
         </div>
         <p className="rail-player-name">{view.playerDetail?.name ?? view.player}</p>
         {view.playerDetail?.role ? <p className="rail-player-role">{view.playerDetail.role}</p> : null}
+        {modules?.progression ? (
+          <p className="rail-progression-row" aria-label={modules.progression.label}>
+            <span className="rail-progression-badge">{modules.progression.currentName}</span>
+          </p>
+        ) : null}
+        {vitals.length ? (
+          <div className="rail-attrs rail-vitals" aria-label="角色状态条">
+            {vitals.map((vital: ModelPlayVitalItem) => {
+              const span = Math.max(1, vital.max - vital.min);
+              const pct = clampPercent(((vital.value - vital.min) / span) * 100);
+              const alertBand = vital.band && !vital.band.isDefault ? vital.band : null;
+              return (
+                <div
+                  key={vital.key}
+                  className="rail-attr rail-vital"
+                  data-vital-style={vital.style}
+                  data-low={alertBand ? "true" : undefined}
+                >
+                  <div className="rail-attr-head">
+                    <span>
+                      {vital.label}
+                      {alertBand ? <em className="rail-vital-band">{alertBand.label}</em> : null}
+                    </span>
+                    <strong>{vital.value}<small>/{vital.max}</small></strong>
+                  </div>
+                  <div
+                    className="rail-meter"
+                    role="meter"
+                    aria-label={vital.label}
+                    aria-valuemin={vital.min}
+                    aria-valuemax={vital.max}
+                    aria-valuenow={vital.value}
+                  >
+                    <span style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {statusTags.length ? (
+          <div className="rail-status-tags" aria-label="临时状态">
+            {statusTags.map((tag) => (
+              <span key={tag.key} className="rail-status-tag">
+                {tag.label}
+                {typeof tag.remainingTurns === "number" ? <small>{tag.remainingTurns}回合</small> : null}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {currencies.length ? (
+          <div className="rail-currencies" aria-label="货币">
+            {currencies.map((currency) => (
+              <div key={currency.key} className="rail-currency-row">
+                <span>{currency.name}</span>
+                <strong>{currency.formatted}</strong>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {resourceEntries.length ? (
           <div className="rail-attrs">
             {resourceEntries.map(([name, amount]) => (
@@ -271,6 +337,8 @@ export function ModelInventoryDrawer({
   disabled,
   onSelectItem,
   onExecuteAction,
+  onPrefillInput,
+  onToggleFieldLock,
   onClose,
 }: {
   view: ModelPlayState;
@@ -278,11 +346,19 @@ export function ModelInventoryDrawer({
   disabled: boolean;
   onSelectItem: (key: string) => void;
   onExecuteAction: (actionId: string) => void;
+  onPrefillInput?: (text: string) => void;
+  onToggleFieldLock?: (target: ModelPlayLockTarget, locked: boolean) => void;
   onClose: () => void;
 }) {
   const inventory = resolveModelInventory(view);
   const player = view.playerDetail;
   const resourceEntries = Object.entries(view.resources);
+  const modules = view.modules ?? null;
+  const attributes = modules?.attributes?.items ?? [];
+  const abilities = modules?.abilities?.items ?? [];
+  const sheets = modules?.sheets?.items ?? [];
+  const [activeSheetKey, setActiveSheetKey] = useState<string | null>(() => sheets[0]?.key ?? null);
+  const currentSheet = sheets.find((sheet) => sheet.key === activeSheetKey) ?? sheets[0] ?? null;
   const itemRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
@@ -304,6 +380,15 @@ export function ModelInventoryDrawer({
             <h4 className="text-sm font-semibold text-[var(--text-primary)]">{player?.name ?? view.player}</h4>
             {player?.role ? <span className="text-xs text-[var(--text-muted)]">{player.role}</span> : null}
           </div>
+          {modules?.progression ? (
+            <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
+              <span className="text-[var(--text-muted)]">{modules.progression.label}：</span>
+              <span className="rail-progression-badge">{modules.progression.currentName}</span>
+              {modules.progression.nextTier ? (
+                <span className="ml-2 text-[11px] text-[var(--text-faint)]">下一阶：{modules.progression.nextTier.name}</span>
+              ) : null}
+            </p>
+          ) : null}
           {player?.description ? <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-[var(--text-secondary)]">{player.description}</p> : null}
           {player?.motivation ? (
             <p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
@@ -319,6 +404,179 @@ export function ModelInventoryDrawer({
           ) : null}
           <SlotBadges slots={player?.slots ?? []} />
         </section>
+
+        {attributes.length ? (
+          <section aria-label="角色属性" className="mt-4">
+            <div className="mb-2 flex items-center justify-between">
+              <h4 className="text-xs font-medium tracking-wider text-[var(--text-muted)]">角色属性</h4>
+              <span className="rail-count">{attributes.length}</span>
+            </div>
+            <div className="model-module-attr-grid">
+              {attributes.map((attr) => (
+                <div key={attr.key} className="model-module-attr-card" data-locked={attr.locked ? "true" : undefined}>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs text-[var(--text-muted)]" title={attr.description || undefined}>{attr.name}</span>
+                    {onToggleFieldLock ? (
+                      <button
+                        type="button"
+                        className="model-lock-btn"
+                        disabled={disabled}
+                        aria-pressed={attr.locked}
+                        aria-label={`${attr.locked ? "解锁" : "锁定"}属性${attr.name}`}
+                        title={attr.locked ? "已锁定（拦截 AI 改写），点击解锁" : "点击锁定属性，防止自由行动与导演覆写"}
+                        onClick={() => onToggleFieldLock({ type: "ATTRIBUTE", key: attr.key }, !attr.locked)}
+                      >
+                        {attr.locked ? "已锁" : "锁定"}
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <strong className="text-base font-semibold text-[var(--text-primary)]">{attr.effective}</strong>
+                    {attr.bonus !== 0 ? (
+                      <span className="text-[11px] text-[var(--text-faint)]">
+                        {attr.base}{attr.bonus > 0 ? `+${attr.bonus}` : attr.bonus}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        {abilities.length ? (
+          <section aria-label={modules?.abilities?.label ?? "功法与能力"} className="mt-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-medium tracking-wider text-[var(--text-muted)]">{modules?.abilities?.label ?? "功法与能力"}</h4>
+              <span className="rail-count">{abilities.length}</span>
+            </div>
+            {abilities.map((ability) => (
+              <details key={ability.key} className="model-drawer-card model-ability-card">
+                <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm font-medium text-[var(--text-primary)]">
+                  <span>
+                    {ability.name}
+                    {ability.category ? <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">· {ability.category}</span> : null}
+                  </span>
+                  <span className="text-[11px] font-normal text-[var(--text-muted)]">{ability.level}/{ability.maxLevel} 级</span>
+                </summary>
+                <div className="mt-2 space-y-2">
+                  {ability.description ? <p className="text-xs leading-6 text-[var(--text-secondary)]">{ability.description}</p> : null}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ability.cost.map((c) => (
+                      <span key={c.key} className="model-slot-badge">消耗 {c.label} {c.amount}</span>
+                    ))}
+                    {ability.scalingAttributeName ? (
+                      <span className="model-slot-badge">关联 {ability.scalingAttributeName}</span>
+                    ) : null}
+                    {ability.checkBonus !== 0 ? (
+                      <span className="model-slot-badge">检定 {ability.checkBonus > 0 ? `+${ability.checkBonus}` : ability.checkBonus}</span>
+                    ) : null}
+                  </div>
+                  {onPrefillInput ? (
+                    <button
+                      type="button"
+                      className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-1 text-xs disabled:opacity-50"
+                      disabled={disabled}
+                      onClick={() => {
+                        onPrefillInput(`施展${ability.name}`);
+                        onClose();
+                      }}
+                    >
+                      施展 {ability.name}
+                    </button>
+                  ) : null}
+                </div>
+              </details>
+            ))}
+          </section>
+        ) : null}
+
+        {currentSheet ? (
+          <section aria-label="扩展台账" className="mt-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-medium tracking-wider text-[var(--text-muted)]">世界扩展表</h4>
+              {sheets.length > 1 ? (
+                <div className="flex flex-wrap gap-1">
+                  {sheets.map((sheet) => (
+                    <button
+                      key={sheet.key}
+                      type="button"
+                      className="model-sheet-tab"
+                      data-active={sheet.key === currentSheet.key ? "true" : undefined}
+                      onClick={() => setActiveSheetKey(sheet.key)}
+                    >
+                      {sheet.title}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-xs text-[var(--text-secondary)]">{currentSheet.title}</span>
+              )}
+            </div>
+            <div className="model-drawer-card overflow-x-auto">
+              {currentSheet.rows.length ? (
+                <table className="model-sheet-table">
+                  <thead>
+                    <tr>
+                      {currentSheet.columns.map((col) => (
+                        <th key={col.key}>{col.label}</th>
+                      ))}
+                      {onToggleFieldLock ? <th>锁</th> : null}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {currentSheet.rows.map((row) => (
+                      <tr key={row.id} data-locked={row.locked ? "true" : undefined}>
+                        {currentSheet.columns.map((col) => {
+                          const cellLocked = row.locked || row.lockedColumns.includes(col.key);
+                          return (
+                            <td key={col.key} data-locked={cellLocked ? "true" : undefined}>
+                              <span>{row.cells[col.key] ?? ""}</span>
+                              {onToggleFieldLock && !row.locked ? (
+                                <button
+                                  type="button"
+                                  className="model-lock-btn ml-1"
+                                  disabled={disabled}
+                                  aria-pressed={row.lockedColumns.includes(col.key)}
+                                  aria-label={`${row.lockedColumns.includes(col.key) ? "解锁" : "锁定"}${col.label}`}
+                                  onClick={() => onToggleFieldLock(
+                                    { type: "SHEET_CELL", sheet: currentSheet.key, rowId: row.id, column: col.key },
+                                    !row.lockedColumns.includes(col.key),
+                                  )}
+                                >
+                                  {row.lockedColumns.includes(col.key) ? "格锁" : "锁"}
+                                </button>
+                              ) : null}
+                            </td>
+                          );
+                        })}
+                        {onToggleFieldLock ? (
+                          <td>
+                            <button
+                              type="button"
+                              className="model-lock-btn"
+                              disabled={disabled}
+                              aria-pressed={row.locked}
+                              aria-label={`${row.locked ? "解锁" : "锁定"}行${row.id}`}
+                              onClick={() => onToggleFieldLock(
+                                { type: "SHEET_ROW", sheet: currentSheet.key, rowId: row.id },
+                                !row.locked,
+                              )}
+                            >
+                              {row.locked ? "行锁" : "锁行"}
+                            </button>
+                          </td>
+                        ) : null}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="text-xs text-[var(--text-faint)]">暂无记录。</p>
+              )}
+            </div>
+          </section>
+        ) : null}
 
         <section aria-label="随身物品列表" className="mt-4 space-y-3">
           <div className="flex items-center justify-between">

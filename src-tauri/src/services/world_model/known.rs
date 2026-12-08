@@ -15,6 +15,8 @@ pub(crate) struct Known {
     pub items: BTreeMap<String, Place>,
     pub revealed: BTreeSet<String>,
     pub heard: BTreeSet<String>,
+    /// 玩家已可见的自定义扩展表 key 集合（HIDDEN 表未揭示前绝不暴露）
+    pub visible_sheets: BTreeSet<String>,
 }
 
 pub(crate) fn known_facts(world: &WorldDef, events: &[Event]) -> Known {
@@ -48,8 +50,21 @@ pub(crate) fn known_facts(world: &WorldDef, events: &[Event]) -> Known {
             Event::StatementHeard { statement, .. } => {
                 known.heard.insert(statement.clone());
             }
+            Event::SheetRowUpserted { sheet, .. } => {
+                if world
+                    .modules
+                    .as_ref()
+                    .and_then(|m| m.sheet_def(sheet))
+                    .is_some_and(|def| def.visibility != Visibility::Hidden)
+                {
+                    known.visible_sheets.insert(sheet.clone());
+                }
+            }
             Event::ResourceChanged { .. } | Event::Unlocked { .. } | Event::ActionPerformed { .. }
-            | Event::NpcMoodChanged { .. } | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. } => {}
+            | Event::NpcMoodChanged { .. } | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. }
+            | Event::AttributeChanged { .. } | Event::ProgressionChanged { .. } | Event::AbilityChanged { .. }
+            | Event::StatusTagAdded { .. } | Event::StatusTagTicked { .. } | Event::StatusTagExpired { .. }
+            | Event::SheetRowDeleted { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. } => {}
         }
         // 每个事件之后都看一眼眼前：在场看得到的东西随时都知道
         look_around(world, &state, &mut known);
@@ -79,6 +94,13 @@ fn look_around(world: &WorldDef, state: &WorldState, known: &mut Known) {
         };
         if visible {
             known.items.insert(item.clone(), place.clone());
+        }
+    }
+    if let Some(sheets) = world.modules.as_ref().and_then(|m| m.sheets.as_ref()) {
+        for def in &sheets.defs {
+            if def.visibility == Visibility::Visible {
+                known.visible_sheets.insert(def.key.clone());
+            }
         }
     }
 }

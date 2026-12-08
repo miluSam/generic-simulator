@@ -177,6 +177,16 @@ fn check_additions(before: &WorldDef, events: &[Event], chapter: &Chapter, issue
             issues.push(issue(field("actions", index), format!("动作标识「{}」已经有了，新动作换一个 id", action.id)));
         }
     }
+    for (index, ability) in added.abilities.iter().enumerate() {
+        if before.modules.as_ref().and_then(|m| m.ability_def(&ability.key)).is_some() {
+            issues.push(issue(field("abilities", index), format!("功法/能力「{}」已经有了，不要重复定义", ability.key)));
+        }
+    }
+    for (index, sheet) in added.sheets.iter().enumerate() {
+        if before.modules.as_ref().and_then(|m| m.sheet_def(&sheet.key)).is_some() {
+            issues.push(issue(field("sheets", index), format!("扩展表「{}」已经有了，不要重复定义", sheet.key)));
+        }
+    }
     for (index, material) in added.materials.iter().enumerate() {
         if before.materials.iter().any(|existing| existing.id == material.id) {
             issues.push(issue(field("materials", index), format!("材料标识「{}」已经有了；要用旧材料就直接引用它的 id", material.id)));

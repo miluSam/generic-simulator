@@ -339,6 +339,16 @@ fn merge_additions(kept: &Additions, added: &Additions) -> Additions {
             target.entry(slot.clone()).or_insert_with(|| def.clone());
         }
     }
+    for ability in &added.abilities {
+        if !out.abilities.iter().any(|existing| existing.key == ability.key) {
+            out.abilities.push(ability.clone());
+        }
+    }
+    for sheet in &added.sheets {
+        if !out.sheets.iter().any(|existing| existing.key == sheet.key) {
+            out.sheets.push(sheet.clone());
+        }
+    }
     out
 }
 

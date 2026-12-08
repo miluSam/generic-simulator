@@ -14,10 +14,11 @@ pub(crate) mod chapter;
 pub(crate) mod continuation;
 pub(crate) mod draft;
 pub(crate) mod input;
+pub(crate) mod modules;
 pub(crate) mod npc;
 pub(crate) mod play;
 mod engine;
-mod known;
+pub(crate) mod known;
 pub(crate) mod store;
 
 // 第 4 阶段接入游玩结算后由游玩流程使用；在此之前只有测试与分支复制用到
@@ -178,7 +179,13 @@ pub(crate) enum Condition {
     ItemAt { item: String, place: Place },
     Revealed { material: String },
     Heard { statement: String },
-    Resource { resource: String, at_least: i64 },
+    Resource {
+        resource: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_least: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_most: Option<i64>,
+    },
     /// 人物此刻的情绪或对玩家的关系（0–100）在范围内（设计 4.18）
     Relation {
         actor: String,
@@ -188,6 +195,33 @@ pub(crate) enum Condition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_most: Option<i64>,
     },
+    /// 角色有效属性在范围内（可插拔模块 attributes）
+    Attribute {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_least: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_most: Option<i64>,
+    },
+    /// 生命/精神条当前处于指定阈值区间（可插拔模块 vitals）
+    VitalBand { vital: String, band: String },
+    /// 境界/序列满足至少某阶或精确等于某阶（可插拔模块 progression）
+    Progression {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_least: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exact: Option<String>,
+    },
+    /// 已习得指定功法/非凡能力且等级达标（可插拔模块 abilities）
+    HasAbility {
+        ability: String,
+        #[serde(default = "default_ability_min_level")]
+        min_level: i64,
+    },
+}
+
+fn default_ability_min_level() -> i64 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +238,14 @@ pub(crate) enum EffectKind {
     AdvanceTime { segments: i64 },
     /// 作者声明的改变关系的办法（送他一壶酒：信任 +15）；单次不超过 npc::MAX_ADJUST
     AdjustRelation { actor: String, measure: npc::Measure, amount: i64 },
+    /// 生命/精神条折损（按 [min, effective_max] 钳制落库，不因触底导致动作报错）
+    DamageVital { vital: String, amount: i64 },
+    /// 调整角色基础属性（按 [min, max] 钳制落库）
+    AdjustAttribute { key: String, delta: i64 },
+    /// 境界/非凡序列单调晋升（要求目标 rank > 当前 rank 且满足 breakthroughRequires）
+    AdvanceProgression { to: String },
+    /// 习得或提升功法/非凡能力等级
+    GrantAbility { ability: String, level: i64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +325,8 @@ pub(crate) struct WorldDef {
     pub initial: InitialState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<TimeDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modules: Option<modules::WorldModules>,
 }
 
 impl WorldDef {
@@ -395,6 +439,17 @@ impl WorldDef {
                 self.check_condition(condition).map_err(|error| format!("陈述「{}」的条件：{error}", statement.id))?;
             }
         }
+        if let Some(modules) = &self.modules {
+            modules.validate(&self.initial.resources)?;
+            if let Some(progression) = &modules.progression {
+                for tier in &progression.tiers {
+                    for condition in &tier.breakthrough_requires {
+                        self.check_condition(condition)
+                            .map_err(|error| format!("阶位「{}」的突破条件：{error}", tier.name))?;
+                    }
+                }
+            }
+        }
         let mut action_ids = BTreeSet::new();
         for action in &self.actions {
             if !action_ids.insert(action.id.as_str()) {
@@ -444,7 +499,16 @@ impl WorldDef {
                 .ok_or_else(|| format!("材料「{material}」不存在")),
             Condition::Heard { statement } => self.statements.iter().any(|s| &s.id == statement).then_some(())
                 .ok_or_else(|| format!("陈述「{statement}」不存在")),
-            Condition::Resource { .. } => Ok(()),
+            Condition::Resource { resource, at_least, at_most } => {
+                if resource.trim().is_empty() {
+                    return Err("资源条件的 resource 不能为空".into());
+                }
+                match (at_least, at_most) {
+                    (None, None) => Err("资源条件要写 atLeast 或 atMost".into()),
+                    (Some(least), Some(most)) if least > most => Err("资源条件的 atLeast 不能大于 atMost".into()),
+                    _ => Ok(()),
+                }
+            }
             Condition::Relation { actor, at_least, at_most, .. } => {
                 if self.kind_of(actor) != Some(EntityKind::Actor) || actor == &self.player {
                     return Err(format!("关系条件的「{actor}」不是玩家以外的人物"));
@@ -453,8 +517,60 @@ impl WorldDef {
                 match (at_least, at_most) {
                     (None, None) => Err("关系条件要写 atLeast 或 atMost".into()),
                     _ if !in_range(at_least) || !in_range(at_most) => Err("关系条件的取值在 0 到 100 之间".into()),
+                    (Some(least), Some(most)) if least > most => Err("关系条件的 atLeast 不能大于 atMost".into()),
                     _ => Ok(()),
                 }
+            }
+            Condition::Attribute { key, at_least, at_most } => {
+                let Some(modules) = &self.modules else {
+                    return Err("使用属性条件要先启用 model.modules.attributes".into());
+                };
+                if modules.attribute_def(key).is_none() {
+                    return Err(format!("属性「{key}」不存在"));
+                }
+                match (at_least, at_most) {
+                    (None, None) => Err("属性条件要写 atLeast 或 atMost".into()),
+                    (Some(least), Some(most)) if least > most => Err("属性条件的 atLeast 不能大于 atMost".into()),
+                    _ => Ok(()),
+                }
+            }
+            Condition::VitalBand { vital, band } => {
+                let Some(modules) = &self.modules else {
+                    return Err("使用状态条区间条件要先启用 model.modules.vitals".into());
+                };
+                let def = modules.vital_def(vital).ok_or_else(|| format!("状态条「{vital}」不存在"))?;
+                def.band(band)
+                    .map(|_| ())
+                    .ok_or_else(|| format!("状态条「{}」没有区间「{band}」", def.label))
+            }
+            Condition::Progression { at_least, exact } => {
+                let Some(modules) = &self.modules else {
+                    return Err("使用境界/序列条件要先启用 model.modules.progression".into());
+                };
+                if at_least.is_none() && exact.is_none() {
+                    return Err("境界/序列条件要写 atLeast 或 exact".into());
+                }
+                if let Some(key) = at_least {
+                    if modules.tier_def(key).is_none() {
+                        return Err(format!("阶位「{key}」不存在"));
+                    }
+                }
+                if let Some(key) = exact {
+                    if modules.tier_def(key).is_none() {
+                        return Err(format!("阶位「{key}」不存在"));
+                    }
+                }
+                Ok(())
+            }
+            Condition::HasAbility { ability, min_level } => {
+                let Some(modules) = &self.modules else {
+                    return Err("使用功法/能力条件要先启用 model.modules.abilities".into());
+                };
+                let def = modules.ability_def(ability).ok_or_else(|| format!("功法/能力「{ability}」不存在"))?;
+                if *min_level < 1 || *min_level > def.max_level {
+                    return Err(format!("功法/能力「{}」要求的等级需在 1 到 {} 之间", def.name, def.max_level));
+                }
+                Ok(())
             }
         }
     }
@@ -530,6 +646,45 @@ impl WorldDef {
                         return Err("推进时间的段数必须为正数".into());
                     }
                 }
+                EffectKind::DamageVital { vital, amount } => {
+                    let Some(modules) = &self.modules else {
+                        return Err("扣减状态条要先启用 model.modules.vitals".into());
+                    };
+                    if modules.vital_def(vital).is_none() {
+                        return Err(format!("状态条「{vital}」不存在"));
+                    }
+                    if *amount <= 0 {
+                        return Err("状态条折损量必须为正数".into());
+                    }
+                }
+                EffectKind::AdjustAttribute { key, delta } => {
+                    let Some(modules) = &self.modules else {
+                        return Err("调整属性要先启用 model.modules.attributes".into());
+                    };
+                    if modules.attribute_def(key).is_none() {
+                        return Err(format!("属性「{key}」不存在"));
+                    }
+                    if *delta == 0 {
+                        return Err("属性变化量不能为 0".into());
+                    }
+                }
+                EffectKind::AdvanceProgression { to } => {
+                    let Some(modules) = &self.modules else {
+                        return Err("晋升境界/序列要先启用 model.modules.progression".into());
+                    };
+                    if modules.tier_def(to).is_none() {
+                        return Err(format!("目标阶位「{to}」不存在"));
+                    }
+                }
+                EffectKind::GrantAbility { ability, level } => {
+                    let Some(modules) = &self.modules else {
+                        return Err("授予功法/能力要先启用 model.modules.abilities".into());
+                    };
+                    let def = modules.ability_def(ability).ok_or_else(|| format!("功法/能力「{ability}」不存在"))?;
+                    if *level < 1 || *level > def.max_level {
+                        return Err(format!("授予功法/能力「{}」的等级需在 1 到 {} 之间", def.name, def.max_level));
+                    }
+                }
                 _ => {}
             }
         }
@@ -557,4 +712,24 @@ pub(crate) enum Event {
     StatementsWithheld { actor: String },
     /// 人物私有的一条记忆：只进这个人以后的对话
     NpcRemembered { actor: String, player_said: String, npc_said: String, stimulus: String },
+    /// 角色基础属性变化
+    AttributeChanged { key: String, delta: i64, value: i64 },
+    /// 境界/非凡序列晋升
+    ProgressionChanged { from: String, to: String },
+    /// 习得或提升功法/非凡能力
+    AbilityChanged { ability: String, level: i64 },
+    /// 挂载临时状态标签
+    StatusTagAdded { entity: String, tag: modules::StatusTag },
+    /// 回合末状态标签剩余回合数衰减
+    StatusTagTicked { entity: String, key: String, remaining_turns: u8 },
+    /// 临时状态标签到期移除
+    StatusTagExpired { entity: String, key: String, label: String },
+    /// 自定义扩展表新增或更新行
+    SheetRowUpserted { sheet: String, row_id: String, cells: BTreeMap<String, String> },
+    /// 自定义扩展表删除行
+    SheetRowDeleted { sheet: String, row_id: String },
+    /// 玩家锁定某属性/状态槽/扩展表行或格（拦截后续自由行动与导演覆写）
+    FieldLocked { target: modules::LockTarget },
+    /// 玩家解锁某字段
+    FieldUnlocked { target: modules::LockTarget },
 }
