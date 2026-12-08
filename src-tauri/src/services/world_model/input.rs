@@ -35,6 +35,8 @@ pub(crate) struct Scene {
     pub step_look: Option<String>,
     /// 观察所在地点的动作
     pub here_look: Option<String>,
+    /// 玩家已习得的功法/非凡能力（仅 level >= 1，(key, name)），用于 0ms 识别自由施展
+    pub abilities: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -48,6 +50,13 @@ pub(crate) enum Reading {
     Ambiguous { actions: Vec<String> },
     /// 拦下：为什么
     Blocked { reason: String },
+    /// 轻量自由行动（可掷骰检定或无骰裁定，受 ClampPolicy C1–C10 约束）
+    FreeAction {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability: Option<String>,
+    },
+    /// 明显跨场景战略转向，建议一键升级为章节动态改道
+    RerouteSuggested,
     /// 只是描写，不改变世界
     Narration,
 }
@@ -58,8 +67,16 @@ const DELIBERATE: [&str; 6] = ["要不要", "该不该", "是不是该", "能不
 const CONTEMPLATIVE: [&str; 11] = ["静静", "安静", "发呆", "发了会儿呆", "望着", "看着", "听着", "闻到", "想着", "盯着", "愣"];
 /// 看的不是这一处
 const AWAY: [&str; 4] = ["窗外", "远处", "天边", "外头"];
-/// 有这个说法却没有对应动作的，算想做一件做不了的事
-const UNSUPPORTED: [&str; 10] = ["撬", "取下", "补好", "修补", "拆", "砸", "拔", "剪", "偷", "扔"];
+/// 原未支持的交互动作词 + 跑团/修仙/调查创意动词：在无现成 ActionDef 时转入自由行动裁定
+const FREE_ACTION_VERBS: [&str; 30] = [
+    "撬", "取下", "补好", "修补", "拆", "砸", "拔", "剪", "偷", "扔",
+    "爬", "翻墙", "潜行", "搜身", "施法", "运转", "施展", "催动", "占卜", "调息",
+    "打坐", "威慑", "恐吓", "塞钱", "贿赂", "试探", "套话", "推演", "感应", "侦查",
+];
+/// 明确的跨场景战略转向词（不与单纯否定「不去北坡了」「别借了」冲突），建议一键升级章节改道
+const REROUTE_CUES: [&str; 8] = [
+    "换条路", "改道", "干脆改去", "放弃原计划", "换个方案", "另想办法", "不按原计划", "改走",
+];
 const SEQUENCE: [&str; 5] = ["然后", "接着", "再", "之后", "完了"];
 /// 两个字的名字最后一个字是量词时，第一个字也是它（盐块 → 盐，羊群 → 羊）
 const CLASSIFIERS: &str = "块群堆片条张只个根串把盒袋罐箱座本册瓶包捆";
@@ -583,8 +600,21 @@ pub(crate) fn interpret(scene: &Scene, text: &str) -> Reading {
         if let Some(talk) = colloquial_addressed(scene, text, &positive, &refused, contemplative) {
             return talk;
         }
+        if REROUTE_CUES.iter().any(|cue| text.contains(cue)) {
+            return Reading::RerouteSuggested;
+        }
         if !refused.hits.is_empty() {
             return Reading::Blocked { reason: "你写的是先不做；想做什么就直接写".into() };
+        }
+        // 已习得功法/非凡能力点名优先于原地观察（如「运转灵视看看四周」-> 自由行动而非普通 look）
+        if !contemplative {
+            if let Some((ab_key, _)) = scene
+                .abilities
+                .iter()
+                .find(|(_, ab_name)| !ab_name.is_empty() && positive.iter().any(|clause| clause.contains(ab_name.as_str())))
+            {
+                return Reading::FreeAction { ability: Some(ab_key.clone()) };
+            }
         }
         let inspecting = !contemplative && !AWAY.iter().any(|word| text.contains(word)) && positive.iter().any(|clause| inspects(clause));
         if inspecting {
@@ -595,8 +625,8 @@ pub(crate) fn interpret(scene: &Scene, text: &str) -> Reading {
                 return Reading::Action { action: look.clone() };
             }
         }
-        if UNSUPPORTED.iter().any(|word| text.contains(word)) {
-            return Reading::Blocked { reason: "这里没有这样做的动作".into() };
+        if !contemplative && FREE_ACTION_VERBS.iter().any(|word| positive.iter().any(|clause| clause.contains(word))) {
+            return Reading::FreeAction { ability: None };
         }
         return Reading::Narration;
     }

@@ -211,7 +211,51 @@ pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
     events.iter().flat_map(|event| -> Vec<Value> {
         let (kind, text) = match event {
             Event::ActionPerformed { .. } | Event::NpcRemembered { .. }
-            | Event::StatusTagTicked { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. } => return Vec::new(),
+            | Event::StatusTagTicked { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. }
+            | Event::FreeActionSettled { .. } => return Vec::new(),
+            Event::DiceChecked {
+                action_summary,
+                system,
+                dice_expr,
+                rng_nonce,
+                raw_rolls,
+                kept_roll,
+                modifiers,
+                total,
+                target,
+                difficulty,
+                outcome,
+            } => {
+                let cmp = if *system == super::modules::DiceSystem::D100Percentile {
+                    format!("点数 {total} / 目标 ≤ {target}")
+                } else {
+                    format!("总计 {total} vs DC {target}")
+                };
+                let text = format!(
+                    "检定「{action_summary}」（{dice_expr} · {}）：{cmp} → {}",
+                    difficulty.label(),
+                    outcome.label()
+                );
+                return vec![json!({
+                    "kind": "DICE_CHECK",
+                    "text": text,
+                    "dice": {
+                        "actionSummary": action_summary,
+                        "system": system,
+                        "diceExpr": dice_expr,
+                        "rngNonce": rng_nonce,
+                        "rawRolls": raw_rolls,
+                        "keptRoll": kept_roll,
+                        "modifiers": modifiers,
+                        "total": total,
+                        "target": target,
+                        "difficulty": difficulty,
+                        "difficultyLabel": difficulty.label(),
+                        "outcome": outcome,
+                        "outcomeLabel": outcome.label(),
+                    }
+                })];
+            }
             // 情绪与关系不显示数字，只写变化
             Event::NpcMoodChanged { actor, before, after, .. } => {
                 return npc::change_lines(&name(world, actor), before, after).into_iter()
@@ -477,7 +521,19 @@ pub(crate) fn input_scene(world: &WorldDef, state: &WorldState, goal: Option<&Co
     }).collect();
     let step_look = choices.iter().find(|choice| choice.advances && matches!(choice.verb, Verb::Look | Verb::Search | Verb::Read)).map(|choice| choice.id.clone());
     let here_look = Some(format!("look:{}", state.location)).filter(|id| choices.iter().any(|choice| &choice.id == id));
-    Scene { here: names(&state.location), choices, elsewhere, step_look, here_look }
+    let abilities = world
+        .modules
+        .as_ref()
+        .and_then(|m| m.abilities.as_ref())
+        .map(|ab| {
+            ab.defs
+                .iter()
+                .filter(|def| state.ability_level(&def.key) >= 1)
+                .map(|def| (def.key.clone(), def.name.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Scene { here: names(&state.location), choices, elsewhere, step_look, here_look, abilities }
 }
 
 /// 当前章节的进度与收尾

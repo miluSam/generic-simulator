@@ -71,7 +71,8 @@ pub(crate) fn step_known(world: &WorldDef, state_after: &WorldState, known: &mut
         | Event::NpcMoodChanged { .. } | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. }
         | Event::AttributeChanged { .. } | Event::ProgressionChanged { .. } | Event::AbilityChanged { .. }
         | Event::StatusTagAdded { .. } | Event::StatusTagTicked { .. } | Event::StatusTagExpired { .. }
-        | Event::SheetRowDeleted { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. } => {}
+        | Event::SheetRowDeleted { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. }
+        | Event::DiceChecked { .. } | Event::FreeActionSettled { .. } => {}
     }
     // 每个事件之后都看一眼眼前：在场看得到的东西随时都知道
     look_around(world, state_after, known);

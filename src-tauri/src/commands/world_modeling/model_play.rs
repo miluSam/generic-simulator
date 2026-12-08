@@ -32,6 +32,8 @@ use crate::services::world_model::{
 
 #[path = "model_dialogue.rs"]
 mod dialogue;
+#[path = "model_free_action.rs"]
+pub mod free_action;
 use crate::services::world_runtime::load_default_chat_model;
 
 const SKILL_KEY: &str = "world_model.narration";
@@ -944,6 +946,23 @@ pub(crate) fn read_input(loaded: &Loaded, text: &str) -> Value {
         Reading::Action { action: id } => json!({"kind": "ACTION", "action": action(&id)}),
         Reading::Ambiguous { actions } => json!({"kind": "AMBIGUOUS", "actions": actions.iter().filter_map(|id| action(id)).collect::<Vec<_>>()}),
         Reading::Blocked { reason } => json!({"kind": "BLOCKED", "reason": reason}),
+        Reading::FreeAction { ability } => {
+            let ability_name = ability.as_deref().and_then(|key| {
+                loaded
+                    .world
+                    .modules
+                    .as_ref()
+                    .and_then(|m| m.ability_def(key))
+                    .map(|d| d.name.as_str())
+            });
+            json!({
+                "kind": "FREE_ACTION",
+                "ability": ability,
+                "abilityName": ability_name,
+                "usesDice": loaded.world.modules.as_ref().and_then(|m| m.dice.as_ref()).is_some(),
+            })
+        }
+        Reading::RerouteSuggested => json!({"kind": "REROUTE_SUGGESTED"}),
         Reading::Narration => json!({"kind": "NARRATION"}),
     }
 }
@@ -1208,7 +1227,7 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
     }
     let text = input.text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
     let mut stopped_at = None;
-    let (kind, events, reason, label) = match input.action_id.as_deref() {
+    let (kind, mut events, reason, label) = match input.action_id.as_deref() {
         Some(id) => {
             let label = loaded.world.action(id).map(|action| action.label.clone()).ok_or("没有这个动作")?;
             match perform_with(&loaded.world, &loaded.state, id, stimulus) {
@@ -1225,6 +1244,19 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
     let mut after = loaded.state.clone();
     for event in &events {
         after.apply(event);
+    }
+    // C7：实质动作回合末尾统一结算一次临时状态标签衰减（多段 travel 单回合仅计 1 次；Verb::Rest 清除负向标签）
+    if kind == "ACTION" && !after.status_tags.is_empty() {
+        let clear_debuffs = input
+            .action_id
+            .as_deref()
+            .and_then(|id| loaded.world.action(id))
+            .is_some_and(|a| a.verb == Verb::Rest);
+        let tick_events = crate::services::world_model::clamp::tick_status_tags(&after, &BTreeSet::new(), clear_debuffs);
+        for ev in &tick_events {
+            after.apply(ev);
+        }
+        events.extend(tick_events);
     }
     let all = loaded.events.iter().cloned().chain(events.iter().cloned()).collect::<Vec<_>>();
     let before_done = steps_done(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter.steps);

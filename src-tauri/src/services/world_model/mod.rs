@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod chapter;
 pub(crate) mod checkpoint;
+pub(crate) mod clamp;
 pub(crate) mod continuation;
+pub(crate) mod dice;
 pub(crate) mod draft;
 pub(crate) mod input;
 pub(crate) mod modules;
@@ -733,4 +735,30 @@ pub(crate) enum Event {
     FieldLocked { target: modules::LockTarget },
     /// 玩家解锁某字段
     FieldUnlocked { target: modules::LockTarget },
+    /// 自由行动本地真随机投骰检定记录（重放与分支快照直接复用，绝不二次投骰）
+    DiceChecked {
+        action_summary: String,
+        system: modules::DiceSystem,
+        dice_expr: String,
+        rng_nonce: String,
+        raw_rolls: Vec<u8>,
+        kept_roll: u8,
+        modifiers: Vec<dice::RollModifier>,
+        total: i64,
+        target: i64,
+        difficulty: dice::DifficultyTier,
+        outcome: dice::CheckOutcomeTier,
+    },
+    /// 自由行动结算收束记录（含钳制说明、发生地点与是否产出资源，用于 C4 同地防刷取审计）
+    FreeActionSettled {
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<dice::CheckOutcomeTier>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<String>,
+        #[serde(default)]
+        yielded_resource: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clamp_notes: Vec<String>,
+    },
 }

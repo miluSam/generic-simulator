@@ -92,7 +92,7 @@ fn scene(corpus: &Value, id: &str) -> Scene {
     }).collect();
     choices.extend(extra);
     let step_look = matches!(step_verb, Verb::Look | Verb::Search | Verb::Read).then(|| step_id.clone());
-    Scene { here: vec![location.clone()], choices, elsewhere, step_look, here_look: Some(format!("look:{location}")) }
+    Scene { here: vec![location.clone()], choices, elsewhere, step_look, here_look: Some(format!("look:{location}")), abilities: Vec::new() }
 }
 
 fn outcome(scene: &Scene, reading: &Reading) -> (String, Option<String>) {
@@ -100,7 +100,8 @@ fn outcome(scene: &Scene, reading: &Reading) -> (String, Option<String>) {
     match reading {
         Reading::Step { .. } => ("STEP".into(), None),
         Reading::Action { action } => ("ACTION".into(), label(action)),
-        Reading::Ambiguous { .. } | Reading::Blocked { .. } => ("BLOCK".into(), None),
+        Reading::Ambiguous { .. } | Reading::Blocked { .. }
+        | Reading::FreeAction { .. } | Reading::RerouteSuggested => ("BLOCK".into(), None),
         Reading::Narration => ("NARRATION".into(), None),
     }
 }
@@ -236,6 +237,7 @@ fn linxi_astronomy_scene(wangyue_advances: bool, include_wangyue: bool, include_
         elsewhere: vec![(vec!["物理办公室".into()], Some("go:office".into()))],
         step_look: None,
         here_look: Some("look:classroom".into()),
+        abilities: Vec::new(),
     }
 }
 

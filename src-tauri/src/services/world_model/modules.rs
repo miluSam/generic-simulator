@@ -353,12 +353,23 @@ pub(crate) struct CustomSheetsModule {
     pub defs: Vec<SheetDef>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum TagPolarity {
+    Buff,
+    Debuff,
+    #[default]
+    Neutral,
+}
+
 /// 临时状态标签（如「经脉轻微反噬」「灵视开启」「精神惊悸」），存于 `WorldState.status_tags`。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StatusTag {
     pub key: String,
     pub label: String,
+    #[serde(default)]
+    pub polarity: TagPolarity,
     #[serde(default)]
     pub check_modifier: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

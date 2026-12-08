@@ -530,4 +530,80 @@ describe("model play full workspace", () => {
       expect(eldritchHtml).toContain(expected);
     }
   });
+
+  it("renders three-tier free-action confirmation bar and embedded DiceCheckCard in turn results", () => {
+    const diceTurnView = richModelPlayState({
+      name: "太南谷散修",
+      modules: {
+        dice: { system: "D20_MODIFIER", modifierFormula: "DIRECT", allowAdvantage: true },
+      },
+      turns: [
+        {
+          id: 501,
+          seq: 1,
+          inputText: "运转天眼术隔门探查石匣禁制",
+          narration: "你双目微亮，隐约看见石匣锁孔处流转着一丝微弱灵纹。",
+          result: [
+            {
+              kind: "DICE_CHECK",
+              text: "检定「运转天眼术探查石匣」（2d20kh1 · 困难）：总计 20 vs DC 16 → 成功",
+              dice: {
+                actionSummary: "运转天眼术探查石匣",
+                system: "D20_MODIFIER",
+                diceExpr: "2d20kh1",
+                rngNonce: "a1b2c3d4",
+                rawRolls: [7, 14],
+                keptRoll: 14,
+                modifiers: [
+                  { label: "神识", value: 4 },
+                  { label: "天眼术", value: 2 },
+                ],
+                total: 20,
+                target: 16,
+                difficulty: "HARD",
+                difficultyLabel: "困难",
+                outcome: "SUCCESS",
+                outcomeLabel: "成功",
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const freeHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 88,
+      initialView: diceTurnView,
+      initialText: "运转天眼术探查石匣",
+      initialChoices: {
+        text: "运转天眼术探查石匣",
+        reading: { kind: "FREE_ACTION", ability: "tianyan_shu", abilityName: "天眼术", usesDice: true },
+      },
+    }));
+    for (const expected of [
+      "🎲 自由行动检定（~4s）",
+      "运转天眼术探查石匣",
+      "2d20kh1",
+      "model-dice-dropped",
+      "+4[神识]",
+      "+2[天眼术]",
+      "总计 20 vs DC 16",
+      "困难",
+      "成功",
+    ]) {
+      expect(freeHtml).toContain(expected);
+    }
+
+    const rerouteSuggestedHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 88,
+      initialView: diceTurnView,
+      initialText: "放弃原计划，改去后山",
+      initialChoices: {
+        text: "放弃原计划，改去后山",
+        reading: { kind: "REROUTE_SUGGESTED" },
+      },
+    }));
+    expect(rerouteSuggestedHtml).toContain("🔀 按此提议重排本章走向（~40s）");
+    expect(rerouteSuggestedHtml).toContain("仅在当前场景尝试自由行动");
+  });
 });

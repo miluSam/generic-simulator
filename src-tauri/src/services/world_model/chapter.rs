@@ -447,6 +447,121 @@ fn check_answer(world: &WorldDef, state: &WorldState, chapter: &Chapter, issues:
     }
 }
 
+/// 当前章未完成步骤的受保护锚点集合（供 ClampPolicy C2 与阶段 D 幕后导演共用）。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProtectedAnchors {
+    /// 受保护的状态槽目标 `(entity, slot)`，以及其对应的必经正式动作是否存在尚未满足的硬前置
+    pub protected_slot_goals: BTreeMap<(String, String), BTreeSet<String>>,
+    /// 剩余步骤或前置用到的关键状态槽 `(entity, slot)`
+    pub referenced_slots: BTreeSet<(String, String)>,
+    /// 剩余步骤或前置用到的关键物品 key
+    pub referenced_items: BTreeSet<String>,
+    /// 剩余步骤或前置用到的关键人物 key
+    pub referenced_actors: BTreeSet<String>,
+}
+
+fn scan_condition_anchors(world: &WorldDef, cond: &Condition, anchors: &mut ProtectedAnchors) {
+    match cond {
+        Condition::Slot { entity, slot, .. } => {
+            anchors.referenced_slots.insert((entity.clone(), slot.clone()));
+        }
+        Condition::Holds { item } | Condition::ItemAt { item, .. } => {
+            anchors.referenced_items.insert(item.clone());
+        }
+        Condition::Heard { statement } => {
+            if let Some(st) = world.statements.iter().find(|s| &s.id == statement) {
+                anchors.referenced_actors.insert(st.actor.clone());
+                for sub in &st.when {
+                    scan_condition_anchors(world, sub, anchors);
+                }
+            }
+        }
+        Condition::Relation { actor, .. } => {
+            anchors.referenced_actors.insert(actor.clone());
+        }
+        _ => {}
+    }
+}
+
+fn has_unmet_hard_precondition(world: &WorldDef, state: &WorldState, action: &ActionDef) -> bool {
+    action.preconditions.iter().any(|cond| {
+        let is_hard = matches!(
+            cond,
+            Condition::Holds { .. }
+                | Condition::Revealed { .. }
+                | Condition::Heard { .. }
+                | Condition::Progression { .. }
+                | Condition::HasAbility { .. }
+                | Condition::Slot { .. }
+        );
+        is_hard && !state.holds_condition(world, cond)
+    })
+}
+
+/// 提取当前章剩余未完成步骤的关键锚点（扫描 Step.goal、producers 前置与 effect.when、以及 statement.when）。
+pub(crate) fn protected_anchors(world: &WorldDef, state: &WorldState, remaining_steps: &[Step]) -> ProtectedAnchors {
+    let mut anchors = ProtectedAnchors::default();
+    for step in remaining_steps {
+        scan_condition_anchors(world, &step.goal, &mut anchors);
+        if let Condition::Slot { entity, slot, value } = &step.goal {
+            let step_producers = producers(world, &step.goal);
+            let gated = step_producers.is_empty()
+                || step_producers.iter().all(|act| has_unmet_hard_precondition(world, state, act));
+            if gated {
+                anchors
+                    .protected_slot_goals
+                    .entry((entity.clone(), slot.clone()))
+                    .or_default()
+                    .insert(value.clone());
+            }
+        }
+        for act in producers(world, &step.goal) {
+            if let Some(target) = &act.target {
+                if world.entity(target).is_some_and(|e| e.kind == EntityKind::Actor) {
+                    anchors.referenced_actors.insert(target.clone());
+                } else if world.entity(target).is_some_and(|e| e.kind == EntityKind::Item) {
+                    anchors.referenced_items.insert(target.clone());
+                }
+            }
+            for pre in &act.preconditions {
+                scan_condition_anchors(world, pre, &mut anchors);
+                if let Condition::Slot { entity, slot, value } = pre {
+                    if !state.holds_condition(world, pre) {
+                        anchors
+                            .protected_slot_goals
+                            .entry((entity.clone(), slot.clone()))
+                            .or_default()
+                            .insert(value.clone());
+                    }
+                }
+            }
+            for eff in &act.effects {
+                for w in &eff.when {
+                    scan_condition_anchors(world, w, &mut anchors);
+                }
+            }
+        }
+    }
+    anchors
+}
+
+/// 防软锁沙箱校验：在内存中把 `candidate_events` 叠加到 `state_before` 上，再用 `simulate()` 确认剩余步骤依然全部可达。
+pub(crate) fn verify_no_softlock(
+    world: &WorldDef,
+    state_before: &WorldState,
+    remaining_steps: &[Step],
+    candidate_events: &[Event],
+) -> bool {
+    if remaining_steps.is_empty() {
+        return true;
+    }
+    let mut trial = state_before.clone();
+    for ev in candidate_events {
+        trial.apply(ev);
+    }
+    simulate(world, &trial, remaining_steps).is_ok()
+}
+
 /// 可达性预演：从当前状态出发，按步骤顺序，每一步在有限个动作内能达成（资源随之消耗）。
 /// 交谈视为能听到该人物的陈述（实际是否说到由交谈核验决定）。返回每一步的一条可行动作序列。
 pub(crate) fn simulate(world: &WorldDef, state: &WorldState, steps: &[Step]) -> Result<Vec<Vec<String>>, Issue> {

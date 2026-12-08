@@ -211,7 +211,8 @@ impl WorldState {
                 self.locked_fields.remove(target);
             }
             Event::ActionPerformed { .. } | Event::SlotObserved { .. } | Event::ContentsSeen { .. }
-            | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. } => {}
+            | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. }
+            | Event::DiceChecked { .. } | Event::FreeActionSettled { .. } => {}
         }
     }
 

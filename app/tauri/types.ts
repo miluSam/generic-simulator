@@ -237,11 +237,33 @@ export type WorldModelOverview = {
 };
 
 /** 新模型游玩：结果卡的一行（由事件生成，是这一轮的权威事实） */
+export type ModelPlayDiceModifier = {
+  label: string;
+  value: number;
+};
+
+export type ModelPlayDiceDetail = {
+  actionSummary: string;
+  system: "D20_MODIFIER" | "D100_PERCENTILE" | "NARRATIVE_2D6" | string;
+  diceExpr: string;
+  rngNonce: string;
+  rawRolls: number[];
+  keptRoll: number;
+  modifiers: ModelPlayDiceModifier[];
+  total: number;
+  target: number;
+  difficulty: "EASY" | "NORMAL" | "HARD" | "EXTREME" | string;
+  difficultyLabel: string;
+  outcome: "CRITICAL_SUCCESS" | "SUCCESS" | "PARTIAL_SUCCESS" | "FAILURE" | "CRITICAL_FAILURE" | string;
+  outcomeLabel: string;
+};
+
 export type ModelPlayResultLine = {
-  kind: "ARRIVED" | "CHANGED" | "OBSERVED" | "SEEN" | "ITEM" | "MATERIAL" | "STATEMENT" | "RESOURCE" | "UNLOCKED" | "TIME" | "FAILED" | "STEP" | "NOTE" | "MOOD" | "WITHHELD" | string;
+  kind: "ARRIVED" | "CHANGED" | "OBSERVED" | "SEEN" | "ITEM" | "MATERIAL" | "STATEMENT" | "RESOURCE" | "UNLOCKED" | "TIME" | "FAILED" | "STEP" | "NOTE" | "MOOD" | "WITHHELD" | "DICE_CHECK" | "FREE_ACTION" | string;
   text: string;
   title?: string;
   speaker?: string;
+  dice?: ModelPlayDiceDetail;
 };
 
 export type ModelPlayAction = {
@@ -380,6 +402,7 @@ export type ModelPlayCurrencyItem = {
 export type ModelPlayStatusTag = {
   key: string;
   label: string;
+  polarity?: "BUFF" | "DEBUFF" | "NEUTRAL";
   checkModifier: number;
   remainingTurns?: number | null;
   source?: string;
@@ -523,7 +546,26 @@ export type ModelInputReading =
   | { kind: "ACTION"; action: ModelInputAction }
   | { kind: "AMBIGUOUS"; actions: ModelInputAction[] }
   | { kind: "BLOCKED"; reason: string; action?: ModelInputAction }
+  | { kind: "FREE_ACTION"; ability?: string | null; abilityName?: string | null; usesDice?: boolean }
+  | { kind: "REROUTE_SUGGESTED" }
   | { kind: "NARRATION" };
+
+export type ModelFreeActionInput = {
+  worldbookId: number;
+  text: string;
+  expectedEvents: number;
+  abilityHint?: string | null;
+};
+
+export type ModelFreeActionDiceEvent = {
+  worldId: number;
+  actionSummary: string;
+  dice: ModelPlayDiceDetail;
+};
+
+export type ModelFreeActionResult =
+  | { settled: true; verdict: string; actionSummary: string; outcome?: string | null; state: ModelPlayState }
+  | { settled: false; verdict: "REJECT_IMPOSSIBLE" | "NEEDS_REROUTE" | string; actionSummary: string; reason: string };
 
 /** 续章或中途改道的结果：成了就是新的一章；没成就给出问题，世界不变 */
 export type ModelContinueResult =

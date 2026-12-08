@@ -49,6 +49,7 @@ pub fn run() {
             commands::world_modeling::model_play::interpret_player_input,
             commands::world_modeling::model_play::model_play_turn,
             commands::world_modeling::model_play::model_toggle_field_lock,
+            commands::world_modeling::model_play::free_action::model_adjudicate_free_action,
             commands::world_modeling::world_package::export_world_package,
             commands::world_modeling::world_package::preview_world_package,
             commands::world_modeling::world_package::import_world_package,

@@ -61,6 +61,9 @@ import type {
   ExportWorldPackageInput,
   ExportWorldPackageResult,
   ImportWorldPackageResult,
+  ModelFreeActionDiceEvent,
+  ModelFreeActionInput,
+  ModelFreeActionResult,
   ModelPlayLockTarget,
   ModelPlayState,
   WorldPackagePayloadInput,
@@ -137,6 +140,10 @@ export const desktopApi = {
     desktopInvoke<ModelInputReading>("interpret_player_input", { worldbookId, text }),
   modelPlayTurn: (input: { worldbookId: number; actionId?: string | null; text?: string | null; expectedEvents: number }) =>
     desktopInvoke<ModelPlayState>("model_play_turn", { input }),
+  modelAdjudicateFreeAction: (input: ModelFreeActionInput) =>
+    desktopInvoke<ModelFreeActionResult>("model_adjudicate_free_action", { input }),
+  listenModelFreeActionDiceRolled: (receive: (payload: ModelFreeActionDiceEvent) => void) =>
+    listen<ModelFreeActionDiceEvent>("model-free-action-dice-rolled", (event) => receive(event.payload)),
   modelToggleFieldLock: (input: { worldbookId: number; target: ModelPlayLockTarget; locked: boolean }) =>
     desktopInvoke<ModelPlayState>("model_toggle_field_lock", { input }),
   exportWorldPackage: (input: ExportWorldPackageInput) =>

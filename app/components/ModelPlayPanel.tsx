@@ -3,6 +3,7 @@ import { desktopApi } from "@app/tauri/api";
 import type {
   BranchSummary,
   ModelInputReading,
+  ModelPlayDiceDetail,
   ModelPlayLockTarget,
   ModelPlayResultLine,
   ModelPlayState,
@@ -128,6 +129,9 @@ export function ModelPlayPanel({
   const [rerouteProgress, setRerouteProgress] = useState<ModelContinuationProgressState | null>(initialRerouteProgress);
   const [rerouteElapsedSeconds, setRerouteElapsedSeconds] = useState(initialRerouteElapsedSeconds);
   const [rerouteProblems, setRerouteProblems] = useState<ModelRerouteProblems | null>(initialRerouteProblems);
+  const [adjudicating, setAdjudicating] = useState(false);
+  const [liveDice, setLiveDice] = useState<ModelPlayDiceDetail | null>(null);
+  const [freeActionFeedback, setFreeActionFeedback] = useState<{ verdict: string; reason: string; text: string } | null>(null);
   const [railOpen, setRailOpen] = useState(initialRailOpen);
   const [activeDrawer, setActiveDrawer] = useState<ModelPlayDrawerTab | null>(initialDrawer);
   const [selectedItemKey, setSelectedItemKey] = useState<string | null>(initialSelectedItemKey);
@@ -194,6 +198,9 @@ export function ModelPlayPanel({
       setRerouteProgress(null);
       setRerouteElapsedSeconds(0);
       setRerouteProblems(null);
+      setAdjudicating(false);
+      setLiveDice(null);
+      setFreeActionFeedback(null);
       setActiveDrawer(null);
       setSelectedItemKey(null);
       setSelectedNpcKey(null);
@@ -482,6 +489,55 @@ export function ModelPlayPanel({
     }
   }, [archiveBusy, busy, continuing, reloadDashboard, rerouting, view, worldbookId]);
 
+  const runFreeAction = useCallback(async (line: string, abilityHint?: string | null) => {
+    const trimmed = line.trim();
+    if (!view || !trimmed || busy || rerouting || archiveBusy || adjudicating) return;
+    const targetWorldId = worldbookId;
+    setAdjudicating(true);
+    setLiveDice(null);
+    setFreeActionFeedback(null);
+    setError(null);
+    setNotice(null);
+    setChoices(null);
+    let unlisten: (() => void) | undefined;
+    try {
+      const maybeUnlisten = await desktopApi.listenModelFreeActionDiceRolled?.((payload) => {
+        if (!mountedRef.current || activeWorldRef.current !== targetWorldId) return;
+        if (payload.worldId !== targetWorldId) return;
+        setLiveDice(payload.dice);
+      });
+      if (typeof maybeUnlisten === "function") unlisten = maybeUnlisten;
+      const result = await desktopApi.modelAdjudicateFreeAction({
+        worldbookId: targetWorldId,
+        text: trimmed,
+        expectedEvents: view.eventCount,
+        abilityHint: abilityHint ?? null,
+      });
+      if (!mountedRef.current || activeWorldRef.current !== targetWorldId) return;
+      if (result.settled) {
+        setView(result.state);
+        setText("");
+        setHint(null);
+        setChoices(null);
+        setRerouteProblems(null);
+      } else {
+        setFreeActionFeedback({ verdict: result.verdict, reason: result.reason, text: trimmed });
+      }
+    } catch (reason) {
+      if (!mountedRef.current || activeWorldRef.current !== targetWorldId) return;
+      setError(String(reason));
+      desktopApi.getModelPlayState(targetWorldId)
+        .then((latest) => { if (mountedRef.current && activeWorldRef.current === targetWorldId) setView(latest); })
+        .catch(() => undefined);
+    } finally {
+      unlisten?.();
+      if (mountedRef.current && activeWorldRef.current === targetWorldId) {
+        setAdjudicating(false);
+        setLiveDice(null);
+      }
+    }
+  }, [adjudicating, archiveBusy, busy, rerouting, view, worldbookId]);
+
   const handleExportPackage = useCallback(async (packageKind: WorldPackageKind, fileFormat: WorldPackageFileFormat) => {
     if (!view || busy || continuing || rerouting || archiveBusy) return;
     const targetWorldId = worldbookId;
@@ -547,7 +603,7 @@ export function ModelPlayPanel({
   const worldBranches = branches.filter((branch) => branch.worldbookId === worldbookId);
   const worldSnapshots = snapshots.filter((snapshot) => snapshot.worldbookId === worldbookId);
   const currentBranch = worldBranches.find((branch) => branch.id === view.branchId) ?? null;
-  const interactionLocked = busy || rerouting || archiveBusy;
+  const interactionLocked = busy || rerouting || archiveBusy || adjudicating;
 
   return (
     <div className="play-page model-play-workspace relative flex h-full min-h-0 flex-col">
@@ -774,9 +830,46 @@ export function ModelPlayPanel({
                     onChange={(event) => { setText(event.target.value); setChoices(null); }}
                   />
                   <button type="submit" className="play-action play-primary rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50" disabled={interactionLocked || !text.trim()}>
-                    {rerouting ? "正在改写…" : activeTalkTarget ? "发送" : "写下"}
+                    {rerouting ? "正在改写…" : adjudicating ? "裁定中…" : activeTalkTarget ? "发送" : "写下"}
                   </button>
                 </form>
+
+                {adjudicating ? (
+                  <div className="mt-2 space-y-2" role="status" aria-live="polite">
+                    {liveDice ? <DiceCheckCard dice={liveDice} /> : (
+                      <p className="text-xs text-[var(--text-muted)]">正在评估自由行动难度并准备掷骰…</p>
+                    )}
+                  </div>
+                ) : null}
+
+                {freeActionFeedback && !adjudicating ? (
+                  <div role="status" className="play-notice mt-2" data-tone="info">
+                    <p className="text-xs leading-5">{freeActionFeedback.reason}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {freeActionFeedback.verdict === "NEEDS_REROUTE" ? (
+                        <button
+                          type="button"
+                          className="play-action play-primary rounded-lg px-3 py-1 text-xs"
+                          disabled={interactionLocked}
+                          onClick={() => {
+                            const intent = freeActionFeedback.text;
+                            setFreeActionFeedback(null);
+                            void rerouteStory(intent, rerouteProblems?.forAuthor ?? []);
+                          }}
+                        >
+                          升级为改写本章走向（~40s）
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-1 text-xs"
+                        onClick={() => setFreeActionFeedback(null)}
+                      >
+                        知道了
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {activeTalkTarget && text.trim() && !rerouting ? (
                   <div className="flex items-center justify-end px-1">
@@ -803,11 +896,55 @@ export function ModelPlayPanel({
                         {choices.reading.kind === "STEP" ? "按当前目标：" : "照这样做："}{action.label}
                       </button>
                     ))}
-                    {choices.reading.kind === "NARRATION" ? (
-                      <button type="button" className="play-action play-primary rounded-lg px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-                        disabled={interactionLocked} onClick={() => void rerouteStory(choices.text, rerouteProblems?.forAuthor ?? [])}>
-                        按这句话推进剧情（改写本章走向）
-                      </button>
+                    {choices.reading.kind === "FREE_ACTION" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="play-action play-primary rounded-lg px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={interactionLocked}
+                          onClick={() => void runFreeAction(choices.text, choices.reading.kind === "FREE_ACTION" ? choices.reading.ability : null)}
+                        >
+                          {choices.reading.usesDice || view.modules?.dice ? "🎲 自由行动检定（~4s）" : "✨ 尝试自由行动（~3.5s）"}
+                        </button>
+                        <button
+                          type="button"
+                          className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={interactionLocked}
+                          onClick={() => void rerouteStory(choices.text, rerouteProblems?.forAuthor ?? [])}
+                        >
+                          按这句话改写本章走向
+                        </button>
+                      </>
+                    ) : choices.reading.kind === "REROUTE_SUGGESTED" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="play-action play-primary rounded-lg px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={interactionLocked}
+                          onClick={() => void rerouteStory(choices.text, rerouteProblems?.forAuthor ?? [])}
+                        >
+                          🔀 按此提议重排本章走向（~40s）
+                        </button>
+                        <button
+                          type="button"
+                          className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={interactionLocked}
+                          onClick={() => void runFreeAction(choices.text, null)}
+                        >
+                          仅在当前场景尝试自由行动
+                        </button>
+                      </>
+                    ) : choices.reading.kind === "NARRATION" ? (
+                      <>
+                        <button type="button" className="play-action play-primary rounded-lg px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={interactionLocked} onClick={() => void rerouteStory(choices.text, rerouteProblems?.forAuthor ?? [])}>
+                          按这句话推进剧情（改写本章走向）
+                        </button>
+                        <button type="button" className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={interactionLocked} onClick={() => void runFreeAction(choices.text, null)}>
+                          {view.modules?.dice ? "🎲 尝试自由行动检定" : "✨ 尝试自由行动"}
+                        </button>
+                      </>
                     ) : (
                       <button type="button" className={`play-action rounded-lg px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 ${choices.reading.kind === "BLOCKED" ? "play-primary" : "border border-[var(--glass-border)]"}`}
                         disabled={interactionLocked} onClick={() => void rerouteStory(choices.text, rerouteProblems?.forAuthor ?? [])}>
@@ -951,6 +1088,12 @@ export function describeModelInputReading(reading: ModelInputReading): string {
     case "ACTION": return `→ ${reading.action.label}`;
     case "AMBIGUOUS": return `→ 像是：${reading.actions.map((action) => action.label).join(" / ")}`;
     case "BLOCKED": return `→ ${reading.reason}`;
+    case "FREE_ACTION":
+      return reading.usesDice
+        ? `→ 自由行动检定${reading.abilityName ? `（${reading.abilityName}）` : ""}：点「写下」快速投骰裁定（~4s）`
+        : `→ 轻量自由行动${reading.abilityName ? `（${reading.abilityName}）` : ""}：点「写下」快速裁定（~3.5s）`;
+    case "REROUTE_SUGGESTED":
+      return "→ 检测到章节走向调整：点「写下」可重排本章走向，或仅在当前场景尝试自由行动";
     case "NARRATION": return "→ 未对应现成动作：点「写下」可按这句话改写本章走向，或只作描写";
   }
 }
@@ -970,7 +1113,45 @@ function TurnView({ turn }: { turn: ModelPlayTurn }) {
   );
 }
 
+function DiceCheckCard({ dice }: { dice: ModelPlayDiceDetail }) {
+  const isD100 = dice.system === "D100_PERCENTILE";
+  const hasDropped = dice.rawRolls.length === 2 && (dice.diceExpr.includes("kh1") || dice.diceExpr.includes("kl1"));
+  const keptIndex = hasDropped ? dice.rawRolls.indexOf(dice.keptRoll) : -1;
+  const modText = dice.modifiers
+    .map((m) => `${m.value >= 0 ? "+" : ""}${m.value}[${m.label}]`)
+    .join(" ");
+
+  return (
+    <div className="model-dice-card" data-outcome={dice.outcome} aria-label="掷骰检定卡">
+      <div className="model-dice-head">
+        <span className="model-dice-expr">{dice.diceExpr}</span>
+        <strong className="model-dice-summary">{dice.actionSummary}</strong>
+        <span className="model-dice-outcome" data-outcome={dice.outcome}>{dice.outcomeLabel}</span>
+      </div>
+      <div className="model-dice-detail">
+        <span className="model-dice-rolls">
+          骰面：
+          {dice.rawRolls.map((roll, idx) => {
+            const dropped = hasDropped && idx !== keptIndex;
+            return (
+              <span key={idx} className={dropped ? "model-dice-dropped" : "model-dice-kept"}>
+                {roll}
+              </span>
+            );
+          })}
+        </span>
+        {modText ? <span className="model-dice-mods">{modText}</span> : null}
+        <span className="model-dice-target">
+          {isD100 ? `点数 ${dice.total} / 目标 ≤ ${dice.target}` : `总计 ${dice.total} vs DC ${dice.target}`}
+          （{dice.difficultyLabel}）
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function ResultLine({ line }: { line: ModelPlayResultLine }) {
+  if (line.kind === "DICE_CHECK" && line.dice) return <DiceCheckCard dice={line.dice} />;
   if (line.kind === "MATERIAL") return <><strong>{line.title}</strong>：<span className="whitespace-pre-wrap">{line.text}</span></>;
   if (line.kind === "STATEMENT") return <>{line.speaker}：「{line.text}」</>;
   if (line.kind === "WITHHELD") return <em>{line.text}</em>;
