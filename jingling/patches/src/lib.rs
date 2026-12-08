@@ -9,7 +9,6 @@
 //! ../variation.rs  ← 世界变异（种子 / 混沌 / 四层随机）
 //! ../situation.rs  ← 势力与声望
 //! ../quest.rs      ← 任务链
-//! ../chapter-fast-forward-fix.rs  ← 章首快进 bug
 //! ```
 //!
 //! # 已经删掉的两个补丁
@@ -44,6 +43,3 @@ pub mod variation;
 
 #[path = "../quest.rs"]
 pub mod quest;
-
-#[path = "../chapter-fast-forward-fix.rs"]
-pub mod chapter_fix;
