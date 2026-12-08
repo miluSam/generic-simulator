@@ -64,6 +64,9 @@ import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard,
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
 import { createWorldCreationCommit } from "@app/components/world-creation-commit";
+import { EMPTY_MODULES_MASK, hasAnyEnabledModule, WorldModulePresetBar } from "@app/components/WorldModulePresetBar";
+import { WorldPackageImportModal } from "@app/components/WorldPackageImportModal";
+import type { EnabledModulesMask } from "@app/tauri/types";
 import { isAvailableChatModel, worldSkillDraftFromPublished } from "@core/skill/model-setup";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -400,6 +403,10 @@ export function App() {
   const worldCreationSessionRef = useRef(worldCreationSession);
   worldCreationSessionRef.current = worldCreationSession;
   const worldCreationDatabaseRef = useRef<string | null>(null);
+  const [worldCreationModules, setWorldCreationModules] = useState<EnabledModulesMask>(() => ({ ...EMPTY_MODULES_MASK }));
+  const worldCreationModulesRef = useRef<EnabledModulesMask>(worldCreationModules);
+  worldCreationModulesRef.current = worldCreationModules;
+  const [importPackageOpen, setImportPackageOpen] = useState(false);
   const worldCreationSnapshot = useMemo(() => serializeWorldCreation(worldCreationSession), [worldCreationSession]);
   useEffect(() => {
     const database = worldCreationDatabaseRef.current ?? restoredWorldCreation.current?.database ?? null;
@@ -422,6 +429,7 @@ export function App() {
     invoke: (input) => desktopApi.streamWorldbuildingDialogueTurn(input),
     decodeChunk: (raw) => extractWorldCreationReply(raw).text,
     worldModel: readWorldModelToggle,
+    enabledModules: () => (hasAnyEnabledModule(worldCreationModulesRef.current) ? worldCreationModulesRef.current : undefined),
     reviewAgain: (draftJson) => desktopApi.retryWorldbuildingReview(draftJson),
   });
   const worldCreationCommitRef = useRef<ReturnType<typeof createWorldCreationCommit> | null>(null);
@@ -827,6 +835,22 @@ export function App() {
               onCreate={() => worldCreationCommitRef.current!.start()}
               onRetryReview={() => worldCreationRequestRef.current!.retryReview()}
               databaseReady={worldCreationDatabaseRef.current !== null}
+              enabledModules={worldCreationModules}
+              onChangeEnabledModules={setWorldCreationModules}
+              onOpenImportPackage={() => setImportPackageOpen(true)}
+            />
+          ) : null}
+          {importPackageOpen ? (
+            <WorldPackageImportModal
+              onClose={() => setImportPackageOpen(false)}
+              onImported={async (imported) => {
+                setImportPackageOpen(false);
+                await loadDashboard();
+                resetWorldCreation();
+                setStartupNotice(`已导入世界「${imported.title}」（${imported.packageKind === "SAVE_ARCHIVE" ? `含 ${imported.turnCount} 回合进度` : "纯净世界种子"}）。`);
+                setActiveWorldbookId(imported.worldbookId);
+                setActiveSection("worldPlay");
+              }}
             />
           ) : null}
           </div> : null}
@@ -3424,6 +3448,9 @@ function WorldCreationPanel({
   onCreate,
   onRetryReview,
   databaseReady,
+  enabledModules,
+  onChangeEnabledModules,
+  onOpenImportPackage,
 }: {
   worldbooks: WorldbookVersionSummary[];
   onEnterWorld: (worldbookId: number, notice: string) => void;
@@ -3434,6 +3461,9 @@ function WorldCreationPanel({
   onCreate: () => Promise<boolean>;
   onRetryReview: () => Promise<boolean>;
   databaseReady: boolean;
+  enabledModules: EnabledModulesMask;
+  onChangeEnabledModules: (next: EnabledModulesMask) => void;
+  onOpenImportPackage: () => void;
 }) {
   const { messages: worldChatMessages, input: chatInput, epoch } = session;
   const reviewedCreation = reviewedWorldCreation(session);
@@ -3538,6 +3568,19 @@ function WorldCreationPanel({
       <div className="world-creation-composer shrink-0 px-4 py-4">
         <div className="world-creation-column mx-auto">
           <WorldCreationRequestStatus session={session} />
+          <WorldModulePresetBar
+            mask={enabledModules}
+            draftInput={chatInput}
+            disabled={inputLocked}
+            onChange={(next) => {
+              onChangeEnabledModules(next);
+              if (hasAnyEnabledModule(next) && !worldModelOn) {
+                setWorldModelOn(true);
+                writeWorldModelToggle(true);
+              }
+            }}
+            onOpenImportPackage={onOpenImportPackage}
+          />
           <div className="world-creation-input-heading"><span>{visibleMessages.length === 0 ? "描述你的想法" : "补充或调整设定"}</span><span>Enter 发送 · Shift + Enter 换行</span></div>
         </div>
         <div className="world-creation-column play-input-shell mx-auto flex gap-2">

@@ -17,6 +17,108 @@ use serde::{Deserialize, Serialize};
 
 use super::{Condition, Visibility};
 
+/// 可插拔模块启用掩码（用于按题材动态拼装共创/续章/改道合同，未启用时保证 0 额外提示词 Token）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EnabledModulesMask {
+    #[serde(default)]
+    pub attributes: bool,
+    #[serde(default)]
+    pub vitals: bool,
+    #[serde(default)]
+    pub progression: bool,
+    #[serde(default)]
+    pub abilities: bool,
+    #[serde(default)]
+    pub economy: bool,
+    #[serde(default)]
+    pub dice: bool,
+    #[serde(default)]
+    pub sheets: bool,
+}
+
+impl EnabledModulesMask {
+    pub(crate) fn any(&self) -> bool {
+        self.attributes
+            || self.vitals
+            || self.progression
+            || self.abilities
+            || self.economy
+            || self.dice
+            || self.sheets
+    }
+
+    pub(crate) fn union(&self, other: &Self) -> Self {
+        Self {
+            attributes: self.attributes || other.attributes,
+            vitals: self.vitals || other.vitals,
+            progression: self.progression || other.progression,
+            abilities: self.abilities || other.abilities,
+            economy: self.economy || other.economy,
+            dice: self.dice || other.dice,
+            sheets: self.sheets || other.sheets,
+        }
+    }
+
+    pub(crate) fn from_modules(modules: Option<&WorldModules>) -> Self {
+        let Some(m) = modules else {
+            return Self::default();
+        };
+        Self {
+            attributes: m.attributes.is_some(),
+            vitals: m.vitals.is_some(),
+            progression: m.progression.is_some(),
+            abilities: m.abilities.is_some(),
+            economy: m.economy.is_some(),
+            dice: m.dice.is_some(),
+            sheets: m.sheets.is_some(),
+        }
+    }
+
+    pub(crate) fn from_draft_value(draft: Option<&serde_json::Value>) -> Self {
+        let Some(obj) = draft
+            .and_then(|d| d.pointer("/model/modules"))
+            .and_then(serde_json::Value::as_object)
+        else {
+            return Self::default();
+        };
+        let has = |k: &str| obj.get(k).is_some_and(|v| !v.is_null());
+        Self {
+            attributes: has("attributes"),
+            vitals: has("vitals"),
+            progression: has("progression"),
+            abilities: has("abilities"),
+            economy: has("economy"),
+            dice: has("dice"),
+            sheets: has("sheets"),
+        }
+    }
+
+    pub(crate) fn xianxia_preset() -> Self {
+        Self {
+            attributes: true,
+            vitals: true,
+            progression: true,
+            abilities: true,
+            economy: true,
+            dice: true,
+            sheets: false,
+        }
+    }
+
+    pub(crate) fn eldritch_preset() -> Self {
+        Self {
+            attributes: true,
+            vitals: true,
+            progression: true,
+            abilities: true,
+            economy: true,
+            dice: true,
+            sheets: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorldModules {

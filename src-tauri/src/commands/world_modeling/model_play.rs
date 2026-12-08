@@ -22,6 +22,8 @@ use crate::services::world_model::play::{
     perform_with, repeats, result_lines, steps_done,
 };
 use crate::services::world_model::input::{interpret, Reading};
+use crate::services::world_model::checkpoint;
+use crate::services::world_model::known::Known;
 use crate::services::world_model::modules::LockTarget;
 use crate::services::world_model::{
     known_facts, npc, store, Condition, EntityKind, Event, Place, Verb, Visibility, WorldDef,
@@ -68,6 +70,7 @@ pub(crate) struct Loaded {
     pub earlier: Vec<Chapter>,
     pub events: Vec<Event>,
     pub state: WorldState,
+    pub known: Known,
     /// 存下的定义：world（公开信息与作者秘密）、answerPlan 等
     pub definition: Value,
 }
@@ -167,8 +170,8 @@ pub(crate) fn load(connection: &Connection, worldbook_id: i64) -> Result<Loaded,
         }
     }
     let world = extended_world(&base, &additions);
-    let state = WorldState::replay(&world, &events);
-    Ok(Loaded { branch_id, base, world, chapter, start_event, start_turn, earlier: chapters, events, state, definition })
+    let (state, known, _) = checkpoint::load_state_and_known(connection, worldbook_id, branch_id, &world, &events);
+    Ok(Loaded { branch_id, base, world, chapter, start_event, start_turn, earlier: chapters, events, state, known, definition })
 }
 
 fn name(world: &WorldDef, key: &str) -> String {
@@ -443,9 +446,8 @@ fn build_modules_view(world: &WorldDef, state: &WorldState, known: &crate::servi
 }
 
 pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) -> Result<Value, String> {
-    let Loaded { world, chapter, events, state, definition, branch_id, start_event, start_turn, earlier, .. } = loaded;
+    let Loaded { world, chapter, events, state, known, definition, branch_id, start_event, start_turn, earlier, .. } = loaded;
     let info = &definition["world"];
-    let known = known_facts(world, events);
     let here = world.entity(&state.location);
     let held_keys = world
         .entities
@@ -899,8 +901,7 @@ fn validate_lock_target(world: &WorldDef, known: &crate::services::world_model::
 
 pub(crate) fn toggle_field_lock_with_conn(connection: &mut Connection, input: &ModelToggleFieldLockInput) -> Result<Value, String> {
     let loaded = load(connection, input.worldbook_id)?;
-    let known = known_facts(&loaded.world, &loaded.events);
-    validate_lock_target(&loaded.world, &known, &loaded.state, &input.target)?;
+    validate_lock_target(&loaded.world, &loaded.known, &loaded.state, &input.target)?;
     let currently_locked = loaded.state.locked_fields.contains(&input.target);
     if currently_locked != input.locked {
         let event = if input.locked {
@@ -1265,7 +1266,7 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
 }
 
 pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInput, prepared: PreparedTurn, outcome: NarrationOutcome) -> Result<Value, String> {
-    let PreparedTurn { branch_id, kind, text, events, mut result, finished, after, .. } = prepared;
+    let PreparedTurn { branch_id, world, kind, text, events, history, mut result, finished, after, .. } = prepared;
     save_calls(connection, input.worldbook_id, branch_id, &outcome.calls)?;
     if kind == "NARRATION" && outcome.narration.is_none() {
         return Err(outcome.note.unwrap_or_else(|| "叙述没写成".into()));
@@ -1284,6 +1285,10 @@ pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInpu
     if finished {
         transaction.execute("UPDATE WorldChapter SET status='DONE' WHERE worldbookId=?1 AND branchId=?2 AND seq=(SELECT MAX(seq) FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2)",
             params![input.worldbook_id, branch_id]).map_err(|_| "更新章节状态失败")?;
+    }
+    if checkpoint::should_save_checkpoint(history.len(), finished) {
+        let known_after = known_facts(&world, &history);
+        checkpoint::save_checkpoint(&transaction, input.worldbook_id, branch_id, &world, &after, &known_after, history.len())?;
     }
     // 启用时间的世界：currentTime 由状态推出（设计 4.13），旧表里的这一栏跟着更新
     if let Some(time) = after.slot(TIME_ENTITY, TIME_SLOT) {

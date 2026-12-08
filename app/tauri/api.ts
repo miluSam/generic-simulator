@@ -58,8 +58,13 @@ import type {
   UpdateSkillTemplateInput,
   WorldbuildingDialogueTurn,
   WorldModelOverview,
+  ExportWorldPackageInput,
+  ExportWorldPackageResult,
+  ImportWorldPackageResult,
   ModelPlayLockTarget,
   ModelPlayState,
+  WorldPackagePayloadInput,
+  WorldPackagePreview,
   ModelContinueResult,
   ModelContinuationProgressEvent,
   ModelInputReading,
@@ -134,6 +139,12 @@ export const desktopApi = {
     desktopInvoke<ModelPlayState>("model_play_turn", { input }),
   modelToggleFieldLock: (input: { worldbookId: number; target: ModelPlayLockTarget; locked: boolean }) =>
     desktopInvoke<ModelPlayState>("model_toggle_field_lock", { input }),
+  exportWorldPackage: (input: ExportWorldPackageInput) =>
+    desktopInvoke<ExportWorldPackageResult>("export_world_package", { input }),
+  previewWorldPackage: (input: WorldPackagePayloadInput) =>
+    desktopInvoke<WorldPackagePreview>("preview_world_package", { input }),
+  importWorldPackage: (input: WorldPackagePayloadInput) =>
+    desktopInvoke<ImportWorldPackageResult>("import_world_package", { input }),
   /** 上一章结束后续写下一章（作者、本地检查、核验都通过才保存）；direction 是玩家希望的方向 */
   modelContinueChapter: (input: { worldbookId: number; direction?: string | null; previousProblems?: string[]; expectedEvents: number }) =>
     desktopInvoke<ModelContinueResult>("model_continue_chapter", { input }),

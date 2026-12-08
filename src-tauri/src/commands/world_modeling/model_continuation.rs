@@ -4,7 +4,8 @@
 //! → 统一创作管线（核验、片段修订、复核）→ 通过就与当前事件数核对后存为新的一章。
 //! 仍不通过就把问题交给玩家：补一句方向再试。整个过程不改变世界状态。
 use super::authoring_pipeline::{review_with_repair_scoped, PipelineOutcome, ReviewSubject};
-use super::model_worldbuilding::{call_author_scoped, CONTRACT};
+use super::model_worldbuilding::{build_contract, call_author_scoped};
+use crate::services::world_model::modules::EnabledModulesMask;
 use super::*;
 use crate::app_state::AppPaths;
 use crate::commands::world_modeling::model_play::{load, run_turn_in_connection, view, Loaded, ModelPlayTurnInput};
@@ -13,7 +14,7 @@ use crate::services::world_model::chapter::{extended_world, Additions, Chapter, 
 use crate::services::world_model::continuation::{self, chapter_history, check_chapter, world_now, ChapterCheck};
 use crate::services::world_model::draft::{issue_lines, PlannedQuestion};
 use crate::services::world_model::play::{actions_here, chapter_progress, input_scene, steps_done};
-use crate::services::world_model::{store, Condition, EntityKind, Verb, WorldDef, WorldState};
+use crate::services::world_model::{checkpoint, store, Condition, EntityKind, Verb, WorldDef, WorldState};
 use serde::Deserialize;
 
 const SKILL: &str = "story.continuation";
@@ -48,15 +49,24 @@ const REROUTE_CONTRACT: &str = r#"## 当前任务：按玩家的想法重排本�
 - 解谜题材弹性：若原章关联过 answerPlan 的某个问题，而 playerIntent 转向了别的事不再调查该问题，本章可以不写 questionId、question、answer（留给后续章节）；若仍回答计划问题，则必须与 answerPlan 逐项一致且只引用已取得或本章步骤取得的材料。非解谜题材不写 question、questionId、answer。
 - additions 与 resolution：已有实体/物品/动作直接按 key/id 引用，不重复定义；可用 additions.slots 给已有物件加新状态（initial 为此刻的样子）或新增必要的物件/动作/陈述来完成新方案；resolution 只归纳玩家已知的事与本章各步骤条件保证发生的事（听到的新陈述保留是谁说的、做成的状态变化），nextHook 留一句下一步悬念。"#;
 
-fn system_prompt() -> String {
+pub(crate) fn system_prompt_for_mask(mask: &EnabledModulesMask) -> String {
+    let contract = build_contract(mask);
+    let mut extra_additions = String::new();
+    if mask.abilities {
+        extra_additions.push_str("\n- 本章如安排拜师或得秘籍习得新功法/非凡能力，可在 additions.abilities 中声明新能力，并由 GRANT_ABILITY 效果授予。");
+    }
+    if mask.sheets {
+        extra_additions.push_str("\n- 本章如需新增自定义结构化台账，可在 additions.sheets 中声明。");
+    }
     format!(
-        "你是文字冒险的合作编剧，负责续写下一章。\n\n{CHAPTER_CONTRACT}\n\n## 世界模型的写法（实体、路线、动作、条件、效果、材料、陈述、章节的格式；建世界时的合同，续章照用其中的写法）\n{CONTRACT}\n\n## 示例：磨坊世界第一章修好水轮之后的第二章（只借鉴结构，不复制题材）\n{EXAMPLE}\n\n## 提交前逐项对照\n1. 引用的 key、id 都存在且类型对；新增的不与已有的重复。\n2. 开场与 worldNow 一致：玩家在哪、谁在场、东西在谁身上、状态的当前值。\n3. 每一步从此刻起按顺序做得到；第一步此刻还没成立。\n4. 材料只写可观察内容；按钮、步骤、收尾只承诺效果真正做到的事。"
+        "你是文字冒险的合作编剧，负责续写下一章。\n\n{CHAPTER_CONTRACT}{extra_additions}\n\n## 世界模型的写法（实体、路线、动作、条件、效果、材料、陈述、章节的格式；建世界时的合同，续章照用其中的写法）\n{contract}\n\n## 示例：磨坊世界第一章修好水轮之后的第二章（只借鉴结构，不复制题材）\n{EXAMPLE}\n\n## 提交前逐项对照\n1. 引用的 key、id 都存在且类型对；新增的不与已有的重复。\n2. 开场与 worldNow 一致：玩家在哪、谁在场、东西在谁身上、状态的当前值。\n3. 每一步从此刻起按顺序做得到；第一步此刻还没成立。\n4. 材料只写可观察内容；按钮、步骤、收尾只承诺效果真正做到的事。"
     )
 }
 
-fn reroute_system_prompt() -> String {
+pub(crate) fn reroute_system_prompt_for_mask(mask: &EnabledModulesMask) -> String {
+    let contract = build_contract(mask);
     format!(
-        "你是文字冒险的合作编剧，负责根据玩家的临场想法重排当前章节接下来的走向。\n\n{REROUTE_CONTRACT}\n\n## 世界模型的写法（实体、路线、动作、条件、效果、材料、陈述、章节的格式；建世界时的合同，改道照用其中的写法）\n{CONTRACT}\n\n## 示例：章节结构参考（只借鉴 JSON 结构，不复制磨坊题材）\n{EXAMPLE}\n\n## 提交前逐项对照\n1. 引用的 key、id 都存在且类型对；新增的不与已有的重复。\n2. 开场与 worldNow 一致且停在第 1 步之前：不提前写人物未说出的新回应，不把未听过的话安在人物头上。\n3. 每一步从此刻起按顺序做得到，且此刻都还没成立。\n4. 按钮、步骤、收尾只承诺效果真正做到的事。"
+        "你是文字冒险的合作编剧，负责根据玩家的临场想法重排当前章节接下来的走向。\n\n{REROUTE_CONTRACT}\n\n## 世界模型的写法（实体、路线、动作、条件、效果、材料、陈述、章节的格式；建世界时的合同，改道照用其中的写法）\n{contract}\n\n## 示例：章节结构参考（只借鉴 JSON 结构，不复制磨坊题材）\n{EXAMPLE}\n\n## 提交前逐项对照\n1. 引用的 key、id 都存在且类型对；新增的不与已有的重复。\n2. 开场与 worldNow 一致且停在第 1 步之前：不提前写人物未说出的新回应，不把未听过的话安在人物头上。\n3. 每一步从此刻起按顺序做得到，且此刻都还没成立。\n4. 按钮、步骤、收尾只承诺效果真正做到的事。"
     )
 }
 
@@ -225,7 +235,8 @@ pub(crate) async fn continue_chapter_with_progress(
     let plan: Vec<PlannedQuestion> = serde_json::from_value(plan_value.clone()).unwrap_or_default();
     let brief = brief(&loaded, &earlier, &plan_value, input.direction.as_deref(), &input.previous_problems);
     let params = worldbuilding_json_params(model, None)?;
-    let system = json!({"role": "system", "content": system_prompt()});
+    let mask = EnabledModulesMask::from_modules(loaded.world.modules.as_ref());
+    let system = json!({"role": "system", "content": system_prompt_for_mask(&mask)});
 
     // 作者写，本地检查不通过就把问题交回去（不经过玩家）
     on_progress("authoring", "正在编写下一章", None);
@@ -294,6 +305,7 @@ fn commit(connection: &mut Connection, input: &ContinueChapterInput, loaded: &Lo
     transaction.execute("UPDATE WorldChapter SET status='DONE' WHERE worldbookId=?1 AND branchId=?2 AND status='ACTIVE'",
         params![input.worldbook_id, loaded.branch_id]).map_err(|_| "更新章节状态失败")?;
     store::append_chapter(&transaction, input.worldbook_id, loaded.branch_id, &value, "ACTIVE", (events, turns))?;
+    checkpoint::invalidate_branch_checkpoints(&transaction, input.worldbook_id, loaded.branch_id)?;
     transaction.execute(
         "UPDATE SimulationState SET currentTask=?3, updatedAt=CURRENT_TIMESTAMP WHERE worldbookId=?1 AND branchId=?2",
         params![input.worldbook_id, loaded.branch_id, chapter.title],
@@ -488,6 +500,7 @@ fn commit_reroute(
     let mut value = serde_json::to_value(chapter).map_err(|_| "序列化章节失败")?;
     value["reviewCallId"] = json!(call_id);
     store::replace_active_chapter(&transaction, input.worldbook_id, loaded.branch_id, &value, (events, turns))?;
+    checkpoint::invalidate_branch_checkpoints(&transaction, input.worldbook_id, loaded.branch_id)?;
     transaction.execute(
         "UPDATE SimulationState SET currentTask=?3, updatedAt=CURRENT_TIMESTAMP WHERE worldbookId=?1 AND branchId=?2",
         params![input.worldbook_id, loaded.branch_id, chapter.title],
@@ -566,7 +579,8 @@ pub(crate) async fn reroute_chapter_with_progress(
         &input.previous_problems,
     );
     let params = worldbuilding_json_params(model, None)?;
-    let system = json!({"role": "system", "content": reroute_system_prompt()});
+    let mask = EnabledModulesMask::from_modules(loaded.world.modules.as_ref());
+    let system = json!({"role": "system", "content": reroute_system_prompt_for_mask(&mask)});
 
     on_progress("authoring", "正在按你的想法重排本章", None);
     let messages = vec![system.clone(), json!({"role": "user", "content": reroute_user_prompt(&brief, &[], None)})];

@@ -362,7 +362,8 @@ fn check_plan(world: &WorldDef, plan: &[PlannedQuestion], issues: &mut Vec<Issue
 fn check_first_chapter(world: &WorldDef, plan: &[PlannedQuestion], chapter: &Chapter, issues: &mut Vec<Issue>) {
     let additions = &chapter.additions;
     if !(additions.entities.is_empty() && additions.routes.is_empty() && additions.actions.is_empty()
-        && additions.materials.is_empty() && additions.statements.is_empty() && additions.items.is_empty())
+        && additions.materials.is_empty() && additions.statements.is_empty() && additions.items.is_empty()
+        && additions.slots.is_empty() && additions.abilities.is_empty() && additions.sheets.is_empty())
     {
         issues.push(issue("chapter.additions", "建世界时实体、动作与材料都直接写进 model，chapter.additions 不写"));
     }

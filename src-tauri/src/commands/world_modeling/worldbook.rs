@@ -783,9 +783,16 @@ pub async fn stream_worldbuilding_dialogue_turn(
             };
 
             if input.world_model || current_draft.as_ref().is_some_and(crate::services::world_model::draft::is_model_draft) {
-                let system = model_worldbuilding::system_prompt(
+                let effective_mask = input
+                    .enabled_modules
+                    .unwrap_or_default()
+                    .union(&crate::services::world_model::modules::EnabledModulesMask::from_draft_value(
+                        current_draft.as_ref(),
+                    ));
+                let system = model_worldbuilding::system_prompt_with_modules(
                     skill.as_ref().and_then(|s| s.system_prompt.as_deref()),
                     skill.as_ref().map_or("根据用户提供的信息，构建一个完整的世界观草案。", |s| s.user_prompt.as_str()),
+                    &effective_mask,
                 );
                 let mut messages = vec![json!({"role": "system", "content": system})];
                 for message in sanitize_worldbuilding_history(&input.history) {
@@ -2965,6 +2972,11 @@ pub fn delete_worldbook(state: State<'_, AppState>, worldbook_id: i64) -> Result
         "WorldbookSnapshot",
         "AsyncTask",
         "PreparedContinuation",
+        "WorldStateCheckpoint",
+        "SimulationEvent",
+        "WorldTurn",
+        "WorldChapter",
+        "WorldModel",
     ];
 
     for table in &tables_with_worldbook_id {

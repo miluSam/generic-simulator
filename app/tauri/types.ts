@@ -137,6 +137,82 @@ export type GenerateWorldbuildingDialogueTurnInput = {
   currentDraftJson: string | null;
 };
 
+export type EnabledModulesMask = {
+  attributes: boolean;
+  vitals: boolean;
+  progression: boolean;
+  abilities: boolean;
+  economy: boolean;
+  dice: boolean;
+  sheets: boolean;
+};
+
+export type WorldPackageKind = "WORLD_SEED" | "SAVE_ARCHIVE";
+export type WorldPackageFileFormat = "JSON" | "ZIP";
+
+export type WorldPackageManifest = {
+  title: string;
+  genre: string;
+  summary: string;
+  authorNote?: string;
+  modelVersion: number;
+  requiredModules: string[];
+  directorEnabled: boolean;
+};
+
+export type ExportWorldPackageInput = {
+  worldbookId: number;
+  packageKind: WorldPackageKind;
+  fileFormat: WorldPackageFileFormat;
+  authorNote?: string | null;
+};
+
+export type ExportWorldPackageResult = {
+  fileName: string;
+  fileFormat: WorldPackageFileFormat;
+  packageKind: WorldPackageKind;
+  contentSha256: string;
+  byteSize: number;
+  manifest: WorldPackageManifest;
+  contentBase64: string;
+};
+
+export type WorldPackagePayloadInput = {
+  fileName: string;
+  contentBase64: string;
+};
+
+export type WorldPackagePreflightIssue = {
+  severity: string;
+  field: string;
+  message: string;
+};
+
+export type WorldPackagePreview = {
+  valid: boolean;
+  packageKind?: WorldPackageKind | null;
+  schemaVersion?: number | null;
+  contentSha256?: string | null;
+  manifest?: WorldPackageManifest | null;
+  chapterCount: number;
+  turnCount: number;
+  eventCount: number;
+  resolvedTitle?: string | null;
+  preflight: { ok: boolean; issues: WorldPackagePreflightIssue[] };
+  errors: string[];
+};
+
+export type ImportWorldPackageResult = {
+  worldbookId: number;
+  versionId: number;
+  branchId: number;
+  title: string;
+  packageKind: WorldPackageKind;
+  chapterCount: number;
+  turnCount: number;
+  eventCount: number;
+};
+
 export type StreamWorldbuildingDialogueTurnInput = {
   history: WorldbuildingDialogueMessage[];
   userMessage: string;
@@ -145,6 +221,8 @@ export type StreamWorldbuildingDialogueTurnInput = {
   progressEventName: string;
   /** 用新模型建世界（开发中，默认关） */
   worldModel?: boolean;
+  /** 本次共创启用的可插拔玩法模块掩码（全关时不传，保持零提示词膨胀） */
+  enabledModules?: EnabledModulesMask | null;
 };
 
 /** 新模型世界的公开概览（游玩接入前在游戏页显示） */

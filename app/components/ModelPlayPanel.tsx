@@ -8,6 +8,8 @@ import type {
   ModelPlayState,
   ModelPlayTurn,
   SnapshotSummary,
+  WorldPackageFileFormat,
+  WorldPackageKind,
 } from "@app/tauri/types";
 import {
   modelContinuationSteps,
@@ -18,6 +20,7 @@ import {
 } from "@core/state-machine/model-continuation-progress";
 import { readWorldThemeOverride, resolveWorldTheme, WORLD_THEME_EVENT } from "@core/ui/world-theme";
 import { useApplyWorldTheme } from "./play/useWorldTheme";
+import { base64ToBlob } from "./WorldPackageImportModal";
 import {
   ModelArchiveDrawer,
   ModelInventoryDrawer,
@@ -479,6 +482,33 @@ export function ModelPlayPanel({
     }
   }, [archiveBusy, busy, continuing, reloadDashboard, rerouting, view, worldbookId]);
 
+  const handleExportPackage = useCallback(async (packageKind: WorldPackageKind, fileFormat: WorldPackageFileFormat) => {
+    if (!view || busy || continuing || rerouting || archiveBusy) return;
+    const targetWorldId = worldbookId;
+    setArchiveBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const exported = await desktopApi.exportWorldPackage({ worldbookId: targetWorldId, packageKind, fileFormat });
+      if (!mountedRef.current || activeWorldRef.current !== targetWorldId) return;
+      const mime = fileFormat === "ZIP" ? "application/zip" : "application/json;charset=utf-8";
+      const blob = base64ToBlob(exported.contentBase64, mime);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = exported.fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setNotice(`已导出「${exported.fileName}」（${packageKind === "SAVE_ARCHIVE" ? "含当前时间线存档" : "纯净世界种子"} · 零密钥安全校验通过）。`);
+    } catch (reason) {
+      if (mountedRef.current && activeWorldRef.current === targetWorldId) setError(String(reason));
+    } finally {
+      if (mountedRef.current && activeWorldRef.current === targetWorldId) setArchiveBusy(false);
+    }
+  }, [archiveBusy, busy, continuing, rerouting, view, worldbookId]);
+
   const handleToggleFieldLock = useCallback(async (target: ModelPlayLockTarget, locked: boolean) => {
     if (!view || busy || rerouting || archiveBusy) return;
     const targetWorldId = worldbookId;
@@ -899,6 +929,7 @@ export function ModelPlayPanel({
           onCreateSnapshot={handleCreateSnapshot}
           onLoadSnapshot={handleLoadSnapshot}
           onSwitchBranch={handleSwitchBranch}
+          onExportPackage={handleExportPackage}
           onClose={() => setActiveDrawer(null)}
         />
       ) : null}

@@ -319,7 +319,7 @@ pub(crate) fn world_now(world: &WorldDef, state: &WorldState) -> Value {
     })).collect::<Vec<_>>();
     let locked = world.routes.iter().filter(|route| route.locked && !state.unlocked.contains(&route.to))
         .map(|route| json!({"from": name(world, &route.from), "to": name(world, &route.to)})).collect::<Vec<_>>();
-    json!({
+    let mut now = json!({
         "playerAt": name(world, &state.location), "actors": actors, "items": items, "slots": slots,
         "resources": state.resources, "lockedRoutes": locked,
         "obtainedMaterials": world.materials.iter().filter(|m| state.revealed.contains(&m.id)).map(|m| &m.id).collect::<Vec<_>>(),
@@ -331,7 +331,65 @@ pub(crate) fn world_now(world: &WorldDef, state: &WorldState) -> Value {
                 "trust": mood.trust.round(), "affinity": mood.affinity.round(), "warmth": mood.warmth.round(),
                 "anger": mood.anger.round(), "fear": mood.fear.round()})
         }).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(modules) = world.modules.as_ref().filter(|m| !m.is_empty()) {
+        let mut mod_now = serde_json::Map::new();
+        if let Some(progression) = &modules.progression {
+            let key = state.progression.as_deref().unwrap_or(progression.initial.as_str());
+            let tier_name = modules.tier_def(key).map_or(key, |t| t.name.as_str());
+            mod_now.insert("progression".into(), json!({ "key": key, "name": tier_name }));
+        }
+        if let Some(attributes) = &modules.attributes {
+            let attrs = attributes
+                .defs
+                .iter()
+                .map(|def| (def.key.clone(), json!(state.effective_attribute(world, &def.key))))
+                .collect::<serde_json::Map<_, _>>();
+            mod_now.insert("attributes".into(), Value::Object(attrs));
+        }
+        if let Some(vitals) = &modules.vitals {
+            let items = vitals
+                .defs
+                .iter()
+                .map(|def| {
+                    let value = state.resources.get(&def.key).copied().unwrap_or(def.initial);
+                    let max = state.effective_vital_max(world, &def.key).unwrap_or(def.max);
+                    json!({
+                        "key": def.key,
+                        "label": def.label,
+                        "value": value,
+                        "max": max,
+                        "band": def.band_for(value).map(|b| b.label.as_str()),
+                    })
+                })
+                .collect::<Vec<_>>();
+            mod_now.insert("vitals".into(), json!(items));
+        }
+        if let Some(abilities) = &modules.abilities {
+            let learned = abilities
+                .defs
+                .iter()
+                .filter_map(|def| {
+                    let level = state.ability_level(&def.key);
+                    (level > 0).then(|| json!({ "key": def.key, "name": def.name, "level": level }))
+                })
+                .collect::<Vec<_>>();
+            mod_now.insert("abilities".into(), json!(learned));
+        }
+        if let Some(economy) = &modules.economy {
+            let currencies = economy
+                .currencies
+                .iter()
+                .map(|def| {
+                    let amount = state.resources.get(&def.key).copied().unwrap_or(def.initial);
+                    json!({ "key": def.key, "name": def.name, "amount": amount, "formatted": def.format_amount(amount) })
+                })
+                .collect::<Vec<_>>();
+            mod_now.insert("economy".into(), json!(currencies));
+        }
+        now["modules"] = Value::Object(mod_now);
+    }
+    now
 }
 
 /// 之前各章的回顾：标题、问题、收尾、留下的线索、给出的答案

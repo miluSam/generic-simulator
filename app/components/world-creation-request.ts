@@ -1,4 +1,4 @@
-import type { StreamProgress, StreamWorldbuildingDialogueTurnInput, WorldbuildingDialogueTurn } from "../tauri/types";
+import type { EnabledModulesMask, StreamProgress, StreamWorldbuildingDialogueTurnInput, WorldbuildingDialogueTurn } from "../tauri/types";
 import { worldCreationErrorMessage } from "@core/state-machine/world-creation-feedback";
 import { readWorldSkillBlueprint, type WorldCreationSession, type WorldCreationSessionAction } from "./world-creation-session";
 
@@ -16,6 +16,8 @@ type Dependencies = {
   decodeChunk: (raw: string) => string;
   /** 是否用新模型建世界（开发中的开关） */
   worldModel?: () => boolean;
+  /** 本次共创启用的可插拔玩法模块掩码（全关时返回 undefined，保持零提示词膨胀） */
+  enabledModules?: () => EnabledModulesMask | undefined;
   /** 只重新核验原草案；缺省时不提供该操作 */
   reviewAgain?: (draftJson: string) => Promise<WorldbuildingDialogueTurn>;
 };
@@ -117,8 +119,16 @@ export function createWorldCreationRequest(deps: Dependencies) {
         // reset/DB change can happen while listener registration is pending.
         if (!current(request)) { release(); close(request); return false; }
         request.release = release;
-        const acceptedId = await deps.invoke({ history: state.messages, userMessage: submittedInput.trim(),
-          currentDraftJson: state.draft, requestId: request.id, progressEventName: eventName, worldModel: deps.worldModel?.() ?? false });
+        const enabledModules = deps.enabledModules?.();
+        const acceptedId = await deps.invoke({
+          history: state.messages,
+          userMessage: submittedInput.trim(),
+          currentDraftJson: state.draft,
+          requestId: request.id,
+          progressEventName: eventName,
+          worldModel: deps.worldModel?.() ?? false,
+          ...(enabledModules ? { enabledModules } : {}),
+        });
         if (current(request) && acceptedId !== request.id) fail(request, FAILED);
         return true;
       } catch (error) {

@@ -1151,6 +1151,28 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
 .model-sheet-table tr[data-locked="true"] td, .model-sheet-table td[data-locked="true"] {
   background: color-mix(in srgb, var(--accent-soft) 35%, transparent);
 }
+.world-preset-chip, .world-preset-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  background: var(--reading-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.7;
+  cursor: pointer;
+}
+.world-preset-chip[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--play-accent) 45%, transparent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.world-preset-more {
+  border-style: dashed;
+  color: var(--text-muted);
+}
 
 .model-chat-layout {
   display: flex;

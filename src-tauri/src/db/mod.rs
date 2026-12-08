@@ -433,6 +433,20 @@ CREATE TABLE IF NOT EXISTS PreparedContinuation (
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 规范化状态检查点缓存表：加速长局状态重放，绝不作为唯一真相；损坏或版本失配时报警并回退 #0 全量重放。
+CREATE TABLE IF NOT EXISTS WorldStateCheckpoint (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worldbookId INTEGER NOT NULL,
+  branchId INTEGER NOT NULL,
+  atEventSeq INTEGER NOT NULL,
+  schemaVersion INTEGER NOT NULL,
+  stateJson TEXT NOT NULL,
+  knownJson TEXT NOT NULL,
+  stateSha256 TEXT NOT NULL,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(worldbookId, branchId, atEventSeq)
+);
+
 "#;
 
 const INDEX_SQL: &str = r#"

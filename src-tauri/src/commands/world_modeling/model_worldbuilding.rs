@@ -7,6 +7,7 @@ use super::authoring_pipeline::{review_with_repair, PipelineOutcome, ReviewSubje
 use super::*;
 use crate::services::authoring_review::model as model_review;
 use crate::services::world_model::draft::{self, check_draft, issue_lines, MODEL_VERSION};
+use crate::services::world_model::modules::EnabledModulesMask;
 
 /// 本地检查不通过时自动交回作者的轮数（每轮一次作者调用，只交回改动的部分）
 const AUTO_LOCAL_FIX_ROUNDS: usize = 2;
@@ -18,7 +19,7 @@ const EXAMPLE_MILL: &str = include_str!("../../services/world_model/examples/mil
 
 const AUTHOR_SKILL: &str = "world_generation_dialogue";
 
-pub(super) const CONTRACT: &str = r#"## 世界草案的结构（声明式世界模型）
+pub(crate) const CONTRACT: &str = r#"## 世界草案的结构（声明式世界模型）
 worldDraft = {"modelVersion":2,"meta":{"genre","language"},"world":{...},"model":{...},"answerPlan":[...],"chapter":{...}}。规则不再另写模板：玩家能做的事就是 model.actions 里声明的动作，状态只由动作的效果改变。
 
 ### world
@@ -77,7 +78,47 @@ fn example_prompt() -> String {
     )
 }
 
+/// 按启用的可插拔模块掩码动态拼装世界模型合同；全关时与 `CONTRACT` 逐字节一致（0 字节增长）。
+pub(crate) fn build_contract(mask: &EnabledModulesMask) -> String {
+    if !mask.any() {
+        return CONTRACT.to_string();
+    }
+    let mut out = String::from(CONTRACT);
+    out.push_str("\n### model.modules（本次已启用的可插拔玩法模块，仅写出以下已启用的子键）\n");
+    if mask.attributes {
+        out.push_str("- attributes: {\"defs\":[{\"key\",\"name\",\"min\",\"max\",\"initial\",\"description\"?}]}。支持条件 {\"type\":\"ATTRIBUTE\",\"key\",\"atLeast\"?,\"atMost\"?}（不可作步骤 goal）与效果 {\"type\":\"ADJUST_ATTRIBUTE\",\"key\",\"delta\"}。\n");
+    }
+    if mask.vitals {
+        out.push_str("- vitals: {\"defs\":[{\"key\",\"label\",\"min\",\"max\",\"initial\",\"style\":\"HEALTH\"|\"MANA\"|\"SANITY\"|\"STAMINA\"|\"CORRUPTION\",\"bands\":[{\"id\",\"label\",\"minInclusive\",\"maxInclusive\",\"checkModifier\"}]}]}。底层复用 resources，不要在 model.initial.resources 中写冲突初始值；承受伤害/理智折损用 {\"type\":\"DAMAGE_VITAL\",\"vital\",\"amount\"}（自动钳制不报错），恢复用 RESTORE_RESOURCE，消耗用 CONSUME_RESOURCE；支持条件 {\"type\":\"VITAL_BAND\",\"vital\",\"band\"} 及 {\"type\":\"RESOURCE\",\"resource\",\"atLeast\"?,\"atMost\"?}（不可作步骤 goal）。\n");
+    }
+    if mask.progression {
+        out.push_str("- progression: {\"label\",\"initial\",\"tiers\":[{\"key\",\"name\",\"rank\",\"breakthroughRequires\"?:[条件],\"attributeBonuses\"?:{},\"vitalMaxBonuses\"?:{}}]}。支持条件 {\"type\":\"PROGRESSION\",\"atLeast\"?,\"exact\"?}（可作步骤 goal）与单调晋升效果 {\"type\":\"ADVANCE_PROGRESSION\",\"to\":\"目标阶位key\"}。\n");
+    }
+    if mask.abilities {
+        out.push_str("- abilities: {\"label\",\"defs\":[{\"key\",\"name\",\"category\"?,\"description\"?,\"initialLevel\",\"maxLevel\",\"cost\"?:{},\"scalingAttribute\"?,\"checkBonus\"?}]}。未习得填 initialLevel:0；支持条件 {\"type\":\"HAS_ABILITY\",\"ability\",\"minLevel\"?}（可作步骤 goal）与效果 {\"type\":\"GRANT_ABILITY\",\"ability\",\"level\"}。\n");
+    }
+    if mask.economy {
+        out.push_str("- economy: {\"currencies\":[{\"key\",\"name\",\"initial\",\"denominations\"?:[{\"unit\",\"divisor\"}],\"freeActionDeltaCap\"?}]}。底层以最小整数单位复用 resources，不要在 model.initial.resources 写冲突初始值。\n");
+    }
+    if mask.dice {
+        out.push_str("- dice: {\"system\":\"D20_MODIFIER\"|\"D100_PERCENTILE\"|\"NARRATIVE_2D6\",\"modifierFormula\":\"DIRECT\"|\"DND_STANDARD\"|\"PERCENTILE_TARGET\",\"allowAdvantage\":true|false}。\n");
+    }
+    if mask.sheets {
+        out.push_str("- sheets: {\"defs\":[{\"key\",\"title\",\"visibility\":\"VISIBLE\"|\"ON_LOOK\"|\"HIDDEN\",\"columns\":[{\"key\",\"label\",\"kind\":\"TEXT\"|\"NUMBER\"|\"ENUM\",\"options\"?:[]}],\"initialRows\":[{\"id\",\"cells\":{}}]}]}。用于承载封印物、宗门台账等题材专属结构化表，HIDDEN 表绝不暴露给未揭示玩家。\n");
+    }
+    out
+}
+
 pub(crate) fn system_prompt(base_system_prompt: Option<&str>, base_user_prompt: &str) -> String {
+    system_prompt_with_modules(base_system_prompt, base_user_prompt, &EnabledModulesMask::default())
+}
+
+pub(crate) fn system_prompt_with_modules(
+    base_system_prompt: Option<&str>,
+    base_user_prompt: &str,
+    mask: &EnabledModulesMask,
+) -> String {
+    let contract = build_contract(mask);
     format!(
         r#"{base}
 
@@ -102,7 +143,7 @@ assistantReply 不谈 JSON、字段等技术术语，只说明公开设定、人
 4. 按钮、步骤、收尾只承诺效果真正做到的事。"#,
         base = base_system_prompt.unwrap_or("你是叙事模拟器的世界共创助手。"),
         task = base_user_prompt,
-        contract = CONTRACT,
+        contract = contract,
         example = example_prompt(),
     )
 }

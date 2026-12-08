@@ -1,0 +1,311 @@
+use std::io::{Cursor, Write};
+
+use rusqlite::{params, Connection};
+use serde_json::json;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use super::*;
+use crate::commands::world_modeling::model_play::{load, view};
+use crate::commands::world_modeling::worldbook::model_continuation::system_prompt_for_mask;
+use crate::commands::world_modeling::worldbook::model_worldbuilding::{build_contract, system_prompt, system_prompt_with_modules, CONTRACT};
+use crate::services::world_model::checkpoint::{
+    self, CheckpointLoadStatus, SchemaMigrationPreflight, CHECKPOINT_SCHEMA_VERSION,
+};
+use crate::services::world_model::draft::check_draft;
+use crate::services::world_model::modules::{
+    EnabledModulesMask, SheetColumnDef, SheetColumnKind, SheetDef,
+};
+use crate::services::world_model::{store, Event, Visibility};
+
+fn seed_mill_world(db: &mut Connection) -> (i64, i64) {
+    let raw_str = include_str!("../../services/world_model/examples/mill.json");
+    let raw: Value = serde_json::from_str(raw_str).unwrap();
+    let draft = check_draft(&raw).draft.unwrap();
+    db.execute(
+        "INSERT INTO Worldbook(id,name,genre,sourceType,summary,rules,regions,factions,economy,rawDefinition,activeBranchId) \
+         VALUES(1,'河湾磨坊','日常修复','WORLD_MODEL','修好磨坊水轮','[]','[]','[]','{}',?1,1)",
+        [raw_str],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO NarrativeBranch(id,worldbookId,key,name) VALUES(1,1,'main','主时间线')",
+        [],
+    )
+    .unwrap();
+    let definition = json!({
+        "meta": draft.meta,
+        "world": draft.world,
+        "model": draft.model,
+        "answerPlan": draft.answer_plan,
+    });
+    store::save_definition(db, 1, &definition, None).unwrap();
+    store::append_chapter(db, 1, 1, &serde_json::to_value(&draft.chapter).unwrap(), "ACTIVE", (0, 0)).unwrap();
+    (1, 1)
+}
+
+#[test]
+fn zero_prompt_bloat_for_daily_slice_and_dynamic_expansion_for_genres() {
+    let daily = EnabledModulesMask::default();
+    assert_eq!(build_contract(&daily), CONTRACT, "日常 0 模块合同必须与基线逐字节一致");
+    assert_eq!(
+        system_prompt(Some("base"), "task"),
+        system_prompt_with_modules(Some("base"), "task", &daily),
+        "日常 0 模块共创 System Prompt 增长必须为 0 字节"
+    );
+    let cont_daily = system_prompt_for_mask(&daily);
+    assert!(!cont_daily.contains("model.modules"));
+    assert!(!cont_daily.contains("additions.abilities"));
+
+    let xianxia = EnabledModulesMask::xianxia_preset();
+    let xianxia_contract = build_contract(&xianxia);
+    assert!(xianxia_contract.contains("ADVANCE_PROGRESSION"));
+    assert!(xianxia_contract.contains("DAMAGE_VITAL"));
+    assert!(xianxia_contract.contains("GRANT_ABILITY"));
+    assert!(!xianxia_contract.contains("- sheets:"), "未勾选 sheets 时不拼入扩展表说明");
+
+    let eldritch = EnabledModulesMask::eldritch_preset();
+    let cont_eldritch = system_prompt_for_mask(&eldritch);
+    assert!(cont_eldritch.contains("additions.abilities"));
+    assert!(cont_eldritch.contains("additions.sheets"));
+}
+
+#[test]
+fn checkpoint_accelerates_tail_replay_and_recovers_from_corruption() {
+    let mut db = crate::db::open_ephemeral_database().unwrap();
+    let (wb_id, branch_id) = seed_mill_world(&mut db);
+    let loaded = load(&db, wb_id).unwrap();
+
+    // 生成 120 条事件并在第 100 条处保存检查点
+    let mut events = Vec::new();
+    for i in 0..120 {
+        events.push(Event::Arrived {
+            location: if i % 2 == 0 { "millroom".into() } else { "yard".into() },
+        });
+    }
+    store::append_events(&db, wb_id, branch_id, None, &events).unwrap();
+
+    let state_100 = WorldState::replay(&loaded.world, &events[..100]);
+    let known_100 = known_facts(&loaded.world, &events[..100]);
+    checkpoint::save_checkpoint(&db, wb_id, branch_id, &loaded.world, &state_100, &known_100, 100).unwrap();
+
+    // 命中检查点并只增量重放尾部 20 条，结果与 #0 全量重放 100% 相等
+    let (state_hit, known_hit, status) =
+        checkpoint::load_state_and_known(&db, wb_id, branch_id, &loaded.world, &events);
+    assert_eq!(status, CheckpointLoadStatus::Hit { at_event_seq: 100, tail_replayed: 20 });
+    assert_eq!(state_hit, WorldState::replay(&loaded.world, &events));
+    assert_eq!(known_hit, known_facts(&loaded.world, &events));
+
+    // 人为篡改 stateJson：绝不返回空状态，报警并自动回退 #0 全量重放且清除坏行
+    db.execute(
+        "UPDATE WorldStateCheckpoint SET stateJson='{\"corrupted\":true}' WHERE worldbookId=?1 AND branchId=?2",
+        params![wb_id, branch_id],
+    )
+    .unwrap();
+    let (state_rec, known_rec, status_rec) =
+        checkpoint::load_state_and_known(&db, wb_id, branch_id, &loaded.world, &events);
+    assert!(matches!(status_rec, CheckpointLoadStatus::RecoveredFromCorruption { .. }));
+    assert_eq!(state_rec, WorldState::replay(&loaded.world, &events));
+    assert_eq!(known_rec, known_facts(&loaded.world, &events));
+    let remaining: i64 = db
+        .query_row("SELECT COUNT(*) FROM WorldStateCheckpoint", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0, "损坏检查点行应已自动清理");
+
+    // SchemaMigrationPreflight：版本号过旧与删除扩展表列必须被拦截
+    assert!(!SchemaMigrationPreflight::check_checkpoint_version(CHECKPOINT_SCHEMA_VERSION + 1).ok);
+    let old_sheet = SheetDef {
+        key: "s".into(),
+        title: "台账".into(),
+        visibility: Visibility::Visible,
+        columns: vec![SheetColumnDef { key: "c1".into(), label: "列1".into(), kind: SheetColumnKind::Text, options: vec![] }],
+        initial_rows: vec![],
+    };
+    let mut new_sheet_add = old_sheet.clone();
+    new_sheet_add.columns.push(SheetColumnDef { key: "c2".into(), label: "列2".into(), kind: SheetColumnKind::Number, options: vec![] });
+    assert!(SchemaMigrationPreflight::check_sheet_evolution(&old_sheet, &new_sheet_add).ok);
+
+    let mut new_sheet_drop = old_sheet.clone();
+    new_sheet_drop.columns.clear();
+    assert!(!SchemaMigrationPreflight::check_sheet_evolution(&old_sheet, &new_sheet_drop).ok);
+}
+
+#[test]
+fn world_seed_export_restores_original_chapter1_even_after_reroute_and_save_archive_roundtrips() {
+    let mut src_db = crate::db::open_ephemeral_database().unwrap();
+    let (wb_id, branch_id) = seed_mill_world(&mut src_db);
+
+    // 写入测试密钥与 LlmCallLog，验证导出包 0 泄密
+    src_db
+        .execute(
+            "INSERT INTO ModelConfig(name,provider,apiUrl,apiKey,modelVersion,isActive) \
+             VALUES('test','gemini','https://example.com','AIzaSyDummyKeyForLeakAudit1234567890','gemini-3.8-flash',1)",
+            [],
+        )
+        .unwrap();
+    src_db
+        .execute(
+            "INSERT INTO LlmCallLog(worldbookId,skillKey,modelName,skill,response) \
+             VALUES(1,'world_model.narration','gemini','world_model.narration','secret prompt AIzaSyDummyKeyForLeakAudit1234567890')",
+            [],
+        )
+        .unwrap();
+
+    // 模拟游玩 2 回合并对第 1 章执行原位改道（把 WorldChapter seq=1 的 startEvent 推进到 2 并写入 reviewCallId）
+    let turn1_events = vec![Event::Arrived { location: "millroom".into() }];
+    store::append_turn(
+        &src_db,
+        wb_id,
+        branch_id,
+        Some("去磨房"),
+        Some("go:millroom"),
+        Some("你走进磨房。"),
+        &json!([{"kind": "ARRIVED", "text": "来到磨房"}]),
+        &turn1_events,
+    )
+    .unwrap();
+    let turn2_events = vec![Event::StatementHeard { actor: "zhoubo".into(), statement: "zhou-blocked".into() }];
+    store::append_turn(
+        &src_db,
+        wb_id,
+        branch_id,
+        Some("问周伯"),
+        Some("talk:zhoubo"),
+        Some("周伯说起闸口。"),
+        &json!([{"kind": "STATEMENT", "speaker": "周伯", "text": "闸口被树枝堵住了"}]),
+        &turn2_events,
+    )
+    .unwrap();
+    // 再追加一条无 nodeId 的锁定事件（验证 turnSeq = None 的往返无损）
+    let mut rerouted_ch = store::load_chapters(&src_db, wb_id, branch_id).unwrap()[0].chapter.clone();
+    rerouted_ch["title"] = json!("中途改道后的新走向");
+    rerouted_ch["reviewCallId"] = json!(9999);
+    store::replace_active_chapter(&src_db, wb_id, branch_id, &rerouted_ch, (2, 2)).unwrap();
+
+    // 1. 导出 WORLD_SEED（.yidian.json）：必须从 rawDefinition["chapter"] 还原原始首章，而非被改道后的第 1 章
+    let seed_export = export_world_package_with_conn(
+        &src_db,
+        &ExportWorldPackageInput {
+            worldbook_id: wb_id,
+            package_kind: PackageKind::WorldSeed,
+            file_format: PackageFileFormat::Json,
+            author_note: Some("标准测试种子".into()),
+        },
+    )
+    .unwrap();
+    let seed_json_text = String::from_utf8(decode_base64(&seed_export.content_base64).unwrap()).unwrap();
+    assert!(!seed_json_text.contains("AIzaSyDummyKeyForLeakAudit1234567890"), "严禁泄露库内 API Key");
+    assert!(!seed_json_text.contains("reviewCallId"), "严禁导出本地 reviewCallId");
+    assert!(!seed_json_text.contains("中途改道后的新走向"), "WORLD_SEED 应还原原始冻结首章");
+
+    // 2. 导出 SAVE_ARCHIVE（.yidian.zip）并导入到全新空白内存数据库
+    let save_export = export_world_package_with_conn(
+        &src_db,
+        &ExportWorldPackageInput {
+            worldbook_id: wb_id,
+            package_kind: PackageKind::SaveArchive,
+            file_format: PackageFileFormat::Zip,
+            author_note: None,
+        },
+    )
+    .unwrap();
+    assert!(save_export.file_name.ends_with(".yidian.zip"));
+
+    let mut dst_db = crate::db::open_ephemeral_database().unwrap();
+    let payload = WorldPackagePayloadInput {
+        file_name: save_export.file_name.clone(),
+        content_base64: save_export.content_base64.clone(),
+    };
+    let preview = preview_world_package_with_conn(&dst_db, &payload).unwrap();
+    assert!(preview.valid, "预检失败: {:?}", preview.errors);
+    assert_eq!(preview.turn_count, 2);
+    assert_eq!(preview.event_count, 2);
+
+    let imported = import_world_package_with_conn(&mut dst_db, &payload).unwrap();
+    let src_loaded = load(&src_db, wb_id).unwrap();
+    let dst_loaded = load(&dst_db, imported.worldbook_id).unwrap();
+    assert_eq!(dst_loaded.state, src_loaded.state, "导入后 WorldState 必须 100% 深度相等");
+    assert_eq!(dst_loaded.known, src_loaded.known, "导入后 Known 必须 100% 深度相等");
+    assert_eq!(
+        store::load_turns(&dst_db, imported.worldbook_id, imported.branch_id).unwrap().len(),
+        2
+    );
+    // 验证 SimulationEvent.nodeId 准确绑定到新插入的 WorldTurn.id（而非旧 ID 或被循环覆写）
+    let mapped_pairs: Vec<(i64, Option<i64>)> = {
+        let mut s = dst_db
+            .prepare("SELECT e.seq, t.seq FROM SimulationEvent e LEFT JOIN WorldTurn t ON e.nodeId = t.id WHERE e.worldbookId=?1 ORDER BY e.seq")
+            .unwrap();
+        s.query_map([imported.worldbook_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(mapped_pairs, vec![(1, Some(1)), (2, Some(2))]);
+    assert!(view(&dst_db, imported.worldbook_id, &dst_loaded).is_ok());
+
+    // 3. 再次导入同名世界包：自动重命名为「河湾磨坊（导入 #2）」，不覆盖原世界
+    let imported2 = import_world_package_with_conn(&mut dst_db, &payload).unwrap();
+    assert_eq!(imported2.title, "河湾磨坊（导入 #2）");
+}
+
+#[test]
+fn security_redlines_block_secrets_tampering_and_zip_slip() {
+    // 1. 合法剧情字段 world.secrets 允许通过，但凭证键名与密钥格式 100% 拦截
+    let clean = json!({"world": {"name": "测试", "secrets": ["凶手在阁楼"]}});
+    assert!(assert_no_secrets_in_package(&clean).is_ok());
+
+    let leaked_key = json!({"world": {"name": "测试"}, "apiKey": "anything"});
+    assert!(assert_no_secrets_in_package(&leaked_key).is_err());
+
+    let leaked_token = json!({"manifest": {"authorNote": "my key is AIzaSyDummyKeyForLeakAudit1234567890"}});
+    assert!(assert_no_secrets_in_package(&leaked_token).is_err());
+
+    let leaked_home = json!({"manifest": {"authorNote": "C:\\Users\\alice\\secret.db"}});
+    assert!(assert_no_secrets_in_package(&leaked_home).is_err());
+
+    // 2. 篡改 1 字节包内容导致 contentSha256 失配被拒止
+    let mut db = crate::db::open_ephemeral_database().unwrap();
+    let (wb_id, _) = seed_mill_world(&mut db);
+    let exported = export_world_package_with_conn(
+        &db,
+        &ExportWorldPackageInput {
+            worldbook_id: wb_id,
+            package_kind: PackageKind::WorldSeed,
+            file_format: PackageFileFormat::Json,
+            author_note: None,
+        },
+    )
+    .unwrap();
+    let mut tampered = String::from_utf8(decode_base64(&exported.content_base64).unwrap()).unwrap();
+    tampered = tampered.replacen("河湾磨坊", "篡改磨坊", 1);
+    let bad_preview = preview_world_package_with_conn(
+        &db,
+        &WorldPackagePayloadInput {
+            file_name: exported.file_name,
+            content_base64: encode_base64(tampered.as_bytes()),
+        },
+    )
+    .unwrap();
+    assert!(!bad_preview.valid);
+    assert!(bad_preview.errors.iter().any(|e| e.contains("contentSha256")));
+
+    // 3. 构造含 ../evil.txt 的恶意 Zip Slip 压缩包：100% 拒止
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut w = ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        w.start_file("../evil.txt", opts).unwrap();
+        w.write_all(b"pwned").unwrap();
+        w.finish().unwrap();
+    }
+    let zip_slip_preview = preview_world_package_with_conn(
+        &db,
+        &WorldPackagePayloadInput {
+            file_name: "evil.yidian.zip".into(),
+            content_base64: encode_base64(&buf.into_inner()),
+        },
+    )
+    .unwrap();
+    assert!(!zip_slip_preview.valid);
+    assert!(zip_slip_preview.errors.iter().any(|e| e.contains("路径穿越")));
+}

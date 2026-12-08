@@ -2,13 +2,45 @@
 //! 产出事件。执行器只读世界定义与当前状态，不写库；写库与重放见 store。
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::modules::{LockTarget, StatusTag, VitalBand};
 use super::npc::Mood;
 use super::{ActionDef, Condition, EffectKind, EntityKind, Event, Place, Verb, Visibility, WorldDef, TIME_ENTITY, TIME_SLOT};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+/// JSON 对象键只能为字符串，因此将 `(entity, slot) -> value` 映射序列化为按 BTreeMap 顺序排列的数组，无分隔符冲突且 100% 确定性。
+pub(crate) mod slot_map_serde {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(
+        map: &BTreeMap<(String, String), String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let entries = map
+            .iter()
+            .map(|((entity, slot), value)| (entity.as_str(), slot.as_str(), value.as_str()))
+            .collect::<Vec<_>>();
+        entries.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<(String, String), String>, D::Error> {
+        let entries = Vec::<(String, String, String)>::deserialize(deserializer)?;
+        Ok(entries
+            .into_iter()
+            .map(|(entity, slot, value)| ((entity, slot), value))
+            .collect())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct WorldState {
     pub location: String,
+    #[serde(with = "slot_map_serde")]
     pub slots: BTreeMap<(String, String), String>,
     pub items: BTreeMap<String, Place>,
     pub actors: BTreeMap<String, String>,

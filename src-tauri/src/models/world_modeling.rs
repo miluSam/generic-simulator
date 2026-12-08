@@ -75,6 +75,9 @@ pub struct StreamWorldbuildingDialogueTurnInput {
     /// 用新模型建世界（架构重设计第 3 阶段，开发中；默认关）。当前草案已是新模型时总走新模型。
     #[serde(default)]
     pub world_model: bool,
+    /// 本次共创启用的可插拔模块掩码（全关或省略时零额外提示词）
+    #[serde(default)]
+    pub enabled_modules: Option<crate::services::world_model::modules::EnabledModulesMask>,
 }
 
 #[derive(Debug, Clone, Serialize)]

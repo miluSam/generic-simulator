@@ -6,11 +6,16 @@
 //! - 自己的动作造成的变化都知道；取得的材料、听到的陈述（仍是「某人说」）。
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
+use super::engine::slot_map_serde;
 use super::{EntityKind, Event, Place, Visibility, WorldDef, WorldState};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Known {
     pub visited: BTreeSet<String>,
+    #[serde(with = "slot_map_serde")]
     pub slots: BTreeMap<(String, String), String>,
     pub items: BTreeMap<String, Place>,
     pub revealed: BTreeSet<String>,
@@ -19,55 +24,65 @@ pub(crate) struct Known {
     pub visible_sheets: BTreeSet<String>,
 }
 
+pub(crate) fn initial_known(world: &WorldDef, initial_state: &WorldState) -> Known {
+    let mut known = Known::default();
+    look_around(world, initial_state, &mut known);
+    known
+}
+
+/// 单步推进玩家已知层（供 `known_facts` 全量重放与 `checkpoint` 增量尾部重放共用）。
+pub(crate) fn step_known(world: &WorldDef, state_after: &WorldState, known: &mut Known, event: &Event) {
+    match event {
+        Event::Arrived { .. } => {}
+        Event::SlotChanged { entity, slot, to, .. } | Event::SlotObserved { entity, slot, value: to } => {
+            known.slots.insert((entity.clone(), slot.clone()), to.clone());
+        }
+        Event::ContentsSeen { container, items } => {
+            let place = match world.entity(container).map(|entity| entity.kind) {
+                Some(EntityKind::Fixture) => Place::In(container.clone()),
+                _ => Place::At(container.clone()),
+            };
+            // 看过之后没看到的物品，不再记在这里
+            known.items.retain(|_, known_place| known_place != &place);
+            for item in items {
+                known.items.insert(item.clone(), place.clone());
+            }
+        }
+        Event::ItemMoved { item, to, .. } => {
+            known.items.insert(item.clone(), to.clone());
+        }
+        Event::MaterialRevealed { material } => {
+            known.revealed.insert(material.clone());
+        }
+        Event::StatementHeard { statement, .. } => {
+            known.heard.insert(statement.clone());
+        }
+        Event::SheetRowUpserted { sheet, .. } => {
+            if world
+                .modules
+                .as_ref()
+                .and_then(|m| m.sheet_def(sheet))
+                .is_some_and(|def| def.visibility != Visibility::Hidden)
+            {
+                known.visible_sheets.insert(sheet.clone());
+            }
+        }
+        Event::ResourceChanged { .. } | Event::Unlocked { .. } | Event::ActionPerformed { .. }
+        | Event::NpcMoodChanged { .. } | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. }
+        | Event::AttributeChanged { .. } | Event::ProgressionChanged { .. } | Event::AbilityChanged { .. }
+        | Event::StatusTagAdded { .. } | Event::StatusTagTicked { .. } | Event::StatusTagExpired { .. }
+        | Event::SheetRowDeleted { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. } => {}
+    }
+    // 每个事件之后都看一眼眼前：在场看得到的东西随时都知道
+    look_around(world, state_after, known);
+}
+
 pub(crate) fn known_facts(world: &WorldDef, events: &[Event]) -> Known {
     let mut state = WorldState::initial(world);
-    let mut known = Known::default();
-    look_around(world, &state, &mut known);
+    let mut known = initial_known(world, &state);
     for event in events {
         state.apply(event);
-        match event {
-            Event::Arrived { .. } => {}
-            Event::SlotChanged { entity, slot, to, .. } | Event::SlotObserved { entity, slot, value: to } => {
-                known.slots.insert((entity.clone(), slot.clone()), to.clone());
-            }
-            Event::ContentsSeen { container, items } => {
-                let place = match world.entity(container).map(|entity| entity.kind) {
-                    Some(EntityKind::Fixture) => Place::In(container.clone()),
-                    _ => Place::At(container.clone()),
-                };
-                // 看过之后没看到的物品，不再记在这里
-                known.items.retain(|_, known_place| known_place != &place);
-                for item in items {
-                    known.items.insert(item.clone(), place.clone());
-                }
-            }
-            Event::ItemMoved { item, to, .. } => {
-                known.items.insert(item.clone(), to.clone());
-            }
-            Event::MaterialRevealed { material } => {
-                known.revealed.insert(material.clone());
-            }
-            Event::StatementHeard { statement, .. } => {
-                known.heard.insert(statement.clone());
-            }
-            Event::SheetRowUpserted { sheet, .. } => {
-                if world
-                    .modules
-                    .as_ref()
-                    .and_then(|m| m.sheet_def(sheet))
-                    .is_some_and(|def| def.visibility != Visibility::Hidden)
-                {
-                    known.visible_sheets.insert(sheet.clone());
-                }
-            }
-            Event::ResourceChanged { .. } | Event::Unlocked { .. } | Event::ActionPerformed { .. }
-            | Event::NpcMoodChanged { .. } | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. }
-            | Event::AttributeChanged { .. } | Event::ProgressionChanged { .. } | Event::AbilityChanged { .. }
-            | Event::StatusTagAdded { .. } | Event::StatusTagTicked { .. } | Event::StatusTagExpired { .. }
-            | Event::SheetRowDeleted { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. } => {}
-        }
-        // 每个事件之后都看一眼眼前：在场看得到的东西随时都知道
-        look_around(world, &state, &mut known);
+        step_known(world, &state, &mut known, event);
     }
     known
 }

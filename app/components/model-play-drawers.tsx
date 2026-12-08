@@ -8,6 +8,8 @@ import type {
   ModelPlayState,
   ModelPlayVitalItem,
   SnapshotSummary,
+  WorldPackageFileFormat,
+  WorldPackageKind,
 } from "@app/tauri/types";
 import { WORLD_THEMES, writeWorldThemeOverride, type ResolvedWorldTheme } from "@core/ui/world-theme";
 
@@ -1041,6 +1043,7 @@ export function ModelArchiveDrawer({
   onCreateSnapshot,
   onLoadSnapshot,
   onSwitchBranch,
+  onExportPackage,
   onClose,
 }: {
   view: ModelPlayState;
@@ -1052,10 +1055,12 @@ export function ModelArchiveDrawer({
   onCreateSnapshot: (title: string, description: string) => Promise<void>;
   onLoadSnapshot: (snapshot: SnapshotSummary) => Promise<void>;
   onSwitchBranch: (branch: BranchSummary) => Promise<void>;
+  onExportPackage?: (kind: WorldPackageKind, format: WorldPackageFileFormat) => Promise<void>;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(`第 ${view.chapter.number} 章 · ${view.chapter.title}`);
   const [description, setDescription] = useState("");
+  const [includeProgress, setIncludeProgress] = useState(false);
 
   return (
     <DrawerShell
@@ -1150,6 +1155,42 @@ export function ModelArchiveDrawer({
                 </article>
               );
             })}
+          </section>
+        ) : null}
+
+        {onExportPackage ? (
+          <section className="model-drawer-card space-y-2.5" aria-label="分享与导出世界包">
+            <h4 className="text-sm font-semibold text-[var(--text-primary)]">导出 .yidian 世界包</h4>
+            <p className="text-xs leading-5 text-[var(--text-muted)]">
+              纯净世界包不包含任何 API 密钥、模型配置或调用日志，可直接发给他人导入游玩。
+            </p>
+            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={includeProgress}
+                disabled={submitting}
+                onChange={(event) => setIncludeProgress(event.target.checked)}
+              />
+              连同当前时间线游玩进度一起导出（SAVE_ARCHIVE）
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-1.5 text-xs disabled:opacity-50"
+                onClick={() => void onExportPackage(includeProgress ? "SAVE_ARCHIVE" : "WORLD_SEED", "JSON")}
+              >
+                导出 .yidian.json
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                className="play-action rounded-lg border border-[var(--glass-border)] px-3 py-1.5 text-xs disabled:opacity-50"
+                onClick={() => void onExportPackage(includeProgress ? "SAVE_ARCHIVE" : "WORLD_SEED", "ZIP")}
+              >
+                导出 .yidian.zip
+              </button>
+            </div>
           </section>
         ) : null}
 
