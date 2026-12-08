@@ -60,11 +60,11 @@ import { canEditVisibleNpc, type NpcProfileScope } from "@core/state-machine/npc
 import { worldKnowledgeMatchesScope, type WorldKnowledgeScope } from "@core/state-machine/world-knowledge-editor";
 import { createChapterPreparation, PREPARE_DELAY_MS, preparationScope, readPrepareSetting, writePrepareSetting } from "@app/components/chapter-preparation";
 import { emptyWorldCreationSession, restoreWorldCreation, reviewedWorldCreation, serializeWorldCreation, WORLD_CREATION_PHASE_LABEL, WORLD_CREATION_STORAGE_KEY, worldCreationSessionReducer, type WorldCreationSession, type WorldCreationSessionAction } from "@app/components/world-creation-session";
-import { WorldBlueprintCard, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE, withoutListedIssues } from "@app/components/WorldDraftRevisionCard";
+import { WorldBlueprintCard, WorldCreationLiveProgress, WorldCreationRequestStatus, WorldDraftRevisionCard, WORLD_CREATION_COST_NOTICE, withoutListedIssues } from "@app/components/WorldDraftRevisionCard";
 import { authoringReviewMessage } from "@core/state-machine/authoring-review";
 import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/components/world-creation-request";
 import { createWorldCreationCommit } from "@app/components/world-creation-commit";
-import { EMPTY_MODULES_MASK, hasAnyEnabledModule, WorldModulePresetBar } from "@app/components/WorldModulePresetBar";
+import { detectGenrePresetId, EMPTY_MODULES_MASK, hasAnyEnabledModule, WorldModulePresetBar } from "@app/components/WorldModulePresetBar";
 import { WorldPackageImportModal } from "@app/components/WorldPackageImportModal";
 import { NovelImportModal } from "@app/components/NovelImportModal";
 import type { EnabledModulesMask } from "@app/tauri/types";
@@ -432,6 +432,7 @@ export function App() {
     decodeChunk: (raw) => extractWorldCreationReply(raw).text,
     worldModel: readWorldModelToggle,
     enabledModules: () => (hasAnyEnabledModule(worldCreationModulesRef.current) ? worldCreationModulesRef.current : undefined),
+    genrePreset: () => detectGenrePresetId(worldCreationModulesRef.current) ?? undefined,
     reviewAgain: (draftJson) => desktopApi.retryWorldbuildingReview(draftJson),
   });
   const worldCreationCommitRef = useRef<ReturnType<typeof createWorldCreationCommit> | null>(null);
@@ -3502,7 +3503,7 @@ function WorldCreationPanel({
 
   useEffect(() => {
     scrollReadingToEnd(worldChatScrollRef.current);
-  }, [worldChatMessages, streamingText]);
+  }, [worldChatMessages, streamingText, isSubmitting, session.request?.phase]);
 
   const creationInputRef = useRef<HTMLTextAreaElement>(null);
   async function handleSendChat() {
@@ -3564,6 +3565,7 @@ function WorldCreationPanel({
               {streamingText}
             </DialogueBubble>
           ) : null}
+          <WorldCreationLiveProgress session={session} />
           <WorldBlueprintCard session={session} />
           {!isSubmitting ? <WorldDraftRevisionCard session={session} onSuggest={(value) => {
             onSessionChange({ type: "input", epoch, value });

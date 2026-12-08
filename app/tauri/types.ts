@@ -440,6 +440,8 @@ export type StreamWorldbuildingDialogueTurnInput = {
   worldModel?: boolean;
   /** 本次共创启用的可插拔玩法模块掩码（全关时不传，保持零提示词膨胀） */
   enabledModules?: EnabledModulesMask | null;
+  /** 本次共创选中的题材预设标识（如 XIANXIA_CULTIVATION / ELDRITCH_HORROR / MYSTERY_DETECTIVE） */
+  genrePreset?: string | null;
 };
 
 /** 新模型世界的公开概览（游玩接入前在游戏页显示） */

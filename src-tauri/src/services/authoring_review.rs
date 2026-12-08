@@ -905,11 +905,27 @@ pub(crate) fn issue_message(code: &str) -> Option<&'static str> {
     })
 }
 
+fn normalize_plan_path(path: &str, required: &BTreeSet<&str>) -> String {
+    if required.contains(path) {
+        return path.to_string();
+    }
+    let prefixed = if path.starts_with('/') {
+        format!("/plan{path}")
+    } else {
+        format!("/plan/{path}")
+    };
+    if required.contains(prefixed.as_str()) {
+        prefixed
+    } else {
+        path.to_string()
+    }
+}
+
 fn parse_verdict(request: &AuthoringReviewRequest, response: &str) -> Result<Verdict, String> {
     if response.chars().count() > MAX_RESPONSE_CHARS {
         return Err(UNAVAILABLE.into());
     }
-    let verdict: Verdict =
+    let mut verdict: Verdict =
         serde_json::from_value(extract_json_payload(response).map_err(|_| UNAVAILABLE)?)
             .map_err(|_| UNAVAILABLE)?;
     let required = request.input["requiredPaths"]
@@ -918,6 +934,12 @@ fn parse_verdict(request: &AuthoringReviewRequest, response: &str) -> Result<Ver
         .iter()
         .filter_map(Value::as_str)
         .collect::<BTreeSet<_>>();
+    for path in &mut verdict.reviewed_paths {
+        *path = normalize_plan_path(path, &required);
+    }
+    for issue in &mut verdict.issues {
+        issue.path = normalize_plan_path(&issue.path, &required);
+    }
     let checked = verdict
         .reviewed_paths
         .iter()
@@ -976,6 +998,21 @@ impl AuthoringReviewOutcome {
             .collect()).unwrap_or_default()
     }
 
+    pub(crate) fn unavailable_message(&self) -> String {
+        match self.error_type {
+            Some("PROVIDER_CALL_FAILED") => match self.failure_detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(detail) => format!(
+                    "创作依据核验未能完成（{detail}）；草稿已保留，请检查模型服务后明确重新发送，未自动重试。"
+                ),
+                None => "创作依据核验未能完成（模型服务调用失败或超时）；草稿已保留，请检查模型服务后明确重新发送，未自动重试。".into(),
+            },
+            Some("MODEL_OUTPUT_INVALID") => {
+                "创作依据核验未能完成（模型返回的核验 JSON 格式或路径覆盖不完整）；草稿已保留，可点下方「重新检查这份草案」重试，未自动重试。".into()
+            }
+            _ => "创作依据核验未能完成；草稿已保留，请检查模型服务后明确重新发送，未自动重试。".into(),
+        }
+    }
+
     pub(crate) fn issue_messages(&self) -> Vec<String> {
         match &self.verdict {
             Some(verdict) => verdict
@@ -1000,10 +1037,7 @@ impl AuthoringReviewOutcome {
                     Some(format!("{chapter} · {field}：{message}"))
                 })
                 .collect(),
-            None => vec![
-                "创作依据核验未能完成；草稿已保留，请检查模型服务后明确重新发送，未自动重试。"
-                    .into(),
-            ],
+            None => vec![self.unavailable_message()],
         }
     }
 
@@ -1130,6 +1164,9 @@ async fn execute_review_with_params(
 /// 玩家只能把整轮共创重发一遍。同一请求用 32768 重放时官方接口接受，用了20789个输出、107秒给出结论。
 /// 只是上限，不需要时不会多用；核验规则与推理设置不变。
 const REVIEW_MAX_OUTPUT_TOKENS: u32 = 32768;
+/// 通用 OpenAI 兼容端点（含自部署 Qwen/DeepSeek-R1 等默认开启思考的本地模型）的输出上限：
+/// 4096 极易被思考链吃光触发 finish_reason=length；16384 兼顾思考余量与常见 32K 上下文服务。
+const REVIEW_DEFAULT_OUTPUT_TOKENS: u32 = 16384;
 
 fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
     let mut params = interactive_json_params(model, None, REVIEW_MAX_OUTPUT_TOKENS)?.unwrap_or_else(|| json!({}));
@@ -1142,8 +1179,11 @@ fn review_params(model: &ResolvedModelConfig) -> Result<Option<Value>, String> {
     if values.get("reasoning_effort").and_then(Value::as_str) == Some("low") {
         values.insert("thinking".into(), json!({"type":"enabled"}));
     }
-    let default_max_tokens =
-        crate::services::support::gemini_output_budget(model, 4096, REVIEW_MAX_OUTPUT_TOKENS);
+    let default_max_tokens = crate::services::support::gemini_output_budget(
+        model,
+        REVIEW_DEFAULT_OUTPUT_TOKENS,
+        REVIEW_MAX_OUTPUT_TOKENS,
+    );
     values
         .entry("max_tokens")
         .or_insert_with(|| json!(default_max_tokens));

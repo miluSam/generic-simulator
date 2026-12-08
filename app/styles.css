@@ -453,8 +453,13 @@ select {
 .world-creation-composer { background: var(--reading-bg); padding: 12px 28px 20px; }
 .world-creation-input-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin: 0 3px 8px; color: var(--text-muted); font-size: 11px; }
 .world-creation-input-heading span:last-child { color: var(--text-faint); font-size: 10px; }
+@keyframes world-status-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.82); }
+}
 .world-creation-status { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.8; }
-.world-creation-status-dot { flex-shrink: 0; width: 6px; height: 6px; margin-top: 8px; border-radius: 50%; background: var(--play-accent); }
+.world-creation-status-dot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--play-accent); animation: world-status-pulse 1.4s ease-in-out infinite; }
+.world-creation-live-card { display: flex; align-items: flex-start; gap: 10px; border-radius: 12px; border: 1px solid var(--glass-border); background: var(--card-bg); padding: 11px 14px; }
 .world-creation .world-creation-notice > div { max-width: 46rem; margin: 0 auto; border-color: var(--glass-border); background: var(--play-warning-soft); color: var(--play-warning); border-radius: 8px; font-size: 12px; }
 
 @media (max-width: 1100px) {

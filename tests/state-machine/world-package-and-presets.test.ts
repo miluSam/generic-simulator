@@ -5,6 +5,7 @@ import {
   EMPTY_MODULES_MASK,
   WORLD_MODULE_PRESETS,
   WorldModulePresetBar,
+  detectGenrePresetId,
   hasAnyEnabledModule,
   suggestGenrePreset,
 } from "@app/components/WorldModulePresetBar";
@@ -44,6 +45,9 @@ describe("Phase B genre preset bar and .yidian world package UI", () => {
     }
 
     const xianxiaMask = WORLD_MODULE_PRESETS.find((p) => p.id === "XIANXIA_CULTIVATION")!.mask;
+    expect(detectGenrePresetId(EMPTY_MODULES_MASK)).toBeNull();
+    expect(detectGenrePresetId(xianxiaMask)).toBe("XIANXIA_CULTIVATION");
+    expect(detectGenrePresetId({ ...EMPTY_MODULES_MASK, attributes: true })).toBeNull();
     const xianxiaHtml = renderToStaticMarkup(createElement(WorldModulePresetBar, {
       mask: xianxiaMask,
       draftInput: "凡人散修求筑基丹",

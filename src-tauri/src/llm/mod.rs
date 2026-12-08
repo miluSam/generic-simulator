@@ -171,8 +171,27 @@ pub fn render_template(template: &str, variables: &HashMap<String, Value>) -> St
     rendered
 }
 
+fn strip_think_blocks(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("<think>") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + "<think>".len()..];
+        if let Some(end) = after_open.find("</think>") {
+            rest = &after_open[end + "</think>".len()..];
+        } else {
+            // 未闭合的思考块不拼入 JSON 截取
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn extract_json_payload(content: &str) -> Result<Value, String> {
-    let trimmed = content.trim();
+    let stripped = strip_think_blocks(content);
+    let trimmed = stripped.trim();
 
     if let Ok(value) = try_parse_json(trimmed) {
         return Ok(value);

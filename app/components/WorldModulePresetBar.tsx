@@ -87,6 +87,13 @@ export function matchesPreset(mask: EnabledModulesMask, preset: GenreModulePrese
   );
 }
 
+/** 根据当前启用的模块掩码识别对应的非空题材预设（用于向共创模型明确传达所选题材基调）。 */
+export function detectGenrePresetId(mask: EnabledModulesMask): GenreModulePresetId | null {
+  if (!hasAnyEnabledModule(mask)) return null;
+  const matched = WORLD_MODULE_PRESETS.find((preset) => preset.id !== "DAILY_SLICE" && matchesPreset(mask, preset));
+  return matched?.id ?? null;
+}
+
 /** 根据用户首句关键词推荐玩法模块预设（绝不强制覆盖用户手动选择）。 */
 export function suggestGenrePreset(text: string): GenreModulePreset | null {
   const trimmed = text.trim();

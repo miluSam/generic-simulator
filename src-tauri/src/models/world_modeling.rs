@@ -78,6 +78,9 @@ pub struct StreamWorldbuildingDialogueTurnInput {
     /// 本次共创启用的可插拔模块掩码（全关或省略时零额外提示词）
     #[serde(default)]
     pub enabled_modules: Option<crate::services::world_model::modules::EnabledModulesMask>,
+    /// 本次共创选中的题材预设标识（如 XIANXIA_CULTIVATION / ELDRITCH_HORROR / MYSTERY_DETECTIVE）
+    #[serde(default)]
+    pub genre_preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

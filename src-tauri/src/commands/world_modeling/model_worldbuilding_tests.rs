@@ -75,9 +75,18 @@ fn the_prompt_carries_the_contract_and_both_examples_that_pass_the_local_check()
     for text in [EXAMPLE_PASTURE, EXAMPLE_MILL] {
         assert!(check_draft(&example(text)).issues.is_empty());
     }
-    let first = user_prompt(None, &[], &[], "我想玩守灯塔", false);
+    let first = user_prompt(None, &[], &[], "我想玩守灯塔", false, None);
     assert!(first.contains("尚未命名") && first.contains("返回更新后的完整 worldDraft"));
-    let fix = user_prompt(Some(&example(EXAMPLE_MILL)), &["chapter.steps[1].goal：没有任何动作能让它成立".into()], &[], "修", true);
+    let xianxia = user_prompt(None, &[], &[], "随便开局", false, Some("XIANXIA_CULTIVATION"));
+    assert!(xianxia.contains("修仙 · 玄幻") && xianxia.contains("不要写成现代日常"));
+    let xianxia_sys = system_prompt_with_modules_and_preset(
+        None,
+        "构建世界",
+        &EnabledModulesMask { attributes: true, vitals: true, progression: true, abilities: true, economy: true, dice: true, sheets: false },
+        Some("XIANXIA_CULTIVATION"),
+    );
+    assert!(xianxia_sys.contains("玩家已选定题材预设：修仙 · 玄幻"));
+    let fix = user_prompt(Some(&example(EXAMPLE_MILL)), &["chapter.steps[1].goal：没有任何动作能让它成立".into()], &[], "修", true, None);
     assert!(fix.contains("世界名：河湾磨坊") && fix.contains("本地检查问题") && fix.contains("只写需要改动的顶层部分"));
 }
 

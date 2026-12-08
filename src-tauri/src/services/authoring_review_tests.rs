@@ -859,7 +859,7 @@ fn dedicated_review_uses_reasoning_only_on_the_existing_official_model_allowlist
         other.protocol = Some(protocol.into());
         let params = review_params(&other).unwrap().unwrap();
         assert!(params.get("thinking").is_none());
-        assert_eq!(params["max_tokens"], 4096);
+        assert_eq!(params["max_tokens"], 16384);
     }
     for (url, name, protocol, expected_tokens, json_pointer, json_value) in [
         (
@@ -1048,4 +1048,25 @@ fn new_world_reviews_answer_plan_materials_and_values_no_chapter_carries_yet() {
     let rejected = json!({"approved":false,"reviewedPaths":request.input["requiredPaths"],"issues":[{
         "path":format!("{root}/values/1/label"),"code":"OTHER_UNSUPPORTED","quote":"栏目所记日期","reason":"示例"}]});
     assert!(recover_rejected_review(&request.prompt, &rejected.to_string()).is_ok());
+}
+
+#[test]
+fn verdict_accepts_think_blocks_and_plan_prefix_omission_and_reports_diagnostic_reason() {
+    let req = request();
+    let mut stripped = verdict(&req, json!([]));
+    for path in stripped["reviewedPaths"].as_array_mut().unwrap() {
+        let s = path.as_str().unwrap().trim_start_matches("/plan").to_string();
+        *path = json!(s);
+    }
+    let with_think = format!("<think>先检查 {{\"ignored\": true}} 路径</think>\n{stripped}");
+    assert!(parse_verdict(&req, &with_think).unwrap().approved);
+
+    let mut invalid_outcome = outcome(&req, verdict(&req, json!([])));
+    invalid_outcome.verdict = None;
+    invalid_outcome.error_type = Some("MODEL_OUTPUT_INVALID");
+    assert!(invalid_outcome.unavailable_message().contains("格式或路径覆盖不完整"));
+
+    invalid_outcome.error_type = Some("PROVIDER_CALL_FAILED");
+    invalid_outcome.failure_detail = Some("模型正文未正常完成（finish_reason=length），本轮结果无效".into());
+    assert!(invalid_outcome.unavailable_message().contains("finish_reason=length"));
 }

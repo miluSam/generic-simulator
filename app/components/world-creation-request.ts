@@ -18,6 +18,8 @@ type Dependencies = {
   worldModel?: () => boolean;
   /** 本次共创启用的可插拔玩法模块掩码（全关时返回 undefined，保持零提示词膨胀） */
   enabledModules?: () => EnabledModulesMask | undefined;
+  /** 本次共创选中的题材预设（如 XIANXIA_CULTIVATION），未选或日常简洁时返回 undefined */
+  genrePreset?: () => string | undefined;
   /** 只重新核验原草案；缺省时不提供该操作 */
   reviewAgain?: (draftJson: string) => Promise<WorldbuildingDialogueTurn>;
 };
@@ -120,6 +122,7 @@ export function createWorldCreationRequest(deps: Dependencies) {
         if (!current(request)) { release(); close(request); return false; }
         request.release = release;
         const enabledModules = deps.enabledModules?.();
+        const genrePreset = deps.genrePreset?.();
         const acceptedId = await deps.invoke({
           history: state.messages,
           userMessage: submittedInput.trim(),
@@ -128,6 +131,7 @@ export function createWorldCreationRequest(deps: Dependencies) {
           progressEventName: eventName,
           worldModel: deps.worldModel?.() ?? false,
           ...(enabledModules ? { enabledModules } : {}),
+          ...(genrePreset ? { genrePreset } : {}),
         });
         if (current(request) && acceptedId !== request.id) fail(request, FAILED);
         return true;

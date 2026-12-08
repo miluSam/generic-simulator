@@ -789,10 +789,11 @@ pub async fn stream_worldbuilding_dialogue_turn(
                     .union(&crate::services::world_model::modules::EnabledModulesMask::from_draft_value(
                         current_draft.as_ref(),
                     ));
-                let system = model_worldbuilding::system_prompt_with_modules(
+                let system = model_worldbuilding::system_prompt_with_modules_and_preset(
                     skill.as_ref().and_then(|s| s.system_prompt.as_deref()),
                     skill.as_ref().map_or("根据用户提供的信息，构建一个完整的世界观草案。", |s| s.user_prompt.as_str()),
                     &effective_mask,
+                    input.genre_preset.as_deref(),
                 );
                 let mut messages = vec![json!({"role": "system", "content": system})];
                 for message in sanitize_worldbuilding_history(&input.history) {
@@ -802,7 +803,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
                 let mut on_phase = |stage: &'static str| {
                     emit(StreamProgressDto { request_id: request_id.clone(), stage: stage.to_string(), chunk: None, content: None, error: None });
                 };
-                let dialogue = model_worldbuilding::run_model_dialogue(
+                let dialogue = model_worldbuilding::run_model_dialogue_with_preset(
                     &mut connection,
                     model,
                     messages,
@@ -810,6 +811,7 @@ pub async fn stream_worldbuilding_dialogue_turn(
                     skill.as_ref().and_then(|s| s.params.clone()),
                     &paths.encryption_key_path,
                     current_draft,
+                    input.genre_preset.as_deref(),
                     Some(|chunk| {
                         emit(StreamProgressDto { request_id: rid.clone(), stage: "chunk".to_string(), chunk: Some(chunk), content: None, error: None });
                     }),

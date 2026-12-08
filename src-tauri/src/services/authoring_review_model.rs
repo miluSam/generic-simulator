@@ -199,7 +199,7 @@ pub(crate) fn latest_rejected(db: &Connection, plan: &Value) -> Option<RejectedR
 /// 被拒时给玩家的说明：哪一处（材料、开场、步骤、收尾）与概括原因
 pub(crate) fn issue_messages(outcome: &super::AuthoringReviewOutcome) -> Vec<String> {
     let Some(verdict) = &outcome.verdict else {
-        return vec!["创作依据核验未能完成；草稿已保留，请检查模型服务后明确重新发送，未自动重试。".into()];
+        return vec![outcome.unavailable_message()];
     };
     verdict.issues.iter().filter_map(|issue| {
         let message = super::issue_message(&issue.code)?;

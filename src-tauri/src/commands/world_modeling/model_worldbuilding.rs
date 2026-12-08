@@ -119,7 +119,42 @@ pub(crate) fn system_prompt_with_modules(
     base_user_prompt: &str,
     mask: &EnabledModulesMask,
 ) -> String {
+    system_prompt_with_modules_and_preset(base_system_prompt, base_user_prompt, mask, None)
+}
+
+fn genre_preset_label(preset: Option<&str>) -> Option<&'static str> {
+    match preset.map(str::trim) {
+        Some("XIANXIA_CULTIVATION") => Some("修仙 · 玄幻"),
+        Some("ELDRITCH_HORROR") => Some("诡秘 · 调查"),
+        Some("MYSTERY_DETECTIVE") => Some("推理 · 检定"),
+        _ => None,
+    }
+}
+
+fn genre_preset_guidance(mask: &EnabledModulesMask, genre_preset: Option<&str>) -> String {
+    match genre_preset.map(str::trim) {
+        Some("XIANXIA_CULTIVATION") => "\n\n## 玩家已选定题材预设：修仙 · 玄幻（必须严格遵守）\n\
+            玩家在界面点击了「修仙 · 玄幻」题材预设。除非玩家在本轮文字中明确指定其他题材，否则**必须**以古典修仙/玄幻（宗门/坊市/山门/秘境、灵气、炼气/筑基等境界、功法法诀、灵石、丹药法器等）构建整个世界观与第一章开场，**绝不可**套用下方日常磨坊/牧场示例或写成现代日常！\n\
+            请在 `worldDraft.model.modules` 中完整填写已开启的模块：角色属性（如神识/根骨/悟性）、气血与法力状态条、炼气→筑基→金丹等境界阶梯、至少 1 门可施展功法、灵石货币体系、D20 检定。".into(),
+        Some("ELDRITCH_HORROR") => "\n\n## 玩家已选定题材预设：诡秘 · 调查（必须严格遵守）\n\
+            玩家在界面点击了「诡秘 · 调查」题材预设。除非玩家在本轮文字中明确指定其他题材，否则**必须**以诡秘/克苏鲁/神秘学调查为世界观与第一章开场基调，**绝不可**写成普通现代日常修缮！\n\
+            请在 `worldDraft.model.modules` 中完整填写已开启的模块：属性（如灵感/意志）、生命与理智状态条（含低理智减益区间）、序列/途径晋升阶梯、非凡能力、货币体系、D100 检定与封印物/调查台账自定义扩展表。".into(),
+        Some("MYSTERY_DETECTIVE") => "\n\n## 玩家已选定题材预设：推理 · 检定（必须严格遵守）\n\
+            玩家在界面点击了「推理 · 检定」题材预设。除非玩家在本轮文字中明确指定其他题材，否则**必须**以悬疑推理调查（明确核心谜题 `answerPlan` 与可观察证据材料）构建世界，并在 `worldDraft.model.modules.dice` 中启用掷骰检定，不加入超自然数值。".into(),
+        _ if mask.any() => "\n\n## 玩家已手动开启的玩法模块\n\
+            玩家在界面上主动开启了上述可插拔玩法模块，请在 `worldDraft.model.modules` 中完整配置对应子模块定义，不要留空。".into(),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn system_prompt_with_modules_and_preset(
+    base_system_prompt: Option<&str>,
+    base_user_prompt: &str,
+    mask: &EnabledModulesMask,
+    genre_preset: Option<&str>,
+) -> String {
     let contract = build_contract(mask);
+    let preset_guidance = genre_preset_guidance(mask, genre_preset);
     format!(
         r#"{base}
 
@@ -131,7 +166,7 @@ pub(crate) fn system_prompt_with_modules(
 你是合作编剧，主动提出具体人物、场景和可执行的小目标。根据用户题材创作，不要求所有世界都有阴谋。一次最多问一个关键问题，信息足够就直接给出完整草案，不反复追问。
 每轮只输出一个 JSON 对象：
 {{"assistantReply":"面向玩家的自然中文回复","readyToCreate":true|false,"missingFields":[],"worldDraft":{{...}}}}
-assistantReply 不谈 JSON、字段等技术术语，只说明公开设定、人物和开场要做的事，不泄露秘密、隐藏议程、材料内容或答案。worldDraft 是完整草案；修订时保留没改的设定并同步更新所有引用。
+assistantReply 不谈 JSON、字段等技术术语，只说明公开设定、人物和开场要做的事，不泄露秘密、隐藏议程、材料内容或答案。worldDraft 是完整草案；修订时保留没改的设定并同步更新所有引用。{preset_guidance}
 
 {contract}
 
@@ -144,14 +179,29 @@ assistantReply 不谈 JSON、字段等技术术语，只说明公开设定、人
 4. 按钮、步骤、收尾只承诺效果真正做到的事。"#,
         base = base_system_prompt.unwrap_or("你是叙事模拟器的世界共创助手。"),
         task = base_user_prompt,
+        preset_guidance = preset_guidance,
         contract = contract,
         example = example_prompt(),
     )
 }
 
-fn user_prompt(current_draft: Option<&Value>, local_issues: &[String], findings: &[Value], user_message: &str, fix_only: bool) -> String {
+fn user_prompt(
+    current_draft: Option<&Value>,
+    local_issues: &[String],
+    findings: &[Value],
+    user_message: &str,
+    fix_only: bool,
+    genre_preset: Option<&str>,
+) -> String {
     let draft_text = current_draft.map_or_else(|| "null".to_string(), Value::to_string);
     let mut feedback = String::new();
+    if current_draft.is_none() {
+        if let Some(label) = genre_preset_label(genre_preset) {
+            feedback.push_str(&format!(
+                "\n已选题材预设：「{label}」（除非本轮用户输入明确改选其他题材，否则直接按「{label}」题材与已开启模块构思世界，不要写成现代日常或照搬示例题材）。\n"
+            ));
+        }
+    }
     if !local_issues.is_empty() {
         feedback.push_str(&format!("\n当前草案的本地检查问题（字段：问题）：{}\n", serde_json::to_string(local_issues).unwrap_or_default()));
     }
@@ -299,6 +349,7 @@ fn block(dialogue: &mut WorldbuildingDialogueTurnDto, issues: Vec<String>) {
 }
 
 /// 新模型的一轮共创。`current_draft` 是上一轮的草案（没有就是新的对话）。
+#[allow(dead_code)]
 pub(crate) async fn run_model_dialogue<F>(
     connection: &mut Connection,
     model: ResolvedModelConfig,
@@ -313,6 +364,36 @@ pub(crate) async fn run_model_dialogue<F>(
 where
     F: FnMut(String) + Send,
 {
+    run_model_dialogue_with_preset(
+        connection,
+        model,
+        base_messages,
+        user_message,
+        request_params,
+        encryption_key_path,
+        current_draft,
+        None,
+        on_chunk,
+        on_phase,
+    )
+    .await
+}
+
+pub(crate) async fn run_model_dialogue_with_preset<F>(
+    connection: &mut Connection,
+    model: ResolvedModelConfig,
+    base_messages: Vec<Value>,
+    user_message: &str,
+    request_params: Option<Value>,
+    encryption_key_path: &Path,
+    current_draft: Option<Value>,
+    genre_preset: Option<&str>,
+    on_chunk: Option<F>,
+    on_phase: &mut (dyn FnMut(&'static str) + Send),
+) -> Result<WorldbuildingDialogueTurnDto, String>
+where
+    F: FnMut(String) + Send,
+{
     let params = worldbuilding_json_params(&model, request_params)?;
     let current_draft = current_draft.filter(draft::is_model_draft);
     let local = current_draft.as_ref().map(|draft| issue_lines(&check_draft(draft).issues)).unwrap_or_default();
@@ -320,7 +401,7 @@ where
         .map(|chain| chain.latest_findings).unwrap_or_default();
     let fix_only = current_draft.is_some() && user_message.trim_start().starts_with(world_gameplay_design::FIX_ONLY_REVISION_PREFIX);
     let mut messages = base_messages.clone();
-    messages.push(json!({"role": "user", "content": user_prompt(current_draft.as_ref(), &local, &findings, user_message, fix_only)}));
+    messages.push(json!({"role": "user", "content": user_prompt(current_draft.as_ref(), &local, &findings, user_message, fix_only, genre_preset)}));
     on_phase("world_authoring");
     let fallback = current_draft.clone().unwrap_or_else(draft::skeleton);
     let Some(payload) = call_author(connection, AUTHOR_SKILL, &model, messages, params.clone(), encryption_key_path, on_chunk).await? else {
@@ -344,7 +425,7 @@ where
         fixed_rounds += 1;
         on_phase("world_repair");
         let issues = issue_lines(&check.issues);
-        let prompt = user_prompt(Some(&check.normalized), &issues, &[], "按上面的本地检查问题修正草案", true);
+        let prompt = user_prompt(Some(&check.normalized), &issues, &[], "按上面的本地检查问题修正草案", true, None);
         let mut messages = base_messages[..1].to_vec();
         messages.push(json!({"role": "user", "content": prompt}));
         let Some(fix) = call_author::<fn(String)>(connection, AUTHOR_SKILL, &model, messages, params.clone(), encryption_key_path, None).await? else { break };

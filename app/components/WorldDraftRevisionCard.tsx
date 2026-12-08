@@ -1,15 +1,77 @@
-import { reviewedWorldCreation, WORLD_CREATION_PHASE_LABEL, type WorldCreationSession } from "./world-creation-session";
+import { useEffect, useState } from "react";
+import { reviewedWorldCreation, WORLD_CREATION_PHASE_LABEL, type WorldCreationPhase, type WorldCreationSession } from "./world-creation-session";
 
 export const WORLD_CREATION_COST_NOTICE = "每次发送会调用模型：先设计玩法，再构建世界，并按需审核；审核指出的措辞问题会自动只改那几句再审，最多两次。按用量计费；模型已收到的请求不会自动重发。";
 
+function useElapsedSeconds(active: boolean, resetKey: string | null): number {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsed(0);
+    const timer = window.setInterval(() => {
+      setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [active, resetKey]);
+  return elapsed;
+}
+
+function phaseDetailHint(phase: WorldCreationPhase, hasStreamingText: boolean): string {
+  if (phase === "REVIEWING") return "正在逐项核验世界设定与首章逻辑（思考模型可能需要 10–40 秒）";
+  if (phase === "REPAIRING") return "正在按检查结果微调相关措辞，无需手动干预";
+  if (phase === "DESIGNING") return "正在构思世界玩法与核心循环";
+  if (hasStreamingText) return "回复已显示，正在继续生成世界地图、人物与首章结构数据";
+  return "模型正在思考并构建世界设定（思考过程不会显示在正文里）";
+}
+
 export function WorldCreationRequestStatus({ session }: { session: WorldCreationSession }) {
   const running = session.request?.status === "RUNNING";
-  if (!running && session.creation?.status !== "RUNNING") return null;
+  const creating = session.creation?.status === "RUNNING";
+  const active = running || creating;
+  const resetKey = running ? `${session.request?.id ?? ""}:${session.request?.phase ?? ""}` : creating ? `create:${session.creation?.id ?? ""}` : null;
+  const elapsed = useElapsedSeconds(active, resetKey);
+  if (!active) return null;
+  const title = running ? WORLD_CREATION_PHASE_LABEL[session.request!.phase] : "创建世界";
+  const hint = running
+    ? phaseDetailHint(session.request!.phase, Boolean(session.request!.streamingText))
+    : "正在写入世界数据并准备第一章";
   return <div role="status" className="world-creation-status">
     <span className="world-creation-status-dot" aria-hidden="true" />
-    <span><strong className="font-medium">{running ? WORLD_CREATION_PHASE_LABEL[session.request!.phase] : "创建世界"}</strong>
-      <span> · 可以先查看其他页面，回来后继续；本次请求不会重复发送。</span></span>
+    <span><strong className="font-medium">{title}</strong>
+      <span> · {hint}{elapsed > 0 ? `（已用时 ${elapsed} 秒）` : "…"}</span></span>
   </div>;
+}
+
+/** 聊天流底部的实时进度提示气泡：覆盖思考中、流式正文后吐 JSON、审核草案、重新检查与创建入库阶段。 */
+export function WorldCreationLiveProgress({ session }: { session: WorldCreationSession }) {
+  const running = session.request?.status === "RUNNING";
+  const creating = session.creation?.status === "RUNNING";
+  const active = running || creating;
+  const resetKey = running ? `${session.request?.id ?? ""}:${session.request?.phase ?? ""}` : creating ? `create:${session.creation?.id ?? ""}` : null;
+  const elapsed = useElapsedSeconds(active, resetKey);
+  if (!active) return null;
+  const phase = running ? session.request!.phase : null;
+  const hasStreamingText = Boolean(session.request?.streamingText);
+  const title = phase ? WORLD_CREATION_PHASE_LABEL[phase] : "正在创建世界";
+  const detail = phase ? phaseDetailHint(phase, hasStreamingText) : "正在写入世界数据并初始化第一章…";
+  return (
+    <div role="status" aria-live="polite" className="world-creation-live-card">
+      <span className="world-creation-status-dot" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <strong className="text-xs font-medium text-[var(--text-primary)]">{title}</strong>
+          <span className="text-[11px] tabular-nums text-[var(--text-faint)]">
+            {elapsed > 0 ? `已用时 ${elapsed}s` : "处理中…"}
+          </span>
+        </div>
+        <p className="mt-0.5 text-xs leading-5 text-[var(--text-muted)]">{detail}</p>
+      </div>
+    </div>
+  );
 }
 
 /** Full authoring checkpoint, kept apart from readiness and review receipts. */
@@ -63,7 +125,8 @@ export function WorldDraftRevisionCard({ session, onSuggest, onRetryReview }: {
   const reviewUnavailable = missing.length > 0 && missing.every((field) => field.startsWith(REVIEW_UNAVAILABLE_PREFIX));
   if (reviewUnavailable && session.request?.status !== "RUNNING") return <section aria-label="检查没有完成" className="rounded-lg border-l-2 border-[var(--play-warning)] bg-[var(--play-warning-soft)] px-4 py-3 text-xs leading-6 text-[var(--text-secondary)]">
     <h3 className="font-medium text-[var(--play-warning)]">这次检查没有完成</h3>
-    <p className="mt-1">不代表草案有问题，草案已原样保留。可以只重新检查这份草案：不会重新设计或改写，会再调用一次模型，不会自动重试。</p>
+    <p className="mt-1">{missing[0]}</p>
+    <p className="mt-1 text-[var(--text-muted)]">不代表草案有问题，草案已原样保留。可以只重新检查这份草案：不会重新设计或改写，会再调用一次模型，不会自动重试。</p>
     {onRetryReview ? <button type="button" className="play-action mt-2" onClick={onRetryReview}>重新检查这份草案</button> : null}
   </section>;
   const interrupted = session.request?.status === "FAILED" && session.blueprint !== null;

@@ -39,7 +39,7 @@ pub(crate) fn gemini_output_budget(
         return default_tokens;
     }
     if is_legacy_8k_gemini_model(&model.name) {
-        gemini_tokens.min(8192).max(default_tokens)
+        gemini_tokens.min(8192)
     } else {
         gemini_tokens
     }
