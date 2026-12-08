@@ -68,6 +68,15 @@ import type {
   ModelPlayState,
   WorldPackagePayloadInput,
   WorldPackagePreview,
+  NovelImportParseResponse,
+  NovelImportJobSummary,
+  NovelImportJobDetail,
+  NovelImportBudgetEstimate,
+  NovelImportProgressEvent,
+  NovelImportExtractionResult,
+  MergedNovelKnowledge,
+  NovelEntryConfig,
+  NovelSynthesizeResult,
   ModelContinueResult,
   ModelContinuationProgressEvent,
   ModelInputReading,
@@ -152,6 +161,35 @@ export const desktopApi = {
     desktopInvoke<WorldPackagePreview>("preview_world_package", { input }),
   importWorldPackage: (input: WorldPackagePayloadInput) =>
     desktopInvoke<ImportWorldPackageResult>("import_world_package", { input }),
+  /** 原始二进制 IPC 上传 TXT/EPUB（零 Base64 膨胀，适配 20–30MB 超长网文） */
+  novelImportParseBytes: (fileName: string, bytes: ArrayBuffer | Uint8Array) =>
+    invoke<NovelImportParseResponse>("novel_import_parse_bytes", bytes, {
+      headers: { "x-file-name": encodeURIComponent(fileName) },
+    }),
+  novelImportParsePath: (filePath: string) =>
+    desktopInvoke<NovelImportParseResponse>("novel_import_parse_path", { filePath }),
+  novelImportListJobs: () =>
+    desktopInvoke<NovelImportJobSummary[]>("novel_import_list_jobs"),
+  novelImportGetJob: (jobId: number) =>
+    desktopInvoke<NovelImportJobDetail>("novel_import_get_job", { jobId }),
+  novelImportEstimateBudget: (input: { jobId: number; selectedChapters: number[] }) =>
+    desktopInvoke<NovelImportBudgetEstimate>("novel_import_estimate_budget", { input }),
+  novelImportStartExtraction: (input: {
+    jobId: number;
+    selectedChapters: number[];
+    entryChapterIndex?: number | null;
+    confirmedBudgetTokens?: number | null;
+  }) => desktopInvoke<NovelImportExtractionResult>("novel_import_start_extraction", { input }),
+  novelImportRaiseBudget: (input: { jobId: number; newMaxTokenBudget: number }) =>
+    desktopInvoke<NovelImportJobSummary>("novel_import_raise_budget", { input }),
+  novelImportUpdateStagedKnowledge: (input: { jobId: number; knowledge: MergedNovelKnowledge }) =>
+    desktopInvoke<MergedNovelKnowledge>("novel_import_update_staged_knowledge", { input }),
+  novelImportSynthesizeWorld: (input: { jobId: number; entryConfig: NovelEntryConfig }) =>
+    desktopInvoke<NovelSynthesizeResult>("novel_import_synthesize_world", { input }),
+  novelImportClearCache: (jobId?: number | null) =>
+    desktopInvoke<{ deletedJobs: number }>("novel_import_clear_cache", { jobId: jobId ?? null }),
+  listenNovelImportProgress: (receive: (payload: NovelImportProgressEvent) => void) =>
+    listen<NovelImportProgressEvent>("novel-import-progress", (event) => receive(event.payload)),
   /** 上一章结束后续写下一章（作者、本地检查、核验都通过才保存）；direction 是玩家希望的方向 */
   modelContinueChapter: (input: { worldbookId: number; direction?: string | null; previousProblems?: string[]; expectedEvents: number }) =>
     desktopInvoke<ModelContinueResult>("model_continue_chapter", { input }),

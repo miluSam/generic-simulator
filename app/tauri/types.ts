@@ -213,6 +213,223 @@ export type ImportWorldPackageResult = {
   eventCount: number;
 };
 
+// ---------- Phase F: TXT / EPUB 小说拆解与 6 表暂存合成 ----------
+
+export type NovelImportTocEntry = {
+  index: number;
+  title: string;
+  volume?: string | null;
+  charCount: number;
+};
+
+export type NovelImportRangeRiskTier = "GREEN" | "YELLOW" | "ORANGE" | "RED_BLOCKED";
+
+export type NovelImportBudgetEstimate = {
+  selectedChapterCount: number;
+  selectedChars: number;
+  chunkCount: number;
+  estimatedLlmCalls: number;
+  estInputTokens: number;
+  estOutputTokens: number;
+  estTotalTokens: number;
+  recommendedBudgetTokens: number;
+  estimatedSeconds: number;
+  riskTier: NovelImportRangeRiskTier;
+  riskMessage: string;
+  blocked: boolean;
+};
+
+export type NovelImportParseResponse = {
+  jobId: number;
+  resumedExistingJob: boolean;
+  sourceFileName: string;
+  sourceFormat: "TXT" | "EPUB" | string;
+  sourceEncoding: string;
+  sourceSha256: string;
+  title: string;
+  author?: string | null;
+  totalChars: number;
+  toc: NovelImportTocEntry[];
+  defaultSelectedChapters: number[];
+  defaultBudget: NovelImportBudgetEstimate;
+  status: string;
+  completedChunks: number;
+  totalChunks: number;
+};
+
+export type NovelImportJobSummary = {
+  id: number;
+  sourceFileName: string;
+  sourceFormat: string;
+  sourceEncoding: string;
+  sourceSha256: string;
+  totalChars: number;
+  status: string;
+  maxTokenBudget: number;
+  usedInputTokens: number;
+  usedOutputTokens: number;
+  completedChunks: number;
+  totalChunks: number;
+  hasMergedKnowledge: boolean;
+  createdWorldbookId?: number | null;
+  lastError?: string | null;
+  updatedAt: string;
+};
+
+export type NovelSecretIdentityMention = {
+  alias: string;
+  revealChapterIndex?: number | null;
+  evidenceQuote: string;
+  isCovertDisguise: boolean;
+};
+
+export type NovelStagedCharacter = {
+  id: string;
+  name: string;
+  role: string;
+  description: string;
+  publicAliases: string[];
+  secretIdentities: NovelSecretIdentityMention[];
+  agenda: string;
+  initialLocation?: string | null;
+  isProtagonistCandidate: boolean;
+  included: boolean;
+  locked: boolean;
+};
+
+export type NovelStagedLocation = {
+  id: string;
+  name: string;
+  description: string;
+  connectedTo: string[];
+  included: boolean;
+  locked: boolean;
+};
+
+export type NovelStagedPowerModule = {
+  genrePreset: string;
+  recommendedModules: EnabledModulesMask;
+  tiers: string[];
+  abilities: string[];
+  currencies: string[];
+  vitals: string[];
+  included: boolean;
+  locked: boolean;
+};
+
+export type NovelStagedItem = {
+  id: string;
+  name: string;
+  description: string;
+  holderOrLocation?: string | null;
+  category: string;
+  included: boolean;
+  locked: boolean;
+};
+
+export type NovelStagedPlotArc = {
+  id: string;
+  title: string;
+  chapterIndex: number;
+  summary: string;
+  phase: "BACKGROUND" | "DIRECTOR_ARC" | string;
+  involvedActors: string[];
+  included: boolean;
+  locked: boolean;
+};
+
+export type NovelStagedCustomSheetRow = {
+  id: string;
+  sheetKey: string;
+  sheetTitle: string;
+  cells: Record<string, string>;
+  included: boolean;
+  locked: boolean;
+};
+
+export type MergedNovelKnowledge = {
+  bookTitle: string;
+  summary: string;
+  entryChapterIndex: number;
+  characters: NovelStagedCharacter[];
+  locations: NovelStagedLocation[];
+  powerSystem: NovelStagedPowerModule;
+  items: NovelStagedItem[];
+  plotArcs: NovelStagedPlotArc[];
+  customSheets: NovelStagedCustomSheetRow[];
+};
+
+export type NovelEntryPerspectiveMode =
+  | "CANON_PROTAGONIST"
+  | "CANON_SUPPORTING"
+  | "ORIGINAL_CHARACTER";
+
+export type NovelOriginalCharacterSpec = {
+  name: string;
+  role: string;
+  biography: string;
+  motivation: string;
+  startingPerk: string;
+};
+
+export type NovelEntryConfig = {
+  mode: NovelEntryPerspectiveMode;
+  selectedCharacterId?: string | null;
+  originalCharacter?: NovelOriginalCharacterSpec | null;
+  enabledModules: EnabledModulesMask;
+  enableDirector: boolean;
+  enableAiDirector: boolean;
+  customWorldName?: string | null;
+};
+
+export type NovelImportJobDetail = {
+  summary: NovelImportJobSummary;
+  toc: NovelImportTocEntry[];
+  selectedChapters: number[];
+  entryConfig?: NovelEntryConfig | null;
+  mergedKnowledge?: MergedNovelKnowledge | null;
+  hasParsedSourceInMemory: boolean;
+};
+
+export type NovelImportProgressEvent = {
+  jobId: number;
+  status: string;
+  completedChunks?: number;
+  totalChunks?: number;
+  currentChunkLabel?: string | null;
+  usedInputTokens?: number;
+  usedOutputTokens?: number;
+  maxTokenBudget?: number;
+  message: string;
+};
+
+export type NovelImportExtractionResult = {
+  jobId: number;
+  status: string;
+  completedChunks: number;
+  totalChunks: number;
+  llmCallsMade: number;
+  usedInputTokens: number;
+  usedOutputTokens: number;
+  maxTokenBudget: number;
+  pausedForBudget: boolean;
+  mergedKnowledge?: MergedNovelKnowledge | null;
+  lastError?: string | null;
+};
+
+export type NovelSynthesizeResult = {
+  created: boolean;
+  worldbookId?: number | null;
+  versionId?: number | null;
+  branchId?: number | null;
+  title?: string | null;
+  initialLocksApplied: number;
+  autoFixRounds: number;
+  reviewRepaired: number;
+  issues?: string[];
+  draft?: unknown;
+};
+
 export type StreamWorldbuildingDialogueTurnInput = {
   history: WorldbuildingDialogueMessage[];
   userMessage: string;

@@ -66,6 +66,7 @@ import { createWorldCreationRequest, WORLD_REQUEST_DETACHED_NOTICE } from "@app/
 import { createWorldCreationCommit } from "@app/components/world-creation-commit";
 import { EMPTY_MODULES_MASK, hasAnyEnabledModule, WorldModulePresetBar } from "@app/components/WorldModulePresetBar";
 import { WorldPackageImportModal } from "@app/components/WorldPackageImportModal";
+import { NovelImportModal } from "@app/components/NovelImportModal";
 import type { EnabledModulesMask } from "@app/tauri/types";
 import { isAvailableChatModel, worldSkillDraftFromPublished } from "@core/skill/model-setup";
 import { listen } from "@tauri-apps/api/event";
@@ -407,6 +408,7 @@ export function App() {
   const worldCreationModulesRef = useRef<EnabledModulesMask>(worldCreationModules);
   worldCreationModulesRef.current = worldCreationModules;
   const [importPackageOpen, setImportPackageOpen] = useState(false);
+  const [novelImportOpen, setNovelImportOpen] = useState(false);
   const worldCreationSnapshot = useMemo(() => serializeWorldCreation(worldCreationSession), [worldCreationSession]);
   useEffect(() => {
     const database = worldCreationDatabaseRef.current ?? restoredWorldCreation.current?.database ?? null;
@@ -838,6 +840,7 @@ export function App() {
               enabledModules={worldCreationModules}
               onChangeEnabledModules={setWorldCreationModules}
               onOpenImportPackage={() => setImportPackageOpen(true)}
+              onOpenNovelImport={() => setNovelImportOpen(true)}
             />
           ) : null}
           {importPackageOpen ? (
@@ -850,6 +853,21 @@ export function App() {
                 setStartupNotice(`已导入世界「${imported.title}」（${imported.packageKind === "SAVE_ARCHIVE" ? `含 ${imported.turnCount} 回合进度` : "纯净世界种子"}）。`);
                 setActiveWorldbookId(imported.worldbookId);
                 setActiveSection("worldPlay");
+              }}
+            />
+          ) : null}
+          {novelImportOpen ? (
+            <NovelImportModal
+              onClose={() => setNovelImportOpen(false)}
+              onWorldCreated={async (created) => {
+                setNovelImportOpen(false);
+                await loadDashboard();
+                resetWorldCreation();
+                if (created.worldbookId) {
+                  setStartupNotice(`已从小说拆解创建世界「${created.title ?? "新世界"}」并完成作者核验。`);
+                  setActiveWorldbookId(created.worldbookId);
+                  setActiveSection("worldPlay");
+                }
               }}
             />
           ) : null}
@@ -3451,6 +3469,7 @@ function WorldCreationPanel({
   enabledModules,
   onChangeEnabledModules,
   onOpenImportPackage,
+  onOpenNovelImport,
 }: {
   worldbooks: WorldbookVersionSummary[];
   onEnterWorld: (worldbookId: number, notice: string) => void;
@@ -3464,6 +3483,7 @@ function WorldCreationPanel({
   enabledModules: EnabledModulesMask;
   onChangeEnabledModules: (next: EnabledModulesMask) => void;
   onOpenImportPackage: () => void;
+  onOpenNovelImport: () => void;
 }) {
   const { messages: worldChatMessages, input: chatInput, epoch } = session;
   const reviewedCreation = reviewedWorldCreation(session);
@@ -3580,6 +3600,7 @@ function WorldCreationPanel({
               }
             }}
             onOpenImportPackage={onOpenImportPackage}
+            onOpenNovelImport={onOpenNovelImport}
           />
           <div className="world-creation-input-heading"><span>{visibleMessages.length === 0 ? "描述你的想法" : "补充或调整设定"}</span><span>Enter 发送 · Shift + Enter 换行</span></div>
         </div>

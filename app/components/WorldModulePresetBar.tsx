@@ -109,12 +109,14 @@ export function WorldModulePresetBar({
   disabled,
   onChange,
   onOpenImportPackage,
+  onOpenNovelImport,
 }: {
   mask: EnabledModulesMask;
   draftInput: string;
   disabled: boolean;
   onChange: (next: EnabledModulesMask) => void;
   onOpenImportPackage?: () => void;
+  onOpenNovelImport?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const count = enabledModuleCount(mask);
@@ -152,15 +154,29 @@ export function WorldModulePresetBar({
             {expanded ? "收起细项" : count > 0 ? `自选 (${count}/7)` : "自选"}
           </button>
         </div>
-        {onOpenImportPackage ? (
-          <button
-            type="button"
-            disabled={disabled}
-            className="play-link rounded-lg px-2 py-1 text-xs font-medium"
-            onClick={onOpenImportPackage}
-          >
-            导入 .yidian 世界包
-          </button>
+        {onOpenNovelImport || onOpenImportPackage ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onOpenNovelImport ? (
+              <button
+                type="button"
+                disabled={disabled}
+                className="play-link rounded-lg px-2 py-1 text-xs font-medium"
+                onClick={onOpenNovelImport}
+              >
+                从 TXT / EPUB 小说创建
+              </button>
+            ) : null}
+            {onOpenImportPackage ? (
+              <button
+                type="button"
+                disabled={disabled}
+                className="play-link rounded-lg px-2 py-1 text-xs font-medium"
+                onClick={onOpenImportPackage}
+              >
+                导入 .yidian 世界包
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
 

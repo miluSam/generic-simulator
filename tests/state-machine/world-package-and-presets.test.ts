@@ -9,8 +9,9 @@ import {
   suggestGenrePreset,
 } from "@app/components/WorldModulePresetBar";
 import { WorldPackageImportModal } from "@app/components/WorldPackageImportModal";
+import { NovelImportModal } from "@app/components/NovelImportModal";
 import { ModelArchiveDrawer } from "@app/components/model-play-drawers";
-import type { ModelPlayState, WorldPackagePreview } from "@app/tauri/types";
+import type { MergedNovelKnowledge, ModelPlayState, NovelImportJobSummary, WorldPackagePreview } from "@app/tauri/types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -143,5 +144,102 @@ describe("Phase B genre preset bar and .yidian world package UI", () => {
     ]) {
       expect(drawerHtml).toContain(expected);
     }
+  });
+
+  it("renders Phase F 4-step NovelImportModal with resume cache controls, 6 staging tables, and 3-perspective entry", () => {
+    const sampleJobs: NovelImportJobSummary[] = [
+      {
+        id: 7,
+        sourceFileName: "诡秘之主.epub",
+        sourceFormat: "EPUB",
+        sourceEncoding: "UTF-8",
+        sourceSha256: "deadbeef",
+        totalChars: 420000,
+        status: "PAUSED_BUDGET",
+        maxTokenBudget: 60000,
+        usedInputTokens: 52000,
+        usedOutputTokens: 18000,
+        completedChunks: 3,
+        totalChunks: 5,
+        hasMergedKnowledge: false,
+        updatedAt: "2026-12-08T00:00:00Z",
+      },
+    ];
+    const step1Html = renderToStaticMarkup(createElement(NovelImportModal, {
+      onClose: vi.fn(),
+      onWorldCreated: vi.fn(),
+      initialStep: 1,
+      initialJobs: sampleJobs,
+    }));
+    for (const expected of [
+      "从 TXT / EPUB 小说拆解创建世界",
+      "选择 TXT / EPUB 文件",
+      "诡秘之主.epub",
+      "清理全部导入暂存缓存",
+      "继续断点任务",
+    ]) {
+      expect(step1Html).toContain(expected);
+    }
+
+    const knowledge: MergedNovelKnowledge = {
+      bookTitle: "诡秘之主",
+      summary: "蒸汽与机械时代的非凡调查。",
+      entryChapterIndex: 10,
+      characters: [
+        {
+          id: "char_1",
+          name: "克莱恩·莫雷蒂",
+          role: "值夜者文职",
+          description: "年轻的历史系毕业生。",
+          publicAliases: ["小克"],
+          secretIdentities: [{ alias: "愚者", revealChapterIndex: 25, evidenceQuote: "", isCovertDisguise: true }],
+          agenda: "寻找回家的方法",
+          initialLocation: "佐特兰街",
+          isProtagonistCandidate: true,
+          included: true,
+          locked: false,
+        },
+      ],
+      locations: [{ id: "loc_1", name: "佐特兰街", description: "黑荆棘安保公司所在地", connectedTo: [], included: true, locked: false }],
+      powerSystem: {
+        genrePreset: "ELDRITCH_HORROR",
+        recommendedModules: { attributes: true, vitals: true, progression: true, abilities: true, economy: true, dice: true, sheets: true },
+        tiers: ["序列9·占卜家"],
+        abilities: ["灵视"],
+        currencies: ["金镑"],
+        vitals: ["理智", "灵性"],
+        included: true,
+        locked: false,
+      },
+      items: [{ id: "item_1", name: "封印物2-049", description: "木偶状封印物", category: "封印物", included: true, locked: false }],
+      plotArcs: [{ id: "arc_1", title: "瑞尔·比伯笔记本危机", chapterIndex: 18, summary: "魔药失控危机", phase: "DIRECTOR_ARC", involvedActors: ["克莱恩·莫雷蒂"], included: true, locked: false }],
+      customSheets: [{ id: "sheet_row_1", sheetKey: "world_dossier", sheetTitle: "世界档案表", cells: { name: "封印物2-049" }, included: true, locked: true }],
+    };
+
+    const step4Html = renderToStaticMarkup(createElement(NovelImportModal, {
+      onClose: vi.fn(),
+      onWorldCreated: vi.fn(),
+      initialStep: 4,
+      initialKnowledge: knowledge,
+      initialJobs: [],
+    }));
+    for (const expected of [
+      "人物表",
+      "地点拓扑表",
+      "境界与模块表",
+      "物品法宝表",
+      "主线暗线表",
+      "自定义扩展表",
+      "克莱恩·莫雷蒂",
+      "已隔离 1 项秘密马甲",
+      "代入原作主角",
+      "代入重要配角",
+      "自创角色空降",
+      "启用幕后导演",
+      "合成并创建可玩世界",
+    ]) {
+      expect(step4Html).toContain(expected);
+    }
+    expect(step4Html).not.toContain("愚者");
   });
 });

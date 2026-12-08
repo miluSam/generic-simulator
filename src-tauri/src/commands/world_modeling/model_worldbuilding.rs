@@ -363,7 +363,7 @@ where
     Ok(dialogue)
 }
 
-struct ModelSubject;
+pub(crate) struct ModelSubject;
 
 impl ReviewSubject for ModelSubject {
     fn full(&self, draft: &Value) -> Result<AuthoringReviewRequest, String> {
@@ -455,7 +455,19 @@ pub(super) async fn review_again(
 /// 新模型草案建世界：核验凭据对这份草案逐字成立、本地检查通过才写入。写入旧表的只是侧栏、存档与
 /// 记忆需要的最少内容（世界、版本、主分支、人物、当前地点与章节名）；规则、状态与章节都在新表里。
 pub(crate) fn create_model_world(connection: &mut Connection, draft_json: &str, review_call_id: Option<i64>) -> Result<i64, String> {
-    use crate::services::world_model::{store, EntityKind};
+    let (version_id, _, _) = create_model_world_with_initial_locks(connection, draft_json, review_call_id, &[])?;
+    Ok(version_id)
+}
+
+/// 建世界并原子写入来自小说暂存预览台的初始锁定字段（`Event::FieldLocked`），
+/// 同步推进 `WorldChapter(seq=1).startEvent = lock_events.len()`，确保第 0 回合开场白正常展示。
+pub(crate) fn create_model_world_with_initial_locks(
+    connection: &mut Connection,
+    draft_json: &str,
+    review_call_id: Option<i64>,
+    initial_locks: &[crate::services::world_model::modules::LockTarget],
+) -> Result<(i64, i64, i64), String> {
+    use crate::services::world_model::{store, EntityKind, Event};
     let raw: Value = serde_json::from_str(draft_json).map_err(|_| "AI 共创草案不是有效 JSON")?;
     let call_id = review_call_id.filter(|id| *id > 0).ok_or("AI 共创草案缺少已通过的作者核验，请继续整理草案")?;
     model_review::verify_receipt_for(connection, call_id, &raw)?;
@@ -513,10 +525,18 @@ pub(crate) fn create_model_world(connection: &mut Connection, draft_json: &str, 
     upsert_permanent_memory(&transaction, worldbook_id, branch_id, player_id, format!("playable-actor-{player_id}"), player_line, 96)?;
     let definition = json!({"meta": draft.meta, "world": draft.world, "model": draft.model, "answerPlan": draft.answer_plan});
     store::save_definition(&transaction, worldbook_id, &definition, Some(call_id))?;
+    let lock_events = initial_locks
+        .iter()
+        .cloned()
+        .map(|target| Event::FieldLocked { target })
+        .collect::<Vec<_>>();
+    if !lock_events.is_empty() {
+        store::append_events(&transaction, worldbook_id, branch_id, None, &lock_events)?;
+    }
     let chapter = serde_json::to_value(&draft.chapter).map_err(|_| "序列化章节失败")?;
-    store::append_chapter(&transaction, worldbook_id, branch_id, &chapter, "ACTIVE", (0, 0))?;
+    store::append_chapter(&transaction, worldbook_id, branch_id, &chapter, "ACTIVE", (lock_events.len(), 0))?;
     transaction.commit().map_err(|error| format!("提交世界观创建事务失败：{error}"))?;
-    Ok(version_id)
+    Ok((version_id, worldbook_id, branch_id))
 }
 
 pub(super) fn overview(connection: &Connection, worldbook_id: i64) -> Result<Option<Value>, String> {

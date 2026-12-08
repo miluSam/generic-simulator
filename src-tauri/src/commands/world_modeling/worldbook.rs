@@ -2994,6 +2994,14 @@ pub(crate) fn delete_worldbook_with_conn(connection: &Connection, worldbook_id: 
             .map_err(|error| format!("删除 {table} 数据失败：{error}"))?;
     }
 
+    // 删除已建世界时仅解除 NovelImportJob 引用，保留本地小说拆解暂存缓存供独立清理
+    connection
+        .execute(
+            "UPDATE NovelImportJob SET createdWorldbookId = NULL, updatedAt = CURRENT_TIMESTAMP WHERE createdWorldbookId = ?1",
+            [worldbook_id],
+        )
+        .map_err(|error| format!("解除小说导入任务关联失败：{error}"))?;
+
     connection
         .execute("DELETE FROM Worldbook WHERE id = ?1", [worldbook_id])
         .map_err(|error| format!("删除世界失败：{error}"))?;

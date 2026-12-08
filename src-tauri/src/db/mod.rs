@@ -481,6 +481,46 @@ CREATE TABLE IF NOT EXISTS WorldChronicle (
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- TXT / EPUB 小说拆解断点续跑主任务表（独立于已建世界生命周期，支持按需清理缓存而不影响已建世界）
+CREATE TABLE IF NOT EXISTS NovelImportJob (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sourceFileName TEXT NOT NULL,
+  sourceFormat TEXT NOT NULL,
+  sourceEncoding TEXT NOT NULL,
+  sourceSha256 TEXT NOT NULL,
+  totalChars INTEGER NOT NULL,
+  tocJson TEXT NOT NULL,
+  selectedRangeJson TEXT,
+  entryConfigJson TEXT,
+  status TEXT NOT NULL DEFAULT 'PARSED',
+  maxTokenBudget INTEGER NOT NULL DEFAULT 0,
+  usedInputTokens INTEGER NOT NULL DEFAULT 0,
+  usedOutputTokens INTEGER NOT NULL DEFAULT 0,
+  mergedKnowledgeJson TEXT,
+  draftJson TEXT,
+  createdWorldbookId INTEGER,
+  lastError TEXT,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 小说拆解分块进度与断点缓存表
+CREATE TABLE IF NOT EXISTS NovelImportChunk (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  jobId INTEGER NOT NULL,
+  chunkIndex INTEGER NOT NULL,
+  chapterRangeLabel TEXT NOT NULL,
+  charCount INTEGER NOT NULL,
+  chunkText TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  extractedJson TEXT,
+  inputTokens INTEGER NOT NULL DEFAULT 0,
+  outputTokens INTEGER NOT NULL DEFAULT 0,
+  llmCallId INTEGER,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(jobId, chunkIndex)
+);
+
 "#;
 
 const INDEX_SQL: &str = r#"
@@ -499,6 +539,9 @@ CREATE INDEX IF NOT EXISTS idx_world_state_schema_version ON WorldStateSchema(wo
 CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(worldbookId, isPermanent, branchId);
 CREATE INDEX IF NOT EXISTS idx_director_audit_worldbook_branch ON DirectorAuditLog(worldbookId, branchId, createdAt);
 CREATE INDEX IF NOT EXISTS idx_chronicle_branch ON WorldChronicle(worldbookId, branchId, chapterSeq, consolidated);
+CREATE INDEX IF NOT EXISTS idx_novel_import_job_hash ON NovelImportJob(sourceSha256, updatedAt);
+CREATE INDEX IF NOT EXISTS idx_novel_import_job_status ON NovelImportJob(status, updatedAt);
+CREATE INDEX IF NOT EXISTS idx_novel_import_chunk_job_status ON NovelImportChunk(jobId, status, chunkIndex);
 "#;
 
 pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {

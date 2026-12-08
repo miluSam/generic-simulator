@@ -8,6 +8,7 @@ pub(crate) mod narrative_call_audit;
 pub(crate) mod narrative_generation;
 pub(crate) mod narrative_mechanics;
 pub(crate) mod narrative_patch_contract;
+pub(crate) mod novel_import;
 pub mod npc_state;
 pub(crate) mod player_resources;
 pub mod state_machine;
