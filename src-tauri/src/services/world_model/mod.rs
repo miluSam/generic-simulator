@@ -21,6 +21,7 @@ pub(crate) mod input;
 pub(crate) mod modules;
 pub(crate) mod npc;
 pub(crate) mod play;
+pub(crate) mod recall;
 mod engine;
 pub(crate) mod known;
 pub(crate) mod store;

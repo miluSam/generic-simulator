@@ -11,10 +11,12 @@ use crate::app_state::AppPaths;
 use crate::commands::world_modeling::model_play::{load, run_turn_in_connection, view, Loaded, ModelPlayTurnInput};
 use crate::services::authoring_review::chapter::{self as chapter_review, ChapterSources};
 use crate::services::world_model::chapter::{extended_world, Additions, Chapter, Issue};
-use crate::services::world_model::continuation::{self, chapter_history, check_chapter, world_now, ChapterCheck};
+use crate::services::world_model::continuation::{self, chapter_history, check_chapter, director_status, world_now, ChapterCheck};
+use crate::services::world_model::director::{self, DirectorAuditEntry};
 use crate::services::world_model::draft::{issue_lines, PlannedQuestion};
+use crate::services::world_model::known::{step_known, Known};
 use crate::services::world_model::play::{actions_here, chapter_progress, input_scene, steps_done};
-use crate::services::world_model::{checkpoint, store, Condition, EntityKind, Verb, WorldDef, WorldState};
+use crate::services::world_model::{checkpoint, recall, store, Condition, EntityKind, Event, Verb, WorldDef, WorldState};
 use serde::Deserialize;
 
 const SKILL: &str = "story.continuation";
@@ -110,15 +112,32 @@ fn author_view(loaded: &Loaded) -> Value {
     author_view_of(&loaded.world)
 }
 
-fn brief(loaded: &Loaded, earlier: &[Chapter], plan: &Value, direction: Option<&str>, problems: &[String]) -> Value {
-    json!({
+fn brief(
+    loaded: &Loaded,
+    state: &WorldState,
+    known: &Known,
+    events: &[Event],
+    earlier: &[Chapter],
+    plan: &Value,
+    direction: Option<&str>,
+    problems: &[String],
+    recalled_chronicle: Option<&Value>,
+) -> Value {
+    let mut out = json!({
         "world": {"info": loaded.definition["world"], "model": author_view(loaded)},
         "answerPlan": plan,
         "earlierChapters": chapter_history(earlier),
-        "worldNow": world_now(&loaded.world, &loaded.state),
+        "worldNow": world_now(&loaded.world, state),
         "direction": direction.map(str::trim).filter(|text| !text.is_empty()),
         "previousAttemptProblems": problems,
-    })
+    });
+    if let Some(dir_status) = director_status(&loaded.world, state, known, events) {
+        out["directorStatus"] = dir_status;
+    }
+    if let Some(recalled) = recalled_chronicle {
+        out["recalledChronicle"] = recalled.clone();
+    }
+    out
 }
 
 fn user_prompt(brief: &Value, issues: &[String], draft: Option<&Value>) -> String {
@@ -233,7 +252,102 @@ pub(crate) async fn continue_chapter_with_progress(
     let earlier = loaded.earlier.iter().cloned().chain(std::iter::once(loaded.chapter.clone())).collect::<Vec<_>>();
     let plan_value = loaded.definition.get("answerPlan").cloned().unwrap_or_else(|| json!([]));
     let plan: Vec<PlannedQuestion> = serde_json::from_value(plan_value.clone()).unwrap_or_default();
-    let brief = brief(&loaded, &earlier, &plan_value, input.direction.as_deref(), &input.previous_problems);
+
+    // 跨章幕后演进（仅在内存推演，审核不通过时 0 数据库写入；通过后在 commit() CAS 事务内原子落库）
+    let mut transition_events: Vec<Event> = Vec::new();
+    let mut transition_audits: Vec<DirectorAuditEntry> = Vec::new();
+    let mut effective_state = loaded.state.clone();
+    let mut effective_known = loaded.known.clone();
+    if loaded.world.director.as_ref().is_some_and(|d| d.cadence.on_chapter_transition) {
+        let tick_out = director::tick(
+            &loaded.world,
+            &effective_state,
+            &effective_known,
+            &loaded.chapter.steps,
+            &[],
+            None,
+            false,
+            true,
+        );
+        if tick_out.ticked {
+            for ev in &tick_out.events {
+                effective_state.apply(ev);
+                step_known(&loaded.world, &effective_state, &mut effective_known, ev);
+            }
+            transition_events.extend(tick_out.events);
+            transition_audits.extend(tick_out.audits);
+            if let Some(dir) = &loaded.world.director {
+                if dir.ai_enabled && tick_out.applied_ops < dir.max_ops_per_tick {
+                    let l2 = director::run_layer2_ai_director(
+                        model,
+                        encryption_key_path,
+                        &loaded.world,
+                        &effective_state,
+                        &effective_known,
+                        &loaded.chapter.steps,
+                        &[],
+                        None,
+                        &tick_out.trigger,
+                        tick_out.applied_ops,
+                    )
+                    .await;
+                    if let Some(call) = l2.call {
+                        let _ = connection.execute(
+                            "INSERT INTO LlmCallLog(worldbookId,branchId,skillKey,skillVersion,worldSkillModuleKey,modelName,providerName,skill,response,inputTokens,outputTokens,latencyMs,errorType,errorMessage) VALUES(?1,?2,?3,1,'WORLD_MODEL',?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                            params![
+                                input.worldbook_id,
+                                loaded.branch_id,
+                                director::LAYER2_SKILL_KEY,
+                                call.model_name,
+                                call.provider_name,
+                                call.prompt,
+                                call.response,
+                                call.input_tokens,
+                                call.output_tokens,
+                                call.latency_ms,
+                                call.error.as_ref().map(|e| e.0),
+                                call.error.as_ref().map(|e| e.1.clone()),
+                            ],
+                        );
+                    }
+                    transition_audits.extend(l2.audits);
+                    for ev in &l2.events {
+                        effective_state.apply(ev);
+                        step_known(&loaded.world, &effective_state, &mut effective_known, ev);
+                    }
+                    transition_events.extend(l2.events);
+                }
+            }
+        }
+    }
+    let effective_events = loaded
+        .events
+        .iter()
+        .cloned()
+        .chain(transition_events.iter().cloned())
+        .collect::<Vec<_>>();
+    let recalled_chronicle = recall::recall_prompt_items(
+        connection,
+        input.worldbook_id,
+        loaded.branch_id,
+        &loaded.world,
+        &effective_state,
+        &effective_known,
+        &[],
+        (chapter_count + 1) as i64,
+        input.direction.as_deref().unwrap_or(""),
+    );
+    let brief = brief(
+        &loaded,
+        &effective_state,
+        &effective_known,
+        &effective_events,
+        &earlier,
+        &plan_value,
+        input.direction.as_deref(),
+        &input.previous_problems,
+        recalled_chronicle.as_ref(),
+    );
     let params = worldbuilding_json_params(model, None)?;
     let mask = EnabledModulesMask::from_modules(loaded.world.modules.as_ref());
     let system = json!({"role": "system", "content": system_prompt_for_mask(&mask)});
@@ -244,7 +358,7 @@ pub(crate) async fn continue_chapter_with_progress(
     let Some(payload) = call_author_scoped::<fn(String)>(connection, scope, SKILL, model, messages, params.clone(), encryption_key_path, None).await? else {
         return Ok(not_continued(Vec::new(), "作者交回的下一章格式不完整，没有采用；可以再试一次。", Vec::new()));
     };
-    let subject = ChapterSubject { sources: ChapterSources { before: &loaded.world, events: &loaded.events, earlier: &earlier }, plan: &plan };
+    let subject = ChapterSubject { sources: ChapterSources { before: &loaded.world, events: &effective_events, earlier: &earlier }, plan: &plan };
     on_progress("local_check", "本地检查与预演", None);
     let mut check = subject.check(&payload);
     let mut fixed_rounds = 0;
@@ -285,14 +399,24 @@ pub(crate) async fn continue_chapter_with_progress(
     };
     let chapter = subject.check(&draft).chapter.ok_or("下一章格式无效")?;
     on_progress("saving", "保存下一章", None);
-    commit(connection, input, &loaded, chapter_count, &chapter, call_id)?;
+    commit(connection, input, &loaded, chapter_count, &chapter, call_id, &transition_events, &transition_audits)?;
     let loaded = load(connection, input.worldbook_id)?;
     Ok(json!({"continued": true, "state": view(connection, input.worldbook_id, &loaded)?,
         "autoFixes": fixed_rounds, "repaired": repaired}))
 }
 
 /// 存为新的一章：这段时间里世界没被改动、也没有别的续章先存进去
-fn commit(connection: &mut Connection, input: &ContinueChapterInput, loaded: &Loaded, chapter_count: usize, chapter: &Chapter, call_id: i64) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn commit(
+    connection: &mut Connection,
+    input: &ContinueChapterInput,
+    loaded: &Loaded,
+    chapter_count: usize,
+    chapter: &Chapter,
+    call_id: i64,
+    transition_events: &[Event],
+    transition_audits: &[DirectorAuditEntry],
+) -> Result<(), String> {
     let transaction = connection.transaction().map_err(|_| "开启事务失败")?;
     let events = store::load_events(&transaction, input.worldbook_id, loaded.branch_id)?.len();
     let chapters = store::load_chapters(&transaction, input.worldbook_id, loaded.branch_id)?;
@@ -300,11 +424,22 @@ fn commit(connection: &mut Connection, input: &ContinueChapterInput, loaded: &Lo
         return Err("世界状态已经变了，这一章没有保存，请看最新的画面再操作".into());
     }
     let turns = store::load_turns(&transaction, input.worldbook_id, loaded.branch_id)?.len();
+    if !transition_events.is_empty() {
+        store::append_events(&transaction, input.worldbook_id, loaded.branch_id, None, transition_events)?;
+    }
+    director::insert_audit_logs(&transaction, input.worldbook_id, loaded.branch_id, None, transition_audits)?;
     let mut value = serde_json::to_value(chapter).map_err(|_| "序列化章节失败")?;
     value["reviewCallId"] = json!(call_id);
     transaction.execute("UPDATE WorldChapter SET status='DONE' WHERE worldbookId=?1 AND branchId=?2 AND status='ACTIVE'",
         params![input.worldbook_id, loaded.branch_id]).map_err(|_| "更新章节状态失败")?;
-    store::append_chapter(&transaction, input.worldbook_id, loaded.branch_id, &value, "ACTIVE", (events, turns))?;
+    store::append_chapter(
+        &transaction,
+        input.worldbook_id,
+        loaded.branch_id,
+        &value,
+        "ACTIVE",
+        (events + transition_events.len(), turns),
+    )?;
     checkpoint::invalidate_branch_checkpoints(&transaction, input.worldbook_id, loaded.branch_id)?;
     transaction.execute(
         "UPDATE SimulationState SET currentTask=?3, updatedAt=CURRENT_TIMESTAMP WHERE worldbookId=?1 AND branchId=?2",
@@ -402,6 +537,7 @@ fn retained_active_additions(loaded: &Loaded) -> (Additions, WorldDef) {
     (kept, before_world)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reroute_brief(
     loaded: &Loaded,
     before_world: &WorldDef,
@@ -410,6 +546,7 @@ fn reroute_brief(
     plan: &Value,
     intent: &str,
     problems: &[String],
+    recalled_chronicle: Option<&Value>,
 ) -> Value {
     let completed = loaded.chapter.steps[..done_steps]
         .iter()
@@ -419,7 +556,7 @@ fn reroute_brief(
         .iter()
         .map(|s| json!({"id": s.id, "description": s.description}))
         .collect::<Vec<_>>();
-    json!({
+    let mut out = json!({
         "world": {"info": loaded.definition["world"], "model": author_view_of(before_world)},
         "answerPlan": plan,
         "earlierChapters": chapter_history(&loaded.earlier),
@@ -433,7 +570,14 @@ fn reroute_brief(
         "worldNow": world_now(before_world, before_state),
         "playerIntent": intent,
         "previousAttemptProblems": problems,
-    })
+    });
+    if let Some(dir_status) = director_status(before_world, before_state, &loaded.known, &loaded.events) {
+        out["directorStatus"] = dir_status;
+    }
+    if let Some(recalled) = recalled_chronicle {
+        out["recalledChronicle"] = recalled.clone();
+    }
+    out
 }
 
 fn reroute_user_prompt(brief: &Value, issues: &[String], draft: Option<&Value>) -> String {
@@ -579,6 +723,17 @@ pub(crate) async fn reroute_chapter_with_progress(
     let before_state = WorldState::replay(&before_world, &loaded.events);
     let plan_value = loaded.definition.get("answerPlan").cloned().unwrap_or_else(|| json!([]));
     let plan: Vec<PlannedQuestion> = serde_json::from_value(plan_value.clone()).unwrap_or_default();
+    let recalled_chronicle = recall::recall_prompt_items(
+        connection,
+        input.worldbook_id,
+        loaded.branch_id,
+        &before_world,
+        &before_state,
+        &loaded.known,
+        &loaded.chapter.steps[done_steps..],
+        chapter_count as i64,
+        intent,
+    );
     let brief = reroute_brief(
         &loaded,
         &before_world,
@@ -587,6 +742,7 @@ pub(crate) async fn reroute_chapter_with_progress(
         &plan_value,
         intent,
         &input.previous_problems,
+        recalled_chronicle.as_ref(),
     );
     let params = worldbuilding_json_params(model, None)?;
     let mask = EnabledModulesMask::from_modules(loaded.world.modules.as_ref());

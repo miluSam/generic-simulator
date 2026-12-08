@@ -248,7 +248,7 @@ where
     }
 
     // 阶段 0：短持锁读取状态快照并立即释放 Connection
-    let (loaded, recent, model) = {
+    let (loaded, recent, model, recalled_chronicle) = {
         let connection = Connection::open(db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
         let loaded = load(&connection, input.worldbook_id)?;
         if loaded.events.len() != input.expected_events {
@@ -273,7 +273,19 @@ where
                 .flatten()
                 .ok_or("未检测到可用的对话模型。请先在「模型」页面配置至少一个 CHAT 模型。")?,
         };
-        (loaded, recent, model)
+        let done_now = steps_done(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter.steps);
+        let recalled_chronicle = crate::services::world_model::recall::recall_prompt_items(
+            &connection,
+            input.worldbook_id,
+            loaded.branch_id,
+            &loaded.world,
+            &loaded.state,
+            &loaded.known,
+            &loaded.chapter.steps[done_now..],
+            (loaded.earlier.len() + 1) as i64,
+            &player_text,
+        );
+        (loaded, recent, model, recalled_chronicle)
     };
 
     let done_before = steps_done(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter.steps);
@@ -487,6 +499,32 @@ where
             }
             turn_events.extend(tick_out.events);
             director_audits = tick_out.audits;
+            if let Some(dir) = &loaded.world.director {
+                if dir.ai_enabled && tick_out.applied_ops < dir.max_ops_per_tick {
+                    let l2 = crate::services::world_model::director::run_layer2_ai_director(
+                        &model,
+                        encryption_key_path,
+                        &loaded.world,
+                        &after,
+                        &working_known,
+                        &loaded.chapter.steps[..interim_done],
+                        &loaded.chapter.steps[interim_done..],
+                        None,
+                        &tick_out.trigger,
+                        tick_out.applied_ops,
+                    )
+                    .await;
+                    if let Some(call) = l2.call {
+                        calls.push(super::call_record_from_director(call));
+                    }
+                    director_audits.extend(l2.audits);
+                    for ev in &l2.events {
+                        after.apply(ev);
+                        crate::services::world_model::known::step_known(&loaded.world, &after, &mut working_known, ev);
+                    }
+                    turn_events.extend(l2.events);
+                }
+            }
         }
     }
 
@@ -520,8 +558,12 @@ where
         "stepsCompleted": completed,
         "chapterFinished": finished,
     });
+    let mut narrate_ctx = narrator_context(&loaded.world, &loaded.events, &all_events, &after);
+    if let Some(recalled) = &recalled_chronicle {
+        narrate_ctx["recalledChronicle"] = recalled.clone();
+    }
     let narrate_request = json!({
-        "context": narrator_context(&loaded.world, &loaded.events, &all_events, &after),
+        "context": narrate_ctx,
         "thisTurn": this_turn,
         "opening": (loaded.events.len() == loaded.start_event).then_some(&loaded.chapter.opening),
         "recentNarration": recent,
@@ -568,6 +610,17 @@ where
         loaded.branch_id,
         Some(turn_id),
         &director_audits,
+    )?;
+    crate::services::world_model::recall::record_turn_chronicle(
+        &transaction,
+        input.worldbook_id,
+        loaded.branch_id,
+        &loaded.world,
+        &after,
+        (loaded.earlier.len() + 1) as i64,
+        input.expected_events,
+        &turn_events,
+        finished.then_some(&loaded.chapter),
     )?;
     if finished {
         transaction

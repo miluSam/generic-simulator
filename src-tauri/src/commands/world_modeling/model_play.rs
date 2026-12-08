@@ -15,7 +15,7 @@ use tauri::State;
 
 use crate::app_state::{AppPaths, AppState};
 use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, worldbuilding_json_params, ResolvedModelConfig};
-use crate::services::world_model::chapter::{extended_world, Additions, Chapter};
+use crate::services::world_model::chapter::{extended_world, Additions, Chapter, Step};
 use crate::services::npc_state::{NpcStimulus, NpcStimulusKind};
 use crate::services::world_model::play::{
     actions_here, chapter_progress, input_scene, narration_violations, narrator_context,
@@ -23,9 +23,10 @@ use crate::services::world_model::play::{
 };
 use crate::services::world_model::input::{interpret, Reading};
 use crate::services::world_model::checkpoint;
-use crate::services::world_model::director::{self, DirectorAuditEntry};
+use crate::services::world_model::director::{self, DirectorAuditEntry, DirectorLlmCallAudit};
 use crate::services::world_model::known::{detect_missing_actors, step_known, ActorCertainty, Known};
 use crate::services::world_model::modules::LockTarget;
+use crate::services::world_model::recall;
 use crate::services::world_model::{
     known_facts, npc, store, Condition, EntityKind, Event, Place, Verb, Visibility, WorldDef,
     WorldState, TIME_ENTITY, TIME_SLOT,
@@ -1160,6 +1161,106 @@ async fn resolve_initial_tone(
     }
 }
 
+fn call_record_from_director(audit: DirectorLlmCallAudit) -> CallRecord {
+    CallRecord {
+        skill: director::LAYER2_SKILL_KEY,
+        by: (audit.model_name, audit.provider_name),
+        prompt: audit.prompt,
+        response: audit.response,
+        tokens: (audit.input_tokens, audit.output_tokens),
+        latency: audit.latency_ms,
+        error: audit.error,
+    }
+}
+
+async fn apply_pending_layer2_director(
+    model: Option<&ResolvedModelConfig>,
+    key: &Path,
+    prepared: &mut PreparedTurn,
+    calls: &mut Vec<CallRecord>,
+) {
+    let Some(pending) = prepared.pending_ai_director.take() else {
+        return;
+    };
+    let Some(model) = model else {
+        return;
+    };
+    let known_now = known_facts(&prepared.world, &prepared.history);
+    let l2 = director::run_layer2_ai_director(
+        model,
+        key,
+        &prepared.world,
+        &prepared.after,
+        &known_now,
+        &pending.completed_steps,
+        &pending.remaining_steps,
+        prepared.talked.as_deref(),
+        &pending.trigger,
+        pending.applied_ops,
+    )
+    .await;
+    if let Some(call) = l2.call {
+        calls.push(call_record_from_director(call));
+    }
+    prepared.director_audits.extend(l2.audits);
+    if l2.events.is_empty() {
+        return;
+    }
+    for ev in &l2.events {
+        prepared.after.apply(ev);
+    }
+    prepared.events.extend(l2.events.iter().cloned());
+    prepared.history.extend(l2.events);
+
+    let before_events = &prepared.history[..pending.before_events_len];
+    let before_done = steps_done(&prepared.world, before_events, pending.start_event, &prepared.chapter.steps);
+    let after_done = steps_done(&prepared.world, &prepared.history, pending.start_event, &prepared.chapter.steps);
+    let completed = prepared.chapter.steps[before_done..after_done]
+        .iter()
+        .map(|s| s.description.clone())
+        .collect::<Vec<_>>();
+    let finished = after_done == prepared.chapter.steps.len();
+    let mut result = result_lines(&prepared.world, &prepared.events);
+    if let Some(reason) = &pending.reason {
+        result.push(json!({"kind": "FAILED", "text": format!("做不了：{reason}")}));
+    }
+    if let Some(stopped) = &pending.stopped_at {
+        result.push(json!({"kind": "FAILED", "text": stopped}));
+    }
+    for step in &completed {
+        result.push(json!({"kind": "STEP", "text": format!("完成：{step}")}));
+    }
+    let has_new_statement = prepared
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::StatementHeard { .. }));
+    let mut this_turn = json!({
+        "kind": prepared.kind,
+        "playerText": prepared.text,
+        "action": pending.label,
+        "reason": pending.reason,
+        "results": result,
+        "stepsCompleted": completed,
+        "chapterFinished": finished,
+    });
+    if prepared.talked.is_some() && !has_new_statement {
+        this_turn["talkFollowup"] = json!("GENTLE_NO_REPEAT");
+    }
+    let mut ctx = narrator_context(&prepared.world, before_events, &prepared.history, &prepared.after);
+    if let Some(recalled) = &pending.recalled_chronicle {
+        ctx["recalledChronicle"] = recalled.clone();
+    }
+    prepared.result = result;
+    prepared.finished = finished;
+    prepared.closing = finished.then(|| prepared.chapter.resolution.clone());
+    prepared.request = json!({
+        "context": ctx,
+        "thisTurn": this_turn,
+        "opening": pending.opening,
+        "recentNarration": pending.recent,
+    });
+}
+
 #[tauri::command]
 pub async fn model_play_turn(state: State<'_, AppState>, input: ModelPlayTurnInput) -> Result<Value, String> {
     let paths = state.current_paths()?;
@@ -1182,6 +1283,7 @@ pub async fn model_play_turn(state: State<'_, AppState>, input: ModelPlayTurnInp
         };
         prepare_turn(&connection, &input, stimulus)?
     };
+    apply_pending_layer2_director(model.as_ref(), &key, &mut prepared, &mut calls).await;
     let speaking = addressee.as_ref().filter(|_| prepared.kind == "ACTION").map(|(_, actor)| actor.clone());
     let (mut outcome, tone) = match (&model, &speaking, text) {
         (Some(model), Some(actor), Some(text)) => {
@@ -1226,6 +1328,7 @@ pub(crate) async fn run_turn_in_connection(
         dialogue::Tone::Merged(_) => None,
     };
     let mut prepared = prepare_turn(connection, input, stimulus)?;
+    apply_pending_layer2_director(model, key, &mut prepared, &mut calls).await;
     let speaking = addressee.as_ref().filter(|_| prepared.kind == "ACTION").map(|(_, actor)| actor.clone());
     let (mut outcome, tone) = match (model, &speaking, text) {
         (Some(model), Some(actor), Some(text)) => {
@@ -1249,10 +1352,27 @@ pub(crate) async fn run_turn_in_connection(
     commit_turn(connection, input, prepared, outcome)
 }
 
+struct PendingAiDirector {
+    trigger: String,
+    applied_ops: usize,
+    completed_steps: Vec<Step>,
+    remaining_steps: Vec<Step>,
+    before_events_len: usize,
+    start_event: usize,
+    reason: Option<String>,
+    stopped_at: Option<String>,
+    label: Option<String>,
+    opening: Option<String>,
+    recent: Vec<String>,
+    recalled_chronicle: Option<Value>,
+}
+
 /// 本地结算好的一回合，等叙述
 pub(crate) struct PreparedTurn {
     branch_id: i64,
     world: WorldDef,
+    chapter: Chapter,
+    chapter_seq: i64,
     after: WorldState,
     kind: &'static str,
     text: Option<String>,
@@ -1268,6 +1388,8 @@ pub(crate) struct PreparedTurn {
     closing: Option<String>,
     /// 本回合导演沙箱审计日志（仅在 commit_turn 事务内原子落库）
     director_audits: Vec<DirectorAuditEntry>,
+    /// 待在异步主回合中执行的 Layer 2 轻量 AI 导演上下文（未启用或配额已满时为 None）
+    pending_ai_director: Option<PendingAiDirector>,
 }
 
 /// `stimulus`：交谈时玩家这句话的分类（点按钮按平常话）；None 表示这一轮结算时不按话语改情绪
@@ -1346,8 +1468,10 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
     let interim_done = steps_done(&loaded.world, &interim_all, loaded.start_event, &loaded.chapter.steps);
     let interim_finished = interim_done == loaded.chapter.steps.len();
 
-    // 阶段 D：仅在实质动作且未完结、且世界启用了 director 时按节拍/时间触发 Layer 1 确定性幕后演进
+    // 阶段 D/E：仅在实质动作且未完结、且世界启用了 director 时按节拍/时间触发 Layer 1 确定性幕后演进，
+    // 并在 ai_enabled 且尚余配额时挂起 Layer 2 异步提案上下文
     let mut director_audits = Vec::new();
+    let mut layer2_pending_meta: Option<(String, usize, Vec<Step>, Vec<Step>)> = None;
     if kind == "ACTION" && !interim_finished && loaded.world.director.is_some() {
         let time_advanced = events.iter().any(|ev| {
             matches!(ev, Event::SlotChanged { entity, slot, .. } if entity == TIME_ENTITY && slot == TIME_SLOT)
@@ -1369,6 +1493,16 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
             }
             events.extend(tick_out.events);
             director_audits = tick_out.audits;
+            if let Some(dir) = &loaded.world.director {
+                if dir.ai_enabled && tick_out.applied_ops < dir.max_ops_per_tick {
+                    layer2_pending_meta = Some((
+                        tick_out.trigger,
+                        tick_out.applied_ops,
+                        loaded.chapter.steps[..interim_done].to_vec(),
+                        loaded.chapter.steps[interim_done..].to_vec(),
+                    ));
+                }
+            }
         }
     }
 
@@ -1386,6 +1520,7 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
         result.push(json!({"kind": "STEP", "text": format!("完成：{step}")}));
     }
     let finished = after_done == loaded.chapter.steps.len();
+    let chapter_seq = (loaded.earlier.len() + 1) as i64;
     let recent = store::load_turns(connection, input.worldbook_id, loaded.branch_id)?.into_iter().rev().take(RECENT_TURNS)
         .filter_map(|turn| turn.narration).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>();
     let has_new_statement = events.iter().any(|event| matches!(event, Event::StatementHeard { .. }));
@@ -1396,18 +1531,67 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
     if talked.is_some() && !has_new_statement {
         this_turn["talkFollowup"] = json!("GENTLE_NO_REPEAT");
     }
+    let mut ctx = narrator_context(&loaded.world, &loaded.events, &all, &after);
+    let recalled_chronicle = recall::recall_prompt_items(
+        connection,
+        input.worldbook_id,
+        loaded.branch_id,
+        &loaded.world,
+        &after,
+        &working_known,
+        &loaded.chapter.steps[after_done..],
+        chapter_seq,
+        text.as_deref().unwrap_or(""),
+    );
+    if let Some(recalled) = &recalled_chronicle {
+        ctx["recalledChronicle"] = recalled.clone();
+    }
+    let opening = (loaded.events.len() == loaded.start_event).then(|| loaded.chapter.opening.clone());
     let request = json!({
-        "context": narrator_context(&loaded.world, &loaded.events, &all, &after),
+        "context": ctx,
         "thisTurn": this_turn,
-        "opening": (loaded.events.len() == loaded.start_event).then_some(&loaded.chapter.opening),
+        "opening": opening,
         "recentNarration": recent,
     });
     let closing = finished.then(|| loaded.chapter.resolution.clone());
-    Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, history: all, talked, result, finished, request, closing, director_audits })
+    let pending_ai_director = layer2_pending_meta.map(|(trigger, applied_ops, completed_steps, remaining_steps)| {
+        PendingAiDirector {
+            trigger,
+            applied_ops,
+            completed_steps,
+            remaining_steps,
+            before_events_len: loaded.events.len(),
+            start_event: loaded.start_event,
+            reason,
+            stopped_at,
+            label,
+            opening,
+            recent,
+            recalled_chronicle,
+        }
+    });
+    Ok(PreparedTurn {
+        branch_id: loaded.branch_id,
+        world: loaded.world,
+        chapter: loaded.chapter,
+        chapter_seq,
+        after,
+        kind,
+        text,
+        events,
+        history: all,
+        talked,
+        result,
+        finished,
+        request,
+        closing,
+        director_audits,
+        pending_ai_director,
+    })
 }
 
 pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInput, prepared: PreparedTurn, outcome: NarrationOutcome) -> Result<Value, String> {
-    let PreparedTurn { branch_id, world, kind, text, events, history, mut result, finished, after, director_audits, .. } = prepared;
+    let PreparedTurn { branch_id, world, chapter, chapter_seq, kind, text, events, history, mut result, finished, after, director_audits, .. } = prepared;
     save_calls(connection, input.worldbook_id, branch_id, &outcome.calls)?;
     if kind == "NARRATION" && outcome.narration.is_none() {
         return Err(outcome.note.unwrap_or_else(|| "叙述没写成".into()));
@@ -1424,6 +1608,17 @@ pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInpu
     let turn_id = store::append_turn(&transaction, input.worldbook_id, branch_id, text.as_deref(), input.action_id.as_deref(),
         outcome.narration.as_deref(), &json!(result), &events)?;
     director::insert_audit_logs(&transaction, input.worldbook_id, branch_id, Some(turn_id), &director_audits)?;
+    recall::record_turn_chronicle(
+        &transaction,
+        input.worldbook_id,
+        branch_id,
+        &world,
+        &after,
+        chapter_seq,
+        input.expected_events,
+        &events,
+        finished.then_some(&chapter),
+    )?;
     if finished {
         transaction.execute("UPDATE WorldChapter SET status='DONE' WHERE worldbookId=?1 AND branchId=?2 AND seq=(SELECT MAX(seq) FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2)",
             params![input.worldbook_id, branch_id]).map_err(|_| "更新章节状态失败")?;

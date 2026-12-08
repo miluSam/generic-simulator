@@ -402,6 +402,59 @@ pub(crate) fn world_now(world: &WorldDef, state: &WorldState) -> Value {
     now
 }
 
+/// 供续章/改道作者参考的幕后导演局势与近期幕后动向；未启用导演时返回 `None`（保证零提示词膨胀）。
+/// 隐藏暗线与未见幕后移动显式标注 `authorOnly: true`，提醒作者绝不可在开场白中越界剧透玩家未知暗线。
+pub(crate) fn director_status(
+    world: &WorldDef,
+    state: &WorldState,
+    known: &super::known::Known,
+    events: &[Event],
+) -> Option<Value> {
+    let director = world.director.as_ref()?;
+    let arcs = director
+        .arcs
+        .iter()
+        .map(|arc| {
+            let current = state.arcs.get(&arc.id).copied().unwrap_or(arc.initial_segments);
+            let halted = !arc.halt_when.is_empty()
+                && arc.halt_when.iter().all(|c| state.holds_condition(world, c));
+            json!({
+                "id": arc.id,
+                "title": arc.title,
+                "current": current,
+                "max": arc.max_segments,
+                "visibility": arc.visibility,
+                "halted": halted,
+                "authorOnly": arc.visibility != super::Visibility::Visible,
+                "playerKnownSegment": known.visible_arcs.get(&arc.id).copied(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let recent_offscreen_moves = events
+        .iter()
+        .rev()
+        .filter_map(|ev| match ev {
+            Event::OffscreenActorMoved { actor, from, to, reason, trace_at_origin, .. } => Some(json!({
+                "actor": actor,
+                "actorName": world.entity(actor).map_or(actor.as_str(), |e| e.name.as_str()),
+                "from": from,
+                "to": to,
+                "reason": reason,
+                "traceAtOrigin": trace_at_origin,
+                "authorOnly": true,
+                "playerKnownIntel": known.actor_intel.get(actor),
+            })),
+            _ => None,
+        })
+        .take(6)
+        .collect::<Vec<_>>();
+    Some(json!({
+        "arcs": arcs,
+        "recentOffscreenMoves": recent_offscreen_moves,
+        "learnedRumors": known.learned_rumors,
+    }))
+}
+
 /// 之前各章的回顾：标题、问题、收尾、留下的线索、给出的答案
 pub(crate) fn chapter_history(chapters: &[Chapter]) -> Vec<Value> {
     chapters.iter().enumerate().map(|(index, chapter)| json!({

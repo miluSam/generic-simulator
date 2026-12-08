@@ -935,3 +935,248 @@ fn zero_beat_whitelist_and_disabled_director_never_misfire() {
 
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+fn layer2_ai_director_sandbox_autofills_trace_and_blocks_spoilers_and_softlocks() {
+    use crate::services::world_model::continuation::director_status;
+    use crate::services::world_model::director::{apply_layer2_ops, DirectorAiOp};
+
+    let director = DirectorDef {
+        ai_enabled: true,
+        cadence: DirectorCadence::default(),
+        arcs: vec![
+            DirectorArcDef {
+                id: "public_tide".into(),
+                title: "涨潮".into(),
+                owner_actor: None,
+                max_segments: 4,
+                initial_segments: 1,
+                visibility: Visibility::Visible,
+                halt_when: vec![],
+                milestones: vec![],
+            },
+            DirectorArcDef {
+                id: "secret_plot".into(),
+                title: "暗流".into(),
+                owner_actor: Some("stranger".into()),
+                max_segments: 4,
+                initial_segments: 0,
+                visibility: Visibility::Hidden,
+                halt_when: vec![],
+                milestones: vec![],
+            },
+        ],
+        routines: vec![],
+        max_ops_per_tick: 6,
+    };
+    let (world, chapter) = make_director_world(Some(director));
+    let mut state = WorldState::initial(&world);
+    state.apply(&Event::FieldLocked {
+        target: LockTarget::Slot { entity: "gate".into(), slot: "警戒".into() },
+    });
+    let known = known_facts(&world, &[]);
+
+    let ops = vec![
+        DirectorAiOp::MoveActor {
+            actor: "laochen".into(),
+            to: "vault".into(),
+            reason: "躲藏".into(),
+            trace_at_origin: Some("脚印".into()),
+        },
+        DirectorAiOp::MoveActor {
+            actor: "laochen".into(),
+            to: "tavern".into(),
+            reason: "避雨".into(),
+            trace_at_origin: None,
+        },
+        DirectorAiOp::SetSlot {
+            entity: "gate".into(),
+            slot: "警戒".into(),
+            value: "戒严".into(),
+            actor: Some("stranger".into()),
+            reason: "加强守备".into(),
+        },
+        DirectorAiOp::SetSlot {
+            entity: "lamp".into(),
+            slot: "状态".into(),
+            value: "点亮".into(),
+            actor: None,
+            reason: "自动点亮".into(),
+        },
+        DirectorAiOp::EmitRumor {
+            arc: "public_tide".into(),
+            text: "听说编号七号闸口，午夜落锁。".into(),
+            source: Some("路人".into()),
+        },
+        DirectorAiOp::EmitRumor {
+            arc: "public_tide".into(),
+            text: "码头的江水已经漫上第二级石阶。".into(),
+            source: Some("渔民".into()),
+        },
+    ];
+
+    let (events, audits) = apply_layer2_ops(
+        &world,
+        &state,
+        &known,
+        &[],
+        &chapter.steps,
+        None,
+        "BEATS",
+        6,
+        &ops,
+    );
+
+    assert_eq!(audits[0].decision, DirectorDecision::RejectedSoftlock);
+    assert_eq!(audits[1].decision, DirectorDecision::Applied);
+    assert_eq!(audits[2].decision, DirectorDecision::RejectedLocked);
+    assert_eq!(audits[3].decision, DirectorDecision::RejectedSoftlock);
+    assert_eq!(audits[4].decision, DirectorDecision::RejectedInvalid);
+    assert_eq!(audits[5].decision, DirectorDecision::Applied);
+
+    let moved_ev = events.iter().find_map(|ev| match ev {
+        Event::OffscreenActorMoved { actor, trace_at_origin, .. } if actor == "laochen" => trace_at_origin.clone(),
+        _ => None,
+    });
+    assert!(
+        moved_ev.as_deref().is_some_and(|t| t.contains("酒馆")),
+        "Layer 2 漏填关键人物留痕时必须由宿主自动补齐目的地线索，实际: {:?}",
+        moved_ev
+    );
+
+    let status = director_status(&world, &state, &known, &events).unwrap();
+    let arcs = status["arcs"].as_array().unwrap();
+    assert_eq!(arcs.iter().find(|a| a["id"] == "public_tide").unwrap()["authorOnly"], false);
+    assert_eq!(arcs.iter().find(|a| a["id"] == "secret_plot").unwrap()["authorOnly"], true);
+    let (legacy_world, _) = make_director_world(None);
+    assert!(director_status(&legacy_world, &WorldState::initial(&legacy_world), &known_facts(&legacy_world, &[]), &[]).is_none());
+}
+
+#[test]
+fn layer2_ai_director_timeout_and_malformed_json_degrade_silently() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use crate::llm::ResolvedModelConfig;
+    use crate::services::world_model::director::run_layer2_ai_director_with_timeout;
+
+    let director = DirectorDef {
+        ai_enabled: true,
+        cadence: DirectorCadence::default(),
+        arcs: vec![DirectorArcDef {
+            id: "public_tide".into(),
+            title: "涨潮".into(),
+            owner_actor: None,
+            max_segments: 4,
+            initial_segments: 0,
+            visibility: Visibility::Visible,
+            halt_when: vec![],
+            milestones: vec![],
+        }],
+        routines: vec![],
+        max_ops_per_tick: 2,
+    };
+    let (world, chapter) = make_director_world(Some(director));
+    let state = WorldState::initial(&world);
+    let known = known_facts(&world, &[]);
+
+    let spawn_mock = |delay_ms: u64, body: &'static str| -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.read(&mut buf);
+                if delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{}/v1", addr.port()), handle)
+    };
+
+    let mock_model = |endpoint: String| ResolvedModelConfig {
+        name: "mock-director".into(),
+        provider: Some("loopback".into()),
+        api_url: endpoint,
+        api_key: None,
+        protocol: Some("openai-chat".into()),
+        network_mode: Some("DIRECT".into()),
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1. 模拟模型卡死 3s，使用 2.5s 硬超时 -> <= 2.75s 静默降级为 TIMEOUT_SKIPPED，不阻断主回合
+    let (slow_url, _slow_h) = spawn_mock(3_000, r#"{"choices":[{"message":{"content":"{\"ops\":[]}"}}]}"#);
+    let t0 = Instant::now();
+    let timeout_out = rt.block_on(run_layer2_ai_director_with_timeout(
+        &mock_model(slow_url),
+        Path::new("unused.key"),
+        &world,
+        &state,
+        &known,
+        &[],
+        &chapter.steps,
+        None,
+        "BEATS",
+        0,
+        2_500,
+    ));
+    let waited = t0.elapsed().as_millis();
+    assert!(waited <= 2_750, "2.5s 硬超时必须在 <=2.75s 内返回，实际 {waited}ms");
+    assert!(timeout_out.events.is_empty());
+    assert_eq!(timeout_out.audits.first().map(|a| a.decision), Some(DirectorDecision::TimeoutSkipped));
+
+    // 2. 模拟返回畸形非 JSON 响应 -> 静默降级为 REJECTED_INVALID，0 报错
+    let (bad_url, bad_h) = spawn_mock(0, r#"{"choices":[{"message":{"content":"这根本不是 JSON {{{{"}}]}"#);
+    let bad_out = rt.block_on(run_layer2_ai_director_with_timeout(
+        &mock_model(bad_url),
+        Path::new("unused.key"),
+        &world,
+        &state,
+        &known,
+        &[],
+        &chapter.steps,
+        None,
+        "BEATS",
+        0,
+        2_500,
+    ));
+    let _ = bad_h.join();
+    assert!(bad_out.events.is_empty());
+    assert_eq!(bad_out.audits.first().map(|a| a.decision), Some(DirectorDecision::RejectedInvalid));
+
+    // 3. 模拟返回合法提案 -> 正常经沙箱通过并产出 DirectorArcAdvanced
+    let (ok_url, ok_h) = spawn_mock(
+        0,
+        r#"{"choices":[{"message":{"content":"{\"ops\":[{\"type\":\"ADVANCE_ARC\",\"arc\":\"public_tide\",\"delta\":1,\"reason\":\"涨潮加快\"}]}"}}]}"#,
+    );
+    let ok_out = rt.block_on(run_layer2_ai_director_with_timeout(
+        &mock_model(ok_url),
+        Path::new("unused.key"),
+        &world,
+        &state,
+        &known,
+        &[],
+        &chapter.steps,
+        None,
+        "BEATS",
+        0,
+        2_500,
+    ));
+    let _ = ok_h.join();
+    assert!(ok_out.events.iter().any(|ev| matches!(ev, Event::DirectorArcAdvanced { arc, to: 1, .. } if arc == "public_tide")));
+    assert_eq!(ok_out.audits.first().map(|a| a.decision), Some(DirectorDecision::Applied));
+}

@@ -463,6 +463,24 @@ CREATE TABLE IF NOT EXISTS DirectorAuditLog (
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 长局结构化纪事与摘要归并表：派生自玩家已见闻事件与章末总结，供本地三路混合召回使用（绝不写入未揭示秘密）。
+CREATE TABLE IF NOT EXISTS WorldChronicle (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worldbookId INTEGER NOT NULL,
+  branchId INTEGER NOT NULL,
+  chapterSeq INTEGER NOT NULL,
+  fromEventSeq INTEGER NOT NULL,
+  toEventSeq INTEGER NOT NULL,
+  locationKey TEXT,
+  entityKeysJson TEXT NOT NULL DEFAULT '[]',
+  tagsJson TEXT NOT NULL DEFAULT '[]',
+  summaryText TEXT NOT NULL,
+  weight INTEGER NOT NULL DEFAULT 50,
+  consolidated INTEGER NOT NULL DEFAULT 0,
+  embeddingBlob BLOB,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 "#;
 
 const INDEX_SQL: &str = r#"
@@ -480,6 +498,7 @@ CREATE INDEX IF NOT EXISTS idx_async_task_status ON AsyncTask(status, createdAt)
 CREATE INDEX IF NOT EXISTS idx_world_state_schema_version ON WorldStateSchema(worldbookVersionId);
 CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(worldbookId, isPermanent, branchId);
 CREATE INDEX IF NOT EXISTS idx_director_audit_worldbook_branch ON DirectorAuditLog(worldbookId, branchId, createdAt);
+CREATE INDEX IF NOT EXISTS idx_chronicle_branch ON WorldChronicle(worldbookId, branchId, chapterSeq, consolidated);
 "#;
 
 pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {

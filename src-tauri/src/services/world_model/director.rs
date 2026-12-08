@@ -7,16 +7,28 @@
 //!   强制留痕、以及 `chapter::verify_no_softlock_detail` 毫秒级 BFS 沙箱的一票否决检验。
 
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
+
+use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, worldbuilding_json_params, ResolvedModelConfig};
+use crate::services::support::{apply_gemini_low_thinking_default, gemini_output_budget};
 
 use super::chapter::{protected_anchors_with_plan, verify_no_softlock_detail, Step};
 use super::known::Known;
 use super::modules::LockTarget;
-use super::{Condition, Effect, EffectKind, EntityKind, Event, Place, Verb, Visibility, WorldDef, WorldState};
+use super::play::narration_violations;
+use super::{Condition, Effect, EffectKind, EntityKind, Event, Place, Verb, Visibility, WorldDef, WorldState, TIME_ENTITY};
+
+pub(crate) const LAYER2_TIMEOUT_MS: u64 = 2_500;
+pub(crate) const LAYER2_SKILL_KEY: &str = "world_model.director_l2";
+
+fn default_one() -> i64 {
+    1
+}
 
 fn default_true() -> bool {
     true
@@ -182,6 +194,7 @@ pub(crate) enum DirectorDecision {
     RejectedSoftlock,
     RejectedLocked,
     RejectedInvalid,
+    TimeoutSkipped,
 }
 
 impl DirectorDecision {
@@ -191,6 +204,7 @@ impl DirectorDecision {
             Self::RejectedSoftlock => "REJECTED_SOFTLOCK",
             Self::RejectedLocked => "REJECTED_LOCKED",
             Self::RejectedInvalid => "REJECTED_INVALID",
+            Self::TimeoutSkipped => "TIMEOUT_SKIPPED",
         }
     }
 }
@@ -211,8 +225,74 @@ pub(crate) struct DirectorAuditEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DirectorTickOutcome {
     pub ticked: bool,
+    pub trigger: String,
+    pub applied_ops: usize,
     pub events: Vec<Event>,
     pub audits: Vec<DirectorAuditEntry>,
+}
+
+/// Layer 2 轻量 AI 导演单次模型调用的审计载体（与主回合 `LlmCallLog` 对齐）。
+#[derive(Clone, Debug)]
+pub(crate) struct DirectorLlmCallAudit {
+    pub model_name: String,
+    pub provider_name: Option<String>,
+    pub prompt: String,
+    pub response: Option<String>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub latency_ms: i64,
+    pub error: Option<(&'static str, String)>,
+}
+
+/// Layer 2 AI 导演提案的受控操作集合（每条均需通过防软锁沙箱与 C10 锁定守卫）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase")]
+pub(crate) enum DirectorAiOp {
+    MoveActor {
+        actor: String,
+        to: String,
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        trace_at_origin: Option<String>,
+    },
+    SetSlot {
+        entity: String,
+        slot: String,
+        value: String,
+        #[serde(default)]
+        actor: Option<String>,
+        #[serde(default)]
+        reason: String,
+    },
+    AdvanceArc {
+        arc: String,
+        #[serde(default = "default_one")]
+        delta: i64,
+        #[serde(default)]
+        reason: String,
+    },
+    EmitRumor {
+        arc: String,
+        text: String,
+        #[serde(default)]
+        source: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DirectorAiProposal {
+    #[serde(default)]
+    pub ops: Vec<DirectorAiOp>,
+}
+
+/// Layer 2 轻量 AI 导演执行结果（超时或畸形 JSON 时静默降级为空 `events`）。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Layer2Outcome {
+    pub events: Vec<Event>,
+    pub audits: Vec<DirectorAuditEntry>,
+    pub call: Option<DirectorLlmCallAudit>,
 }
 
 /// 判断一个动作动词是否计入导演实质行动节拍（显式排除纯观察类的 Look / Search / Read）。
@@ -628,7 +708,7 @@ pub(crate) fn tick(
     }
 
     let ticked_event = Event::DirectorTicked {
-        trigger,
+        trigger: trigger.clone(),
         beats_consumed,
     };
     working.apply(&ticked_event);
@@ -636,6 +716,8 @@ pub(crate) fn tick(
 
     DirectorTickOutcome {
         ticked: true,
+        trigger,
+        applied_ops,
         events,
         audits,
     }
@@ -962,6 +1044,645 @@ fn entity_name(world: &WorldDef, key: &str) -> String {
     world
         .entity(key)
         .map_or_else(|| key.to_string(), |e| e.name.clone())
+}
+
+const LAYER2_SYSTEM_PROMPT: &str = r#"你是互动叙事世界的轻量幕后导演（Layer 2）。
+根据各非玩家人物的暗中打算（agenda）、当前局势钟进度与不可触碰锚点（protectedAnchors），提出 0 到 remainingOpBudget 条合理的幕后推进操作。
+只输出严格 JSON：{"ops":[...]}，不写解释。
+允许的 op.type（全部字段使用 camelCase）：
+1. {"type":"MOVE_ACTOR","actor":"<npcKey>","to":"<locationKey>","reason":"<简短原因>","traceAtOrigin":"<离开原地点留下的可观察痕迹>"}
+2. {"type":"SET_SLOT","entity":"<fixtureOrItemKey>","slot":"<slotName>","value":"<allowedValue>","actor":"<optionalNpcKey>","reason":"<原因>"}
+3. {"type":"ADVANCE_ARC","arc":"<arcId>","delta":1,"reason":"<原因>"}
+4. {"type":"EMIT_RUMOR","arc":"<arcId>","text":"<玩家可听闻的风声，不剧透秘密与未揭示材料>","source":"<风声来源>"}
+硬纪律：
+- 绝不移动玩家，绝不触碰 protectedAnchors 里的锁定物品/已完成状态槽，绝不把关键证人移入锁闭房间；
+- 若此刻局势无需幕后变化，直接输出 {"ops":[]}。"#;
+
+/// 构造发给 Layer 2 轻量 AI 导演的精简上下文（~800 in tokens）。
+pub(crate) fn build_layer2_brief(
+    world: &WorldDef,
+    state: &WorldState,
+    completed_steps: &[Step],
+    remaining_steps: &[Step],
+    protected_talk_actor: Option<&str>,
+    remaining_op_budget: usize,
+) -> Value {
+    let anchors = protected_anchors_with_plan(world, state, completed_steps, remaining_steps);
+    let actors = world
+        .entities
+        .iter()
+        .filter(|e| e.kind == EntityKind::Actor && e.key != world.player)
+        .map(|e| {
+            json!({
+                "key": e.key,
+                "name": e.name,
+                "location": state.location_of(world, &e.key),
+                "agenda": e.profile.as_ref().map(|p| p.agenda.as_str()).unwrap_or(""),
+                "protectedFromMove": protected_talk_actor == Some(e.key.as_str()),
+            })
+        })
+        .collect::<Vec<_>>();
+    let locations = world
+        .entities
+        .iter()
+        .filter(|e| e.kind == EntityKind::Location)
+        .map(|e| json!({"key": e.key, "name": e.name}))
+        .collect::<Vec<_>>();
+    let arcs = world
+        .director
+        .as_ref()
+        .map(|d| {
+            d.arcs
+                .iter()
+                .map(|arc| {
+                    let current = state.arcs.get(&arc.id).copied().unwrap_or(arc.initial_segments);
+                    let halted = !arc.halt_when.is_empty()
+                        && arc.halt_when.iter().all(|c| state.holds_condition(world, c));
+                    json!({
+                        "id": arc.id,
+                        "title": arc.title,
+                        "current": current,
+                        "max": arc.max_segments,
+                        "visibility": arc.visibility,
+                        "halted": halted,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "playerLocation": state.location,
+        "remainingOpBudget": remaining_op_budget,
+        "locations": locations,
+        "actors": actors,
+        "arcs": arcs,
+        "protectedAnchors": {
+            "criticalActors": anchors.critical_actors,
+            "referencedItems": anchors.referenced_items,
+            "lockedCompletedSlots": anchors.locked_completed_slots.keys().map(|(e, s)| format!("{e}.{s}")).collect::<Vec<_>>(),
+        }
+    })
+}
+
+/// 纯函数沙箱过滤器：把 Layer 2 AI 提案逐条送入 C10 锁格守卫、已完成步骤防回退、Layer 3 自动补痕与 `verify_no_softlock_detail`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_layer2_ops(
+    world: &WorldDef,
+    state: &WorldState,
+    known: &Known,
+    completed_steps: &[Step],
+    remaining_steps: &[Step],
+    protected_talk_actor: Option<&str>,
+    trigger: &str,
+    remaining_op_budget: usize,
+    ops: &[DirectorAiOp],
+) -> (Vec<Event>, Vec<DirectorAuditEntry>) {
+    let Some(director) = &world.director else {
+        return (Vec::new(), Vec::new());
+    };
+    if remaining_op_budget == 0 || ops.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let anchors = protected_anchors_with_plan(world, state, completed_steps, remaining_steps);
+    let mut working = state.clone();
+    let mut out_events = Vec::new();
+    let mut audits = Vec::new();
+    let mut applied = 0usize;
+
+    for op in ops {
+        if applied >= remaining_op_budget {
+            break;
+        }
+        let started = Instant::now();
+        let op_json = serde_json::to_string(op).unwrap_or_else(|_| "{}".into());
+        match op {
+            DirectorAiOp::MoveActor { actor, to, reason, trace_at_origin } => {
+                let is_npc = world.entity(actor).is_some_and(|e| e.kind == EntityKind::Actor) && actor != &world.player;
+                let valid_loc = world.entity(to).is_some_and(|e| e.kind == EntityKind::Location);
+                if !is_npc || !valid_loc {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "OFFSCREEN_ACTOR_MOVED".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: "Layer 2 提案的人物或目标地点不合法".into(),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                if protected_talk_actor == Some(actor.as_str()) {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "OFFSCREEN_ACTOR_MOVED".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: "当回合正在与该人物交谈，禁止幕后移走".into(),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                let Some(from) = working.location_of(world, actor) else {
+                    continue;
+                };
+                if &from == to {
+                    continue;
+                }
+                // 第 5.5 节 Layer 3 防体验软锁：AI 提案若漏填核心线索人物留痕，宿主按目的地自动补齐标准线索
+                let mut trace = trace_at_origin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if anchors.critical_actors.contains(actor) && trace.is_none() {
+                    trace = Some(format!(
+                        "有人看见{}往{}方向去了。",
+                        entity_name(world, actor),
+                        entity_name(world, to)
+                    ));
+                }
+                let candidate = Event::OffscreenActorMoved {
+                    actor: actor.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    reason: if reason.trim().is_empty() {
+                        "layer2_ai".into()
+                    } else {
+                        reason.trim().to_string()
+                    },
+                    trace_at_origin: trace,
+                    routine_id: None,
+                };
+                match verify_no_softlock_detail(world, &working, remaining_steps, std::slice::from_ref(&candidate)) {
+                    Ok(()) => {
+                        let player_loc = working.location.clone();
+                        working.apply(&candidate);
+                        out_events.push(candidate);
+                        applied += 1;
+                        audits.push(DirectorAuditEntry {
+                            trigger: trigger.to_string(),
+                            source: "LAYER2_AI".into(),
+                            op_kind: "OFFSCREEN_ACTOR_MOVED".into(),
+                            op_json,
+                            decision: DirectorDecision::Applied,
+                            reason: "Layer 2 沙箱校验通过".into(),
+                            elapsed_ms: started.elapsed().as_millis() as i64,
+                        });
+                        if from == player_loc {
+                            out_events.push(Event::KnowledgeUpdated {
+                                update: KnowledgeKind::ActorLeft {
+                                    actor: actor.clone(),
+                                    from,
+                                    to_hint: None,
+                                },
+                            });
+                        } else if to == &player_loc {
+                            out_events.push(Event::KnowledgeUpdated {
+                                update: KnowledgeKind::ActorSpotted {
+                                    actor: actor.clone(),
+                                    location: to.clone(),
+                                },
+                            });
+                        }
+                    }
+                    Err(issue) => {
+                        audits.push(DirectorAuditEntry {
+                            trigger: trigger.to_string(),
+                            source: "LAYER2_AI".into(),
+                            op_kind: "OFFSCREEN_ACTOR_MOVED".into(),
+                            op_json,
+                            decision: DirectorDecision::RejectedSoftlock,
+                            reason: issue.message,
+                            elapsed_ms: started.elapsed().as_millis() as i64,
+                        });
+                    }
+                }
+            }
+            DirectorAiOp::SetSlot { entity, slot, value, actor, reason } => {
+                if entity == TIME_ENTITY || world.check_slot_value(entity, slot, value).is_err() {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "OFFSCREEN_SLOT_CHANGED".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: format!("Layer 2 提案的状态槽「{entity}.{slot}={value}」不合法或禁止修改时间"),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                let lock_target = LockTarget::Slot {
+                    entity: entity.clone(),
+                    slot: slot.clone(),
+                };
+                if working.is_locked(&lock_target) {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "OFFSCREEN_SLOT_CHANGED".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedLocked,
+                        reason: format!("状态槽「{entity}.{slot}」已被玩家锁定（C10）"),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                if anchors
+                    .locked_completed_slots
+                    .get(&(entity.clone(), slot.clone()))
+                    .is_some_and(|locked_val| locked_val != value)
+                {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "OFFSCREEN_SLOT_CHANGED".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedSoftlock,
+                        reason: format!("禁止回退已完成步骤的状态槽「{entity}.{slot}」"),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                let completes_remaining_step_goal = remaining_steps.iter().any(|step| {
+                    matches!(
+                        &step.goal,
+                        Condition::Slot { entity: e, slot: s, value: v } if e == entity && s == slot && v == value
+                    )
+                });
+                if completes_remaining_step_goal
+                    || anchors
+                        .protected_slot_goals
+                        .get(&(entity.clone(), slot.clone()))
+                        .is_some_and(|goal_vals| goal_vals.contains(value))
+                {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "OFFSCREEN_SLOT_CHANGED".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedSoftlock,
+                        reason: format!("禁止在幕后越权代玩家完成受保护步骤目标槽「{entity}.{slot}={value}」"),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                let current = working.slot(entity, slot).unwrap_or_default().to_string();
+                if &current == value {
+                    continue;
+                }
+                let candidate = Event::OffscreenSlotChanged {
+                    entity: entity.clone(),
+                    slot: slot.clone(),
+                    from: current,
+                    to: value.clone(),
+                    actor: actor.clone(),
+                    reason: if reason.trim().is_empty() {
+                        "layer2_ai".into()
+                    } else {
+                        reason.trim().to_string()
+                    },
+                    routine_id: None,
+                };
+                match verify_no_softlock_detail(world, &working, remaining_steps, std::slice::from_ref(&candidate)) {
+                    Ok(()) => {
+                        working.apply(&candidate);
+                        out_events.push(candidate);
+                        applied += 1;
+                        audits.push(DirectorAuditEntry {
+                            trigger: trigger.to_string(),
+                            source: "LAYER2_AI".into(),
+                            op_kind: "OFFSCREEN_SLOT_CHANGED".into(),
+                            op_json,
+                            decision: DirectorDecision::Applied,
+                            reason: "Layer 2 沙箱校验通过".into(),
+                            elapsed_ms: started.elapsed().as_millis() as i64,
+                        });
+                    }
+                    Err(issue) => {
+                        audits.push(DirectorAuditEntry {
+                            trigger: trigger.to_string(),
+                            source: "LAYER2_AI".into(),
+                            op_kind: "OFFSCREEN_SLOT_CHANGED".into(),
+                            op_json,
+                            decision: DirectorDecision::RejectedSoftlock,
+                            reason: issue.message,
+                            elapsed_ms: started.elapsed().as_millis() as i64,
+                        });
+                    }
+                }
+            }
+            DirectorAiOp::AdvanceArc { arc, delta, .. } => {
+                let Some(arc_def) = director.arcs.iter().find(|a| &a.id == arc) else {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "DIRECTOR_ARC_ADVANCED".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: format!("局势钟「{arc}」不存在"),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                };
+                let clamped_delta = (*delta).clamp(1, 2);
+                if try_advance_arc(
+                    world,
+                    &mut working,
+                    known,
+                    arc_def,
+                    clamped_delta,
+                    trigger,
+                    "LAYER2_AI",
+                    None,
+                    &anchors,
+                    remaining_steps,
+                    &mut out_events,
+                    &mut audits,
+                ) {
+                    applied += 1;
+                }
+            }
+            DirectorAiOp::EmitRumor { arc, text, source } => {
+                let Some(arc_def) = director.arcs.iter().find(|a| &a.id == arc) else {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "EMIT_RUMOR".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: format!("传闻引用的局势钟「{arc}」不存在"),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                };
+                let trimmed = text.trim();
+                let chars = trimmed.chars().count();
+                if trimmed.is_empty() || chars > 120 {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "EMIT_RUMOR".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: "传闻正文不能为空且不超过 120 字".into(),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                if !narration_violations(world, &working, trimmed).is_empty() {
+                    audits.push(DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "EMIT_RUMOR".into(),
+                        op_json,
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: "传闻内容越界泄露了未揭示材料或未听陈述，已拦截".into(),
+                        elapsed_ms: started.elapsed().as_millis() as i64,
+                    });
+                    continue;
+                }
+                let current_seg = working
+                    .arcs
+                    .get(&arc_def.id)
+                    .copied()
+                    .unwrap_or(arc_def.initial_segments)
+                    .clamp(0, arc_def.max_segments);
+                let already = known
+                    .learned_rumors
+                    .iter()
+                    .any(|r| r.arc == arc_def.id && r.text == trimmed);
+                if already {
+                    continue;
+                }
+                let rumor_source = source
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("街巷风声")
+                    .to_string();
+                out_events.push(Event::KnowledgeUpdated {
+                    update: KnowledgeKind::RumorLearned {
+                        arc: arc_def.id.clone(),
+                        at_segment: current_seg,
+                        text: trimmed.to_string(),
+                        source: rumor_source,
+                    },
+                });
+                applied += 1;
+                audits.push(DirectorAuditEntry {
+                    trigger: trigger.to_string(),
+                    source: "LAYER2_AI".into(),
+                    op_kind: "EMIT_RUMOR".into(),
+                    op_json,
+                    decision: DirectorDecision::Applied,
+                    reason: "Layer 2 传闻零剧透校验通过".into(),
+                    elapsed_ms: started.elapsed().as_millis() as i64,
+                });
+            }
+        }
+    }
+
+    (out_events, audits)
+}
+
+/// 异步调用 Layer 2 轻量 AI 导演（硬超时 `LAYER2_TIMEOUT_MS = 2500ms`；超时、断网或畸形 JSON 全部静默降级）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_layer2_ai_director(
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    world: &WorldDef,
+    state: &WorldState,
+    known: &Known,
+    completed_steps: &[Step],
+    remaining_steps: &[Step],
+    protected_talk_actor: Option<&str>,
+    trigger: &str,
+    already_applied_ops: usize,
+) -> Layer2Outcome {
+    run_layer2_ai_director_with_timeout(
+        model,
+        encryption_key_path,
+        world,
+        state,
+        known,
+        completed_steps,
+        remaining_steps,
+        protected_talk_actor,
+        trigger,
+        already_applied_ops,
+        LAYER2_TIMEOUT_MS,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_layer2_ai_director_with_timeout(
+    model: &ResolvedModelConfig,
+    encryption_key_path: &Path,
+    world: &WorldDef,
+    state: &WorldState,
+    known: &Known,
+    completed_steps: &[Step],
+    remaining_steps: &[Step],
+    protected_talk_actor: Option<&str>,
+    trigger: &str,
+    already_applied_ops: usize,
+    timeout_ms: u64,
+) -> Layer2Outcome {
+    let Some(director) = &world.director else {
+        return Layer2Outcome::default();
+    };
+    if !director.ai_enabled {
+        return Layer2Outcome::default();
+    }
+    let remaining_budget = director.max_ops_per_tick.saturating_sub(already_applied_ops);
+    if remaining_budget == 0 {
+        return Layer2Outcome::default();
+    }
+
+    let brief = build_layer2_brief(
+        world,
+        state,
+        completed_steps,
+        remaining_steps,
+        protected_talk_actor,
+        remaining_budget,
+    );
+    let messages = vec![
+        json!({"role": "system", "content": LAYER2_SYSTEM_PROMPT}),
+        json!({"role": "user", "content": brief.to_string()}),
+    ];
+    let prompt = serde_json::to_string(&messages).unwrap_or_default();
+    let max_tokens = gemini_output_budget(model, 320, 2048);
+    let params = match worldbuilding_json_params(model, Some(json!({"max_tokens": max_tokens}))) {
+        Ok(params) => apply_gemini_low_thinking_default(model, params),
+        Err(err) => {
+            return Layer2Outcome {
+                events: Vec::new(),
+                audits: vec![DirectorAuditEntry {
+                    trigger: trigger.to_string(),
+                    source: "LAYER2_AI".into(),
+                    op_kind: "AI_PROPOSAL".into(),
+                    op_json: "{}".into(),
+                    decision: DirectorDecision::RejectedInvalid,
+                    reason: format!("Layer 2 参数构造失败，已静默降级：{err}"),
+                    elapsed_ms: 0,
+                }],
+                call: None,
+            };
+        }
+    };
+
+    let started = Instant::now();
+    let timed = tokio::time::timeout(
+        Duration::from_millis(timeout_ms.max(1)),
+        call_openai_compatible_model_observed(model, messages, params, encryption_key_path),
+    )
+    .await;
+    let elapsed_ms = started.elapsed().as_millis() as i64;
+
+    match timed {
+        Err(_) => Layer2Outcome {
+            events: Vec::new(),
+            audits: vec![DirectorAuditEntry {
+                trigger: trigger.to_string(),
+                source: "LAYER2_AI".into(),
+                op_kind: "AI_PROPOSAL".into(),
+                op_json: "{}".into(),
+                decision: DirectorDecision::TimeoutSkipped,
+                reason: format!("Layer 2 AI 导演超过 {timeout_ms}ms 硬超时，已静默降级为 Layer 1"),
+                elapsed_ms,
+            }],
+            call: Some(DirectorLlmCallAudit {
+                model_name: model.name.clone(),
+                provider_name: model.provider.clone(),
+                prompt,
+                response: None,
+                input_tokens: None,
+                output_tokens: None,
+                latency_ms: elapsed_ms,
+                error: Some(("TIMEOUT_SKIPPED", format!("exceeded {timeout_ms}ms"))),
+            }),
+        },
+        Ok(Err(err)) => {
+            let (resp, tokens) = match err.response {
+                Some(obs) => (
+                    (!obs.content.is_empty()).then_some(obs.content),
+                    (obs.prompt_tokens, obs.completion_tokens),
+                ),
+                None => (None, (None, None)),
+            };
+            Layer2Outcome {
+                events: Vec::new(),
+                audits: vec![DirectorAuditEntry {
+                    trigger: trigger.to_string(),
+                    source: "LAYER2_AI".into(),
+                    op_kind: "AI_PROPOSAL".into(),
+                    op_json: "{}".into(),
+                    decision: DirectorDecision::RejectedInvalid,
+                    reason: "Layer 2 AI 导演调用失败，已静默降级为 Layer 1".into(),
+                    elapsed_ms,
+                }],
+                call: Some(DirectorLlmCallAudit {
+                    model_name: model.name.clone(),
+                    provider_name: model.provider.clone(),
+                    prompt,
+                    response: resp,
+                    input_tokens: tokens.0,
+                    output_tokens: tokens.1,
+                    latency_ms: elapsed_ms,
+                    error: Some(("PROVIDER_CALL_FAILED", err.message)),
+                }),
+            }
+        }
+        Ok(Ok(result)) => {
+            let call_audit = DirectorLlmCallAudit {
+                model_name: model.name.clone(),
+                provider_name: model.provider.clone(),
+                prompt,
+                response: Some(result.content.clone()),
+                input_tokens: result.prompt_tokens,
+                output_tokens: result.completion_tokens,
+                latency_ms: elapsed_ms,
+                error: None,
+            };
+            let parsed = extract_json_payload(&result.content)
+                .ok()
+                .and_then(|val| serde_json::from_value::<DirectorAiProposal>(val).ok());
+            let Some(proposal) = parsed else {
+                return Layer2Outcome {
+                    events: Vec::new(),
+                    audits: vec![DirectorAuditEntry {
+                        trigger: trigger.to_string(),
+                        source: "LAYER2_AI".into(),
+                        op_kind: "AI_PROPOSAL".into(),
+                        op_json: "{}".into(),
+                        decision: DirectorDecision::RejectedInvalid,
+                        reason: "Layer 2 AI 提案 JSON 格式无效，已静默降级为 Layer 1".into(),
+                        elapsed_ms,
+                    }],
+                    call: Some(call_audit),
+                };
+            };
+            let (events, audits) = apply_layer2_ops(
+                world,
+                state,
+                known,
+                completed_steps,
+                remaining_steps,
+                protected_talk_actor,
+                trigger,
+                remaining_budget,
+                &proposal.ops,
+            );
+            Layer2Outcome {
+                events,
+                audits,
+                call: Some(call_audit),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

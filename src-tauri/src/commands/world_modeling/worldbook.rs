@@ -2978,6 +2978,7 @@ pub(crate) fn delete_worldbook_with_conn(connection: &Connection, worldbook_id: 
         "PreparedContinuation",
         "WorldStateCheckpoint",
         "DirectorAuditLog",
+        "WorldChronicle",
         "SimulationEvent",
         "WorldTurn",
         "WorldChapter",
