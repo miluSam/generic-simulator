@@ -67,6 +67,7 @@ impl NpcStimulus {
         self.kind
     }
 
+    #[cfg(test)]
     pub fn confidence(&self) -> f64 {
         self.confidence
     }

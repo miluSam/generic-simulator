@@ -2002,10 +2002,6 @@ fn first_optional_string_at(value: &Value, paths: &[&[&str]]) -> Option<String> 
         .find_map(|path| optional_string_at(value, path))
 }
 
-fn required_string_at(value: &Value, path: &[&str], label: &str) -> Result<String, String> {
-    optional_string_at(value, path).ok_or_else(|| format!("{label}不能为空"))
-}
-
 pub(super) struct LoadedSkill {
     pub(super) version: i64,
     pub(super) system_prompt: Option<String>,

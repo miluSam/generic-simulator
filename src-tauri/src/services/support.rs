@@ -93,28 +93,6 @@ pub(crate) fn apply_gemini_low_thinking_default(
     Some(params)
 }
 
-pub fn slugify(input: &str) -> String {
-    let mut result = String::new();
-    let mut last_dash = false;
-
-    for ch in input.trim().chars().flat_map(|ch| ch.to_lowercase()) {
-        let is_chinese = ('\u{4e00}'..='\u{9fa5}').contains(&ch);
-        if ch.is_ascii_alphanumeric() || is_chinese {
-            result.push(ch);
-            last_dash = false;
-        } else if !last_dash && !result.is_empty() {
-            result.push('-');
-            last_dash = true;
-        }
-    }
-
-    while result.ends_with('-') {
-        result.pop();
-    }
-
-    result
-}
-
 pub fn validate_optional_json_text(
     value: Option<String>,
     field_label: &str,

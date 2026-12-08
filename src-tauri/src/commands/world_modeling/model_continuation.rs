@@ -224,6 +224,7 @@ pub async fn model_continue_chapter(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn continue_chapter(
     connection: &mut Connection,
     model: &ResolvedModelConfig,

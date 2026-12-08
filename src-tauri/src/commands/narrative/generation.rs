@@ -2274,6 +2274,7 @@ struct ActorContext {
 
 #[derive(Clone)]
 struct WorldContext {
+    #[allow(dead_code)]
     worldbook_id: i64,
     name: String,
     genre: String,
@@ -2773,65 +2774,6 @@ fn build_planning_data(
       "patchValidationErrors": patch_validation_errors,
       "patchApplyErrors": patch_apply_errors,
     })
-}
-
-fn update_node_patch_apply_errors(
-    connection: &Connection,
-    node_id: i64,
-    summary: &str,
-    action_text: &str,
-    selected_action: Option<&RuntimeResolvedAction>,
-    available_actions: &[RuntimeResolvedAction],
-    patch_validation_errors: &[String],
-    patch_apply_errors: &[String],
-) -> Result<(), String> {
-    let planning_data = build_planning_data(
-        summary,
-        action_text,
-        selected_action,
-        available_actions,
-        patch_validation_errors,
-        patch_apply_errors,
-    );
-    connection
-        .execute(
-            r#"UPDATE NarrativeNode SET planningData = ?2, updatedAt = CURRENT_TIMESTAMP WHERE id = ?1"#,
-            params![
-                node_id,
-                serde_json::to_string_pretty(&planning_data)
-                    .map_err(|error| format!("序列化 patch 应用错误失败：{error}"))?,
-            ],
-        )
-        .map_err(|error| format!("回写 patch 应用错误失败：{error}"))?;
-    Ok(())
-}
-
-fn insert_patch_apply_error_log(
-    connection: &Connection,
-    worldbook_id: i64,
-    worldbook_version_id: Option<i64>,
-    branch_id: i64,
-    patch_apply_errors: &[String],
-) -> Result<(), String> {
-    connection
-        .execute(
-            r#"
-            INSERT INTO LlmCallLog (
-              worldbookId, worldbookVersionId, modelName, providerName, skillKey, skillVersion,
-              skill, response, errorType, errorMessage, branchId, createdAt
-            )
-            VALUES (?1, ?2, 'desktop-command', 'local', 'state_proposal_apply', 1,
-                    'state_proposal_apply', NULL, 'STATE_PATCH_APPLY_ERROR', ?3, ?4, CURRENT_TIMESTAMP)
-            "#,
-            params![
-                worldbook_id,
-                worldbook_version_id,
-                patch_apply_errors.join("；"),
-                branch_id,
-            ],
-        )
-        .map_err(|error| format!("写入 patch 应用错误日志失败：{error}"))?;
-    Ok(())
 }
 
 fn append_narrative_guards(

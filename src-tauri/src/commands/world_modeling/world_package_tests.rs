@@ -377,3 +377,149 @@ fn save_archive_import_blocks_zero_step_non_monotonic_and_pre_satisfied_active_c
         pre_preview.errors
     );
 }
+
+#[test]
+fn save_archive_roundtrip_rebuilds_chronicle_preserves_locks_dice_and_director_without_spoilers() {
+    use crate::services::world_model::dice::{CheckOutcomeTier, DifficultyTier};
+    use crate::services::world_model::director::{DirectorArcDef, DirectorDef, KnowledgeKind};
+    use crate::services::world_model::modules::{
+        AttributeDef, AttributesModule, DiceModule, DiceSystem, LockTarget, ModifierFormula,
+        WorldModules,
+    };
+
+    let mut db = crate::db::open_ephemeral_database().unwrap();
+    let mut raw: Value = serde_json::from_str(include_str!("../../services/world_model/examples/mill.json")).unwrap();
+    raw["model"]["modules"] = serde_json::to_value(WorldModules {
+        attributes: Some(AttributesModule {
+            defs: vec![AttributeDef {
+                key: "wits".into(),
+                name: "机敏".into(),
+                description: "观察与应变".into(),
+                initial: 5,
+                min: 0,
+                max: 20,
+            }],
+        }),
+        dice: Some(DiceModule {
+            system: DiceSystem::D20Modifier,
+            modifier_formula: ModifierFormula::Direct,
+            allow_advantage: true,
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    raw["model"]["director"] = serde_json::to_value(DirectorDef {
+        ai_enabled: false,
+        cadence: Default::default(),
+        max_ops_per_tick: 2,
+        routines: Vec::new(),
+        arcs: vec![DirectorArcDef {
+            id: "rain_flood".into(),
+            title: "山洪逼近".into(),
+            owner_actor: None,
+            initial_segments: 0,
+            max_segments: 4,
+            visibility: Visibility::Visible,
+            milestones: Vec::new(),
+            halt_when: Vec::new(),
+        }],
+    })
+    .unwrap();
+
+    let draft = check_draft(&raw).draft.unwrap();
+    let raw_str = serde_json::to_string(&raw).unwrap();
+    db.execute(
+        "INSERT INTO Worldbook(id,name,genre,sourceType,summary,rules,regions,factions,economy,rawDefinition,activeBranchId) \
+         VALUES(1,'河湾磨坊','日常修复','WORLD_MODEL','修好磨坊水轮','[]','[]','[]','{}',?1,1)",
+        [&raw_str],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO NarrativeBranch(id,worldbookId,key,name) VALUES(1,1,'main','主时间线')",
+        [],
+    )
+    .unwrap();
+    let definition = json!({
+        "meta": draft.meta,
+        "world": draft.world,
+        "model": draft.model,
+        "answerPlan": draft.answer_plan,
+    });
+    store::save_definition(&db, 1, &definition, None).unwrap();
+    store::append_chapter(&db, 1, 1, &serde_json::to_value(&draft.chapter).unwrap(), "ACTIVE", (0, 0)).unwrap();
+
+    // 写入跨四维事件：字段锁 + 真随机骰子 + 公开局势钟推进 + 传闻（应被重建入 WorldChronicle）
+    let seeded_events = vec![
+        Event::FieldLocked {
+            target: LockTarget::Attribute { key: "wits".into() },
+        },
+        Event::DiceChecked {
+            action_summary: "稳住水轮轴楔".into(),
+            system: DiceSystem::D20Modifier,
+            dice_expr: "1d20".into(),
+            rng_nonce: "abc123".into(),
+            raw_rolls: vec![16],
+            kept_roll: 16,
+            modifiers: vec![],
+            total: 16,
+            target: 14,
+            difficulty: DifficultyTier::Normal,
+            outcome: CheckOutcomeTier::Success,
+        },
+        Event::DirectorArcAdvanced {
+            arc: "rain_flood".into(),
+            from: 0,
+            to: 1,
+            reason: "上游暴雨持续".into(),
+            routine_id: None,
+        },
+        Event::KnowledgeUpdated {
+            update: KnowledgeKind::RumorLearned {
+                arc: "rain_flood".into(),
+                at_segment: 1,
+                text: "渡口老张说上游水位涨了半尺".into(),
+                source: "渡口老张".into(),
+            },
+        },
+    ];
+    store::append_events(&db, 1, 1, None, &seeded_events).unwrap();
+
+    // 导出 .yidian.zip 存档包并重新导入为新世界
+    let exported = export_world_package_with_conn(
+        &db,
+        &ExportWorldPackageInput {
+            worldbook_id: 1,
+            package_kind: PackageKind::SaveArchive,
+            file_format: PackageFileFormat::Zip,
+            author_note: Some("四维联调存档".into()),
+        },
+    )
+    .unwrap();
+    let imported = import_world_package_with_conn(
+        &mut db,
+        &WorldPackagePayloadInput {
+            file_name: exported.file_name,
+            content_base64: exported.content_base64,
+        },
+    )
+    .unwrap();
+
+    // 1. 验证 WorldChronicle 已被自动重建（包含传闻与检定/局势记录）
+    let chronicle_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM WorldChronicle WHERE worldbookId=?1 AND branchId=?2",
+            params![imported.worldbook_id, imported.branch_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(chronicle_count >= 1, "导入 SAVE_ARCHIVE 后应自动重建 WorldChronicle");
+
+    // 2. 验证 model_play::load & view 完整恢复字段锁、局势钟与已知传闻
+    let loaded = load(&db, imported.worldbook_id).unwrap();
+    assert!(loaded.state.is_locked(&LockTarget::Attribute { key: "wits".into() }));
+    assert_eq!(loaded.state.arcs.get("rain_flood").copied(), Some(1));
+    assert_eq!(loaded.known.learned_rumors.len(), 1);
+    let view_val = view(&db, imported.worldbook_id, &loaded).unwrap();
+    assert_eq!(view_val["directorClocks"].as_array().unwrap().len(), 1);
+    assert_eq!(view_val["rumors"].as_array().unwrap().len(), 1);
+}

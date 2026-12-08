@@ -109,6 +109,7 @@ pub(crate) fn build_contract(mask: &EnabledModulesMask) -> String {
     out
 }
 
+#[cfg(test)]
 pub(crate) fn system_prompt(base_system_prompt: Option<&str>, base_user_prompt: &str) -> String {
     system_prompt_with_modules(base_system_prompt, base_user_prompt, &EnabledModulesMask::default())
 }

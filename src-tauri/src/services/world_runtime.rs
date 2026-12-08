@@ -410,18 +410,6 @@ pub fn load_default_chat_model(
         .map_err(|error| format!("读取默认对话模型失败：{error}"))
 }
 
-pub async fn execute_prepared_world_runtime_skill(
-    paths: &AppPaths,
-    prepared: PreparedWorldRuntimeSkill,
-) -> Result<RuntimeExecutionResult, String> {
-    execute_prepared_world_runtime_skill_audited(
-        paths,
-        prepared,
-        &mut NarrativeCallAudit::default(),
-    )
-    .await
-}
-
 pub(crate) async fn execute_prepared_world_runtime_skill_audited(
     paths: &AppPaths,
     mut prepared: PreparedWorldRuntimeSkill,
@@ -488,23 +476,6 @@ pub(crate) async fn execute_prepared_world_runtime_skill_audited(
             Err(format!("世界技能调用失败：{error}"))
         }
     }
-}
-
-pub async fn execute_prepared_world_runtime_skill_streaming<F>(
-    paths: &AppPaths,
-    prepared: PreparedWorldRuntimeSkill,
-    on_chunk: F,
-) -> Result<RuntimeExecutionResult, String>
-where
-    F: FnMut(String) + Send,
-{
-    execute_prepared_world_runtime_skill_streaming_audited(
-        paths,
-        prepared,
-        on_chunk,
-        &mut NarrativeCallAudit::default(),
-    )
-    .await
 }
 
 pub(crate) async fn execute_prepared_world_runtime_skill_streaming_audited<F>(

@@ -124,6 +124,7 @@ pub(super) struct NpcDialoguePlan {
     pub branch_id: i64,
     pub expected_head_node_id: Option<i64>,
     pub expected_active_branch_id: Option<i64>,
+    #[allow(dead_code)]
     expected_state_id: Option<i64>,
     pub npc_entity_key: String,
     pub player_entity_key: String,
@@ -299,6 +300,7 @@ pub(super) fn prepare_npc_dialogue_plan(
     }))
 }
 
+#[cfg(test)]
 pub(super) fn validate_npc_scene_baseline(
     connection: &Connection,
     turn: Option<&PreparedNpcTurn>,

@@ -693,14 +693,6 @@ mod ephemeral_database_tests {
     }
 }
 
-/// 仅用于调试：临时删除旧数据库并重建（如果迁移失败可在桌面设置中调用）
-pub fn reset_database(database_path: &Path) -> Result<(), String> {
-    if database_path.exists() {
-        fs::remove_file(database_path).map_err(|error| format!("删除旧数据库失败：{error}"))?;
-    }
-    bootstrap_database(database_path)
-}
-
 fn migrate_model_network_mode(connection: &Connection) -> Result<(), String> {
     ensure_column(
         connection,

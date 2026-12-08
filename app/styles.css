@@ -30,6 +30,8 @@
   --play-soft: #ebe6db;
   --play-warning: #8a5a1c;
   --play-warning-soft: #f5ead7;
+  --play-danger: #9c3434;
+  --play-danger-soft: #f9e6e6;
   --play-success: #4f7a54;
   --chip-npc: #6b4f86;      --chip-npc-soft: #ece5f2;
   --chip-clue: #8a5a1c;     --chip-clue-soft: #f5ead7;
@@ -73,6 +75,8 @@
   --play-soft: #222824;
   --play-warning: #ddb675;
   --play-warning-soft: #2a241a;
+  --play-danger: #e48e8e;
+  --play-danger-soft: #311d1d;
   --play-success: #9cc39a;
   --chip-npc: #cbb5e3;      --chip-npc-soft: #2a2333;
   --chip-clue: #ddb675;     --chip-clue-soft: #2a241a;
@@ -1212,6 +1216,11 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
 .model-dice-outcome[data-outcome="PARTIAL_SUCCESS"] { background: #fef3dc; color: #8c5a12; }
 .model-dice-outcome[data-outcome="FAILURE"] { background: #f9e6e6; color: #9c3434; }
 .model-dice-outcome[data-outcome="CRITICAL_FAILURE"] { background: #f3d2d2; color: #7a1818; }
+:root[data-theme="dark"] .model-dice-outcome[data-outcome="CRITICAL_SUCCESS"] { background: #1e3525; color: #96d8a6; }
+:root[data-theme="dark"] .model-dice-outcome[data-outcome="SUCCESS"] { background: #1c2e3b; color: #8fc7e8; }
+:root[data-theme="dark"] .model-dice-outcome[data-outcome="PARTIAL_SUCCESS"] { background: #332919; color: #e6c07b; }
+:root[data-theme="dark"] .model-dice-outcome[data-outcome="FAILURE"] { background: #352020; color: #e49494; }
+:root[data-theme="dark"] .model-dice-outcome[data-outcome="CRITICAL_FAILURE"] { background: #411e1e; color: #f08a8a; }
 .model-dice-detail {
   display: flex;
   flex-wrap: wrap;

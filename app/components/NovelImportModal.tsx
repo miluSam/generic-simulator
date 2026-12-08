@@ -101,6 +101,25 @@ export function NovelImportModal({
     };
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
+
+  useEffect(() => {
+    if (!knowledge || entryMode === "ORIGINAL_CHARACTER") return;
+    const includedChars = knowledge.characters.filter((c) => c.included);
+    if (includedChars.length > 0 && !includedChars.some((c) => c.id === selectedCharId)) {
+      const nextDefault = includedChars.find((c) => c.isProtagonistCandidate) ?? includedChars[0];
+      setSelectedCharId(nextDefault.id);
+    }
+  }, [knowledge, entryMode, selectedCharId]);
+
   function applyLoadedKnowledge(next: MergedNovelKnowledge) {
     setKnowledge(next);
     setEnabledModules(next.powerSystem.recommendedModules);
@@ -310,12 +329,18 @@ export function NovelImportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      onClick={() => {
+        if (!busy) onClose();
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="从 TXT / EPUB 小说创建世界"
         className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--glass-border)] bg-[var(--card-bg)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-3.5">
           <div>
@@ -336,7 +361,10 @@ export function NovelImportModal({
             </div>
           ) : null}
           {error ? (
-            <div role="alert" className="rounded-xl border border-red-400/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-400">
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--play-danger)]/35 bg-[var(--play-danger-soft)] px-3.5 py-2.5 text-xs text-[var(--play-danger)]"
+            >
               {error}
             </div>
           ) : null}
@@ -353,7 +381,11 @@ export function NovelImportModal({
                   type="file"
                   accept=".txt,.epub"
                   className="hidden"
-                  onChange={(e) => void handleFileSelect(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    const chosen = e.currentTarget.files?.[0] ?? null;
+                    e.currentTarget.value = "";
+                    void handleFileSelect(chosen);
+                  }}
                 />
                 <button
                   type="button"
@@ -860,6 +892,12 @@ export function NovelImportModal({
                       value={ocPerk}
                       onChange={(e) => setOcPerk(e.target.value)}
                       className="rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      placeholder="背景简介/来历（可选）"
+                      value={ocBio}
+                      onChange={(e) => setOcBio(e.target.value)}
+                      className="rounded-lg border border-[var(--glass-border)] bg-[var(--card-bg)] px-2.5 py-1.5 text-xs sm:col-span-2"
                     />
                   </div>
                 )}

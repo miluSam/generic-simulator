@@ -26,6 +26,7 @@ use crate::services::world_model::draft::{check_draft, issue_lines, WorldDraft, 
 use crate::services::world_model::known::known_facts;
 use crate::services::world_model::modules::EnabledModulesMask;
 use crate::services::world_model::play::steps_done;
+use crate::services::world_model::recall;
 use crate::services::world_model::{store, EntityKind, Event, WorldDef, WorldState, TIME_ENTITY, TIME_SLOT};
 
 pub(crate) const PACKAGE_FORMAT: &str = "yidian-world-package";
@@ -1133,6 +1134,28 @@ pub(crate) fn import_world_package_with_conn(
                     &verified.replayed_state,
                     &verified.replayed_known,
                     archive.events.len(),
+                )?;
+                let chronicle_chapters = archive
+                    .chapters
+                    .iter()
+                    .filter_map(|ch| {
+                        serde_json::from_value::<Chapter>(strip_chapter_runtime_meta(&ch.chapter))
+                            .ok()
+                            .map(|parsed| (ch.seq, ch.start_event, parsed, ch.status.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                let raw_events = archive
+                    .events
+                    .iter()
+                    .map(|ev| ev.payload.clone())
+                    .collect::<Vec<_>>();
+                recall::rebuild_branch_chronicle(
+                    &transaction,
+                    worldbook_id,
+                    branch_id,
+                    &verified.replayed_world,
+                    &chronicle_chapters,
+                    &raw_events,
                 )?;
             }
             (archive.chapters.len(), archive.turns.len(), archive.events.len())

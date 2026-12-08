@@ -582,15 +582,6 @@ pub fn resolve_dynamic_actions(
         .collect()
 }
 
-pub fn resolve_available_actions(
-    context: &RuntimeActionResolverContext,
-) -> Vec<RuntimeResolvedAction> {
-    resolve_dynamic_actions(context)
-        .into_iter()
-        .filter(|action| action.availability.available)
-        .collect()
-}
-
 /// Read compatibility for stored authored choices. Unbound choices retain only
 /// narrative authority and are never published as playable recommendations.
 /// Resolve dynamic actions (including disabled ones) before calling this.

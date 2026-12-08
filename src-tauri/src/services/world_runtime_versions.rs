@@ -50,6 +50,7 @@ impl VersionUsage {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) struct ClonedRuntimeDraft {
     pub worldbook_id: i64,
     pub source_version_id: i64,

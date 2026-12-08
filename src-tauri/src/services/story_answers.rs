@@ -95,6 +95,7 @@ pub(crate) fn parse_answer(value: &Value) -> Result<Value, String> {
 
 /// Bind only to this chapter's authored INSPECT materials. TALK evidence cannot
 /// supply an answer, even if an NPC happens to repeat the same words.
+#[cfg(test)]
 pub(crate) fn validate_answer_bindings(
     chapter: &Value,
     objectives: &[Value],

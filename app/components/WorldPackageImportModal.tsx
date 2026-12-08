@@ -37,7 +37,9 @@ export function WorldPackageImportModal({
   const [error, setError] = useState<string | null>(null);
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
     if (!file) return;
     setBusy(true);
     setError(null);
@@ -144,7 +146,7 @@ export function WorldPackageImportModal({
                 </p>
               ) : null}
               {preview.errors.length ? (
-                <ul className="space-y-1 text-xs text-rose-700" aria-label="预检错误">
+                <ul className="space-y-1 text-xs text-[var(--play-danger)]" aria-label="预检错误">
                   {preview.errors.map((msg, idx) => <li key={idx}>• {msg}</li>)}
                 </ul>
               ) : null}
