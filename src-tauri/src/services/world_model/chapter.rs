@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::director::{DirectorArcDef, DirectorDef, NpcRoutineDef};
 use super::engine::{availability, execute, WorldState};
 use super::modules::{AbilitiesModule, AbilityDef, CustomSheetsModule, SheetDef, StatusTag};
 use super::npc::{neutral, Mood};
@@ -19,6 +20,8 @@ use super::{ActionDef, Condition, EffectKind, EntityDef, EntityKind, Event, Mate
 /// 每一步最多试这么多个动作（多段移动也算在内，寻路在第 7 阶段）
 const MAX_ACTIONS_PER_STEP: usize = 6;
 const MAX_STEPS: usize = 6;
+/// 防软锁沙箱单步 BFS 探索状态硬上限，保障复杂环路地图下校验稳定在毫秒级
+const MAX_SEARCH_STATES: usize = 2_048;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +85,12 @@ pub(crate) struct Additions {
     /// 本章新增的自定义扩展表（挂入 modules.sheets）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sheets: Vec<SheetDef>,
+    /// 本章新增的幕后导演局势钟（挂入 director.arcs）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub director_arcs: Vec<DirectorArcDef>,
+    /// 本章新增的 NPC 幕后日程（挂入 director.routines）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub director_routines: Vec<NpcRoutineDef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +204,19 @@ pub(crate) fn merged(world: &WorldDef, additions: &Additions) -> WorldDef {
         for def in &additions.sheets {
             if !sheets.defs.iter().any(|existing| existing.key == def.key) {
                 sheets.defs.push(def.clone());
+            }
+        }
+    }
+    if !additions.director_arcs.is_empty() || !additions.director_routines.is_empty() {
+        let director = merged.director.get_or_insert_with(DirectorDef::default);
+        for arc in &additions.director_arcs {
+            if !director.arcs.iter().any(|existing| existing.id == arc.id) {
+                director.arcs.push(arc.clone());
+            }
+        }
+        for routine in &additions.director_routines {
+            if !director.routines.iter().any(|existing| existing.id == routine.id) {
+                director.routines.push(routine.clone());
             }
         }
     }
@@ -321,6 +343,8 @@ fn impossible(world: &WorldDef, goal: &Condition) -> Option<String> {
         Condition::Relation { .. } => Some("步骤不能以关系数值为目标；要等关系够了才说的话，把关系条件写在那句陈述的 when 里".into()),
         Condition::Attribute { .. } => Some("步骤不能以属性数值为目标".into()),
         Condition::VitalBand { .. } => Some("步骤不能以状态条区间为目标".into()),
+        Condition::ArcAt { .. } => Some("步骤不能以幕后局势钟阶段为直接目标".into()),
+        Condition::ActorAt { .. } => Some("步骤不能以其他人物位置为直接目标".into()),
         _ if producers.is_empty() => Some(format!("没有任何动作能让「{}」成立：补上能做到它的动作，或改成已有动作能达成的目标", describe(world, goal))),
         _ => None,
     }
@@ -403,6 +427,11 @@ fn describe(world: &WorldDef, goal: &Condition) -> String {
                 format!("「{alabel}」达到 {min_level} 级")
             }
         }
+        Condition::ArcAt { arc, at_least } => {
+            let title = world.director.as_ref().and_then(|d| d.arcs.iter().find(|a| &a.id == arc)).map_or(arc.as_str(), |a| a.title.as_str());
+            format!("局势「{title}」推进到第 {at_least} 阶段")
+        }
+        Condition::ActorAt { actor, location } => format!("{}位于{}", name(actor), name(location)),
     }
 }
 
@@ -452,12 +481,16 @@ fn check_answer(world: &WorldDef, state: &WorldState, chapter: &Chapter, issues:
 pub(crate) struct ProtectedAnchors {
     /// 受保护的状态槽目标 `(entity, slot)`，以及其对应的必经正式动作是否存在尚未满足的硬前置
     pub protected_slot_goals: BTreeMap<(String, String), BTreeSet<String>>,
+    /// 已完成步骤锁定的状态槽目标（防止幕后导演将玩家辛苦完成的步骤状态回退）
+    pub locked_completed_slots: BTreeMap<(String, String), String>,
     /// 剩余步骤或前置用到的关键状态槽 `(entity, slot)`
     pub referenced_slots: BTreeSet<(String, String)>,
     /// 剩余步骤或前置用到的关键物品 key
     pub referenced_items: BTreeSet<String>,
     /// 剩余步骤或前置用到的关键人物 key
     pub referenced_actors: BTreeSet<String>,
+    /// 传递闭包后的核心线索人物（含持有关键物品或被可达计划直接交互的人物，供 Layer 3 强制留痕）
+    pub critical_actors: BTreeSet<String>,
 }
 
 fn scan_condition_anchors(world: &WorldDef, cond: &Condition, anchors: &mut ProtectedAnchors) {
@@ -476,7 +509,7 @@ fn scan_condition_anchors(world: &WorldDef, cond: &Condition, anchors: &mut Prot
                 }
             }
         }
-        Condition::Relation { actor, .. } => {
+        Condition::Relation { actor, .. } | Condition::ActorAt { actor, .. } => {
             anchors.referenced_actors.insert(actor.clone());
         }
         _ => {}
@@ -542,7 +575,71 @@ pub(crate) fn protected_anchors(world: &WorldDef, state: &WorldState, remaining_
             }
         }
     }
+    anchors.critical_actors.extend(anchors.referenced_actors.iter().cloned());
+    for item in &anchors.referenced_items {
+        if let Some(Place::HeldBy(holder)) = state.items.get(item) {
+            if holder != &world.player {
+                anchors.critical_actors.insert(holder.clone());
+            }
+        }
+    }
     anchors
+}
+
+/// 扩展版受保护锚点：叠加已完成步骤的状态槽锁定，并沿当前有效 BFS 计划提取传递依赖的核心人物与关键物品。
+pub(crate) fn protected_anchors_with_plan(
+    world: &WorldDef,
+    state: &WorldState,
+    completed_steps: &[Step],
+    remaining_steps: &[Step],
+) -> ProtectedAnchors {
+    let mut anchors = protected_anchors(world, state, remaining_steps);
+    for step in completed_steps {
+        if let Condition::Slot { entity, slot, value } = &step.goal {
+            anchors
+                .locked_completed_slots
+                .insert((entity.clone(), slot.clone()), value.clone());
+        }
+    }
+    if let Ok(plans) = simulate(world, state, remaining_steps) {
+        for plan in plans {
+            for action_id in plan {
+                let Some(action) = world.action(&action_id) else { continue };
+                if let Some(target) = &action.target {
+                    if let Some(ent) = world.entity(target) {
+                        if ent.kind == EntityKind::Actor && target != &world.player {
+                            anchors.critical_actors.insert(target.clone());
+                        } else if ent.kind == EntityKind::Item {
+                            anchors.referenced_items.insert(target.clone());
+                            if let Some(Place::HeldBy(holder)) = state.items.get(target) {
+                                if holder != &world.player {
+                                    anchors.critical_actors.insert(holder.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    anchors
+}
+
+/// 防软锁沙箱校验（详细错误版，供 `DirectorAuditLog` 落库精确驳回原因）。
+pub(crate) fn verify_no_softlock_detail(
+    world: &WorldDef,
+    state_before: &WorldState,
+    remaining_steps: &[Step],
+    candidate_events: &[Event],
+) -> Result<(), Issue> {
+    if remaining_steps.is_empty() {
+        return Ok(());
+    }
+    let mut trial = state_before.clone();
+    for ev in candidate_events {
+        trial.apply(ev);
+    }
+    simulate(world, &trial, remaining_steps).map(|_| ())
 }
 
 /// 防软锁沙箱校验：在内存中把 `candidate_events` 叠加到 `state_before` 上，再用 `simulate()` 确认剩余步骤依然全部可达。
@@ -552,14 +649,7 @@ pub(crate) fn verify_no_softlock(
     remaining_steps: &[Step],
     candidate_events: &[Event],
 ) -> bool {
-    if remaining_steps.is_empty() {
-        return true;
-    }
-    let mut trial = state_before.clone();
-    for ev in candidate_events {
-        trial.apply(ev);
-    }
-    simulate(world, &trial, remaining_steps).is_ok()
+    verify_no_softlock_detail(world, state_before, remaining_steps, candidate_events).is_ok()
 }
 
 /// 可达性预演：从当前状态出发，按步骤顺序，每一步在有限个动作内能达成（资源随之消耗）。
@@ -598,7 +688,8 @@ pub(crate) fn heard_at_steps(world: &WorldDef, state: &WorldState, steps: &[Step
     Some(found)
 }
 
-/// BFS 环路判重投影键：剥离纯展示扩展表 `sheets` 与玩家锁定集合 `locked_fields`，防止状态空间无谓膨胀。
+/// BFS 环路判重投影键：剥离纯展示扩展表 `sheets`、玩家锁定集合 `locked_fields`、以及单调递增的
+/// `location_traces` / `director_beats` / `director_active`，保留影响条件的 `arcs` 与 `fired_routines`。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct SearchKey {
     location: String,
@@ -614,6 +705,8 @@ struct SearchKey {
     progression: Option<String>,
     abilities: BTreeMap<String, i64>,
     status_tags: BTreeMap<String, Vec<StatusTag>>,
+    arcs: BTreeMap<String, i64>,
+    fired_routines: BTreeSet<String>,
 }
 
 impl From<&WorldState> for SearchKey {
@@ -632,6 +725,8 @@ impl From<&WorldState> for SearchKey {
             progression: state.progression.clone(),
             abilities: state.abilities.clone(),
             status_tags: state.status_tags.clone(),
+            arcs: state.arcs.clone(),
+            fired_routines: state.fired_routines.clone(),
         }
     }
 }
@@ -665,6 +760,9 @@ fn search(world: &WorldDef, start: &WorldState, goal: &Condition) -> Option<(Vec
             path.push(action.id.clone());
             if next.holds_condition(world, goal) {
                 return Some((path, next));
+            }
+            if seen.len() >= MAX_SEARCH_STATES {
+                return None;
             }
             queue.push_back((next, path));
         }

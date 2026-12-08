@@ -15,6 +15,7 @@ pub(crate) mod checkpoint;
 pub(crate) mod clamp;
 pub(crate) mod continuation;
 pub(crate) mod dice;
+pub(crate) mod director;
 pub(crate) mod draft;
 pub(crate) mod input;
 pub(crate) mod modules;
@@ -221,6 +222,10 @@ pub(crate) enum Condition {
         #[serde(default = "default_ability_min_level")]
         min_level: i64,
     },
+    /// 局势钟当前进度至少达到某段（需启用 model.director）
+    ArcAt { arc: String, at_least: i64 },
+    /// 某非玩家人物当前位于指定地点（可用于日程条件或陈述条件）
+    ActorAt { actor: String, location: String },
 }
 
 fn default_ability_min_level() -> i64 {
@@ -330,6 +335,8 @@ pub(crate) struct WorldDef {
     pub time: Option<TimeDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modules: Option<modules::WorldModules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub director: Option<director::DirectorDef>,
 }
 
 impl WorldDef {
@@ -453,6 +460,9 @@ impl WorldDef {
                 }
             }
         }
+        if let Some(director) = &self.director {
+            director::validate_director(self, director)?;
+        }
         let mut action_ids = BTreeSet::new();
         for action in &self.actions {
             if !action_ids.insert(action.id.as_str()) {
@@ -471,6 +481,10 @@ impl WorldDef {
             Place::Gone => true,
         };
         ok.then_some(()).ok_or_else(|| format!("「{what}」的位置指向不存在或类型不对的实体"))
+    }
+
+    pub(crate) fn check_slot_value(&self, entity: &str, slot: &str, value: &str) -> Result<(), String> {
+        self.check_slot(entity, slot, value)
     }
 
     fn check_slot(&self, entity: &str, slot: &str, value: &str) -> Result<(), String> {
@@ -575,6 +589,29 @@ impl WorldDef {
                 }
                 Ok(())
             }
+            Condition::ArcAt { arc, at_least } => {
+                let Some(director) = &self.director else {
+                    return Err("使用局势钟条件要先启用 model.director".into());
+                };
+                let def = director
+                    .arcs
+                    .iter()
+                    .find(|candidate| &candidate.id == arc)
+                    .ok_or_else(|| format!("局势钟「{arc}」不存在"))?;
+                if *at_least < 1 || *at_least > def.max_segments {
+                    return Err(format!("局势钟「{}」的 atLeast 需在 1 到 {} 之间", def.title, def.max_segments));
+                }
+                Ok(())
+            }
+            Condition::ActorAt { actor, location } => {
+                if self.kind_of(actor) != Some(EntityKind::Actor) || actor == &self.player {
+                    return Err(format!("人物位置条件的「{actor}」不是玩家以外的人物"));
+                }
+                if self.kind_of(location) != Some(EntityKind::Location) {
+                    return Err(format!("人物位置条件的「{location}」不是地点"));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -610,10 +647,16 @@ impl WorldDef {
             self.check_condition(condition)?;
         }
         for effect in &action.effects {
-            for condition in &effect.when {
-                self.check_condition(condition)?;
-            }
-            match &effect.kind {
+            self.check_effect(effect)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_effect(&self, effect: &Effect) -> Result<(), String> {
+        for condition in &effect.when {
+            self.check_condition(condition)?;
+        }
+        match &effect.kind {
                 EffectKind::SetSlot { entity, slot, value } => self.check_slot(entity, slot, value)?,
                 EffectKind::MoveItem { item, to } => {
                     if self.kind_of(item) != Some(EntityKind::Item) {
@@ -690,7 +733,6 @@ impl WorldDef {
                 }
                 _ => {}
             }
-        }
         Ok(())
     }
 }
@@ -758,7 +800,59 @@ pub(crate) enum Event {
         location: Option<String>,
         #[serde(default)]
         yielded_resource: bool,
+        #[serde(default)]
+        state_changed: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         clamp_notes: Vec<String>,
+    },
+    /// NPC 幕后移动（绝不直接泄露给玩家 Known，除非玩家当场目击或事后到场扑空）
+    OffscreenActorMoved {
+        actor: String,
+        from: String,
+        to: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trace_at_origin: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine_id: Option<String>,
+    },
+    /// 幕后状态槽变化（绝不直接泄露给玩家 Known）
+    OffscreenSlotChanged {
+        entity: String,
+        slot: String,
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<String>,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine_id: Option<String>,
+    },
+    /// 幕后物品移动（绝不直接泄露给玩家 Known）
+    OffscreenItemMoved {
+        item: String,
+        from: Place,
+        to: Place,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<String>,
+        reason: String,
+    },
+    /// 局势钟段数推进
+    DirectorArcAdvanced {
+        arc: String,
+        from: i64,
+        to: i64,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine_id: Option<String>,
+    },
+    /// 导演一次节拍结算完成（用于确定性扣除 director_beats）
+    DirectorTicked {
+        trigger: String,
+        beats_consumed: u32,
+    },
+    /// 玩家在场目击、亲临扑空或听闻传言后显式落库的认知刷新事件
+    KnowledgeUpdated {
+        update: director::KnowledgeKind,
     },
 }

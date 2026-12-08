@@ -212,7 +212,45 @@ pub(crate) fn result_lines(world: &WorldDef, events: &[Event]) -> Vec<Value> {
         let (kind, text) = match event {
             Event::ActionPerformed { .. } | Event::NpcRemembered { .. }
             | Event::StatusTagTicked { .. } | Event::FieldLocked { .. } | Event::FieldUnlocked { .. }
-            | Event::FreeActionSettled { .. } => return Vec::new(),
+            | Event::FreeActionSettled { .. }
+            | Event::OffscreenActorMoved { .. } | Event::OffscreenSlotChanged { .. }
+            | Event::OffscreenItemMoved { .. } | Event::DirectorTicked { .. } => return Vec::new(),
+            Event::DirectorArcAdvanced { arc, to, .. } => {
+                let Some(def) = world
+                    .director
+                    .as_ref()
+                    .and_then(|d| d.arcs.iter().find(|candidate| &candidate.id == arc))
+                    .filter(|def| def.visibility == Visibility::Visible)
+                else {
+                    return Vec::new();
+                };
+                ("DIRECTOR_CLOCK", format!("局势推进：{}（{to}/{}）", def.title, def.max_segments))
+            }
+            Event::KnowledgeUpdated { update } => match update {
+                super::director::KnowledgeKind::ActorSpotted { actor, location } => {
+                    ("ACTOR_SPOTTED", format!("{}来到了{}", name(world, actor), name(world, location)))
+                }
+                super::director::KnowledgeKind::ActorLeft { actor, from, to_hint } => {
+                    let text = match to_hint.as_deref().filter(|s| !s.trim().is_empty()) {
+                        Some(hint) => format!("{}离开了{}（{hint}）", name(world, actor), name(world, from)),
+                        None => format!("{}离开了{}", name(world, actor), name(world, from)),
+                    };
+                    ("ACTOR_LEFT", text)
+                }
+                super::director::KnowledgeKind::ActorMissingFrom { actor, expected_location, trace } => {
+                    let text = match trace.as_deref().filter(|s| !s.trim().is_empty()) {
+                        Some(hint) => format!("{}已不在{}——现场痕迹：{hint}", name(world, actor), name(world, expected_location)),
+                        None => format!("{}已不在{}", name(world, actor), name(world, expected_location)),
+                    };
+                    ("ACTOR_MISSING", text)
+                }
+                super::director::KnowledgeKind::ActorRumoredAt { actor, location, source } => {
+                    ("RUMOR", format!("听{source}提起：{}似乎去了{}", name(world, actor), name(world, location)))
+                }
+                super::director::KnowledgeKind::RumorLearned { text, source, .. } => {
+                    ("RUMOR", format!("风声（{source}）：{text}"))
+                }
+            },
             Event::DiceChecked {
                 action_summary,
                 system,
@@ -342,8 +380,13 @@ pub(crate) fn known_context(world: &WorldDef, known: &Known, state: &WorldState)
                     // 变过的状态把原来的取值一并给出，旁白才知道哪里不再是描述里的样子
                     if value != initial { json!({"状态": slot, "值": value, "原来": initial}) } else { json!({"状态": slot, "值": value}) }
                 })).collect::<Vec<_>>();
-            // 状态变过的东西，作者写的描述只是原来的样子
-            let changed = entity.slots.iter().any(|(slot, def)| state.slot(&entity.key, slot).is_some_and(|value| value != def.initial));
+            // 状态变过的东西，作者写的描述只是原来的样子（严格读取 known.slots 防止幕后隐藏改动穿帮）
+            let changed = entity.slots.iter().any(|(slot, def)| {
+                known
+                    .slots
+                    .get(&(entity.key.clone(), slot.clone()))
+                    .is_some_and(|value| value != &def.initial)
+            });
             let mut value = json!({"name": entity.name, "kind": entity.kind,
                 "role": entity.profile.as_ref().map(|profile| &profile.role), "knownState": slots});
             // 人物此刻的样子（一个词，旁白据此写神态）
@@ -365,7 +408,7 @@ pub(crate) fn known_context(world: &WorldDef, known: &Known, state: &WorldState)
     let heard = world.statements.iter().filter(|s| known.heard.contains(&s.id))
         .map(|s| json!({"speaker": name(world, &s.actor), "text": s.text})).collect::<Vec<_>>();
     let player = world.entity(&world.player);
-    json!({
+    let mut ctx = json!({
         // 此刻的时间段（启用时间的世界）
         "time": state.slot(TIME_ENTITY, TIME_SLOT),
         "player": {"name": player.map(|p| &p.name), "description": player.map(|p| &p.description),
@@ -378,7 +421,14 @@ pub(crate) fn known_context(world: &WorldDef, known: &Known, state: &WorldState)
         "present": present, "items": items, "resources": state.resources,
         "obtainedMaterials": materials, "heardStatements": heard,
         "visited": known.visited.iter().map(|key| name(world, key)).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(traces) = state.location_traces.get(&state.location).filter(|v| !v.is_empty()) {
+        ctx["locationTraces"] = json!(traces);
+    }
+    if !known.learned_rumors.is_empty() {
+        ctx["knownRumors"] = json!(known.learned_rumors);
+    }
+    ctx
 }
 
 /// 玩家此刻的已知层（由全部事件推出）
@@ -479,8 +529,8 @@ pub(crate) fn narration_violations(world: &WorldDef, state: &WorldState, narrati
 }
 
 /// 输入理解（第 6 阶段）的场景：此处显示的动作（做了就让当前步骤成立的标为推进）、这里的叫法、
-/// 别处的地点（连同在那里的人的名字）与去那里的第一段路
-pub(crate) fn input_scene(world: &WorldDef, state: &WorldState, goal: Option<&Condition>) -> Scene {
+/// 别处的地点（连同玩家认知中在那里的人的名字）与去那里的第一段路
+pub(crate) fn input_scene(world: &WorldDef, state: &WorldState, known: &Known, goal: Option<&Condition>) -> Scene {
     let names = |key: &str| world.entity(key).map(|entity| std::iter::once(entity.name.clone()).chain(entity.aliases.clone()).collect::<Vec<_>>())
         .unwrap_or_default();
     let choices = actions_here(world, state).into_iter().filter_map(|shown| {
@@ -514,9 +564,25 @@ pub(crate) fn input_scene(world: &WorldDef, state: &WorldState, goal: Option<&Co
                 target_is_place: true, advances });
             Some(go.id.clone())
         });
-        // 「去找老陈」：说出那里的人也算说到那个地方
-        let residents = world.entities.iter().filter(|entity| entity.kind == EntityKind::Actor && entity.key != world.player
-            && state.location_of(world, &entity.key).as_deref() == Some(place.key.as_str())).flat_map(|entity| names(&entity.key));
+        // 「去找老陈」：仅按玩家已知情报（known.actor_intel）映射，绝不读取动态 state.actors 透视幕后去向
+        let residents = world
+            .entities
+            .iter()
+            .filter(|entity| {
+                if entity.kind != EntityKind::Actor || entity.key == world.player {
+                    return false;
+                }
+                match known.actor_intel.get(&entity.key) {
+                    Some(intel) => {
+                        matches!(
+                            intel.certainty,
+                            super::known::ActorCertainty::Seen | super::known::ActorCertainty::Rumored
+                        ) && intel.location == place.key
+                    }
+                    None => world.director.is_none() && entity.location.as_deref() == Some(place.key.as_str()),
+                }
+            })
+            .flat_map(|entity| names(&entity.key));
         (names(&place.key).into_iter().chain(residents).collect::<Vec<_>>(), hop)
     }).collect();
     let step_look = choices.iter().find(|choice| choice.advances && matches!(choice.verb, Verb::Look | Verb::Search | Verb::Read)).map(|choice| choice.id.clone());

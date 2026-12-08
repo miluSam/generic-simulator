@@ -578,7 +578,7 @@ pub(crate) fn export_world_package_with_conn(
         author_note: input.author_note.clone().unwrap_or_default().trim().to_string(),
         model_version: MODEL_VERSION,
         required_modules: required_module_names(&base_world),
-        director_enabled: false,
+        director_enabled: base_world.director.is_some(),
     };
 
     let exported_at: String = connection
@@ -765,6 +765,16 @@ fn verify_package_bytes(file_name: &str, raw_bytes: &[u8]) -> Result<(VerifiedPa
                 for sheet in parsed.additions.sheets {
                     if !merged_additions.sheets.iter().any(|s| s.key == sheet.key) {
                         merged_additions.sheets.push(sheet);
+                    }
+                }
+                for arc in parsed.additions.director_arcs {
+                    if !merged_additions.director_arcs.iter().any(|a| a.id == arc.id) {
+                        merged_additions.director_arcs.push(arc);
+                    }
+                }
+                for routine in parsed.additions.director_routines {
+                    if !merged_additions.director_routines.iter().any(|r| r.id == routine.id) {
+                        merged_additions.director_routines.push(routine);
                     }
                 }
             }

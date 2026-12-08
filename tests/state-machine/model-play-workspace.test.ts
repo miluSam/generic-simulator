@@ -606,4 +606,73 @@ describe("model play full workspace", () => {
     expect(rerouteSuggestedHtml).toContain("🔀 按此提议重排本章走向（~40s）");
     expect(rerouteSuggestedHtml).toContain("仅在当前场景尝试自由行动");
   });
+
+  it("renders director clocks, rumors, location traces, and missing-actor fog strictly on demand (three-zero guarantee)", () => {
+    const plainHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 101,
+      initialView: richModelPlayState({ modules: null }),
+      initialRailOpen: true,
+      initialDrawer: "scene",
+    }));
+    expect(plainHtml).not.toContain("rail-director-clocks");
+    expect(plainHtml).not.toContain("model-trace-box");
+    expect(plainHtml).not.toContain("风声与传闻");
+
+    const directorView = richModelPlayState({
+      directorClocks: [
+        { id: "tide", title: "涨潮倒计时", current: 2, max: 4, public: true, halted: false },
+        { id: "conspiracy", title: "已阻止的仪式", current: 1, max: 3, public: true, halted: true },
+      ],
+      rumors: [
+        { arc: "secret", atSegment: 1, text: "酒馆后巷昨晚搬进了一口铁箱。", source: "酒馆" },
+      ],
+      sceneDetail: {
+        ...richModelPlayState().sceneDetail!,
+        locationTraces: ["长凳上留着一杯还温热的浓茶和一顶湿草帽。"],
+      },
+      npcs: [
+        {
+          ...richModelPlayState().npcs![1],
+          present: false,
+          locationName: "观测室",
+          goActionId: null,
+          goActionLabel: null,
+          intelCertainty: "MISSING",
+          missingTrace: "桌上留着一张字迹潦草的便签。",
+        },
+      ],
+    });
+
+    const railAndSceneHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 102,
+      initialView: directorView,
+      initialRailOpen: true,
+      initialDrawer: "scene",
+    }));
+    expect(railAndSceneHtml).toContain("rail-director-clocks");
+    expect(railAndSceneHtml).toContain("涨潮倒计时");
+    expect(railAndSceneHtml).toContain("2/4");
+    expect(railAndSceneHtml).toContain("已阻止");
+    expect(railAndSceneHtml).toContain("现场留痕");
+    expect(railAndSceneHtml).toContain("温热的浓茶");
+
+    const journalHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 102,
+      initialView: directorView,
+      initialDrawer: "scene",
+      initialSceneSubTab: "journal",
+    }));
+    expect(journalHtml).toContain("风声与传闻（1）");
+    expect(journalHtml).toContain("酒馆后巷昨晚搬进了一口铁箱。");
+
+    const missingChatHtml = renderToStaticMarkup(createElement(ModelPlayPanel, {
+      worldbookId: 102,
+      initialView: directorView,
+      initialDrawer: "chat",
+    }));
+    expect(missingChatHtml).toContain("已离开观测室（去向待查）");
+    expect(missingChatHtml).toContain("桌上留着一张字迹潦草的便签。");
+    const composerSlice = missingChatHtml.slice(missingChatHtml.indexOf("model-chat-composer"));
+    expect(composerSlice).not.toContain("前往");
+  });
 });

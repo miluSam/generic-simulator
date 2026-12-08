@@ -285,6 +285,7 @@ fn clamp_policy_blocks_all_20_adversarial_proposals() {
         outcome: Some(CheckOutcomeTier::Success),
         location: Some("hall".into()),
         yielded_resource: true,
+        state_changed: true,
         clamp_notes: vec![],
     }];
     let c4_out = clamp_proposed_effects(

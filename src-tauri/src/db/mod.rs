@@ -447,6 +447,22 @@ CREATE TABLE IF NOT EXISTS WorldStateCheckpoint (
   UNIQUE(worldbookId, branchId, atEventSeq)
 );
 
+-- 幕后导演沙箱审计日志表：记录 Layer 1/Layer 2 每条候选操作的通过与驳回原因（含耗时），仅供审计与调试，绝不透出至玩家界面或公开导出包。
+CREATE TABLE IF NOT EXISTS DirectorAuditLog (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  worldbookId INTEGER NOT NULL,
+  branchId INTEGER NOT NULL,
+  turnId INTEGER,
+  trigger TEXT NOT NULL,
+  source TEXT NOT NULL,
+  opKind TEXT NOT NULL,
+  opJson TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  elapsedMs INTEGER NOT NULL DEFAULT 0,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 "#;
 
 const INDEX_SQL: &str = r#"
@@ -463,6 +479,7 @@ CREATE INDEX IF NOT EXISTS idx_state_relation_worldbook_branch ON SimulationRela
 CREATE INDEX IF NOT EXISTS idx_async_task_status ON AsyncTask(status, createdAt);
 CREATE INDEX IF NOT EXISTS idx_world_state_schema_version ON WorldStateSchema(worldbookVersionId);
 CREATE INDEX IF NOT EXISTS idx_memory_permanent ON MemoryEntry(worldbookId, isPermanent, branchId);
+CREATE INDEX IF NOT EXISTS idx_director_audit_worldbook_branch ON DirectorAuditLog(worldbookId, branchId, createdAt);
 "#;
 
 pub fn bootstrap_database(database_path: &Path) -> Result<(), String> {

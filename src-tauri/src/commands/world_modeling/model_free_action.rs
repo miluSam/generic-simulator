@@ -431,25 +431,64 @@ where
         candidate_effects,
         &summary,
     );
+    let state_changed = !turn_events.is_empty() || !clamped.events.is_empty();
     turn_events.extend(clamped.events);
     turn_events.push(Event::FreeActionSettled {
         summary: summary.clone(),
         outcome: outcome_tier,
         location: Some(loaded.state.location.clone()),
         yielded_resource: clamped.yielded_resource,
+        state_changed,
         clamp_notes: clamped.clamp_notes,
     });
 
     let mut after = loaded.state.clone();
+    let mut working_known = loaded.known.clone();
     for ev in &turn_events {
         after.apply(ev);
+        crate::services::world_model::known::step_known(&loaded.world, &after, &mut working_known, ev);
     }
     // C7：回合末统一结算一次临时状态标签衰减（跳过本回合刚挂载的新标签）
     let tick_events = tick_status_tags(&after, &clamped.newly_added_tags, false);
     for ev in &tick_events {
         after.apply(ev);
+        crate::services::world_model::known::step_known(&loaded.world, &after, &mut working_known, ev);
     }
     turn_events.extend(tick_events);
+
+    let interim_all = loaded
+        .events
+        .iter()
+        .cloned()
+        .chain(turn_events.iter().cloned())
+        .collect::<Vec<_>>();
+    let interim_done = steps_done(&loaded.world, &interim_all, loaded.start_event, &loaded.chapter.steps);
+    let interim_finished = interim_done == loaded.chapter.steps.len();
+
+    let mut director_audits = Vec::new();
+    if !interim_finished && loaded.world.director.is_some() {
+        let time_advanced = turn_events.iter().any(|ev| {
+            matches!(ev, Event::SlotChanged { entity, slot, .. } if entity == TIME_ENTITY && slot == TIME_SLOT)
+        });
+        let tick_out = crate::services::world_model::director::tick(
+            &loaded.world,
+            &after,
+            &working_known,
+            &loaded.chapter.steps[..interim_done],
+            &loaded.chapter.steps[interim_done..],
+            None,
+            time_advanced,
+            false,
+        );
+        if tick_out.ticked {
+            for ev in &tick_out.events {
+                after.apply(ev);
+                crate::services::world_model::known::step_known(&loaded.world, &after, &mut working_known, ev);
+            }
+            turn_events.extend(tick_out.events);
+            director_audits = tick_out.audits;
+        }
+    }
 
     let all_events = loaded
         .events
@@ -513,7 +552,7 @@ where
     if current != input.expected_events {
         return Err("世界状态已经变了，这一轮没有保存，请看最新的画面再操作".into());
     }
-    store::append_turn(
+    let turn_id = store::append_turn(
         &transaction,
         input.worldbook_id,
         loaded.branch_id,
@@ -522,6 +561,13 @@ where
         narration_outcome.narration.as_deref(),
         &json!(result),
         &turn_events,
+    )?;
+    crate::services::world_model::director::insert_audit_logs(
+        &transaction,
+        input.worldbook_id,
+        loaded.branch_id,
+        Some(turn_id),
+        &director_audits,
     )?;
     if finished {
         transaction

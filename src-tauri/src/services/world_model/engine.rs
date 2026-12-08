@@ -62,6 +62,21 @@ pub(crate) struct WorldState {
     pub sheets: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
     /// 玩家显式锁定的字段集合（供 ClampPolicy C10 与导演覆写守卫检查）
     pub locked_fields: BTreeSet<LockTarget>,
+    /// 局势钟当前推进段数（arc_id -> current_segments）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arcs: BTreeMap<String, i64>,
+    /// 已触发的一次性 NPC 日程 id
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub fired_routines: BTreeSet<String>,
+    /// 各地点遗留的可观察痕迹（location_key -> traces）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub location_traces: BTreeMap<String, Vec<String>>,
+    /// 累计尚未消费的导演实质行动节拍（仅在 director_active 为 true 时递增）
+    #[serde(default)]
+    pub director_beats: u32,
+    /// 当前世界是否启用了导演模块（用于 WorldState::apply 零节拍守卫）
+    #[serde(default)]
+    pub director_active: bool,
 }
 
 impl WorldState {
@@ -120,6 +135,12 @@ impl WorldState {
                         .collect::<BTreeMap<_, _>>();
                     state.sheets.insert(sheet.key.clone(), rows);
                 }
+            }
+        }
+        if let Some(director) = &world.director {
+            state.director_active = true;
+            for arc in &director.arcs {
+                state.arcs.insert(arc.id.clone(), arc.initial_segments);
             }
         }
         state
@@ -210,9 +231,49 @@ impl WorldState {
             Event::FieldUnlocked { target } => {
                 self.locked_fields.remove(target);
             }
-            Event::ActionPerformed { .. } | Event::SlotObserved { .. } | Event::ContentsSeen { .. }
+            Event::ActionPerformed { verb, .. } => {
+                if self.director_active && super::director::is_substantial_verb(*verb) {
+                    self.director_beats = self.director_beats.saturating_add(1);
+                }
+            }
+            Event::FreeActionSettled { state_changed, .. } => {
+                if self.director_active && *state_changed {
+                    self.director_beats = self.director_beats.saturating_add(1);
+                }
+            }
+            Event::OffscreenActorMoved { actor, from, to, trace_at_origin, routine_id, .. } => {
+                self.actors.insert(actor.clone(), to.clone());
+                if let Some(trace) = trace_at_origin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let list = self.location_traces.entry(from.clone()).or_default();
+                    if !list.iter().any(|existing| existing == trace) {
+                        list.push(trace.to_string());
+                    }
+                }
+                if let Some(id) = routine_id {
+                    self.fired_routines.insert(id.clone());
+                }
+            }
+            Event::OffscreenSlotChanged { entity, slot, to, routine_id, .. } => {
+                self.slots.insert((entity.clone(), slot.clone()), to.clone());
+                if let Some(id) = routine_id {
+                    self.fired_routines.insert(id.clone());
+                }
+            }
+            Event::OffscreenItemMoved { item, to, .. } => {
+                self.items.insert(item.clone(), to.clone());
+            }
+            Event::DirectorArcAdvanced { arc, to, routine_id, .. } => {
+                self.arcs.insert(arc.clone(), *to);
+                if let Some(id) = routine_id {
+                    self.fired_routines.insert(id.clone());
+                }
+            }
+            Event::DirectorTicked { beats_consumed, .. } => {
+                self.director_beats = self.director_beats.saturating_sub(*beats_consumed);
+            }
+            Event::SlotObserved { .. } | Event::ContentsSeen { .. }
             | Event::StatementsWithheld { .. } | Event::NpcRemembered { .. }
-            | Event::DiceChecked { .. } | Event::FreeActionSettled { .. } => {}
+            | Event::DiceChecked { .. } | Event::KnowledgeUpdated { .. } => {}
         }
     }
 
@@ -328,6 +389,19 @@ impl WorldState {
                 ok_exact && ok_least
             }
             Condition::HasAbility { ability, min_level } => self.ability_level(ability) >= *min_level,
+            Condition::ArcAt { arc, at_least } => {
+                let current = self.arcs.get(arc).copied().unwrap_or_else(|| {
+                    world
+                        .director
+                        .as_ref()
+                        .and_then(|d| d.arcs.iter().find(|a| &a.id == arc))
+                        .map_or(0, |a| a.initial_segments)
+                });
+                current >= *at_least
+            }
+            Condition::ActorAt { actor, location } => {
+                self.location_of(world, actor).as_deref() == Some(location.as_str())
+            }
         }
     }
 
@@ -478,6 +552,15 @@ fn unmet(world: &WorldDef, condition: &Condition) -> String {
                 format!("「{alabel}」等级不足（需要 {min_level} 级）")
             }
         }
+        Condition::ArcAt { arc, at_least } => {
+            let title = world
+                .director
+                .as_ref()
+                .and_then(|d| d.arcs.iter().find(|a| &a.id == arc))
+                .map_or(arc.as_str(), |a| a.title.as_str());
+            format!("局势「{title}」尚未推进到第 {at_least} 阶段")
+        }
+        Condition::ActorAt { actor, location } => format!("{}此刻不在{}", name(actor), name(location)),
     }
 }
 

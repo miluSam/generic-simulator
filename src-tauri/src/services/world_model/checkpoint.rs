@@ -15,7 +15,7 @@ use super::known::{initial_known, step_known, Known};
 use super::modules::SheetDef;
 use super::{Event, WorldDef, WorldState};
 
-pub(crate) const CHECKPOINT_SCHEMA_VERSION: i64 = 1;
+pub(crate) const CHECKPOINT_SCHEMA_VERSION: i64 = 2;
 pub(crate) const CHECKPOINT_INTERVAL: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -2891,6 +2891,10 @@ pub fn delete_worldbook(state: State<'_, AppState>, worldbook_id: i64) -> Result
     let paths = state.current_paths()?;
     let connection = Connection::open(&paths.database_path)
         .map_err(|error| format!("打开数据库失败：{error}"))?;
+    delete_worldbook_with_conn(&connection, worldbook_id)
+}
+
+pub(crate) fn delete_worldbook_with_conn(connection: &Connection, worldbook_id: i64) -> Result<(), String> {
 
     let exists: bool = connection
         .query_row(
@@ -2973,6 +2977,7 @@ pub fn delete_worldbook(state: State<'_, AppState>, worldbook_id: i64) -> Result
         "AsyncTask",
         "PreparedContinuation",
         "WorldStateCheckpoint",
+        "DirectorAuditLog",
         "SimulationEvent",
         "WorldTurn",
         "WorldChapter",

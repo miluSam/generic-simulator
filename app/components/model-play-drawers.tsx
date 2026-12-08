@@ -279,6 +279,40 @@ export function ModelPlayStatusRail({
         ) : null}
       </section>
 
+      {view.directorClocks?.length ? (
+        <section className="rail-section rail-director-clocks" aria-label="局势钟">
+          <div className="rail-section-head">
+            <h3>局势动向</h3>
+            <span className="rail-count">{view.directorClocks.length}</span>
+          </div>
+          <ul className="space-y-2">
+            {view.directorClocks.map((clock) => {
+              const segCount = Math.max(1, clock.max);
+              return (
+                <li key={clock.id} className="rail-clock-item">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-medium text-[var(--text-primary)]">{clock.title}</span>
+                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                      {clock.halted ? "已阻止" : `${clock.current}/${clock.max}`}
+                    </span>
+                  </div>
+                  <div className="rail-clock-segments" aria-hidden="true">
+                    {Array.from({ length: segCount }).map((_, idx) => (
+                      <span
+                        key={idx}
+                        className="rail-clock-seg"
+                        data-filled={idx < clock.current ? "true" : undefined}
+                        data-halted={clock.halted ? "true" : undefined}
+                      />
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+
       <section className="rail-section rail-people">
         <div className="rail-section-head">
           <h3>在场人物</h3>
@@ -674,6 +708,16 @@ export function ModelPrivateChatDrawer({
     if (ok) setDraft("");
   }
 
+  const awayLocationLabel = (npc: ModelPlayNpcDetail) => {
+    if (npc.intelCertainty === "MISSING") {
+      return npc.locationName ? `已离开${npc.locationName}（去向待查）` : "去向待查";
+    }
+    if (npc.intelCertainty === "RUMORED") {
+      return npc.locationName ? `听说在${npc.locationName}` : "传闻在别处";
+    }
+    return npc.locationName ? `位于${npc.locationName}` : "不在身边";
+  };
+
   return (
     <DrawerShell
       label="人物私聊"
@@ -681,7 +725,7 @@ export function ModelPrivateChatDrawer({
       subtitle={activeNpc
         ? activeNpc.present
           ? `在场 · ${activeNpc.mood}`
-          : `${activeNpc.locationName ? `位于${activeNpc.locationName}` : "不在身边"} · ${activeNpc.mood}`
+          : `${awayLocationLabel(activeNpc)} · ${activeNpc.mood}`
         : "还没有结识其他人物"}
       wide
       onClose={onClose}
@@ -703,7 +747,15 @@ export function ModelPrivateChatDrawer({
                 >
                   <span className="model-npc-tab-dot" aria-hidden="true" />
                   <span>{npc.name}</span>
-                  <small>{npc.present ? "在场" : npc.locationName ?? "别处"}</small>
+                  <small>
+                    {npc.present
+                      ? "在场"
+                      : npc.intelCertainty === "MISSING"
+                        ? "去向待查"
+                        : npc.intelCertainty === "RUMORED" && npc.locationName
+                          ? `传闻·${npc.locationName}`
+                          : npc.locationName ?? "别处"}
+                  </small>
                 </button>
               );
             })}
@@ -829,9 +881,18 @@ export function ModelPrivateChatDrawer({
                   </form>
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-[var(--text-muted)]">
-                      {activeNpc.name} 不在身边{activeNpc.locationName ? `（位于${activeNpc.locationName}）` : ""}。
-                    </p>
+                    <div className="space-y-1">
+                      <p className="text-xs text-[var(--text-muted)]">
+                        {activeNpc.intelCertainty === "MISSING"
+                          ? `${activeNpc.name} ${awayLocationLabel(activeNpc)}。`
+                          : activeNpc.intelCertainty === "RUMORED"
+                            ? `${activeNpc.name} 不在身边（${awayLocationLabel(activeNpc)}${activeNpc.intelHint ? ` · ${activeNpc.intelHint}` : ""}）。`
+                            : `${activeNpc.name} 不在身边${activeNpc.locationName ? `（位于${activeNpc.locationName}）` : ""}。`}
+                      </p>
+                      {activeNpc.missingTrace ? (
+                        <p className="text-[11px] text-[var(--play-accent)]">现场痕迹：{activeNpc.missingTrace}</p>
+                      ) : null}
+                    </div>
                     {activeNpc.goActionId ? (
                       <button
                         type="button"
@@ -901,6 +962,16 @@ export function ModelSceneJournalDrawer({
               <p className="mt-1.5 whitespace-pre-wrap text-xs leading-6 text-[var(--text-secondary)]">
                 {scene?.description || view.location.description || "暂无地点细节描述。"}
               </p>
+              {scene?.locationTraces?.length ? (
+                <div className="model-trace-box mt-2.5" aria-label="现场痕迹">
+                  <span className="text-[11px] font-medium text-[var(--play-accent)]">现场留痕</span>
+                  <ul className="mt-1 space-y-1 text-xs leading-5 text-[var(--text-secondary)]">
+                    {scene.locationTraces.map((trace, idx) => (
+                      <li key={idx}>· {trace}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </section>
 
             <section aria-label="场景物件" className="space-y-2.5">
@@ -994,6 +1065,21 @@ export function ModelSceneJournalDrawer({
           </div>
         ) : (
           <div className="space-y-4">
+            {view.rumors?.length ? (
+              <section aria-label="风声与传闻" className="space-y-2.5">
+                <h4 className="text-xs font-medium tracking-wider text-[var(--text-muted)]">风声与传闻（{view.rumors.length}）</h4>
+                {view.rumors.map((rumor, idx) => (
+                  <article key={`${rumor.arc}-${rumor.atSegment}-${idx}`} className="model-drawer-card">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="model-slot-badge">{rumor.source}</span>
+                      <span className="text-[11px] text-[var(--text-faint)]">阶段 {rumor.atSegment}</span>
+                    </div>
+                    <p className="mt-1.5 whitespace-pre-wrap text-xs leading-6 text-[var(--text-secondary)]">{rumor.text}</p>
+                  </article>
+                ))}
+              </section>
+            ) : null}
+
             <section aria-label="已收集材料" className="space-y-2.5">
               <h4 className="text-xs font-medium tracking-wider text-[var(--text-muted)]">已收集材料（{materialCount}）</h4>
               {journal?.materials.length ? journal.materials.map((material) => (

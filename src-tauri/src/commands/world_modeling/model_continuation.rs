@@ -361,6 +361,16 @@ fn merge_additions(kept: &Additions, added: &Additions) -> Additions {
             out.sheets.push(sheet.clone());
         }
     }
+    for arc in &added.director_arcs {
+        if !out.director_arcs.iter().any(|existing| existing.id == arc.id) {
+            out.director_arcs.push(arc.clone());
+        }
+    }
+    for routine in &added.director_routines {
+        if !out.director_routines.iter().any(|existing| existing.id == routine.id) {
+            out.director_routines.push(routine.clone());
+        }
+    }
     out
 }
 
@@ -440,7 +450,7 @@ fn reroute_user_prompt(brief: &Value, issues: &[String], draft: Option<&Value>) 
 fn immediate_reroute_action(reloaded: &Loaded, added_statements: &[crate::services::world_model::Statement]) -> Option<String> {
     let done = steps_done(&reloaded.world, &reloaded.events, reloaded.start_event, &reloaded.chapter.steps);
     let goal = reloaded.chapter.steps.get(done).map(|step| &step.goal);
-    let scene = input_scene(&reloaded.world, &reloaded.state, goal);
+    let scene = input_scene(&reloaded.world, &reloaded.state, &reloaded.known, goal);
     let shown = actions_here(&reloaded.world, &reloaded.state);
     let is_available_here = |id: &str| {
         shown

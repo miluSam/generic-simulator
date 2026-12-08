@@ -187,6 +187,16 @@ fn check_additions(before: &WorldDef, events: &[Event], chapter: &Chapter, issue
             issues.push(issue(field("sheets", index), format!("扩展表「{}」已经有了，不要重复定义", sheet.key)));
         }
     }
+    for (index, arc) in added.director_arcs.iter().enumerate() {
+        if before.director.as_ref().is_some_and(|d| d.arcs.iter().any(|existing| existing.id == arc.id)) {
+            issues.push(issue(field("directorArcs", index), format!("局势钟「{}」已经有了，不要重复定义", arc.id)));
+        }
+    }
+    for (index, routine) in added.director_routines.iter().enumerate() {
+        if before.director.as_ref().is_some_and(|d| d.routines.iter().any(|existing| existing.id == routine.id)) {
+            issues.push(issue(field("directorRoutines", index), format!("NPC 日程「{}」已经有了，不要重复定义", routine.id)));
+        }
+    }
     for (index, material) in added.materials.iter().enumerate() {
         if before.materials.iter().any(|existing| existing.id == material.id) {
             issues.push(issue(field("materials", index), format!("材料标识「{}」已经有了；要用旧材料就直接引用它的 id", material.id)));

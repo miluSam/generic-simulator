@@ -259,7 +259,30 @@ export type ModelPlayDiceDetail = {
 };
 
 export type ModelPlayResultLine = {
-  kind: "ARRIVED" | "CHANGED" | "OBSERVED" | "SEEN" | "ITEM" | "MATERIAL" | "STATEMENT" | "RESOURCE" | "UNLOCKED" | "TIME" | "FAILED" | "STEP" | "NOTE" | "MOOD" | "WITHHELD" | "DICE_CHECK" | "FREE_ACTION" | string;
+  kind:
+    | "ARRIVED"
+    | "CHANGED"
+    | "OBSERVED"
+    | "SEEN"
+    | "ITEM"
+    | "MATERIAL"
+    | "STATEMENT"
+    | "RESOURCE"
+    | "UNLOCKED"
+    | "TIME"
+    | "FAILED"
+    | "STEP"
+    | "NOTE"
+    | "MOOD"
+    | "WITHHELD"
+    | "DICE_CHECK"
+    | "FREE_ACTION"
+    | "DIRECTOR_CLOCK"
+    | "ACTOR_SPOTTED"
+    | "ACTOR_LEFT"
+    | "ACTOR_MISSING"
+    | "RUMOR"
+    | string;
   text: string;
   title?: string;
   speaker?: string;
@@ -331,7 +354,29 @@ export type ModelPlayState = {
   journal?: ModelPlayJournal;
   /** 可插拔玩法模块运行时视图（未启用模块的世界完全省略该键，零界面噪音） */
   modules?: ModelPlayModules | null;
+  /** 已感知的幕后局势钟（未启用导演或无公开钟时完全省略，零界面噪音） */
+  directorClocks?: ModelPlayDirectorClock[];
+  /** 已听闻的局势风声与传闻（无传闻时完全省略） */
+  rumors?: ModelPlayRumor[];
 };
+
+export type ModelPlayDirectorClock = {
+  id: string;
+  title: string;
+  current: number;
+  max: number;
+  public: boolean;
+  halted: boolean;
+};
+
+export type ModelPlayRumor = {
+  arc: string;
+  atSegment: number;
+  text: string;
+  source: string;
+};
+
+export type ModelPlayActorCertainty = "SEEN" | "RUMORED" | "MISSING";
 
 export type ModelPlayLockTarget =
   | { type: "ATTRIBUTE"; key: string }
@@ -493,6 +538,10 @@ export type ModelPlayNpcDetail = {
   withheldHint: boolean;
   heardStatements: ModelPlayNpcStatement[];
   chatHistory: ModelPlayNpcChatEntry[];
+  /** 导演认知迷雾下的人物位置把握程度（未启用导演时省略） */
+  intelCertainty?: ModelPlayActorCertainty;
+  intelHint?: string | null;
+  missingTrace?: string | null;
 };
 
 export type ModelPlayContainedItem = {
@@ -532,6 +581,8 @@ export type ModelPlaySceneDetail = {
   fixtures: ModelPlaySceneFixture[];
   groundItems: ModelPlaySceneObject[];
   exits: ModelPlaySceneExit[];
+  /** 当前地点遗留的可观察痕迹（无痕迹时省略） */
+  locationTraces?: string[];
 };
 
 export type ModelPlayJournal = {

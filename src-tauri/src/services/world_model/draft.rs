@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::chapter::{self, AnswerStatus, AnswerValue, Chapter, Issue};
+use super::director::DirectorDef;
 use super::engine::WorldState;
 use super::modules::WorldModules;
 use super::{ActionDef, EntityDef, EntityKind, InitialState, Material, Route, Statement, TimeDef, WorldDef};
@@ -181,6 +182,10 @@ fn parse_model(raw: Option<&Value>, issues: &mut Vec<Issue>) -> Option<WorldDef>
         None | Some(Value::Null) => None,
         Some(value) => parse_one(value, "model.modules", issues),
     };
+    let director: Option<DirectorDef> = match model.get("director") {
+        None | Some(Value::Null) => None,
+        Some(value) => parse_one(value, "model.director", issues),
+    };
     let initial: Option<InitialState> = match model.get("initial") {
         Some(value) => parse_one(value, "model.initial", issues),
         None => {
@@ -191,7 +196,7 @@ fn parse_model(raw: Option<&Value>, issues: &mut Vec<Issue>) -> Option<WorldDef>
     if issues.len() > before {
         return None;
     }
-    Some(WorldDef { player, entities, routes: expand_routes(routes), actions, materials, statements, initial: initial?, time, modules })
+    Some(WorldDef { player, entities, routes: expand_routes(routes), actions, materials, statements, initial: initial?, time, modules, director })
 }
 
 /// 草案只按草案本身检查；返回整理结果与全部意见。意见为空才可进入核验。
@@ -363,7 +368,8 @@ fn check_first_chapter(world: &WorldDef, plan: &[PlannedQuestion], chapter: &Cha
     let additions = &chapter.additions;
     if !(additions.entities.is_empty() && additions.routes.is_empty() && additions.actions.is_empty()
         && additions.materials.is_empty() && additions.statements.is_empty() && additions.items.is_empty()
-        && additions.slots.is_empty() && additions.abilities.is_empty() && additions.sheets.is_empty())
+        && additions.slots.is_empty() && additions.abilities.is_empty() && additions.sheets.is_empty()
+        && additions.director_arcs.is_empty() && additions.director_routines.is_empty())
     {
         issues.push(issue("chapter.additions", "建世界时实体、动作与材料都直接写进 model，chapter.additions 不写"));
     }

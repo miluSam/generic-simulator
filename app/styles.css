@@ -1330,3 +1330,36 @@ textarea::placeholder, input::placeholder { color: var(--text-faint); }
   border-top: 1px solid var(--hairline);
   background: var(--reading-bg);
 }
+
+.rail-clock-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rail-clock-segments {
+  display: flex;
+  gap: 4px;
+}
+
+.rail-clock-seg {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+}
+
+.rail-clock-seg[data-filled="true"] {
+  background: var(--play-accent);
+}
+
+.rail-clock-seg[data-halted="true"] {
+  background: color-mix(in srgb, var(--text-muted) 45%, transparent);
+}
+
+.model-trace-box {
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--play-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--play-accent) 7%, transparent);
+  padding: 8px 10px;
+}

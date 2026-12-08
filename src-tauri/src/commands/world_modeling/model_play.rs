@@ -23,7 +23,8 @@ use crate::services::world_model::play::{
 };
 use crate::services::world_model::input::{interpret, Reading};
 use crate::services::world_model::checkpoint;
-use crate::services::world_model::known::Known;
+use crate::services::world_model::director::{self, DirectorAuditEntry};
+use crate::services::world_model::known::{detect_missing_actors, step_known, ActorCertainty, Known};
 use crate::services::world_model::modules::LockTarget;
 use crate::services::world_model::{
     known_facts, npc, store, Condition, EntityKind, Event, Place, Verb, Visibility, WorldDef,
@@ -168,6 +169,16 @@ pub(crate) fn load(connection: &Connection, worldbook_id: i64) -> Result<Loaded,
         for sheet in &added.sheets {
             if !additions.sheets.iter().any(|existing| existing.key == sheet.key) {
                 additions.sheets.push(sheet.clone());
+            }
+        }
+        for arc in &added.director_arcs {
+            if !additions.director_arcs.iter().any(|existing| existing.id == arc.id) {
+                additions.director_arcs.push(arc.clone());
+            }
+        }
+        for routine in &added.director_routines {
+            if !additions.director_routines.iter().any(|existing| existing.id == routine.id) {
+                additions.director_routines.push(routine.clone());
             }
         }
     }
@@ -510,7 +521,7 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
     // 3. 人物与跨章私聊档案（严格不输出 agenda、biography 与未听陈述）
     let done_steps = steps_done(world, events, *start_event, &chapter.steps);
     let current_goal = chapter.steps.get(done_steps).map(|step| &step.goal);
-    let scene_for_nav = input_scene(world, state, current_goal);
+    let scene_for_nav = input_scene(world, state, known, current_goal);
     let chapter_seq_for_turn = |turn_idx: usize| -> i64 {
         stored_chapters
             .iter()
@@ -526,7 +537,8 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
         .filter_map(|(order_idx, entity)| {
             let loc_key = state.location_of(world, &entity.key);
             let present = loc_key.as_deref() == Some(state.location.as_str());
-            let met_by_visit = loc_key.as_deref().is_some_and(|loc| known.visited.contains(loc));
+            let intel = known.actor_intel.get(&entity.key);
+            let met = intel.is_some();
             let chat_history = all_turns
                 .iter()
                 .enumerate()
@@ -586,7 +598,7 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
                     Event::NpcRemembered { actor, .. } => actor == &entity.key,
                     _ => false,
                 });
-            if !present && !met_by_visit && !talked {
+            if !present && !met && !talked {
                 return None;
             }
             let mood = state.mood(&entity.key);
@@ -604,9 +616,12 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
                 .and_then(|a| a["id"].as_str().map(str::to_string))
                 .or(fallback_talk);
             let can_talk_now = !finished && present && shown_talk.is_some_and(|a| a["available"] == true);
+            // 严禁读取真实 loc_key 导航未在场人物：严格以玩家已知情报 known.actor_intel 为准
+            let known_away_loc = intel
+                .filter(|info| info.certainty != ActorCertainty::Missing)
+                .map(|info| info.location.as_str());
             let (go_action_id, go_action_label) = if !present && !finished {
-                loc_key
-                    .as_deref()
+                known_away_loc
                     .and_then(|dest| {
                         actions
                             .iter()
@@ -632,10 +647,11 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
             } else {
                 (None, None)
             };
-            let location_name = loc_key
-                .as_deref()
-                .filter(|loc| present || known.visited.contains(*loc) || go_action_id.is_some())
-                .map(|loc| name(world, loc));
+            let location_name = if present {
+                Some(name(world, &state.location))
+            } else {
+                intel.map(|info| name(world, &info.location))
+            };
             let withheld_hint = events
                 .iter()
                 .any(|ev| matches!(ev, Event::StatementsWithheld { actor } if actor == &entity.key))
@@ -644,32 +660,40 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
                     .iter()
                     .any(|s| s.actor == entity.key && !known.heard.contains(&s.id));
 
-            Some((
-                !present,
-                order_idx,
-                json!({
-                    "key": entity.key,
-                    "name": entity.name,
-                    "role": entity.profile.as_ref().map(|p| p.role.trim()).filter(|s| !s.is_empty()),
-                    "description": entity.description,
-                    "present": present,
-                    "locationName": location_name,
-                    "mood": npc::mood_word(&mood),
-                    "trust": mood.trust,
-                    "affinity": mood.affinity,
-                    "warmth": mood.warmth,
-                    "anger": mood.anger,
-                    "fear": mood.fear,
-                    "talked": talked,
-                    "talkActionId": talk_action_id,
-                    "canTalkNow": can_talk_now,
-                    "goActionId": go_action_id,
-                    "goActionLabel": go_action_label,
-                    "withheldHint": withheld_hint,
-                    "heardStatements": heard_statements,
-                    "chatHistory": chat_history,
-                }),
-            ))
+            let mut npc_card = json!({
+                "key": entity.key,
+                "name": entity.name,
+                "role": entity.profile.as_ref().map(|p| p.role.trim()).filter(|s| !s.is_empty()),
+                "description": entity.description,
+                "present": present,
+                "locationName": location_name,
+                "mood": npc::mood_word(&mood),
+                "trust": mood.trust,
+                "affinity": mood.affinity,
+                "warmth": mood.warmth,
+                "anger": mood.anger,
+                "fear": mood.fear,
+                "talked": talked,
+                "talkActionId": talk_action_id,
+                "canTalkNow": can_talk_now,
+                "goActionId": go_action_id,
+                "goActionLabel": go_action_label,
+                "withheldHint": withheld_hint,
+                "heardStatements": heard_statements,
+                "chatHistory": chat_history,
+            });
+            if world.director.is_some() {
+                if let Some(info) = intel {
+                    npc_card["intelCertainty"] = json!(info.certainty);
+                    if let Some(hint) = &info.hint {
+                        npc_card["intelHint"] = json!(hint);
+                    }
+                    if let Some(trace) = &info.missing_trace {
+                        npc_card["missingTrace"] = json!(trace);
+                    }
+                }
+            }
+            Some((!present, order_idx, npc_card))
         })
         .collect::<Vec<_>>();
     npcs.sort_by_key(|(not_present, order_idx, _)| (*not_present, *order_idx));
@@ -761,7 +785,7 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
         })
         .collect::<Vec<_>>();
 
-    let scene_detail = json!({
+    let mut scene_detail = json!({
         "key": state.location,
         "name": here.map(|l| l.name.as_str()).unwrap_or(state.location.as_str()),
         "description": here.map(|l| l.description.as_str()).unwrap_or_default(),
@@ -769,6 +793,9 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
         "groundItems": ground_items,
         "exits": exits,
     });
+    if let Some(traces) = state.location_traces.get(&state.location).filter(|v| !v.is_empty()) {
+        scene_detail["locationTraces"] = json!(traces);
+    }
 
     // 5. 全分支已获材料与已听人物线索归档（严格仅限 known.revealed 与 known.heard）
     let journal = json!({
@@ -828,6 +855,31 @@ pub(crate) fn view(connection: &Connection, worldbook_id: i64, loaded: &Loaded) 
     });
     if let Some(modules_view) = build_modules_view(world, state, &known) {
         payload["modules"] = modules_view;
+    }
+    if let Some(director_def) = &world.director {
+        let clocks = director_def
+            .arcs
+            .iter()
+            .filter_map(|arc| {
+                let current = known.visible_arcs.get(&arc.id).copied()?;
+                let halted = !arc.halt_when.is_empty()
+                    && arc.halt_when.iter().all(|c| state.holds_condition(world, c));
+                Some(json!({
+                    "id": arc.id,
+                    "title": arc.title,
+                    "current": current,
+                    "max": arc.max_segments,
+                    "public": arc.visibility == Visibility::Visible,
+                    "halted": halted,
+                }))
+            })
+            .collect::<Vec<_>>();
+        if !clocks.is_empty() {
+            payload["directorClocks"] = json!(clocks);
+        }
+        if !known.learned_rumors.is_empty() {
+            payload["rumors"] = json!(known.learned_rumors);
+        }
     }
     Ok(payload)
 }
@@ -930,7 +982,7 @@ pub fn model_toggle_field_lock(state: State<'_, AppState>, input: ModelToggleFie
 pub(crate) fn read_input(loaded: &Loaded, text: &str) -> Value {
     let done = steps_done(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter.steps);
     let goal = loaded.chapter.steps.get(done).map(|step| &step.goal);
-    let scene = input_scene(&loaded.world, &loaded.state, goal);
+    let scene = input_scene(&loaded.world, &loaded.state, &loaded.known, goal);
     let shown = actions_here(&loaded.world, &loaded.state);
     let action = |id: &str| shown.iter().find(|action| action["id"] == id)
         .map(|action| json!({"id": id, "label": action["label"], "available": action["available"], "reason": action["reason"]}))
@@ -989,9 +1041,9 @@ pub struct ModelPlayTurnInput {
 }
 
 pub(crate) struct NarrationOutcome {
-    narration: Option<String>,
-    note: Option<String>,
-    calls: Vec<CallRecord>,
+    pub(crate) narration: Option<String>,
+    pub(crate) note: Option<String>,
+    pub(crate) calls: Vec<CallRecord>,
 }
 
 /// 一次叙述调用的审计（模型调用期间不持有数据库连接，结束后一并写入）
@@ -1214,6 +1266,8 @@ pub(crate) struct PreparedTurn {
     request: Value,
     /// 做完本章时的收尾原文
     closing: Option<String>,
+    /// 本回合导演沙箱审计日志（仅在 commit_turn 事务内原子落库）
+    director_audits: Vec<DirectorAuditEntry>,
 }
 
 /// `stimulus`：交谈时玩家这句话的分类（点按钮按平常话）；None 表示这一轮结算时不按话语改情绪
@@ -1227,7 +1281,7 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
     }
     let text = input.text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
     let mut stopped_at = None;
-    let (kind, mut events, reason, label) = match input.action_id.as_deref() {
+    let (kind, events, reason, label) = match input.action_id.as_deref() {
         Some(id) => {
             let label = loaded.world.action(id).map(|action| action.label.clone()).ok_or("没有这个动作")?;
             match perform_with(&loaded.world, &loaded.state, id, stimulus) {
@@ -1242,8 +1296,36 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
         None => return Err("这一轮没有动作也没有输入".into()),
     };
     let mut after = loaded.state.clone();
-    for event in &events {
-        after.apply(event);
+    let mut working_known = loaded.known.clone();
+    let mut expanded_events = Vec::with_capacity(events.len());
+    for event in events {
+        after.apply(&event);
+        expanded_events.push(event.clone());
+        if let Event::Arrived { location } = &event {
+            let missing = detect_missing_actors(&loaded.world, &after, &working_known, location);
+            step_known(&loaded.world, &after, &mut working_known, &event);
+            for m in missing {
+                after.apply(&m);
+                step_known(&loaded.world, &after, &mut working_known, &m);
+                expanded_events.push(m);
+            }
+        } else {
+            step_known(&loaded.world, &after, &mut working_known, &event);
+        }
+    }
+    let mut events = expanded_events;
+    let talked = (kind == "ACTION").then(|| events.iter().find_map(|event| match event {
+        Event::ActionPerformed { verb: Verb::Talk, target, .. } => target.clone(),
+        _ => None,
+    })).flatten();
+    // 潜伏传闻检测（到达指定地点或与知情人物交谈时触发）
+    if kind == "ACTION" && loaded.world.director.is_some() {
+        let latent = director::collect_latent_rumors(&loaded.world, &after, &working_known, talked.as_deref());
+        for ev in latent {
+            after.apply(&ev);
+            step_known(&loaded.world, &after, &mut working_known, &ev);
+            events.push(ev);
+        }
     }
     // C7：实质动作回合末尾统一结算一次临时状态标签衰减（多段 travel 单回合仅计 1 次；Verb::Rest 清除负向标签）
     if kind == "ACTION" && !after.status_tags.is_empty() {
@@ -1255,11 +1337,42 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
         let tick_events = crate::services::world_model::clamp::tick_status_tags(&after, &BTreeSet::new(), clear_debuffs);
         for ev in &tick_events {
             after.apply(ev);
+            step_known(&loaded.world, &after, &mut working_known, ev);
         }
         events.extend(tick_events);
     }
-    let all = loaded.events.iter().cloned().chain(events.iter().cloned()).collect::<Vec<_>>();
+    let interim_all = loaded.events.iter().cloned().chain(events.iter().cloned()).collect::<Vec<_>>();
     let before_done = steps_done(&loaded.world, &loaded.events, loaded.start_event, &loaded.chapter.steps);
+    let interim_done = steps_done(&loaded.world, &interim_all, loaded.start_event, &loaded.chapter.steps);
+    let interim_finished = interim_done == loaded.chapter.steps.len();
+
+    // 阶段 D：仅在实质动作且未完结、且世界启用了 director 时按节拍/时间触发 Layer 1 确定性幕后演进
+    let mut director_audits = Vec::new();
+    if kind == "ACTION" && !interim_finished && loaded.world.director.is_some() {
+        let time_advanced = events.iter().any(|ev| {
+            matches!(ev, Event::SlotChanged { entity, slot, .. } if entity == TIME_ENTITY && slot == TIME_SLOT)
+        });
+        let tick_out = director::tick(
+            &loaded.world,
+            &after,
+            &working_known,
+            &loaded.chapter.steps[..interim_done],
+            &loaded.chapter.steps[interim_done..],
+            talked.as_deref(),
+            time_advanced,
+            false,
+        );
+        if tick_out.ticked {
+            for ev in &tick_out.events {
+                after.apply(ev);
+                step_known(&loaded.world, &after, &mut working_known, ev);
+            }
+            events.extend(tick_out.events);
+            director_audits = tick_out.audits;
+        }
+    }
+
+    let all = loaded.events.iter().cloned().chain(events.iter().cloned()).collect::<Vec<_>>();
     let after_done = steps_done(&loaded.world, &all, loaded.start_event, &loaded.chapter.steps);
     let completed = loaded.chapter.steps[before_done..after_done].iter().map(|step| step.description.clone()).collect::<Vec<_>>();
     let mut result = result_lines(&loaded.world, &events);
@@ -1275,10 +1388,6 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
     let finished = after_done == loaded.chapter.steps.len();
     let recent = store::load_turns(connection, input.worldbook_id, loaded.branch_id)?.into_iter().rev().take(RECENT_TURNS)
         .filter_map(|turn| turn.narration).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>();
-    let talked = (kind == "ACTION").then(|| events.iter().find_map(|event| match event {
-        Event::ActionPerformed { verb: Verb::Talk, target, .. } => target.clone(),
-        _ => None,
-    })).flatten();
     let has_new_statement = events.iter().any(|event| matches!(event, Event::StatementHeard { .. }));
     let mut this_turn = json!({
         "kind": kind, "playerText": text, "action": label, "reason": reason, "results": result,
@@ -1294,11 +1403,11 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
         "recentNarration": recent,
     });
     let closing = finished.then(|| loaded.chapter.resolution.clone());
-    Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, history: all, talked, result, finished, request, closing })
+    Ok(PreparedTurn { branch_id: loaded.branch_id, world: loaded.world, after, kind, text, events, history: all, talked, result, finished, request, closing, director_audits })
 }
 
 pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInput, prepared: PreparedTurn, outcome: NarrationOutcome) -> Result<Value, String> {
-    let PreparedTurn { branch_id, world, kind, text, events, history, mut result, finished, after, .. } = prepared;
+    let PreparedTurn { branch_id, world, kind, text, events, history, mut result, finished, after, director_audits, .. } = prepared;
     save_calls(connection, input.worldbook_id, branch_id, &outcome.calls)?;
     if kind == "NARRATION" && outcome.narration.is_none() {
         return Err(outcome.note.unwrap_or_else(|| "叙述没写成".into()));
@@ -1312,8 +1421,9 @@ pub(crate) fn commit_turn(connection: &mut Connection, input: &ModelPlayTurnInpu
     if current != input.expected_events {
         return Err("世界状态已经变了，这一轮没有保存，请看最新的画面再操作".into());
     }
-    store::append_turn(&transaction, input.worldbook_id, branch_id, text.as_deref(), input.action_id.as_deref(),
+    let turn_id = store::append_turn(&transaction, input.worldbook_id, branch_id, text.as_deref(), input.action_id.as_deref(),
         outcome.narration.as_deref(), &json!(result), &events)?;
+    director::insert_audit_logs(&transaction, input.worldbook_id, branch_id, Some(turn_id), &director_audits)?;
     if finished {
         transaction.execute("UPDATE WorldChapter SET status='DONE' WHERE worldbookId=?1 AND branchId=?2 AND seq=(SELECT MAX(seq) FROM WorldChapter WHERE worldbookId=?1 AND branchId=?2)",
             params![input.worldbook_id, branch_id]).map_err(|_| "更新章节状态失败")?;
