@@ -150,6 +150,13 @@ pub(crate) fn steps_done(world: &WorldDef, events: &[Event], start: usize, steps
     done
 }
 
+/// 安全提取本回合新完成的步骤描述（钳制上下界，防未来引入步骤回退或异常下标时切片越界 panic）
+pub(crate) fn completed_step_descriptions(steps: &[Step], before_done: usize, after_done: usize) -> Vec<String> {
+    let from = before_done.min(steps.len());
+    let to = after_done.clamp(from, steps.len());
+    steps[from..to].iter().map(|step| step.description.clone()).collect()
+}
+
 fn name(world: &WorldDef, key: &str) -> String {
     world.entity(key).map_or(key.to_string(), |entity| entity.name.clone())
 }
@@ -605,6 +612,16 @@ pub(crate) fn input_scene(world: &WorldDef, state: &WorldState, known: &Known, g
 /// 当前章节的进度与收尾
 pub(crate) fn chapter_progress(world: &WorldDef, events: &[Event], start: usize, chapter: &Chapter) -> Value {
     let done = steps_done(world, events, start, &chapter.steps);
+    if events.len() <= start && !chapter.steps.is_empty() && done > 0 {
+        log::warn!(
+            "chapter_progress detected pre-satisfied steps at chapter start (chapter_id={}, done={}/{}, start_event={}, total_events={})",
+            chapter.id,
+            done,
+            chapter.steps.len(),
+            start,
+            events.len()
+        );
+    }
     let finished = done == chapter.steps.len();
     json!({
         "title": chapter.title, "opening": chapter.opening, "question": chapter.question,

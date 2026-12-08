@@ -24,7 +24,8 @@ use crate::services::world_model::clamp::{
 use crate::services::world_model::dice::{roll_check, CheckOutcomeTier};
 use crate::services::world_model::known::known_facts;
 use crate::services::world_model::play::{
-    chapter_progress, known_context, narrator_context, result_lines, steps_done,
+    chapter_progress, completed_step_descriptions, known_context, narrator_context, result_lines,
+    steps_done,
 };
 use crate::services::world_model::{store, Event, WorldDef, WorldState, TIME_ENTITY, TIME_SLOT};
 use crate::services::world_runtime::load_default_chat_model;
@@ -535,10 +536,7 @@ where
         .chain(turn_events.iter().cloned())
         .collect::<Vec<_>>();
     let done_after = steps_done(&loaded.world, &all_events, loaded.start_event, &loaded.chapter.steps);
-    let completed = loaded.chapter.steps[done_before..done_after]
-        .iter()
-        .map(|s| s.description.clone())
-        .collect::<Vec<_>>();
+    let completed = completed_step_descriptions(&loaded.chapter.steps, done_before, done_after);
     let finished = done_after == loaded.chapter.steps.len();
 
     let mut result = result_lines(&loaded.world, &turn_events);

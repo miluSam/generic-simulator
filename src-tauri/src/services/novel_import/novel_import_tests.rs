@@ -233,13 +233,41 @@ fn budget_gate_blocks_unconfirmed_and_over_500k_and_resumes_chunks_with_zero_rew
     let server = std::thread::spawn(move || {
         for _ in 0..6 {
             let Ok((mut stream, _)) = listener.accept() else { break };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+            let mut req_bytes = Vec::new();
             let mut buf = [0u8; 8192];
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let _ = stream.read(&mut buf);
+            let mut header_end: Option<usize> = None;
+            let mut content_len: usize = 0;
+            while let Ok(read_n) = stream.read(&mut buf) {
+                if read_n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&buf[..read_n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let headers = String::from_utf8_lossy(&req_bytes[..pos]);
+                        for line in headers.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if req_bytes.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
             let n = counter_clone.fetch_add(1, Ordering::SeqCst) + 1;
             if n == 2 {
                 let err_resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail";
                 let _ = stream.write_all(err_resp.as_bytes());
+                let _ = stream.flush();
                 continue;
             }
             let payload = json!({
@@ -278,6 +306,7 @@ fn budget_gate_blocks_unconfirmed_and_over_500k_and_resumes_chunks_with_zero_rew
                 payload
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
         }
     });
 

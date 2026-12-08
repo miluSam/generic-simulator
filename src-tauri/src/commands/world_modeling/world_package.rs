@@ -25,6 +25,7 @@ use crate::services::world_model::checkpoint::{self, PreflightReport, SchemaMigr
 use crate::services::world_model::draft::{check_draft, issue_lines, WorldDraft, MODEL_VERSION};
 use crate::services::world_model::known::known_facts;
 use crate::services::world_model::modules::EnabledModulesMask;
+use crate::services::world_model::play::steps_done;
 use crate::services::world_model::{store, EntityKind, Event, WorldDef, WorldState, TIME_ENTITY, TIME_SLOT};
 
 pub(crate) const PACKAGE_FORMAT: &str = "yidian-world-package";
@@ -734,12 +735,25 @@ fn verify_package_bytes(file_name: &str, raw_bytes: &[u8]) -> Result<(VerifiedPa
                 return Err((vec![msg], preflight, Some(package)));
             }
             let mut merged_additions = Additions::default();
+            let mut prev_chapter_meta: Option<(i64, usize, usize)> = None;
+            let mut parsed_chapters = Vec::with_capacity(archive.chapters.len());
             for ch in &archive.chapters {
                 if ch.start_event > archive.events.len() || ch.start_turn > archive.turns.len() {
                     let msg = format!("第 {} 章的起点偏移超出存档事件/回合数量", ch.seq);
                     preflight.push("BLOCKING", "archive.chapters", msg.clone());
                     return Err((vec![msg], preflight, Some(package)));
                 }
+                if let Some((prev_seq, prev_event, prev_turn)) = prev_chapter_meta {
+                    if ch.seq <= prev_seq || ch.start_event < prev_event || ch.start_turn < prev_turn {
+                        let msg = format!(
+                            "存档第 {} 章序号或起点偏移不是单调递增（seq={}, startEvent={}, startTurn={}）",
+                            ch.seq, ch.seq, ch.start_event, ch.start_turn
+                        );
+                        preflight.push("BLOCKING", "archive.chapters", msg.clone());
+                        return Err((vec![msg], preflight, Some(package)));
+                    }
+                }
+                prev_chapter_meta = Some((ch.seq, ch.start_event, ch.start_turn));
                 let parsed: Chapter = match serde_json::from_value(strip_chapter_runtime_meta(&ch.chapter)) {
                     Ok(c) => c,
                     Err(e) => {
@@ -748,6 +762,12 @@ fn verify_package_bytes(file_name: &str, raw_bytes: &[u8]) -> Result<(VerifiedPa
                         return Err((vec![msg], preflight, Some(package)));
                     }
                 };
+                if parsed.steps.is_empty() {
+                    let msg = format!("存档第 {} 章缺少步骤（steps 不能为空）", ch.seq);
+                    preflight.push("BLOCKING", "archive.chapters", msg.clone());
+                    return Err((vec![msg], preflight, Some(package)));
+                }
+                parsed_chapters.push((ch.seq, ch.status.clone(), ch.start_event, parsed.steps));
                 merged_additions.entities.extend(parsed.additions.entities);
                 merged_additions.routes.extend(parsed.additions.routes);
                 merged_additions.actions.extend(parsed.additions.actions);
@@ -785,6 +805,20 @@ fn verify_package_bytes(file_name: &str, raw_bytes: &[u8]) -> Result<(VerifiedPa
                 return Err((vec![msg], preflight, Some(package)));
             }
             let raw_events = archive.events.iter().map(|e| e.payload.clone()).collect::<Vec<_>>();
+            if let Some((seq, _, start_event, steps)) = parsed_chapters.iter().rev().find(|(_, status, _, _)| status == "ACTIVE") {
+                let done_at_start = steps_done(&world, &raw_events[..*start_event], *start_event, steps);
+                if *start_event == raw_events.len() && done_at_start == steps.len() {
+                    let msg = format!("存档当前激活的第 {seq} 章在开局（0 个本章事件）即已满足全部步骤，属于损坏章节");
+                    preflight.push("BLOCKING", "archive.chapters", msg.clone());
+                    return Err((vec![msg], preflight, Some(package)));
+                } else if done_at_start == steps.len() {
+                    preflight.push(
+                        "WARNING",
+                        "archive.chapters",
+                        format!("存档当前激活的第 {seq} 章在起点处所有步骤条件已满足"),
+                    );
+                }
+            }
             let state = WorldState::replay(&world, &raw_events);
             let known = known_facts(&world, &raw_events);
             (world, state, known)

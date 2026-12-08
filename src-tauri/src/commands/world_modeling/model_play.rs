@@ -18,8 +18,8 @@ use crate::llm::{call_openai_compatible_model_observed, extract_json_payload, wo
 use crate::services::world_model::chapter::{extended_world, Additions, Chapter, Step};
 use crate::services::npc_state::{NpcStimulus, NpcStimulusKind};
 use crate::services::world_model::play::{
-    actions_here, chapter_progress, input_scene, narration_violations, narrator_context,
-    perform_with, repeats, result_lines, steps_done,
+    actions_here, chapter_progress, completed_step_descriptions, input_scene, narration_violations,
+    narrator_context, perform_with, repeats, result_lines, steps_done,
 };
 use crate::services::world_model::input::{interpret, Reading};
 use crate::services::world_model::checkpoint;
@@ -1215,10 +1215,7 @@ async fn apply_pending_layer2_director(
     let before_events = &prepared.history[..pending.before_events_len];
     let before_done = steps_done(&prepared.world, before_events, pending.start_event, &prepared.chapter.steps);
     let after_done = steps_done(&prepared.world, &prepared.history, pending.start_event, &prepared.chapter.steps);
-    let completed = prepared.chapter.steps[before_done..after_done]
-        .iter()
-        .map(|s| s.description.clone())
-        .collect::<Vec<_>>();
+    let completed = completed_step_descriptions(&prepared.chapter.steps, before_done, after_done);
     let finished = after_done == prepared.chapter.steps.len();
     let mut result = result_lines(&prepared.world, &prepared.events);
     if let Some(reason) = &pending.reason {
@@ -1508,7 +1505,7 @@ pub(crate) fn prepare_turn(connection: &Connection, input: &ModelPlayTurnInput, 
 
     let all = loaded.events.iter().cloned().chain(events.iter().cloned()).collect::<Vec<_>>();
     let after_done = steps_done(&loaded.world, &all, loaded.start_event, &loaded.chapter.steps);
-    let completed = loaded.chapter.steps[before_done..after_done].iter().map(|step| step.description.clone()).collect::<Vec<_>>();
+    let completed = completed_step_descriptions(&loaded.chapter.steps, before_done, after_done);
     let mut result = result_lines(&loaded.world, &events);
     if let Some(reason) = &reason {
         result.push(json!({"kind": "FAILED", "text": format!("做不了：{reason}")}));

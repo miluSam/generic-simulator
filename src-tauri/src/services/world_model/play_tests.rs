@@ -225,3 +225,23 @@ fn cross_chapter_talk_prioritizes_new_or_unlocked_statements_and_separates_earli
     assert_eq!(heard_before.len(), 1);
     assert!(heard_before[0]["text"].as_str().unwrap().contains("树枝堵住"));
 }
+
+#[test]
+fn completed_step_descriptions_clamps_out_of_bounds_and_reversed_ranges() {
+    let (_, chapter) = mill();
+    let len = chapter.steps.len();
+    assert!(len >= 2);
+
+    assert_eq!(
+        completed_step_descriptions(&chapter.steps, 0, 1),
+        vec![chapter.steps[0].description.clone()]
+    );
+    // 反转区间（如未来步骤可回退）安全返回空列表而不 panic
+    assert!(completed_step_descriptions(&chapter.steps, 2, 1).is_empty());
+    // 越界区间自动钳制到 steps.len()
+    assert_eq!(
+        completed_step_descriptions(&chapter.steps, len - 1, len + 5),
+        vec![chapter.steps[len - 1].description.clone()]
+    );
+    assert!(completed_step_descriptions(&chapter.steps, len + 2, len + 5).is_empty());
+}

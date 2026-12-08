@@ -309,3 +309,71 @@ fn security_redlines_block_secrets_tampering_and_zip_slip() {
     assert!(!zip_slip_preview.valid);
     assert!(zip_slip_preview.errors.iter().any(|e| e.contains("路径穿越")));
 }
+
+fn resign_package_json(mut pkg: YidianWorldPackage) -> WorldPackagePayloadInput {
+    pkg.content_sha256 = compute_package_content_sha256(&pkg).unwrap();
+    let bytes = serde_json::to_vec(&pkg).unwrap();
+    WorldPackagePayloadInput {
+        file_name: "tampered-archive.yidian.json".into(),
+        content_base64: encode_base64(&bytes),
+    }
+}
+
+#[test]
+fn save_archive_import_blocks_zero_step_non_monotonic_and_pre_satisfied_active_chapters() {
+    let mut db = crate::db::open_ephemeral_database().unwrap();
+    let (wb_id, _) = seed_mill_world(&mut db);
+    let exported = export_world_package_with_conn(
+        &db,
+        &ExportWorldPackageInput {
+            worldbook_id: wb_id,
+            package_kind: PackageKind::SaveArchive,
+            file_format: PackageFileFormat::Json,
+            author_note: None,
+        },
+    )
+    .unwrap();
+    let base_pkg: YidianWorldPackage =
+        serde_json::from_slice(&decode_base64(&exported.content_base64).unwrap()).unwrap();
+
+    // 1. 零步章节被 BLOCKING 拦截
+    let mut zero_step_pkg = base_pkg.clone();
+    zero_step_pkg.archive.as_mut().unwrap().chapters[0].chapter["steps"] = json!([]);
+    let zero_preview = preview_world_package_with_conn(&db, &resign_package_json(zero_step_pkg)).unwrap();
+    assert!(!zero_preview.valid);
+    assert!(
+        zero_preview.errors.iter().any(|e| e.contains("steps 不能为空")),
+        "{:?}",
+        zero_preview.errors
+    );
+
+    // 2. 章节序号/起点非单调递增被 BLOCKING 拦截
+    let mut bad_order_pkg = base_pkg.clone();
+    let first_ch = bad_order_pkg.archive.as_ref().unwrap().chapters[0].clone();
+    let mut second_ch = first_ch.clone();
+    second_ch.seq = first_ch.seq;
+    bad_order_pkg.archive.as_mut().unwrap().chapters.push(second_ch);
+    let order_preview = preview_world_package_with_conn(&db, &resign_package_json(bad_order_pkg)).unwrap();
+    assert!(!order_preview.valid);
+    assert!(
+        order_preview.errors.iter().any(|e| e.contains("单调递增")),
+        "{:?}",
+        order_preview.errors
+    );
+
+    // 3. 激活章在开局（0 个本章事件）即已满足全部步骤被 BLOCKING 拦截
+    let mut pre_satisfied_pkg = base_pkg;
+    let ch = &mut pre_satisfied_pkg.archive.as_mut().unwrap().chapters[0];
+    ch.chapter["steps"] = json!([{
+        "id": "already-at-yard",
+        "goal": { "type": "AT", "location": "yard" },
+        "description": "留在院子里"
+    }]);
+    let pre_preview = preview_world_package_with_conn(&db, &resign_package_json(pre_satisfied_pkg)).unwrap();
+    assert!(!pre_preview.valid);
+    assert!(
+        pre_preview.errors.iter().any(|e| e.contains("开局（0 个本章事件）即已满足全部步骤")),
+        "{:?}",
+        pre_preview.errors
+    );
+}
