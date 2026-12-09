@@ -487,6 +487,8 @@ fn live_authoring_review_gold_set() -> Result<(), String> {
                     api_key: r.get(3)?,
                     protocol: r.get(4)?,
                     network_mode: r.get(5)?,
+                    max_tokens: None,
+                    thinking_mode: None,
                 })
             },
         )

@@ -33,6 +33,8 @@ fn model(url: String) -> ResolvedModelConfig {
         api_url: url,
         api_key: None,
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     }
 }
 

@@ -562,6 +562,8 @@ mod tests {
             api_url: "https://private.invalid/?key=NEVER_LOG_URL".into(),
             api_key: Some("NEVER_LOG_KEY".into()),
             protocol: None,
+            max_tokens: None,
+            thinking_mode: None,
         };
         CallMetadata::decision(&model, "npc.clue.jev", "NPC_CLUE", "safe prompt".into())
     }
@@ -780,6 +782,8 @@ mod tests {
                 api_url: url,
                 api_key: None,
                 protocol: Some("openai-chat".into()),
+                max_tokens: None,
+                thinking_mode: None,
             }),
             generated_from_meta_skill_key: None,
             generated_from_meta_skill_version: None,

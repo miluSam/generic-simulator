@@ -165,6 +165,8 @@ mod tests {
             api_url: url.into(),
             api_key: None,
             protocol: protocol.map(str::to_owned),
+            max_tokens: None,
+            thinking_mode: None,
         }
     }
 

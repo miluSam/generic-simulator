@@ -153,6 +153,8 @@ fn observed_sync_failure_preserves_returned_text_and_usage_without_accepting_it(
             api_url: url,
             api_key: None,
             protocol: Some("openai-chat".into()),
+            max_tokens: None,
+            thinking_mode: None,
         };
         let failure = tauri::async_runtime::block_on(call_openai_compatible_model_observed(
             &model,
@@ -189,6 +191,8 @@ fn observed_sync_invalid_wire_has_no_invented_content_or_usage() {
         api_url: url,
         api_key: None,
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let failure = tauri::async_runtime::block_on(call_openai_compatible_model_observed(
         &model,

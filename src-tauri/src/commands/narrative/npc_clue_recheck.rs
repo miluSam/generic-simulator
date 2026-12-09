@@ -522,7 +522,7 @@ fn check(stored: &Stored, input: &NpcClueRecheckInput) -> Result<(), String> {
 }
 
 fn model(db: &Connection) -> Result<ResolvedModelConfig, String> {
-    let decision=db.query_row("SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",[],|r|Ok(ResolvedModelConfig{name:r.get(0)?,provider:r.get(1)?,api_url:r.get(2)?,api_key:r.get(3)?,protocol:r.get(4)?,network_mode:r.get(5)?})).optional().map_err(|_|"读取线索核验模型失败")?;
+    let decision=db.query_row("SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",[],|r|Ok(ResolvedModelConfig{name:r.get(0)?,provider:r.get(1)?,api_url:r.get(2)?,api_key:r.get(3)?,protocol:r.get(4)?,network_mode:r.get(5)?,max_tokens:None,thinking_mode:None})).optional().map_err(|_|"读取线索核验模型失败")?;
     decision
         .or(load_default_chat_model(db)?)
         .ok_or_else(|| "复核需要启用 Jev 或默认文字模型".to_string())

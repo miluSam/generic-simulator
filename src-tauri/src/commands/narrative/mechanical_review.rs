@@ -766,6 +766,8 @@ mod tests {
                 api_url: url,
                 api_key: None,
                 protocol: Some("jev-systemone".into()),
+                max_tokens: None,
+                thinking_mode: None,
             },
             worker,
         )
@@ -779,6 +781,8 @@ mod tests {
                 api_url: "unused".into(),
                 api_key: None,
                 protocol: None,
+                max_tokens: None,
+                thinking_mode: None,
             },
             json!({"prose":"没有银纹钥匙，门就绝对打不开。","summary":"必须取得银纹钥匙"}),
             "original writer raw".into(),
@@ -810,6 +814,8 @@ mod tests {
             api_url: "unused".into(),
             api_key: None,
             protocol: None,
+            max_tokens: None,
+            thinking_mode: None,
         };
         let authority = json!({"currentLocation":"书阁","currentTime":"午后",
             "playerAttributes":{"灵力":12},"playerInventory":[{"name":"青玉符","quantity":2}],
@@ -897,6 +903,8 @@ mod tests {
             api_url: "unused".into(),
             api_key: None,
             protocol: None,
+            max_tokens: None,
+            thinking_mode: None,
         };
         let mut prepared = PreparedWorldRuntimeSkill {
             world_skill_pack_id: 0,
@@ -1350,6 +1358,8 @@ mod tests {
                 api_url: "https://api.deepseek.com/v1".into(),
                 api_key: None,
                 protocol: Some("openai-chat".into()),
+                max_tokens: None,
+                thinking_mode: None,
             };
             let before = model.api_url.clone();
             let params = chat_review_params(&model).unwrap().unwrap();
@@ -1382,6 +1392,8 @@ mod tests {
                 api_url: url.into(),
                 api_key: None,
                 protocol: Some(protocol.into()),
+                max_tokens: None,
+                thinking_mode: None,
             };
             let params = chat_review_params(&model).unwrap().unwrap();
             assert_eq!(params["max_tokens"], REVIEW_MAX_TOKENS, "{name} {url}");
@@ -1447,6 +1459,8 @@ mod tests {
                 api_url: url.into(),
                 api_key: None,
                 protocol: Some(protocol.into()),
+                max_tokens: None,
+                thinking_mode: None,
             };
             let params = chat_review_params(&model).unwrap().unwrap();
             assert_eq!(params["max_tokens"], 2048, "{name} {url} {protocol}");
@@ -1860,6 +1874,8 @@ mod tests {
                 api_url: "unused".into(),
                 api_key: None,
                 protocol: None,
+                max_tokens: None,
+                thinking_mode: None,
             })
             .model,
             &writer.skill_key,
@@ -2003,6 +2019,8 @@ mod tests {
             api_url: format!("http://{}", listener.local_addr().unwrap()),
             api_key: None,
             protocol: None,
+            max_tokens: None,
+            thinking_mode: None,
         };
         let mut original = source_writer("你的电量记录为56。");
         original.data["sourceSegments"]["prose"][0]["text"] = json!("你的电量记录");

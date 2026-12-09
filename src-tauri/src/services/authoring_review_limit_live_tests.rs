@@ -31,7 +31,7 @@ fn live_author_review_larger_output_limit_20261017() -> Result<(), String> {
         .map_err(|_| "无法只读打开数据库副本")?;
     let model = connection.query_row(
         "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",
-        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?}),
+        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?, max_tokens: None, thinking_mode: None}),
     ).map_err(|_| "模型1不是已启用的文本模型")?;
     let prompt: String = connection.query_row(
         "SELECT skill FROM LlmCallLog WHERE id=598 AND skillKey='story.authoring_evidence_review'", [], |row| row.get(0))

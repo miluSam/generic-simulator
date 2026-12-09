@@ -199,6 +199,8 @@ fn continuation_approval_cannot_replace_general_or_cross_scope_receipt() {
         api_key: None,
         protocol: Some("openai-chat".into()),
         network_mode: Some("DIRECT".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let save_approval = |request: &AuthoringReviewRequest| {
         let response =

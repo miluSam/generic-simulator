@@ -55,6 +55,8 @@ fn scripted(replies: Vec<Box<dyn Fn(&Value) -> String + Send>>) -> (ResolvedMode
         api_key: None,
         protocol: Some("openai-chat".into()),
         network_mode: Some("DIRECT".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     (model, worker)
 }

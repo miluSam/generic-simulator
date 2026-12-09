@@ -530,6 +530,8 @@ fn mock(body: String, status: &str) -> (ResolvedModelConfig, thread::JoinHandle<
             api_url: format!("http://{addr}/v1?key=URL_SECRET_SENTINEL"),
             api_key: Some("HEADER_SECRET_SENTINEL".into()),
             protocol: Some("openai-chat".into()),
+            max_tokens: None,
+            thinking_mode: None,
         },
         worker,
     )

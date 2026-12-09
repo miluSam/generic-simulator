@@ -80,6 +80,8 @@ fn mock(status: &str, body: &str) -> (ResolvedModelConfig, thread::JoinHandle<us
             api_key: None,
             protocol: Some("openai-chat".into()),
             network_mode: Some("DIRECT".into()),
+            max_tokens: None,
+            thinking_mode: None,
         },
         worker,
     )

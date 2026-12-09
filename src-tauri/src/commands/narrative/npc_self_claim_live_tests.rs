@@ -87,7 +87,7 @@ fn live_npc_self_claim_scoring_20261016() -> Result<(), String> {
         .map_err(|_| "无法只读打开数据库副本")?;
     let model = connection.query_row(
         "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",
-        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?}),
+        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?, max_tokens: None, thinking_mode: None}),
     ).map_err(|_| "模型1不是已启用的文本模型")?;
     let prompt: String = connection.query_row("SELECT skill FROM LlmCallLog WHERE id=512", [], |row| row.get(0))
         .map_err(|_| "读取审计512失败")?;
@@ -154,7 +154,7 @@ fn live_npc_self_claim_habit_is_not_evidence_20261016() -> Result<(), String> {
         .map_err(|_| "无法只读打开数据库副本")?;
     let model = connection.query_row(
         "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",
-        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?}),
+        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?, max_tokens: None, thinking_mode: None}),
     ).map_err(|_| "模型1不是已启用的文本模型")?;
     let prompt: String = connection.query_row("SELECT skill FROM LlmCallLog WHERE id=560 AND skillKey='npc.self_claim_review'", [], |row| row.get(0))
         .map_err(|_| "读取审计560失败")?;

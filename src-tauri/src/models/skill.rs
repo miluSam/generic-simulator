@@ -10,6 +10,8 @@ pub struct ModelSummaryDto {
     pub auth_type: Option<String>,
     pub call_method: Option<String>,
     pub network_mode: String,
+    pub max_tokens: Option<u32>,
+    pub thinking_mode: String,
     pub model_version: Option<String>,
     pub region: Option<String>,
     pub model_type: String,
@@ -36,6 +38,10 @@ pub struct SaveModelInput {
     pub auth_type: Option<String>,
     pub call_method: Option<String>,
     pub network_mode: Option<String>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub thinking_mode: Option<String>,
     pub model_version: Option<String>,
     pub region: Option<String>,
     pub model_type: String,

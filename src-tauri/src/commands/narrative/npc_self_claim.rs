@@ -282,6 +282,8 @@ mod tests {
         let mut model = ResolvedModelConfig {
             network_mode: None, name: "deepseek-flash".into(), provider: None,
             api_url: "https://api.deepseek.com/v1".into(), api_key: None, protocol: Some("openai-chat".into()),
+            max_tokens: None,
+            thinking_mode: None,
         };
         let params = review_params(&model).unwrap().unwrap();
         assert_eq!(params["thinking"], json!({"type":"disabled"}));

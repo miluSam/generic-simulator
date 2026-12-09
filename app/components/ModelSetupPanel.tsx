@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { desktopApi } from "../tauri/api";
-import type { ModelNetworkMode, ModelSummary, SaveModelInput } from "../tauri/types";
-import { defaultChatModel, geminiSuggestedModels, hasApiKeyInUrl, isAvailableChatModel, isGeminiModelDraft, isGoogleAiStudioUrl, isOpenAiCompatibleUrl, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithApiUrl, modelDraftWithProtocol, modelDraftWithType, modelPresets, modelProtocolOptions, modelProtocolUrlMismatch, testSavedModelConnection, validateModelDraft, type ModelConnectionFeedback, type ModelPresetId } from "@core/skill/model-setup";
+import type { ModelNetworkMode, ModelSummary, ModelThinkingMode, SaveModelInput } from "../tauri/types";
+import { defaultChatModel, geminiSuggestedModels, hasApiKeyInUrl, isAvailableChatModel, isGeminiModelDraft, isGoogleAiStudioUrl, isOpenAiCompatibleUrl, modelConnectionTestBlockReason, modelDraftHasUnsavedChanges, modelDraftWithApiUrl, modelDraftWithProtocol, modelDraftWithType, modelMaxTokenPresets, modelPresets, modelProtocolOptions, modelProtocolUrlMismatch, modelThinkingModeBadge, modelThinkingModes, testSavedModelConnection, validateModelDraft, type ModelConnectionFeedback, type ModelPresetId } from "@core/skill/model-setup";
 import { createModelEditorState, modelEditorDirty, modelEditorReducer, type ModelEditorAction, type ModelEditorState } from "./model-setup-editor";
 import "./model-setup.css";
 
@@ -218,6 +218,79 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
               : draft.callMethod === "ollama-native" ? "本地 Ollama 通常不需要密钥，可留空；如经认证网关访问，按网关要求填写。"
               : geminiDraft ? "填写 Google AI Studio（aistudio.google.com）的 API Key（AIza...），仅加密保存在本地。"
               : "填写服务商提供的密钥。无认证的本地接口可以留空。"} /></div>
+          {draft.modelType === "CHAT" ? <div className="space-y-3 rounded-xl border border-[var(--glass-border)] bg-[var(--play-soft)]/50 p-3.5" aria-label="生成与思考参数">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-[var(--text-secondary)]">思考程度（Thinking）</span>
+                <select
+                  aria-label="思考程度"
+                  className={inputClass}
+                  value={draft.thinkingMode ?? "DEFAULT"}
+                  onChange={(event) => {
+                    const thinkingMode = event.target.value as ModelThinkingMode;
+                    updateDraft((current) => ({ ...current, thinkingMode }));
+                  }}
+                >
+                  {modelThinkingModes.map((item) => (
+                    <option key={item.value} value={item.value}>{item.label}</option>
+                  ))}
+                </select>
+                <span className="block text-[11px] leading-5 text-[var(--text-faint)]">
+                  自动适配自部署 OpenAI 兼容端点（Qwen3/4、llama-server）、DeepSeek、Gemini、Claude 与 Ollama。
+                </span>
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-[var(--text-secondary)]">最大回复长度（Max Tokens）</span>
+                <input
+                  aria-label="最大回复长度"
+                  type="number"
+                  min={256}
+                  max={131072}
+                  step={256}
+                  className={inputClass}
+                  value={draft.maxTokens ?? ""}
+                  placeholder="自动（按场景默认）"
+                  onChange={(event) => {
+                    const raw = event.target.value.trim();
+                    if (!raw) {
+                      updateDraft((current) => ({ ...current, maxTokens: null }));
+                      return;
+                    }
+                    const parsed = Number.parseInt(raw, 10);
+                    updateDraft((current) => ({ ...current, maxTokens: Number.isFinite(parsed) ? parsed : null }));
+                  }}
+                />
+                <div className="flex flex-wrap gap-1.5 pt-0.5" role="group" aria-label="常用 Max Tokens 快捷档位">
+                  {modelMaxTokenPresets.map((presetOpt) => {
+                    const active = (draft.maxTokens ?? null) === presetOpt.value;
+                    return (
+                      <button
+                        key={presetOpt.label}
+                        type="button"
+                        aria-pressed={active}
+                        className="world-preset-chip"
+                        data-active={active ? "true" : undefined}
+                        onClick={() => updateDraft((current) => ({ ...current, maxTokens: presetOpt.value }))}
+                      >
+                        {presetOpt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </label>
+            </div>
+            <p className="text-[11px] leading-5 text-[var(--text-faint)]">
+              不开思考（纯剧情直出）：2048–4096 足够；开启思考：建议设到 8192–16384 以上，防止思考链把剧情正文额度吃光。留空表示按各环节自动决定。
+            </p>
+            {(draft.thinkingMode === "LOW" || draft.thinkingMode === "MEDIUM" || draft.thinkingMode === "HIGH")
+              && draft.maxTokens !== null
+              && draft.maxTokens !== undefined
+              && draft.maxTokens < 8192 ? (
+              <p role="status" className="rounded-md bg-[var(--play-warning-soft)] px-3 py-1.5 text-[11px] leading-5 text-[var(--play-warning)]">
+                当前开启了思考模式且 Max Tokens 低于 8192，思考过程可能吃光输出额度导致正文截断；建议点上方「8192」或「16384」。
+              </p>
+            ) : null}
+          </div> : null}
           <details className="border-y border-[var(--glass-border)] py-1">
             <summary className={summaryClass}>高级设置 <span className="ml-1 font-normal text-[var(--text-muted)]">协议、网络与认证</span></summary>
             <div className="space-y-4 pb-3 pt-3">
@@ -282,6 +355,8 @@ export function ModelSetupPanel({ models, isLoading, reloadDashboard, startupNot
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <h3 className="min-w-0 flex-1 break-all text-base font-semibold text-[var(--text-primary)]">{model.name}</h3>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {modelThinkingModeBadge(model.thinkingMode) ? <span className="rounded-md border border-[var(--glass-border)] px-2 py-1 text-[10px] text-[var(--text-muted)]">{modelThinkingModeBadge(model.thinkingMode)}</span> : null}
+                  {model.maxTokens ? <span className="rounded-md border border-[var(--glass-border)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-muted)]">Max {model.maxTokens}</span> : null}
                   {model.networkMode === "DIRECT" ? <span className="rounded-md border border-[var(--glass-border)] px-2 py-1 text-[10px] text-[var(--text-muted)]">直连</span> : null}
                   <span className={`rounded-md px-2 py-1 text-[10px] font-medium ${model.isDefaultChat ? "bg-[var(--play-soft)] text-[var(--play-accent)]" : "bg-[var(--control-bg)] text-[var(--text-muted)]"}`}>
                     {model.isDefaultChat ? "默认文本模型" : !model.isActive ? "已停用" : model.modelType === "DECISION" ? "当前判定模型" : model.modelType === "CHAT" ? "文本模型" : "嵌入模型"}

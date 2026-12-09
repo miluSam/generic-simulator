@@ -44,7 +44,7 @@ const VIOLATIONS: [(&str, &str); 6] = [
 fn model(connection: &Connection) -> Result<ResolvedModelConfig, String> {
     let model = connection.query_row(
         "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",
-        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?}),
+        [], |row| Ok(ResolvedModelConfig {network_mode: row.get(5)?, name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?, protocol: row.get(4)?, max_tokens: None, thinking_mode: None}),
     ).map_err(|_| "模型1不是已启用的文本模型")?;
     let url = reqwest::Url::parse(model.api_url.trim()).map_err(|_| "模型地址无效")?;
     if model.name != "deepseek-flash" || url.host_str() != Some("api.deepseek.com") || url.scheme() != "https" {

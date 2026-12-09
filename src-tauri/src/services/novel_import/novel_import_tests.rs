@@ -317,6 +317,8 @@ fn budget_gate_blocks_unconfirmed_and_over_500k_and_resumes_chunks_with_zero_rew
         api_key: None,
         protocol: Some("openai-chat".into()),
         network_mode: Some("DIRECT".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 

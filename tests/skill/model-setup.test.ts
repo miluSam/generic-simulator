@@ -56,6 +56,13 @@ describe("model setup", () => {
     expect(validateModelDraft({ ...createModelDraft(), name: "local-model", apiUrl: "http://localhost:11434/v1" })).toBeNull();
     expect(validateModelDraft({ ...createModelDraft("deepseek"), apiUrl: "file:///private" })).toContain("http");
     expect(validateModelDraft({ ...createModelDraft("deepseek"), apiUrl: "https://user:secret@example.com" })).toContain("密钥栏");
+    expect(validateModelDraft({ ...createModelDraft("deepseek"), maxTokens: 128 })).toContain("256");
+    expect(validateModelDraft({ ...createModelDraft("deepseek"), maxTokens: 8192, thinkingMode: "LOW" })).toBeNull();
+    expect(validateModelDraft({ ...createModelDraft("deepseek"), thinkingMode: "EXTREME" as unknown as SaveModelInput["thinkingMode"] })).toContain("思考程度");
+    const withGen = model({ maxTokens: 16384, thinkingMode: "OFF" });
+    expect(modelInputFromSummary(withGen)).toMatchObject({ maxTokens: 16384, thinkingMode: "OFF" });
+    expect(modelDraftHasUnsavedChanges({ ...modelInputFromSummary(withGen), maxTokens: 8192 }, withGen)).toBe(true);
+    expect(modelDraftHasUnsavedChanges({ ...modelInputFromSummary(withGen), thinkingMode: "HIGH" }, withGen)).toBe(true);
   });
 
   it("masks secret input by default and exposes an explicit reveal control", () => {

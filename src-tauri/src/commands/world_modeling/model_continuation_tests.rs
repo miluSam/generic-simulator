@@ -69,7 +69,9 @@ fn scripted(replies: Vec<Reply>) -> (ResolvedModelConfig, std::thread::JoinHandl
         seen
     });
     (ResolvedModelConfig { name: "author-fixture".into(), provider: Some("loopback".into()), api_url: format!("http://{address}"),
-        api_key: None, protocol: Some("openai-chat".into()), network_mode: Some("DIRECT".into()) }, worker)
+        api_key: None, protocol: Some("openai-chat".into()), network_mode: Some("DIRECT".into()),
+        max_tokens: None,
+        thinking_mode: None, }, worker)
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {

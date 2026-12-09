@@ -593,6 +593,8 @@ mod tests {
             api_url: url,
             api_key: Some("test-key".into()),
             protocol: Some("gemini-native".into()),
+            max_tokens: None,
+            thinking_mode: None,
         }
     }
     fn messages() -> Vec<Value> {
@@ -1209,6 +1211,8 @@ mod tests {
                         api_key: row.get(3)?,
                         protocol: row.get(4)?,
                         network_mode: row.get(5)?,
+                        max_tokens: None,
+                        thinking_mode: None,
                     })
                 },
             )

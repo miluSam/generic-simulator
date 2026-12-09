@@ -155,7 +155,9 @@ pub(crate) fn load_model(database: &Path, id: i64) -> Result<ResolvedModelConfig
         "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=?1 AND modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone'",
         [id], |row| Ok(ResolvedModelConfig {
             network_mode: row.get(5)?,
-            name: row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?
+            name: row.get(0)?,provider:row.get(1)?,api_url:row.get(2)?,api_key:row.get(3)?,protocol:row.get(4)?,
+            max_tokens: None,
+            thinking_mode: None,
         }),
     ).map_err(|_| "指定模型不存在或不是已启用的 Jev DECISION 模型")?;
     validate_official_endpoint(&model.api_url)?;

@@ -195,7 +195,9 @@ pub fn prepare_world_runtime_skill(
         mc.apiKey,
         mc.isActive,
         mc.callMethod,
-        mc.networkMode
+        mc.networkMode,
+        mc.maxTokens,
+        mc.thinkingMode
       FROM WorldSkillModule wsm
       JOIN WorldSkillPack wsp ON wsp.id = wsm.packId
       JOIN WorldSkillModuleVersion wsmv
@@ -233,6 +235,8 @@ pub fn prepare_world_runtime_skill(
                         api_key: model_api_key,
                         protocol: row.get(14)?,
                         network_mode: row.get(15)?,
+                        max_tokens: row.get::<_, Option<i64>>(16)?.and_then(|v| u32::try_from(v).ok()),
+                        thinking_mode: row.get(17)?,
                     }),
                     _ => None,
                 };
@@ -386,7 +390,7 @@ pub fn load_default_chat_model(
     connection
         .query_row(
             r#"
-      SELECT name, provider, apiUrl, apiKey, callMethod, networkMode
+      SELECT name, provider, apiUrl, apiKey, callMethod, networkMode, maxTokens, thinkingMode
       FROM ModelConfig
       WHERE isDefaultChat = 1
         AND isActive = 1
@@ -403,6 +407,8 @@ pub fn load_default_chat_model(
                     api_key: row.get(3)?,
                     protocol: row.get(4)?,
                     network_mode: row.get(5)?,
+                    max_tokens: row.get::<_, Option<i64>>(6)?.and_then(|v| u32::try_from(v).ok()),
+                    thinking_mode: row.get(7)?,
                 })
             },
         )

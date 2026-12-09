@@ -876,6 +876,7 @@ export type WorldbuildingDialogueTurn = {
 };
 
 export type ModelNetworkMode = "DEFAULT" | "DIRECT";
+export type ModelThinkingMode = "DEFAULT" | "OFF" | "LOW" | "MEDIUM" | "HIGH";
 
 export type ModelSummary = {
   id: number;
@@ -888,6 +889,8 @@ export type ModelSummary = {
   region: string | null;
   modelType: string;
   networkMode: ModelNetworkMode;
+  maxTokens?: number | null;
+  thinkingMode?: ModelThinkingMode;
   isActive: boolean;
   isDefaultChat: boolean;
   hasApiKey: boolean;
@@ -919,6 +922,8 @@ export type SaveModelInput = {
   region: string | null;
   modelType: string;
   networkMode?: ModelNetworkMode;
+  maxTokens?: number | null;
+  thinkingMode?: ModelThinkingMode;
   isActive: boolean;
 };
 

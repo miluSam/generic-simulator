@@ -29,7 +29,7 @@ pub(crate) use self::security::{
     decrypt_if_present, encrypt_if_present, has_secret, normalize_optional_string,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ResolvedModelConfig {
     pub name: String,
     pub provider: Option<String>,
@@ -39,6 +39,177 @@ pub struct ResolvedModelConfig {
     pub protocol: Option<String>,
     /// Per-model transport policy; absent legacy values retain environment routing.
     pub network_mode: Option<String>,
+    /// Per-model optional output token cap (None = scene default).
+    pub max_tokens: Option<u32>,
+    /// Per-model thinking intensity: DEFAULT / OFF / LOW / MEDIUM / HIGH.
+    pub thinking_mode: Option<String>,
+}
+
+pub(crate) const MIN_MODEL_MAX_TOKENS: u32 = 256;
+pub(crate) const MAX_MODEL_MAX_TOKENS: u32 = 131_072;
+
+pub(crate) fn normalize_thinking_mode(raw: Option<&str>) -> Result<&'static str, String> {
+    let trimmed = raw.unwrap_or("DEFAULT").trim();
+    if trimmed.is_empty() {
+        return Ok("DEFAULT");
+    }
+    match trimmed.to_ascii_uppercase().as_str() {
+        "DEFAULT" => Ok("DEFAULT"),
+        "OFF" => Ok("OFF"),
+        "LOW" => Ok("LOW"),
+        "MEDIUM" => Ok("MEDIUM"),
+        "HIGH" => Ok("HIGH"),
+        _ => Err("思考模式无效，仅支持 DEFAULT、OFF、LOW、MEDIUM 或 HIGH".into()),
+    }
+}
+
+pub(crate) fn validate_model_max_tokens(raw: Option<u32>) -> Result<Option<u32>, String> {
+    match raw {
+        None => Ok(None),
+        Some(value) if (MIN_MODEL_MAX_TOKENS..=MAX_MODEL_MAX_TOKENS).contains(&value) => {
+            Ok(Some(value))
+        }
+        Some(_) => Err(format!(
+            "最大回复长度（Max Tokens）需在 {MIN_MODEL_MAX_TOKENS} 到 {MAX_MODEL_MAX_TOKENS} 之间，或留空使用自动设置"
+        )),
+    }
+}
+
+/// 将用户在「模型接入」中为单个模型配置的 Max Tokens 与思考程度（thinkingMode）统一注入到各协议请求参数。
+/// 当 max_tokens 为 None 且 thinkingMode 为 DEFAULT/空时原样返回，保持所有默认场景 0 变更。
+pub(crate) fn apply_model_generation_defaults(
+    model: &ResolvedModelConfig,
+    params: Option<Value>,
+) -> Option<Value> {
+    let thinking = normalize_thinking_mode(model.thinking_mode.as_deref()).unwrap_or("DEFAULT");
+    if model.max_tokens.is_none() && thinking == "DEFAULT" {
+        return params;
+    }
+
+    let mut obj = match params {
+        Some(Value::Object(map)) => map,
+        Some(other) => return Some(other),
+        None => serde_json::Map::new(),
+    };
+    let protocol = model_protocol(model);
+
+    if let Some(limit) = model.max_tokens {
+        match protocol {
+            ModelProtocol::GeminiNative => {
+                obj.remove("max_tokens");
+                obj.remove("max_completion_tokens");
+                obj.remove("max_output_tokens");
+                obj.remove("maxOutputTokens");
+                let gen_cfg = obj
+                    .entry("generationConfig".to_string())
+                    .or_insert_with(|| json!({}));
+                if let Some(map) = gen_cfg.as_object_mut() {
+                    map.insert("maxOutputTokens".into(), json!(limit));
+                }
+            }
+            ModelProtocol::OpenAiChat => {
+                obj.remove("max_completion_tokens");
+                obj.remove("max_output_tokens");
+                obj.insert("max_tokens".into(), json!(limit));
+            }
+            ModelProtocol::AnthropicMessages | ModelProtocol::OllamaNative => {
+                obj.insert("max_tokens".into(), json!(limit));
+            }
+        }
+    }
+
+    if thinking != "DEFAULT" {
+        match protocol {
+            ModelProtocol::OpenAiChat => {
+                let host = reqwest::Url::parse(model.api_url.trim())
+                    .ok()
+                    .and_then(|url| url.host_str().map(|s| s.to_ascii_lowercase()));
+                let effort = match thinking {
+                    "OFF" => "none",
+                    "LOW" => "low",
+                    "MEDIUM" => "medium",
+                    "HIGH" => "high",
+                    _ => "none",
+                };
+                match host.as_deref() {
+                    Some("api.deepseek.com") => {
+                        if thinking == "OFF" {
+                            obj.remove("reasoning_effort");
+                            obj.insert("thinking".into(), json!({ "type": "disabled" }));
+                        } else {
+                            obj.insert("thinking".into(), json!({ "type": "enabled" }));
+                            obj.insert("reasoning_effort".into(), json!(effort));
+                        }
+                    }
+                    Some("api.openai.com" | "generativelanguage.googleapis.com") => {
+                        obj.insert("reasoning_effort".into(), json!(effort));
+                    }
+                    _ => {
+                        // 自部署 OpenAI 兼容服务端（llama-server / vLLM / SGLang / DashScope 等）：
+                        // 同时写入 chat_template_kwargs.enable_thinking 与 reasoning_effort，兼容 Qwen3/Qwen4/R1。
+                        obj.insert("reasoning_effort".into(), json!(effort));
+                        let kwargs = obj
+                            .entry("chat_template_kwargs".to_string())
+                            .or_insert_with(|| json!({}));
+                        if let Some(map) = kwargs.as_object_mut() {
+                            map.insert("enable_thinking".into(), json!(thinking != "OFF"));
+                        }
+                    }
+                }
+            }
+            ModelProtocol::GeminiNative => {
+                obj.remove("thinkingConfig");
+                let normalized = model.name.trim().to_ascii_lowercase();
+                let id = normalized.strip_prefix("models/").unwrap_or(&normalized);
+                let is_gemini_3 = id.starts_with("gemini-3");
+                let cfg_value = match thinking {
+                    "OFF" => json!({ "thinkingBudget": 0 }),
+                    "LOW" if is_gemini_3 => json!({ "thinkingLevel": "low" }),
+                    "MEDIUM" if is_gemini_3 => json!({ "thinkingLevel": "medium" }),
+                    "HIGH" if is_gemini_3 => json!({ "thinkingLevel": "high" }),
+                    "LOW" => json!({ "thinkingBudget": 1024 }),
+                    "MEDIUM" => json!({ "thinkingBudget": 4096 }),
+                    "HIGH" => json!({ "thinkingBudget": 16384 }),
+                    _ => json!({ "thinkingBudget": 0 }),
+                };
+                let gen_cfg = obj
+                    .entry("generationConfig".to_string())
+                    .or_insert_with(|| json!({}));
+                if let Some(map) = gen_cfg.as_object_mut() {
+                    map.insert("thinkingConfig".into(), cfg_value);
+                }
+            }
+            ModelProtocol::AnthropicMessages => {
+                if thinking == "OFF" {
+                    obj.insert("thinking".into(), json!({ "type": "disabled" }));
+                } else {
+                    let desired: u32 = match thinking {
+                        "LOW" => 2048,
+                        "MEDIUM" => 6144,
+                        "HIGH" => 12288,
+                        _ => 2048,
+                    };
+                    let max_tok = obj.get("max_tokens").and_then(Value::as_u64).map(|v| v as u32);
+                    let budget = match max_tok {
+                        Some(cap) if cap <= 1024 => 0,
+                        Some(cap) => desired.min(cap.saturating_sub(512).max(1024)),
+                        None => desired,
+                    };
+                    if budget >= 1024 {
+                        obj.insert(
+                            "thinking".into(),
+                            json!({ "type": "enabled", "budget_tokens": budget }),
+                        );
+                    }
+                }
+            }
+            ModelProtocol::OllamaNative => {
+                obj.insert("think".into(), json!(thinking != "OFF"));
+            }
+        }
+    }
+
+    Some(Value::Object(obj))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +474,7 @@ pub async fn call_openai_compatible_model(
     if model.protocol.as_deref() == Some("jev-systemone") {
         return Err("Jev 是判定模型，请为文字生成选择文本模型".into());
     }
+    let params = apply_model_generation_defaults(model, params);
     match model_protocol(model) {
         ModelProtocol::AnthropicMessages => {
             anthropic::call(model, messages, params, encryption_key_path).await
@@ -332,6 +504,7 @@ pub(crate) async fn call_openai_compatible_model_observed(
     if model.protocol.as_deref() == Some("jev-systemone") {
         return Err("Jev 是判定模型，请为文字生成选择文本模型".to_string().into());
     }
+    let params = apply_model_generation_defaults(model, params);
     match model_protocol(model) {
         ModelProtocol::OpenAiChat => {
             call_chat_completions(model, messages, params, encryption_key_path).await
@@ -605,6 +778,7 @@ where
     if model.protocol.as_deref() == Some("jev-systemone") {
         return Err("Jev 是判定模型，不提供文字流".into());
     }
+    let params = apply_model_generation_defaults(model, params);
     match model_protocol(model) {
         ModelProtocol::AnthropicMessages => {
             anthropic::stream(model, messages, params, encryption_key_path, on_chunk).await
@@ -963,6 +1137,8 @@ mod protocol_tests {
             api_url: url.into(),
             api_key: None,
             protocol: protocol.map(str::to_owned),
+            max_tokens: None,
+            thinking_mode: None,
         }
     }
 
@@ -1356,5 +1532,78 @@ mod connect_retry_tests {
         // 两次重连分别等 0.8 秒、1.6 秒
         assert!(started.elapsed() >= Duration::from_millis(2400));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn model_generation_defaults_map_max_tokens_and_thinking_across_protocols() {
+        use super::{apply_model_generation_defaults, ResolvedModelConfig};
+        use serde_json::json;
+        // 1. DEFAULT + None 保持原参数零改动
+        let base = ResolvedModelConfig {
+            name: "qwen4".into(),
+            api_url: "http://127.0.0.1:8080/v1".into(),
+            protocol: Some("openai-chat".into()),
+            ..Default::default()
+        };
+        let orig = Some(json!({"max_tokens": 2048}));
+        assert_eq!(apply_model_generation_defaults(&base, orig.clone()), orig);
+
+        // 2. 自部署 llama-server (Qwen4): OFF -> enable_thinking=false + reasoning_effort=none + max_tokens
+        let mut local_off = base.clone();
+        local_off.max_tokens = Some(4096);
+        local_off.thinking_mode = Some("OFF".into());
+        let p = apply_model_generation_defaults(&local_off, None).unwrap();
+        assert_eq!(p["max_tokens"], 4096);
+        assert_eq!(p["reasoning_effort"], "none");
+        assert_eq!(p["chat_template_kwargs"]["enable_thinking"], false);
+
+        // 3. 自部署 llama-server: HIGH + 16384
+        let mut local_high = base.clone();
+        local_high.max_tokens = Some(16384);
+        local_high.thinking_mode = Some("HIGH".into());
+        let p = apply_model_generation_defaults(&local_high, Some(json!({"max_tokens": 480}))).unwrap();
+        assert_eq!(p["max_tokens"], 16384);
+        assert_eq!(p["reasoning_effort"], "high");
+        assert_eq!(p["chat_template_kwargs"]["enable_thinking"], true);
+
+        // 4. Gemini 3 原生: LOW -> thinkingLevel="low", maxOutputTokens
+        let gemini3 = ResolvedModelConfig {
+            name: "gemini-3.8-flash".into(),
+            api_url: "https://generativelanguage.googleapis.com".into(),
+            protocol: Some("gemini-native".into()),
+            max_tokens: Some(8192),
+            thinking_mode: Some("LOW".into()),
+            ..Default::default()
+        };
+        let p = apply_model_generation_defaults(&gemini3, None).unwrap();
+        assert_eq!(p["generationConfig"]["maxOutputTokens"], 8192);
+        assert_eq!(p["generationConfig"]["thinkingConfig"], json!({"thinkingLevel": "low"}));
+
+        // 5. DeepSeek 官方: OFF -> thinking.type=disabled 且移除 reasoning_effort
+        let deepseek = ResolvedModelConfig {
+            name: "deepseek-flash".into(),
+            api_url: "https://api.deepseek.com".into(),
+            protocol: Some("openai-chat".into()),
+            max_tokens: Some(4096),
+            thinking_mode: Some("OFF".into()),
+            ..Default::default()
+        };
+        let p = apply_model_generation_defaults(&deepseek, Some(json!({"reasoning_effort": "low"}))).unwrap();
+        assert_eq!(p["thinking"], json!({"type": "disabled"}));
+        assert!(p.get("reasoning_effort").is_none());
+        assert_eq!(p["max_tokens"], 4096);
+
+        // 6. Ollama 原生: OFF -> think=false, MEDIUM -> think=true
+        let ollama = ResolvedModelConfig {
+            name: "qwen3:32b".into(),
+            api_url: "http://127.0.0.1:11434".into(),
+            protocol: Some("ollama-native".into()),
+            max_tokens: Some(8192),
+            thinking_mode: Some("MEDIUM".into()),
+            ..Default::default()
+        };
+        let p = apply_model_generation_defaults(&ollama, None).unwrap();
+        assert_eq!(p["think"], true);
+        assert_eq!(p["max_tokens"], 8192);
     }
 }

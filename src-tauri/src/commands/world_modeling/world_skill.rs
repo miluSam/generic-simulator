@@ -730,7 +730,9 @@ fn load_meta_skill_binding(
         sv.userPrompt,
         sv.params,
         mc.callMethod,
-        mc.networkMode
+        mc.networkMode,
+        mc.maxTokens,
+        mc.thinkingMode
       FROM SkillTemplate st
       LEFT JOIN SkillVersion sv ON sv.templateId = st.id AND sv.isPublished = 1
       LEFT JOIN ModelConfig mc ON mc.id = st.selectedModelId
@@ -744,6 +746,12 @@ fn load_meta_skill_binding(
                 let params_text: Option<String> = row.get(8)?;
                 let model_name: Option<String> = row.get(2)?;
                 let network_mode: Option<String> = row.get(10)?;
+                let max_tokens = row
+                    .get::<_, Option<i64>>(11)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| u32::try_from(v).ok());
+                let thinking_mode = row.get::<_, Option<String>>(12).ok().flatten();
                 Ok(MetaSkillBinding {
                     meta_skill_key: meta_skill_key.to_string(),
                     meta_skill_version: row.get::<_, Option<i64>>(0)?,
@@ -767,6 +775,8 @@ fn load_meta_skill_binding(
                         api_key: row.get::<_, Option<String>>(5).ok().flatten(),
                         protocol: row.get::<_, Option<String>>(9).ok().flatten(),
                         network_mode,
+                        max_tokens,
+                        thinking_mode,
                     }),
                 })
             },
@@ -1160,6 +1170,8 @@ fn resolve_alternative_model(
                         api_key: row.get(4)?,
                         protocol: row.get(5)?,
                         network_mode: row.get(6)?,
+                        max_tokens: None,
+                        thinking_mode: None,
                     },
                 })
             },
@@ -1194,6 +1206,8 @@ fn resolve_alternative_model(
                         api_key: row.get(4)?,
                         protocol: row.get(5)?,
                         network_mode: row.get(6)?,
+                        max_tokens: None,
+                        thinking_mode: None,
                     },
                 })
             },
@@ -2098,7 +2112,7 @@ mod tests {
         connection.execute_batch(
             "CREATE TABLE SkillTemplate (id INTEGER, key TEXT, activeVersion INTEGER, selectedModelId INTEGER);
              CREATE TABLE SkillVersion (templateId INTEGER, isPublished INTEGER, version INTEGER, systemPrompt TEXT, userPrompt TEXT, params TEXT);
-             CREATE TABLE ModelConfig (id INTEGER, name TEXT, provider TEXT, apiUrl TEXT, apiKey TEXT, callMethod TEXT, isActive INTEGER, modelType TEXT, networkMode TEXT DEFAULT 'DEFAULT');",
+             CREATE TABLE ModelConfig (id INTEGER, name TEXT, provider TEXT, apiUrl TEXT, apiKey TEXT, callMethod TEXT, isActive INTEGER, modelType TEXT, networkMode TEXT DEFAULT 'DEFAULT', maxTokens INTEGER, thinkingMode TEXT DEFAULT 'DEFAULT');",
         ).unwrap();
         connection
     }

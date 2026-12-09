@@ -2033,7 +2033,9 @@ pub(super) fn load_world_author_skill(
         mc.apiKey,
         mc.callMethod,
         mc.networkMode,
-        sv.version
+        sv.version,
+        mc.maxTokens,
+        mc.thinkingMode
       FROM SkillTemplate st
       JOIN SkillVersion sv
         ON sv.templateId = st.id AND sv.isPublished = 1
@@ -2048,6 +2050,12 @@ pub(super) fn load_world_author_skill(
                 let params_text: Option<String> = row.get(2)?;
                 let model_name: Option<String> = row.get(3)?;
                 let network_mode: Option<String> = row.get(8)?;
+                let max_tokens = row
+                    .get::<_, Option<i64>>(10)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| u32::try_from(v).ok());
+                let thinking_mode = row.get::<_, Option<String>>(11).ok().flatten();
                 Ok(LoadedSkill {
                     version: row.get(9)?,
                     system_prompt: row.get(0)?,
@@ -2066,6 +2074,8 @@ pub(super) fn load_world_author_skill(
                         api_key: row.get::<_, Option<String>>(6).ok().flatten(),
                         protocol: row.get::<_, Option<String>>(7).ok().flatten(),
                         network_mode,
+                        max_tokens,
+                        thinking_mode,
                     }),
                 })
             },

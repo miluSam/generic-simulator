@@ -627,6 +627,8 @@ mod tests {
                 api_url: "https://example.invalid".into(),
                 api_key: Some("TEST_ONLY_NOT_A_REAL_KEY".into()),
                 protocol: Some("openai-chat".into()),
+                max_tokens: None,
+                thinking_mode: None,
             }),
             generated_from_meta_skill_key: Some("meta.module.narrative_writer".into()),
             generated_from_meta_skill_version: Some(3),

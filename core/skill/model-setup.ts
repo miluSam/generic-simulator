@@ -1,4 +1,4 @@
-import type { ModelConnectionTestResult, ModelSummary, SaveModelInput, WorldSkillModuleDetail, CreateWorldSkillVersionInput } from "../../app/tauri/types";
+import type { ModelConnectionTestResult, ModelSummary, ModelThinkingMode, SaveModelInput, WorldSkillModuleDetail, CreateWorldSkillVersionInput } from "../../app/tauri/types";
 
 export const modelPresets = [
   { id: "deepseek", label: "DeepSeek", provider: "deepseek", apiUrl: "https://api.deepseek.com", name: "deepseek-flash", callMethod: "openai-chat" },
@@ -34,19 +34,45 @@ export function modelProtocolOptions(current: string | null): { value: string; l
     : modelProtocols;
 }
 
+export const modelThinkingModes: { value: ModelThinkingMode; label: string; badge: string }[] = [
+  { value: "DEFAULT", label: "跟随模型默认", badge: "默认" },
+  { value: "OFF", label: "关闭思考（纯正文直出，更快）", badge: "思考：关" },
+  { value: "LOW", label: "低思考（轻度推理）", badge: "思考：低" },
+  { value: "MEDIUM", label: "中思考（均衡推理）", badge: "思考：中" },
+  { value: "HIGH", label: "高思考（深度推理）", badge: "思考：高" },
+];
+
+export const modelMaxTokenPresets: { value: number | null; label: string }[] = [
+  { value: null, label: "自动" },
+  { value: 2048, label: "2048" },
+  { value: 4096, label: "4096" },
+  { value: 8192, label: "8192" },
+  { value: 16384, label: "16384" },
+  { value: 32768, label: "32768" },
+];
+
+export function modelThinkingModeBadge(mode: ModelThinkingMode | null | undefined): string | null {
+  if (!mode || mode === "DEFAULT") return null;
+  return modelThinkingModes.find((item) => item.value === mode)?.badge ?? null;
+}
+
 export function createModelDraft(preset: ModelPresetId = "custom"): SaveModelInput {
   const configuration = modelPresets.find((candidate) => candidate.id === preset)!;
   return {
     id: null, name: configuration.name, apiUrl: configuration.apiUrl, provider: configuration.provider,
     apiKey: null, accessKeyId: null, secretAccessKey: null, authType: null,
-    callMethod: configuration.callMethod, modelVersion: null, region: null, modelType: preset === "jev" ? "DECISION" : "CHAT", networkMode: "DEFAULT", isActive: true,
+    callMethod: configuration.callMethod, modelVersion: null, region: null, modelType: preset === "jev" ? "DECISION" : "CHAT",
+    networkMode: "DEFAULT", maxTokens: null, thinkingMode: "DEFAULT", isActive: true,
   };
 }
 
 export function modelInputFromSummary(model: ModelSummary): SaveModelInput {
   const { id, name, provider, apiUrl, authType, callMethod, modelVersion, region, modelType, isActive } = model;
   return { id, name, provider, apiUrl, authType, callMethod, modelVersion, region, modelType, isActive,
-    networkMode: model.networkMode ?? "DEFAULT", apiKey: null, accessKeyId: null, secretAccessKey: null };
+    networkMode: model.networkMode ?? "DEFAULT",
+    maxTokens: model.maxTokens ?? null,
+    thinkingMode: model.thinkingMode ?? "DEFAULT",
+    apiKey: null, accessKeyId: null, secretAccessKey: null };
 }
 
 export function modelDraftWithProtocol(draft: SaveModelInput, callMethod: string): SaveModelInput {
@@ -150,7 +176,9 @@ export function modelDraftHasUnsavedChanges(draft: SaveModelInput, model: ModelS
   return fields.some((field) => (draft[field] ?? "") !== (model[field] ?? ""))
     || draft.isActive !== model.isActive
     // Omitted update fields preserve the saved setting; old summaries predate this field.
-    || (draft.networkMode ?? model.networkMode ?? "DEFAULT") !== (model.networkMode ?? "DEFAULT");
+    || (draft.networkMode ?? model.networkMode ?? "DEFAULT") !== (model.networkMode ?? "DEFAULT")
+    || (draft.maxTokens ?? null) !== (model.maxTokens ?? null)
+    || (draft.thinkingMode ?? model.thinkingMode ?? "DEFAULT") !== (model.thinkingMode ?? "DEFAULT");
 }
 
 export function modelConnectionTestBlockReason(model: ModelSummary, draft: SaveModelInput): string | null {
@@ -211,6 +239,14 @@ export function defaultChatModel(models: readonly ModelSummary[]): ModelSummary 
 export function validateModelDraft(draft: SaveModelInput): string | null {
   if (draft.networkMode !== undefined && !["DEFAULT", "DIRECT"].includes(draft.networkMode)) {
     return "请选择有效的网络连接方式。";
+  }
+  if (draft.thinkingMode !== undefined && !["DEFAULT", "OFF", "LOW", "MEDIUM", "HIGH"].includes(draft.thinkingMode)) {
+    return "请选择有效的思考程度。";
+  }
+  if (draft.maxTokens !== undefined && draft.maxTokens !== null) {
+    if (!Number.isInteger(draft.maxTokens) || draft.maxTokens < 256 || draft.maxTokens > 131072) {
+      return "最大回复长度（Max Tokens）需为 256 到 131072 之间的整数，或留空使用自动设置。";
+    }
   }
   if ((draft.callMethod === "jev-systemone") !== (draft.modelType === "DECISION")) {
     return "Jev 判定协议须与「剧情判定」用途配合；它不能用作文本生成模型。";

@@ -126,6 +126,8 @@ mod gemini_budget_tests {
             api_key: None,
             protocol: protocol.map(str::to_owned),
             network_mode: None,
+            max_tokens: None,
+            thinking_mode: None,
         }
     }
 

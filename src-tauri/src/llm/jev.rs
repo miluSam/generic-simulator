@@ -343,6 +343,8 @@ mod tests {
             api_url: format!("http://{address}"),
             api_key: None,
             protocol: Some("jev-systemone".into()),
+            max_tokens: None,
+            thinking_mode: None,
         };
         let actual = tauri::async_runtime::block_on(evaluate(
             &model,

@@ -42,7 +42,9 @@ pub(super) fn decision_model(connection: &Connection) -> Option<ResolvedModelCon
     connection.query_row(
         "SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE modelType='DECISION' AND isActive=1 AND callMethod='jev-systemone' AND TRIM(COALESCE(apiUrl,''))<>'' ORDER BY id DESC LIMIT 1",
         [], |row| Ok(ResolvedModelConfig { name: row.get(0)?, provider: row.get(1)?, api_url: row.get(2)?, api_key: row.get(3)?,
-            protocol: row.get(4)?, network_mode: row.get(5)? }),
+            protocol: row.get(4)?, network_mode: row.get(5)?,
+            max_tokens: None,
+            thinking_mode: None, }),
     ).optional().ok().flatten()
 }
 

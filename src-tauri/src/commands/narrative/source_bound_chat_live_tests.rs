@@ -162,6 +162,8 @@ fn load_chat_model(database: &Path, id: i64) -> Result<ResolvedModelConfig, Stri
                     api_url: row.get(2)?,
                     api_key: row.get(3)?,
                     protocol: row.get(4)?,
+                    max_tokens: None,
+                    thinking_mode: None,
                 })
             },
         )
@@ -451,6 +453,8 @@ fn chat_replay_model_guard_rejects_wrong_id_protocol_endpoint_or_missing_auth() 
         api_url: "https://api.deepseek.com".into(),
         api_key: Some("encrypted-test-fixture-only".into()),
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     assert!(validate_model(&model, 1).is_ok());
     assert!(validate_model(&model, 2).is_err());
@@ -514,6 +518,8 @@ fn chat_parameter_variant_preserves_baseline_and_uses_only_supported_interactive
         api_url: "https://api.deepseek.com".into(),
         api_key: None,
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     assert_eq!(
         ParameterVariant::Baseline.params(&model).unwrap(),
@@ -578,6 +584,8 @@ fn unattempted_chat_scope_excludes_all_five_previously_attempted_cases() {
         api_url: "https://api.deepseek.com".into(),
         api_key: None,
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     assert_eq!(
         variant.params(&model).unwrap(),

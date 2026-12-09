@@ -194,6 +194,8 @@ fn run_reviewed_turn(
         api_url: url,
         api_key: None,
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -504,6 +506,8 @@ fn a_rejected_wording_is_repaired_in_place_and_approved_without_the_author() {
         api_url: url,
         api_key: None,
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let (turn, _) = runtime
@@ -560,6 +564,8 @@ fn a_player_fix_round_reviews_only_what_changed_since_the_rejected_review() {
     let model = |url: String| ResolvedModelConfig {
         network_mode: Some("DIRECT".into()), name: "author-review-loopback".into(),
         provider: Some("local-test".into()), api_url: url, api_key: None, protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     // 第一轮：完整核验被拒；自动修订给的原文不在草案里，改不了，交给玩家

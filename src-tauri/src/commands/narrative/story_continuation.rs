@@ -496,9 +496,9 @@ mod tests {
     #[test]
     fn builtin_continuation_uses_current_default_and_only_supplied_public_context() {
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE ModelConfig(networkMode TEXT DEFAULT 'DEFAULT',name TEXT,provider TEXT,apiUrl TEXT,apiKey TEXT,callMethod TEXT,isDefaultChat INTEGER,isActive INTEGER,modelType TEXT);
-            INSERT INTO ModelConfig VALUES('DEFAULT','old','test','https://proxy.example',NULL,'openai-chat',0,1,'CHAT');
-            INSERT INTO ModelConfig VALUES('DIRECT','current','DeepSeek','https://api.deepseek.com',NULL,'openai-chat',1,1,'CHAT');").unwrap();
+        connection.execute_batch("CREATE TABLE ModelConfig(networkMode TEXT DEFAULT 'DEFAULT',name TEXT,provider TEXT,apiUrl TEXT,apiKey TEXT,callMethod TEXT,isDefaultChat INTEGER,isActive INTEGER,modelType TEXT,maxTokens INTEGER,thinkingMode TEXT DEFAULT 'DEFAULT');
+            INSERT INTO ModelConfig VALUES('DEFAULT','old','test','https://proxy.example',NULL,'openai-chat',0,1,'CHAT',NULL,'DEFAULT');
+            INSERT INTO ModelConfig VALUES('DIRECT','current','DeepSeek','https://api.deepseek.com',NULL,'openai-chat',1,1,'CHAT',NULL,'DEFAULT');").unwrap();
         let context = json!({"currentScene":{"key":"square","name":"广场"},"npcs":[],"completedTasks":[],"worldKnowledge":{"entries":[{"id":"public","title":"公开常识","content":"雨天需要保留避雨处。","audience":"PUBLIC"}],"retrieval":{"scope":"PUBLIC_ONLY"}}});
         let prepared =
             prepare_continuation_skill(&connection, 1, None, &context, Some("新的疑点")).unwrap();

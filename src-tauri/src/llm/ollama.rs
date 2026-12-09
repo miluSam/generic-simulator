@@ -347,6 +347,8 @@ mod tests {
             api_url: url,
             api_key: None,
             protocol: Some("ollama-native".into()),
+            max_tokens: None,
+            thinking_mode: None,
         }
     }
     fn messages() -> Vec<Value> {

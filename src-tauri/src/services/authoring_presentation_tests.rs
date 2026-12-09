@@ -255,6 +255,8 @@ fn approval_receipts_cannot_cross_presentation_versions_sources_or_scope() {
         api_key: None,
         protocol: Some("openai-chat".into()),
         network_mode: Some("DIRECT".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let scope = Some((23, Some(23), 76));
     for request in [&old, &current] {

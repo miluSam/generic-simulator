@@ -145,6 +145,8 @@ fn invoke_mock_server(
         api_url: url,
         api_key: Some("HEADER_SECRET_SENTINEL".into()),
         protocol: Some("openai-chat".into()),
+        max_tokens: None,
+        thinking_mode: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

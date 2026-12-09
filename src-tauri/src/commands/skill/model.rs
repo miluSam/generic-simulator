@@ -8,7 +8,8 @@ use crate::{
     app_state::{AppPaths, AppState},
     llm::{
         call_openai_compatible_model, encrypt_if_present, has_secret, model_protocol,
-        normalize_network_mode, normalize_optional_string, ModelProtocol, ResolvedModelConfig,
+        normalize_network_mode, normalize_optional_string, normalize_thinking_mode,
+        validate_model_max_tokens, ModelProtocol, ResolvedModelConfig,
     },
     models::{ModelConnectionTestResultDto, ModelSummaryDto, SaveModelInput},
 };
@@ -44,7 +45,9 @@ pub fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelSummaryDto>, S
           WHERE wsmv.selectedModelId = m.id
         ) AS worldSkillRefCount,
         m.isDefaultChat,
-        m.networkMode
+        m.networkMode,
+        m.maxTokens,
+        m.thinkingMode
       FROM ModelConfig m
       ORDER BY m.updatedAt DESC, m.id DESC
       "#,
@@ -61,6 +64,8 @@ pub fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelSummaryDto>, S
                 auth_type: row.get(4)?,
                 call_method: row.get(5)?,
                 network_mode: row.get(17)?,
+                max_tokens: row.get::<_, Option<i64>>(18)?.and_then(|v| u32::try_from(v).ok()),
+                thinking_mode: row.get::<_, Option<String>>(19)?.unwrap_or_else(|| "DEFAULT".into()),
                 model_version: row.get(6)?,
                 region: row.get(7)?,
                 model_type: row.get(8)?,
@@ -116,6 +121,10 @@ fn save_model_record(
     }
     let mut call_method = normalize_optional_string(input.call_method.clone());
     normalize_network_mode(input.network_mode.as_deref())?;
+    let max_tokens = validate_model_max_tokens(input.max_tokens)?;
+    if let Some(mode) = input.thinking_mode.as_deref() {
+        normalize_thinking_mode(Some(mode))?;
+    }
     validate_model_protocol(&model_type, call_method.as_deref())?;
     if model_type == "DECISION" {
         call_method = Some("jev-systemone".into());
@@ -165,7 +174,7 @@ fn save_model_record(
         connection
             .query_row(
                 r#"
-        SELECT apiKey, accessKeyId, secretAccessKey, networkMode
+        SELECT apiKey, accessKeyId, secretAccessKey, networkMode, thinkingMode
         FROM ModelConfig
         WHERE id = ?1
         "#,
@@ -176,6 +185,7 @@ fn save_model_record(
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?.unwrap_or_else(|| "DEFAULT".into()),
                     ))
                 },
             )
@@ -192,6 +202,13 @@ fn save_model_record(
         .or_else(|| existing.as_ref().map(|value| value.3.clone()))
         .unwrap_or_else(|| "DEFAULT".into());
     normalize_network_mode(Some(&network_mode))?;
+    let thinking_mode = normalize_thinking_mode(
+        input
+            .thinking_mode
+            .as_deref()
+            .or_else(|| existing.as_ref().map(|value| value.4.as_str())),
+    )?
+    .to_string();
     let access_key_id = encrypt_if_present(input.access_key_id, encryption_key_path)?
         .or_else(|| existing.as_ref().and_then(|value| value.1.clone()));
     let secret_access_key = encrypt_if_present(input.secret_access_key, encryption_key_path)?
@@ -221,6 +238,8 @@ fn save_model_record(
           modelType = ?12,
           isActive = ?13,
           networkMode = ?14,
+          maxTokens = ?15,
+          thinkingMode = ?16,
           updatedAt = CURRENT_TIMESTAMP
         WHERE id = ?1
         "#,
@@ -238,7 +257,9 @@ fn save_model_record(
                     region,
                     model_type,
                     if input.is_active { 1 } else { 0 },
-                    network_mode
+                    network_mode,
+                    max_tokens.map(i64::from),
+                    thinking_mode
                 ],
             )
             .map_err(|error| format!("更新模型失败：{error}"))?;
@@ -254,9 +275,9 @@ fn save_model_record(
         r#"
         INSERT INTO ModelConfig (
           name, provider, apiUrl, apiKey, accessKeyId, secretAccessKey, authType,
-          callMethod, modelVersion, region, modelType, isActive, networkMode, createdAt, updatedAt
+          callMethod, modelVersion, region, modelType, isActive, networkMode, maxTokens, thinkingMode, createdAt, updatedAt
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         "#,
         params![
           name,
@@ -271,7 +292,9 @@ fn save_model_record(
           region,
           model_type,
           if input.is_active { 1 } else { 0 },
-          network_mode
+          network_mode,
+          max_tokens.map(i64::from),
+          thinking_mode
         ],
       )
       .map_err(|error| format!("创建模型失败：{error}"))?;
@@ -425,7 +448,9 @@ fn get_model_summary(connection: &Connection, model_id: i64) -> Result<ModelSumm
           WHERE wsmv.selectedModelId = m.id
         ) AS worldSkillRefCount,
         m.isDefaultChat,
-        m.networkMode
+        m.networkMode,
+        m.maxTokens,
+        m.thinkingMode
       FROM ModelConfig m
       WHERE m.id = ?1
       "#,
@@ -439,6 +464,8 @@ fn get_model_summary(connection: &Connection, model_id: i64) -> Result<ModelSumm
                     auth_type: row.get(4)?,
                     call_method: row.get(5)?,
                     network_mode: row.get(17)?,
+                    max_tokens: row.get::<_, Option<i64>>(18)?.and_then(|v| u32::try_from(v).ok()),
+                    thinking_mode: row.get::<_, Option<String>>(19)?.unwrap_or_else(|| "DEFAULT".into()),
                     model_version: row.get(6)?,
                     region: row.get(7)?,
                     model_type: row.get(8)?,
@@ -579,7 +606,7 @@ pub async fn test_model_connection(
 fn load_probe_model(connection: &Connection, model_id: i64) -> Result<ResolvedModelConfig, String> {
     let model = connection
         .query_row(
-            "SELECT name, provider, apiUrl, apiKey, modelType, callMethod, networkMode FROM ModelConfig WHERE id = ?1",
+            "SELECT name, provider, apiUrl, apiKey, modelType, callMethod, networkMode, maxTokens, thinkingMode FROM ModelConfig WHERE id = ?1",
             [model_id],
             |row| {
                 Ok((
@@ -590,6 +617,8 @@ fn load_probe_model(connection: &Connection, model_id: i64) -> Result<ResolvedMo
                     row.get::<_, String>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<i64>>(7)?.and_then(|v| u32::try_from(v).ok()),
+                    row.get::<_, Option<String>>(8)?,
                 ))
             },
         )
@@ -612,6 +641,8 @@ fn load_probe_model(connection: &Connection, model_id: i64) -> Result<ResolvedMo
         api_key: model.3,
         protocol: model.5,
         network_mode: model.6,
+        max_tokens: model.7,
+        thinking_mode: model.8,
     })
 }
 
@@ -748,6 +779,8 @@ mod tests {
             auth_type: None,
             call_method: None,
             network_mode: None,
+            max_tokens: None,
+            thinking_mode: None,
             model_version: None,
             region: None,
             model_type: "CHAT".to_string(),
@@ -1174,6 +1207,8 @@ mod tests {
             provider: None,
             api_url: "https://api.deepseek.com/v1".to_string(),
             api_key: None,
+            max_tokens: None,
+            thinking_mode: None,
         };
         let params = connection_probe_params(&model);
         assert_eq!(params["thinking"]["type"], "disabled");
@@ -1347,6 +1382,8 @@ mod tests {
                     api_key: None,
                     protocol: Some("jev-systemone".into()),
                     network_mode: None,
+                    max_tokens: None,
+                    thinking_mode: None,
                 },
                 &paths,
             ));
@@ -1413,6 +1450,8 @@ mod tests {
                     provider: None,
                     api_url,
                     api_key: None,
+                    max_tokens: None,
+                    thinking_mode: None,
                 },
                 Path::new("unused-test-key"),
             ));
@@ -1489,6 +1528,8 @@ mod tests {
                     provider: Some("gemini".into()),
                     api_url: base_url,
                     api_key: Some("AIzaTEST_KEY".into()),
+                    max_tokens: None,
+                    thinking_mode: None,
                 },
                 Path::new("unused-test-key"),
             ))
@@ -1521,6 +1562,8 @@ mod tests {
                     provider: Some("gemini".into()),
                     api_url: base_url,
                     api_key: Some("AIzaSECRET_LEAK".into()),
+                    max_tokens: None,
+                    thinking_mode: None,
                 },
                 Path::new("unused-test-key"),
             ))
@@ -1552,6 +1595,8 @@ mod tests {
                     provider: Some("gemini".into()),
                     api_url: base_url,
                     api_key: None,
+                    max_tokens: None,
+                    thinking_mode: None,
                 },
                 Path::new("unused-test-key"),
             ))
@@ -1584,6 +1629,8 @@ mod tests {
                     provider: Some("gemini".into()),
                     api_url: openai_compat_url,
                     api_key: Some("AIzaSECRET_OPENAI".into()),
+                    max_tokens: None,
+                    thinking_mode: None,
                 },
                 Path::new("unused-test-key"),
             ))
@@ -1601,6 +1648,8 @@ mod tests {
             provider: Some("gemini".into()),
             api_url: "https://generativelanguage.googleapis.com".into(),
             api_key: None,
+            max_tokens: None,
+            thinking_mode: None,
         };
         assert_eq!(connection_probe_params(&flash_38), json!({"max_tokens": 2048}));
         assert_eq!(
@@ -1650,6 +1699,8 @@ mod tests {
                     provider: Some("gemini".into()),
                     api_url: base_url,
                     api_key: Some("AIzaTEST_38_KEY".into()),
+                    max_tokens: None,
+                    thinking_mode: None,
                 },
                 Path::new("unused-test-key"),
             ))
@@ -1724,5 +1775,39 @@ mod tests {
         .map_err(|error| format!("写入连接测试报告失败：{error}"))?;
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
         Ok(())
+    }
+
+    #[test]
+    fn max_tokens_and_thinking_mode_round_trip_and_validate() {
+        let mut conn = crate::db::open_ephemeral_database().unwrap();
+        let mut bad_tokens = input("qwen4-bad-max");
+        bad_tokens.max_tokens = Some(100);
+        assert!(save_model_record(&mut conn, bad_tokens, Path::new("unused")).is_err());
+
+        let mut bad_think = input("qwen4-bad-think");
+        bad_think.thinking_mode = Some("TURBO".into());
+        assert!(save_model_record(&mut conn, bad_think, Path::new("unused")).is_err());
+
+        let mut valid = input("qwen4-local");
+        valid.max_tokens = Some(16384);
+        valid.thinking_mode = Some("low".into());
+        let saved = save(&mut conn, valid);
+        assert_eq!(saved.max_tokens, Some(16384));
+        assert_eq!(saved.thinking_mode, "LOW");
+
+        let loaded = crate::services::world_runtime::load_default_chat_model(&conn)
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.max_tokens, Some(16384));
+        assert_eq!(loaded.thinking_mode.as_deref(), Some("LOW"));
+
+        // 清空 max_tokens 回自动，同时改 thinking_mode 为 OFF
+        let mut updated = input("qwen4-local");
+        updated.id = Some(saved.id);
+        updated.max_tokens = None;
+        updated.thinking_mode = Some("OFF".into());
+        let saved2 = save(&mut conn, updated);
+        assert_eq!(saved2.max_tokens, None);
+        assert_eq!(saved2.thinking_mode, "OFF");
     }
 }

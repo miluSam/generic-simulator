@@ -425,6 +425,8 @@ fn network_route_child() {
             api_key: Some(DUMMY_KEY.into()),
             protocol: Some(protocol.into()),
             network_mode: mode.clone(),
+            max_tokens: None,
+            thinking_mode: None,
         };
         let messages = vec![json!({"role":"user","content":"loopback route check"})];
         let mut chunks = Vec::new();

@@ -627,6 +627,8 @@ fn scripted_server(replies: Vec<String>) -> (ResolvedModelConfig, std::thread::J
             api_key: None,
             protocol: Some("openai-chat".into()),
             network_mode: Some("DIRECT".into()),
+            max_tokens: None,
+            thinking_mode: None,
         },
         handle,
     )

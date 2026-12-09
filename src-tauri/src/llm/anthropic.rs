@@ -332,6 +332,8 @@ mod tests {
             api_url: url.into(),
             api_key: None,
             protocol: Some("anthropic-messages".into()),
+            max_tokens: None,
+            thinking_mode: None,
         }
     }
 

@@ -104,7 +104,7 @@ fn live_authoring_evidence_fixed_cases() -> Result<(), String> {
         .map_err(|_| "不能只读打开隔离数据库")?;
     db.pragma_update(None, "query_only", true)
         .map_err(|_| "不能启用只读模式")?;
-    let mut model=db.query_row("SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",[],|r|Ok(ResolvedModelConfig{name:r.get(0)?,provider:r.get(1)?,api_url:r.get(2)?,api_key:r.get(3)?,protocol:r.get(4)?,network_mode:r.get(5)?})).map_err(|_|"既有文本模型1不可用")?;
+    let mut model=db.query_row("SELECT name,provider,apiUrl,apiKey,callMethod,networkMode FROM ModelConfig WHERE id=1 AND modelType='CHAT' AND isActive=1",[],|r|Ok(ResolvedModelConfig{name:r.get(0)?,provider:r.get(1)?,api_url:r.get(2)?,api_key:r.get(3)?,protocol:r.get(4)?,network_mode:r.get(5)?,max_tokens:None,thinking_mode:None})).map_err(|_|"既有文本模型1不可用")?;
     let url = reqwest::Url::parse(&model.api_url).map_err(|_| "模型地址无效")?;
     if url.scheme() != "https"
         || url.host_str() != Some("api.deepseek.com")
