@@ -3,8 +3,25 @@
 > **本地优先、事件溯源驱动的桌面端互动叙事世界模拟器**
 >
 > 基于 `Tauri 2 + Rust + Vite + React + TypeScript + SQLite` 构建。
->
-> **版权与许可提示**：本项目源码公开仅限个人学习与本地非商业体验，**保留所有权利（All Rights Reserved）——严禁任何商业使用及未经书面许可的二次分发**。详见 [LICENSE](LICENSE)。
+
+---
+
+## 界面预览
+
+**主工作区（暗色主题）** — 主线分支进度、事件溯源状态结算（如 `检验灯电量 18 → 16`）、线索入库与自由/结构化双模行动输入：
+
+![伊甸桌面端暗色主工作区](docs/screenshots/eden-workspace-dark.png)
+
+**浅色主题对话与 NPC 私有记忆** — 独立 NPC 记忆留存（`阿葵记住了这次交谈`）、明确的任务阶段推进与下一步快捷入口：
+
+![伊甸浅色对话与NPC记忆界面](docs/screenshots/eden-dialogue-light.png)
+
+**场景任务与角色背包抽屉** — 结构化场景行动、角色数值范围约束与随身物品属性实时跟随当前时间线：
+
+<p align="center">
+  <img src="docs/screenshots/eden-scene-panel.png" alt="人物与地点及场景行动抽屉" width="49%" />
+  <img src="docs/screenshots/eden-inventory-drawer.png" alt="角色属性与背包时间线抽屉" width="49%" />
+</p>
 
 ---
 
