@@ -30,6 +30,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "copyright": "Copyright © 2026 miluSam. All Rights Reserved.",
     "resources": [
       "resources/embedding-models/**/*",
       "resources/uninstall/**/*"

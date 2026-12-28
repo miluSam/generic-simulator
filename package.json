@@ -2,6 +2,13 @@
   "name": "generic-simulator",
   "version": "0.1.0",
   "private": true,
+  "author": "miluSam",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/miluSam/generic-simulator.git"
+  },
+  "homepage": "https://github.com/miluSam/generic-simulator#readme",
   "packageManager": "pnpm@10.13.1",
   "scripts": {
     "dev": "node scripts/run-local-bin.cjs tauri dev",

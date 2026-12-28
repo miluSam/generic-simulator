@@ -1,0 +1,107 @@
+Eden / Generic Simulator License
+Non-Commercial Personal Study License (All Rights Reserved)
+
+Copyright (c) 2026 miluSam. All Rights Reserved.
+
+================================================================================
+中文许可声明（非商业个人学习许可 · 保留所有权利）
+================================================================================
+
+版权所有 (c) 2026 miluSam。保留所有权利（All Rights Reserved）。
+
+1. 版权归属
+   本软件及其全部源代码、文档、架构设计、界面、提示词模板及相关文件（统称“本软件”）
+   的所有知识产权与版权均归 miluSam（“版权方”）独家所有。
+
+2. 有限许可（仅限个人学习与本地非商业体验）
+   版权方仅授予自然人个人一项有限的、非独占的、不可转让的、不可再许可且可撤销的许可，
+   允许您出于个人学习、技术研究与个人本地体验之目的：
+   - 查看、下载或克隆本软件源代码；
+   - 在您个人设备上自行编译并运行本软件。
+
+   在 GitHub 平台规则下，您可以依照 GitHub 服务条款公开浏览本仓库，或出于个人学习
+   以及向本仓库提交 Pull Request 之目的 Fork 本仓库；上述平台操作不构成任何商业授权
+   或对外二次分发授权。
+
+3. 严格禁止事项
+   未经版权方 miluSam 事先书面授权，任何个人、团队或组织均不得实施以下行为：
+   (a) 商业使用：将本软件的全部或部分用于任何直接或间接的商业目的，包括但不限于出售、
+       出租、收费服务/SaaS/云托管、集成至商业产品或商业项目、商业运营、广告或付费变现、
+       以及企业/机构内部商业生产使用；
+   (b) 二次分发与再发布：以任何形式向第三方公开或私下分发、再发布、镜像托管或传播
+       本软件的源代码、编译产物、安装包、或基于本软件修改/衍生的任何版本（包括但不限于
+       打包分发、改名套壳发布、二次开源或上传至其他平台）；
+   (c) 去除署名：删除、篡改、隐藏或淡化本软件中的任何版权声明、作者署名或本许可文件。
+
+4. 商业及分发授权
+   如需商业使用、企业部署或二次分发授权，须事先联系版权方 miluSam 取得书面授权协议。
+   联系方式：请通过本项目的官方 GitHub 仓库（https://github.com/miluSam/generic-simulator）
+   联系版权方。
+
+5. 贡献条款
+   您向本仓库提交的任何 Issue、Pull Request、补丁或建议，均表示您同意版权方在项目内
+   免费使用、修改并按本软件统一的版权与许可策略进行维护与发布。
+
+6. 免责声明
+   本软件按“现状”（AS IS）提供，不附带任何明示或默示的担保，包括但不限于适销性、
+   特定用途适用性及不侵权的担保。在任何情况下，版权方均不对因使用或无法使用本软件
+   而产生的任何直接、间接、偶然、特殊或后果性损害承担责任。
+
+================================================================================
+English License Terms (Source-Available, Non-Commercial, No Redistribution)
+================================================================================
+
+Copyright (c) 2026 miluSam. All Rights Reserved.
+
+1. Ownership
+   All rights, title, and interest in and to this software, including all source
+   code, documentation, architecture designs, user interfaces, prompt templates,
+   and associated files (collectively, the "Software"), are and shall remain the
+   exclusive property of miluSam (the "Copyright Holder").
+
+2. Limited Permission (Personal Non-Commercial Study Only)
+   Subject to the terms of this License, the Copyright Holder grants you a
+   limited, non-exclusive, non-transferable, non-sublicensable, revocable
+   permission solely for personal, non-commercial study, research, and local
+   evaluation to:
+   - view, download, or clone the source code of the Software; and
+   - build and run the Software locally on your own personal device.
+
+   Public viewing and forking on GitHub strictly for personal study or for
+   submitting Pull Requests back to this official repository are permitted solely
+   to the extent required by the GitHub Terms of Service and do not grant any
+   right to redistribute, republish, or commercially exploit the Software.
+
+3. Restrictions (No Commercial Use & No Redistribution)
+   Without the prior express written permission of the Copyright Holder, you may
+   NOT:
+   (a) Commercial Use: use the Software, in whole or in part, for any direct or
+       indirect commercial purpose, including without limitation selling,
+       leasing, offering hosted/SaaS/paid services, integrating into commercial
+       products or services, monetizing via ads/subscriptions, or commercial
+       internal business operations;
+   (b) Redistribution: distribute, redistribute, republish, mirror, sublicense,
+       package, or make available to any third party (publicly or privately) any
+       copy of the Software, compiled binaries, installers, or any modified or
+       derivative works thereof;
+   (c) Notice Removal: remove, alter, or obscure any copyright notice, authorship
+       attribution, or this License file.
+
+4. Commercial & Distribution Licensing
+   Any commercial use or redistribution requires a separate written license
+   agreement from the Copyright Holder (miluSam). Please contact the Copyright
+   Holder via the official GitHub repository:
+   https://github.com/miluSam/generic-simulator
+
+5. Contributions
+   By submitting any Pull Request, patch, or contribution to this repository, you
+   agree that the Copyright Holder may incorporate, maintain, and license such
+   contribution as part of the Software under the project's licensing terms.
+
+6. Disclaimer of Warranty and Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER
+   IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
