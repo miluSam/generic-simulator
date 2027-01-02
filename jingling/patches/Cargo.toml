@@ -1,0 +1,26 @@
+[package]
+name = "jingling-patches"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77.2"
+description = "伊甸补丁草案的编译验证夹具"
+license = "MIT"
+
+# 这个 crate 的唯一目的是**验证补丁能不能编译**。
+#
+# 补丁本身（`jingling/patches/*.rs`）用的是项目真实类型，
+# 但项目是 `pub(crate)`，外部 crate 引不到。
+# 所以在 `src/fixture.rs` 里复刻了项目的最小类型签名，
+# 让补丁能在等价环境下编译 + 跑测试。
+#
+# ⚠️ 这不等于"补丁能直接编译进项目"——
+#    项目里 `Condition` / `Event` / `WorldState` 的真实定义更复杂，
+#    合并时仍需按实际情况调整。
+
+[dependencies]
+serde_json = "1"
+# 与项目 src-tauri/Cargo.toml 一致（项目已有这个依赖）
+getrandom = "0.3.4"
+
+[profile.release]
+opt-level = 2
